@@ -185,6 +185,25 @@ The last default is `max_running_requests // (2 × max_concurrent_chunks)`, so i
 
 The server decodes WAV, FLAC, MP3 and the other formats the shared audio loader reads, mixes them to mono, and resamples them to 16 kHz. An upload shorter than 0.01 seconds (160 samples at 16 kHz) is HTTP 400.
 
+## Platform Configuration
+
+### Ascend NPU
+
+See [Cohere Transcribe 2 Nano on Ascend NPU](../other_platforms/installation_npu.md#cohere-transcribe-2-nano) for the installation note. After following the [Ascend NPU installation guide](../other_platforms/installation_npu.md), start the server with the shared example:
+
+```bash
+sgl-omni serve --config examples/configs/cohere_asr_v2_npu.yaml --port 8000
+```
+
+Pass `--model-path` for a local checkpoint. The example selects the `ascend` attention backend and BF16, and sets the NPU defaults that this checkpoint needs:
+
+- The decoder decodes eagerly (`disable_decode_cuda_graph: true`), because the Ascend attention backend has no cross-attention path for a captured decode graph. The prefill graph (one six-token bucket for the decoder prompt) and the per-shape encoder graphs stay on.
+- The stage serializes requests on NPU (`max_running_requests: 1`) and disables mixed prefill/decode (`mixed_prefill_decode: false`). The engine builder also enforces these on NPU as a safety guard and logs a warning if a different value is configured. Once the SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available, change the example back to `max_running_requests=64` and `mixed_prefill_decode=True` and remove the guard. The prompt, log-mel frontend and encoder keep their CPU and NPU split from the CUDA path.
+
+On one Ascend 910, `tests/data/query_to_cars.wav` and `Voxt/testdata/speech/sample-zh-en.wav` plus the two clips that `tests/data/npu_asr/cases.json` pins by URL transcribe as expected: CER 0 on the Chinese clip and on `query_to_cars`, and CER 0.036 on the English clip, all against the reference transcripts the case file ships. Sequential requests took 0.154 s, 0.273 s, 0.607 s and 0.444 s for 4.62 s, 4.204 s, 15.051 s and 10.5 s of audio (RTFx 30.1, 15.4, 24.8 and 23.7); four concurrent clients shared the serialized decoder at 2.82 requests/s and got the same transcripts. The server was ready in 37.7 s.
+
+Batched decoding stays disabled on NPU until the SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available. With both fixes, change the example to `max_running_requests=64` and `mixed_prefill_decode=True` (and remove the safety guard); over the four clips above, that configuration reached 2.72, 4.19, 3.69, 2.74 and 2.41 requests/s at concurrency 1, 8, 16, 32 and 64 with the upstream unfused model kernels (no decode graph and no batched cross-attention kernel).
+
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio. With the server from [Server Configuration](#server-configuration) running:
@@ -236,8 +255,7 @@ The warm pass sends the same audio as the timed repeats, but the numbers do not 
 
 ## Known Limitations
 
-These apply to the `sgl-omni` server on CUDA GPUs and Intel XPUs. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
-
+These apply to the `sgl-omni` server on CUDA GPUs, Intel XPUs and Ascend NPUs. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
 - Only verbatim transcripts are served. The checkpoint's clean transcript mode, word timestamps and forced alignment are not exposed, so `srt` and `vtt` are HTTP 400.
 - `/v1/audio/translations` is HTTP 400.
 - Live audio through `/v1/realtime` is not supported.
