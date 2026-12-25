@@ -540,3 +540,90 @@ def test_ready_is_the_first_message_on_the_desktop(
             assert socket.events[0] == {"type": "ready", "screen": "desktop"}
 
     asyncio.run(run())
+
+
+def spoken(words: str, request: str, conversation: object) -> dict:
+    return text(words, request) | {"conversation": conversation}
+
+
+def test_each_conversation_has_its_own_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            prompts: list[str] = []
+            act = session.run
+
+            async def noted(agent: Executor, task: str) -> None:
+                prompts.append(task)
+                await act(agent, task)
+
+            session.run = noted
+            for request, words, conversation in (
+                ("a", "first", "one"),
+                ("b", "second", "two"),
+                ("c", "third", "one"),
+                ("d", "fourth", None),
+            ):
+                socket.send(spoken(words, request, conversation))
+                await until(lambda: request in socket.ended())
+            assert ["first" in prompt for prompt in prompts] == [
+                True,
+                False,
+                True,
+                False,
+            ]
+            assert not any("second" in prompt for prompt in prompts[2:])
+            session.gateway.forget_conversations()
+            socket.send(spoken("fifth", "e", "one"))
+            await until(lambda: "e" in socket.ended())
+            assert "first" not in prompts[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["work", "route slowly", "ask"])
+def test_another_conversation_ends_the_task_and_keeps_out_of_its_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, words: str
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(spoken(words, "a", "one"))
+            await until(lambda: ROUTING in socket.events)
+            await asyncio.sleep(0.02)
+            socket.send(spoken("open", "b", "two"))
+            await until(lambda: "b" in socket.ended())
+            assert socket.ended() == ["a", "b"]
+            assert session.acted == ["open"]
+            memory = session.gateway.memory.lines()
+            assert memory == ['User: "open"', "  you: done open"]
+
+    asyncio.run(run())
+
+
+def test_dictation_goes_on_in_another_conversation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(spoken("开始听写", "a", "one"))
+            await until(lambda: "a" in socket.ended())
+            socket.send(spoken("open", "b", "two"))
+            await until(lambda: "b" in socket.ended())
+            assert session.gateway.dictating
+
+    asyncio.run(run())
+
+
+def test_the_oldest_conversation_is_forgotten_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, _):
+            gateway = session.gateway
+            for name in [str(number) for number in range(30)]:
+                await gateway.open_conversation(name)
+            assert len(gateway.other_memories) == 19
+            assert "10" in gateway.other_memories and "9" not in gateway.other_memories
+
+    asyncio.run(run())
