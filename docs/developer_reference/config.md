@@ -216,13 +216,11 @@ shared:
       enable_metrics: true
 ```
 
-or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
-`stage` label with the stage name, besides SGLang's `model_name` and rank
-labels, so two stages of one model stay apart. The launch adds it whether it
-starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
-are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+or per stage, `--thinker.engine.enable_metrics true`. Each engine series carries an `omni_stage` label with the logical stage name, besides SGLang's `model_name` and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels` are kept but cannot replace `omni_stage`, and `sgl-omni config resolve` shows it.
 
-For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+The old Omni engine label `stage` is reserved for SGLang request phases and is ignored in `extra_metric_labels`; update existing engine metric selectors to use `omni_stage`.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `omni_stage` to select the logical stage and by `stage_replica` to select an individual replica.
 
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of
