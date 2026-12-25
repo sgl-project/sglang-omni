@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from gateway.child_process import child_options
 from gateway.config import settings
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import WebSocketClientProtocol, connect
@@ -27,7 +28,9 @@ NATIVE_MIC_VOICE_PROCESSING = settings.native_mic_voice_processing
 
 
 class NativeDesktopClient:
-    def __init__(self, url: str, *, chinese: bool = False) -> None:
+    def __init__(
+        self, url: str, headers: dict[str, str] | None = None, *, chinese: bool = False
+    ) -> None:
         address = urlsplit(url)
         if address.scheme != "ws" or address.hostname not in (
             "127.0.0.1",
@@ -36,6 +39,7 @@ class NativeDesktopClient:
         ):
             raise ValueError("The native client requires a loopback WebSocket URL")
         self.url = url
+        self.connection_options = {"extra_headers": headers} if headers else {}
         self.chinese = chinese
         self.socket: WebSocketClientProtocol | None = None
         self.process: asyncio.subprocess.Process | None = None
@@ -86,6 +90,12 @@ class NativeDesktopClient:
             self.helper_protocol = True
             return configured
         self.helper_protocol = False
+        # Voxt's build puts it here, signed with the app.
+        built = Path(__file__).with_name("sglive-native-mic")
+        if built.is_file():
+            return str(built)
+        else:
+            pass
         source = Path(__file__).with_name("native_mic.swift")
         manifest = source.with_suffix(".plist")
         cache = Path(tempfile.gettempdir()) / "sglive-native-mic"
@@ -124,6 +134,7 @@ class NativeDesktopClient:
             str(manifest),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
+            **child_options(),
         )
         try:
             try:
@@ -312,6 +323,7 @@ class NativeDesktopClient:
                 if self.helper_protocol
                 else asyncio.subprocess.PIPE
             ),
+            **child_options(),
         )
         if self.helper_protocol:
             await self.helper_request(
@@ -346,6 +358,17 @@ class NativeDesktopClient:
                 if self.chinese
                 else "The microphone was disconnected. Turn it on again."
             )
+
+    async def wait_or_kill(self, process: asyncio.subprocess.Process) -> None:
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                # Note (Jinyan): Exit may race with the shutdown timeout.
+                pass
+            await process.wait()
 
     async def tear_down_capture(self) -> None:
         self.stopping = True
@@ -391,15 +414,13 @@ class NativeDesktopClient:
             raise
         finally:
             if process is not None:
+                ending = asyncio.create_task(self.wait_or_kill(process))
                 try:
-                    await asyncio.wait_for(process.wait(), STOP_SECONDS)
-                except TimeoutError:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        # Note (Jinyan): Exit may race with the shutdown timeout.
-                        pass
-                    await process.wait()
+                    await asyncio.shield(ending)
+                except asyncio.CancelledError:
+                    # The gateway ends while the microphone does; one that hangs must not outlive it.
+                    await ending
+                    raise
             for task in (self.reader, self.status_reader):
                 if task is not None:
                     task.cancel()
@@ -467,7 +488,9 @@ class NativeDesktopClient:
         try:
             while True:
                 try:
-                    self.socket = await connect(self.url, max_size=None)
+                    self.socket = await connect(
+                        self.url, max_size=None, **self.connection_options
+                    )
                     break
                 except OSError:
                     if time.monotonic() >= deadline:

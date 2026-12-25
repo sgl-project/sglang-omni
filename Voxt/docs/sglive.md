@@ -46,6 +46,49 @@ Both apps use the same data folder, and only one of them runs at a time. Sign wi
 
 If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
 
+## The gateway inside Voxt for Mac
+
+`scripts/build-sglive.sh` puts the gateway and a Python of its own into `resources/darwin-arm64/sglive`, which `go tool mygo build` ships as `Voxt.app/Contents/Resources/sglive`. Voxt does not start it yet: this is the interface for the change that will. Voxt starts one of these from the app:
+
+```sh
+# SGLive as it is on its own, with its floating bar and its microphone
+sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --native-client --executor-notes --session-log-dir DIR --executor-base-url https://host/v1 --executor-model MODEL
+# Voxt as the client, which connects itself
+sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-base-url https://host/v1 --executor-model MODEL
+```
+
+`-I` and `-B` keep the user's own Python packages out and write nothing into the signed app.
+
+1. **Start.** Voxt writes one line of JSON to standard input, `{"token": "…", "key": "…"}`, and keeps the pipe open. The token is new for each start and has at least 32 characters. The key is the one of the model service, and is left out for a service without one. Both hold only visible ASCII characters. They are never arguments, and the gateway writes them neither to its output nor to its errors. API keys in the environment are ignored. The field `asr_base_url`, for example `http://127.0.0.1:50123/SECRET/v1`, is optional and takes the place of `--asr-base-url`. The gateway reaches an address of this Mac directly, also if a proxy is set. It comes here because its path can hold a secret, and an error of that service names only its HTTP status. The optional field `request` says how the service wants its requests: `{"max_tokens_field": "max_completion_tokens", "extra_body": {"thinking": {"type": "disabled"}, "temperature": null}}`. With it the gateway leaves out the fields that only an SGLang server knows, and applies `extra_body` to every Chat Completions request as a JSON merge patch, as Voxt does with a service's request settings, so `null` takes a field out. Requests that go to Claude for the screen use Anthropic's own format and do not change.
+2. **Ready.** The gateway takes a free port on 127.0.0.1 and writes one line to standard output, `{"event": "ready", "port": 49888}`. Its messages go to standard error. With `--native-client` the line comes when the bar runs and is shown, at the latest after 30 seconds. The microphone is off then.
+3. **Connect.** With `--native-client` the gateway's own client is connected, and Voxt opens no connection: a desktop has only one client. Otherwise Voxt opens `ws://127.0.0.1:PORT/ws` with the header `Authorization: Bearer TOKEN`. Without the right token the answer is HTTP 403. The page, `/metrics` and every other address answer HTTP 404.
+4. **Microphone** (with `--native-client`). Each later line on standard input is one of these. Any other line is ignored with a message on standard error that does not repeat it.
+   - `{"mic": true}` and `{"mic": false}` turn the microphone on and off, as its icon on the bar does. If it is just opening or closing, the last line counts once that is done.
+   - `{"hold": true}` is for the time that Voxt records for itself. The microphone stays as it is, but SGLive hears nothing. A sentence that is being said or recognized is dropped. During a hold neither the icon nor `{"mic": true}` opens the microphone. Both can close it. A running task goes on, and Esc still stops it. `{"hold": false}` ends the hold, and SGLive starts from nothing.
+   - `{"stop": true}` stops the task at once, as Esc does. Voxt sends it for an Esc that it swallows, for example while it records.
+
+   The gateway writes `{"event": "mic", "active": true}` or `false` to standard output at each change, also when the user clicks the icon or the microphone fails. It also writes one after a `mic` line that changed nothing, so that Voxt learns of a microphone that did not open. An event says how the microphone is now. Lines that come close together can share one, so do not count them.
+
+   The gateway watches the user's keys and mouse, and a key or a click stops the task. With `--supervised` it does so behind Voxt, so a shortcut that Voxt swallows does not stop the task.
+5. **End.** Voxt closes standard input. A crash of Voxt closes it too. The gateway then ends the connection and the task, lets go of a key or a mouse button that the task holds, closes the bar and the microphone, also if they hang, and exits, at the latest after 4.5 seconds. SIGTERM does the same but has no time limit. After SIGKILL the gateway can let go of nothing, so Voxt sends it only if the process still runs well after that, and then has to release the keys and the mouse button itself.
+
+While it is open, SGLive remembers the conversation, so asking the same thing again can get an answer from memory. Closing SGLive and opening it again begins a new conversation. The memory is not written to a file, also not to `--session-log-dir`. Only `--dump-dir`, which is for debugging, keeps what was said and done.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Standard input ended, or the user closed the bar with x |
+| 1 | The bar or its connection failed after the ready line |
+| 2 | Wrong arguments, or a line on standard input that cannot be used |
+| 3 | The start failed, for example because a permission is missing or the bar did not come. Standard error says why |
+| 4 | The gateway was stuck and did not end in time. A key may still be down |
+| SIGTERM | It ended because of that signal |
+
+`sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
+
+The bar and the microphone are programs of their own. They get no key and no token, not even in their environment. `scripts/build-sglive.sh` compiles the microphone program, `gateway/sglive-native-mic`, so the user's Mac needs no compiler. It signs it with the entitlement `com.apple.security.device.audio-input` (`scripts/sglive/microphone.entitlements`), which `mygo` keeps. macOS asks for the microphone in the name of Voxt, with the `NSMicrophoneUsageDescription` of `mygo.json`.
+
+`scripts/sglive/check.sh DIR` checks a runtime. It starts the gateway with its bar too, but with a stand-in for the bar's window and for the screen, and it never runs the microphone program. `scripts/build-sglive.sh` and `scripts/release-verify.sh` run it. After a change of `scripts/sglive/requirements.in`, write `requirements.txt` again with the command in that file, and update [NOTICE](../NOTICE).
+
 ## Try it in a terminal
 
 ```sh

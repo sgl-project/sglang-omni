@@ -961,6 +961,7 @@ def test_freeform_reply_keeps_original_task_without_extra_router_call(
         ("换个任务，打开YouTube", "打开YouTube"),
         ("new task: open YouTube", "open YouTube"),
         ("换一个任务：搜索天气", "搜索天气"),
+        ("換個任務，搜尋天氣", "搜尋天氣"),
         ("换个任务，查找报告", "查找报告"),
         ("new task: search for weather", "search for weather"),
         ("new task: search weather", "search weather"),
