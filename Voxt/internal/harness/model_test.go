@@ -20,6 +20,9 @@ func TestCompatibleModelPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(raw), "- id: skill-filesystem\n  config: {agentsHome: "+dir+"}\n") {
+		t.Fatal("task skills must use a private agents home")
+	}
 	_, data, ok := strings.Cut(string(raw), "- id: llm-pi-ai\n  config: ")
 	var body struct {
 		Providers map[string]struct {
