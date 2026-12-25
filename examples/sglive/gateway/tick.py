@@ -2,9 +2,9 @@
 
 The policy (gui-duplex-agent/gui-duplex-agent-tick-r3991-it120, a Qwen3-VL-4B fine-tune) watches the page as a
 video. Every 0.2 s the newest screencast frame joins a window of the last 4 tick frames. When the previous request has
-returned, the policy gets the task, an event log of its earlier actions and memos with their times, and the window;
-otherwise the tick is skipped. It answers <ANSWER>decision</ANSWER><MEMO>note</MEMO>. The request is streamed, and the
-action runs the moment its decision is decoded, while the memo is still being written.
+returned, or returns within the next 0.1 s, the policy gets the task, an event log of its earlier actions and memos with
+their times, and the window; otherwise the tick is skipped. It answers <ANSWER>decision</ANSWER><MEMO>note</MEMO>. The
+request is streamed, and the action runs the moment its decision is decoded, while the memo is still being written.
 
 Without the rest of SGLive, from examples/sglive:
 
@@ -49,6 +49,8 @@ class TickConfig:
     # note (luojiaxuan): the 0-1000 grid of the policy's points spans this physical screen; the page gets
     # its width over the viewport width as the device scale factor.
     screen: tuple[int, int] = (1080, 2400)
+    # note (XXXXRT666): the loop's own setting, not one of the policy's: a request that is still running when a tick starts gets this long to return, and the tick then starts late instead of being skipped.
+    late_start_s: float = 0.1
 
 
 PHONE_VIEWPORT = (360, 800)
@@ -501,7 +503,7 @@ class TickEpisode:
         self.requests: list[dict] = []
         self.answers: list[str] = []
         self.lags: list[float] = []
-        self.ticks = self.skipped = 0
+        self.ticks = self.skipped = self.late = 0
         self.completed = self.held = False
         self.acting: asyncio.Task[None] | None = None
         self.t0 = time.monotonic()
@@ -536,6 +538,18 @@ class TickEpisode:
                 window.append((now, self.cast.latest))
                 walls.append(self.cast.latest_wall)
                 self.ticks += 1
+                if inflight is not None and not inflight.done():
+                    await asyncio.wait([inflight], timeout=config.late_start_s)
+                    if inflight.done():
+                        # note (XXXXRT666): the late request sees the screen of the moment it is sent.
+                        now = await self.clock()
+                        window[-1] = (now, self.cast.latest)
+                        walls[-1] = self.cast.latest_wall
+                        self.late += 1
+                    else:
+                        pass
+                else:
+                    pass
                 if inflight is not None and inflight.done():
                     self.completed = self.completed or inflight.result()
                     inflight = None
@@ -678,6 +692,7 @@ class TickEpisode:
             "answer": self.answers[-1] if self.answers else None,
             "ticks": self.ticks,
             "skipped": self.skipped,
+            "late": self.late,
             "n_requests": len(self.requests),
             "screencast_frames": self.cast.count,
             "tick_lag_mean": sum(self.lags) / len(self.lags) if self.lags else None,

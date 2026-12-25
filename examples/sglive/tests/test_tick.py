@@ -18,6 +18,7 @@ from gateway.session.gateway import Gateway
 from gateway.tick import (
     Phone,
     TickConfig,
+    TickEpisode,
     TickPolicy,
     decision,
     messages,
@@ -193,6 +194,50 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         )
         phone.run.assert_not_awaited()
         self.assertEqual(episode.log, [])
+
+
+class LoopTest(unittest.IsolatedAsyncioTestCase):
+    async def play(
+        self, late_start_s: float, returns_after: str
+    ) -> tuple[TickEpisode, list[str]]:
+        """Five requests, each of which returns with a new screen as soon as the episode's count returns_after has grown."""
+        screens: list[str] = []
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            content = json.loads(request.content)["messages"][1]["content"]
+            screens.append(content[-2]["image_url"]["url"])
+            count = getattr(episode, returns_after)
+            while getattr(episode, returns_after) == count:
+                await asyncio.sleep(0.001)
+            episode.cast.latest = f"screen {len(screens)}"
+            reply = COMPLETE if len(screens) == 5 else "<ANSWER>WAIT</ANSWER>"
+            return httpx.Response(200, text=stream(reply))
+
+        policy = TickPolicy(
+            "https://example.org/v1",
+            "test",
+            TickConfig(tick_s=0.02, late_start_s=late_start_s),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            episode = policy.episode(
+                AsyncMock(), "Verify", phone=AsyncMock(), client=client
+            )
+            episode.cast = AsyncMock(latest="screen 0", latest_wall=None)
+            async with asyncio.timeout(10):
+                await episode.play()
+        return episode, screens
+
+    async def test_a_reply_just_after_a_tick_starts_it_late(self):
+        episode, screens = await self.play(late_start_s=5.0, returns_after="ticks")
+        self.assertEqual((episode.late, episode.skipped), (5, 0))
+        # A late request carries the screen and the time of its sending, not those of its tick.
+        self.assertEqual(screens, [f"screen {number}" for number in range(5)])
+        sent = [request["t_send"] for request in episode.requests]
+        self.assertEqual([r["frame_t"][-1] for r in episode.requests], sent)
+
+    async def test_a_reply_after_the_late_start_skips_the_tick(self):
+        episode, _ = await self.play(late_start_s=0.01, returns_after="skipped")
+        self.assertGreaterEqual(episode.skipped, 5)
 
 
 CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
