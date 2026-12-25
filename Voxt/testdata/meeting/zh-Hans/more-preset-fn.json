@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -47,7 +47,7 @@
       "preset_selected": "fn（和 Auralink 相同）",
       "preset_about": "fn：与 Auralink 和很多 Voxt 1.x 的设置一致。注意可能与地球键或输入法冲突。",
       "preset_warnings": [
-        "Auralink 也用 fn，它运行时，两个 App 都会响应这些键。",
+        "Auralink 也用 fn，它运行时，两个 App 都会响应这些键",
         "macOS 也可能响应 fn（地球键）。如果有影响，在“系统设置 → 键盘”里把它设为“不执行任何操作”。"
       ],
       "shortcuts": [
@@ -62,7 +62,7 @@
           "problems": null
         },
         {
-          "title": "改写",
+          "title": "提问",
           "keys": "fn ⌃",
           "problems": null
         },

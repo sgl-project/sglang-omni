@@ -9,7 +9,7 @@
       {
         "id": "g-chat",
         "name": "Team chat",
-        "summary": "2 apps",
+        "summary": "Slack, WeChat",
         "enabled": true,
         "selected": false,
         "matches": false
@@ -17,7 +17,7 @@
       {
         "id": "g-code",
         "name": "Code review",
-        "summary": "2 websites",
+        "summary": "github.com, gitlab.com/acme/*",
         "enabled": true,
         "selected": false,
         "matches": false
@@ -25,7 +25,7 @@
       {
         "id": "g-work",
         "name": "Work browser",
-        "summary": "1 app",
+        "summary": "Google Chrome",
         "enabled": true,
         "selected": true,
         "matches": true
@@ -49,30 +49,8 @@
         },
         {
           "id": "rewrite",
-          "label": "Rewrite",
+          "label": "Ask",
           "checked": true
-        }
-      ],
-      "variables": [
-        {
-          "name": "USER_MAIN_LANGUAGE",
-          "token": "{{USER_MAIN_LANGUAGE}}",
-          "tooltip": "Your main language, from General settings. Every feature."
-        },
-        {
-          "name": "USER_OTHER_LANGUAGES",
-          "token": "{{USER_OTHER_LANGUAGES}}",
-          "tooltip": "Your other languages, from General settings. Every feature."
-        },
-        {
-          "name": "TARGET_LANGUAGE",
-          "token": "{{TARGET_LANGUAGE}}",
-          "tooltip": "The Target language menu on the Translate page. Translate only."
-        },
-        {
-          "name": "APP_NAME",
-          "token": "{{APP_NAME}}",
-          "tooltip": "The app in front, when an App enhancement group matches it. The features that group applies to."
         }
       ],
       "apps": [
@@ -89,11 +67,11 @@
       "auto_key": {
         "options": [
           {
-            "label": "None",
+            "label": "Nothing",
             "value": ""
           },
           {
-            "label": "Return ↩",
+            "label": "Return",
             "value": "Return"
           },
           {
@@ -118,31 +96,37 @@
           }
         ],
         "value": "",
-        "current_label": "None",
+        "current_label": "Nothing",
         "custom_label": "Custom…",
         "custom": false,
         "text": ""
       },
-      "transcribe_cleanup": "default"
-    },
-    "preview": {
-      "app": {
-        "bundle_id": "com.google.Chrome",
-        "name": "Google Chrome"
-      },
-      "app_name": "Google Chrome",
-      "empty": false,
-      "has_bundle_id": true,
-      "front_text": "Frontmost: Google Chrome",
-      "browser": true,
-      "address": "Google Chrome does not show its address right now, so it matches as an app.",
-      "address_status": "no-address",
-      "matched": true,
-      "match_source": "browserApp",
-      "match_text": "Matches Work browser, by the browser",
-      "can_refresh": true,
-      "add_app": false,
-      "add_site": false
+      "transcribe_cleanup": "default",
+      "title": "Work browser",
+      "where": "Google Chrome",
+      "use": "Transcribe, Translate, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "“Formal English for {{APP_NAME}}.”"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Translate, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ]
     }
   }
 }

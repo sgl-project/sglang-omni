@@ -178,7 +178,7 @@ func (a *app) syncTaskPanel() {
 
 func (a *app) taskPanelLook() taskPanelLook {
 	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
-		Alpha: layout.FaceAlpha(a.prefs.Overlay), Motion: a.overlayMotion()}
+		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
 }
 
 func (a *app) panelFace() (int, int) {
@@ -204,17 +204,15 @@ func (a *app) panelFace() (int, int) {
 	}
 }
 
-// panelFrame is where the window goes: at the overlay's place, as far as
-// the user moved it, on the screen.
+// panelFrame is where the window goes: at the voice panel's place.
 func (a *app) panelFrame() mygo.Rectangle {
 	pw := &a.panel.win
 	w, h := a.panelFace()
-	frame := layout.Frame(pw.area, a.prefs.Overlay, w, h)
-	frame.X, frame.Y = frame.X+a.ov.cardDragged.x, frame.Y+a.ov.cardDragged.y
+	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		frame = pw.resize.resizedFrame(frame)
+		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
 	}
-	return a.onScreen(frame, pw.area)
+	return frame
 }
 
 func (a *app) measureTaskCapsule(w, h float32) {
@@ -238,8 +236,9 @@ func (a *app) panelMoved() {
 	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
 		return // its own move
 	}
-	pw.area = mygo.Screen.DisplayMatching(bounds).WorkArea
-	taskCardWindow{a}.placed(bounds)
+	from := pw.area
+	pw.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
+	a.holdVoice(bounds, from, pw.area) // watchVoiceDrag lets go of it
 	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
 }
 

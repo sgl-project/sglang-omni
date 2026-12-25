@@ -82,7 +82,7 @@ func TestCaptionQueue(t *testing.T) {
 	}
 	delivered := make(chan Snapshot, 8)
 	m.Subscribe(func(s Snapshot) {
-		if s.CaptionMissed || len(s.Captions) > 0 {
+		if len(s.Captions) == 5 { // once every line is queued
 			delivered <- s
 		}
 	})
@@ -100,15 +100,16 @@ func TestCaptionQueue(t *testing.T) {
 		m.queueCaption(Segment{ID: text, Text: text})
 	}
 	close(release)
-	for i, want := range []struct {
-		count  int
-		last   string
-		missed bool
-	}{{1, "1", false}, {2, "queued", false}, {2, "queued", true}, {2, "queued", true}, {3, "last", false}} {
+	for i, want := range []string{"1", "1 queued", "1 queued", "1 queued", "1 queued last"} { // translated so far; every line shows at once
 		select {
 		case s := <-delivered:
-			if len(s.Captions) != want.count || s.CaptionMissed != want.missed ||
-				s.Captions[0].Translation != "retried" || s.Captions[want.count-1].ID != want.last {
+			var translated []string
+			for _, c := range s.Captions {
+				if c.Translation != "" {
+					translated = append(translated, c.ID)
+				}
+			}
+			if len(s.Captions) != 5 || strings.Join(translated, " ") != want || s.CaptionMissed != (i == 2 || i == 3) || s.Captions[0].Translation != "retried" || s.Captions[4].ID != "last" {
 				t.Fatalf("step %d: %+v", i, s)
 			}
 		case <-time.After(3 * time.Second):

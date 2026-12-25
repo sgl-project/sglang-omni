@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -31,7 +31,7 @@
         "present": true,
         "feature_title": "转录",
         "text": "右 ⌥",
-        "how": "按一下开始，再按一下停止。",
+        "how": "按一下开始，再按一下停止",
         "accessibility_warning": false,
         "keyboard": {
           "visible": true,
@@ -69,10 +69,10 @@
         "working_text": "",
         "busy_text": "",
         "failure": {
-          "text": "没有设置语言模型。",
+          "text": "还没设置语言模型",
           "more": "",
           "action": "language",
-          "action_label": "打开语言模型页"
+          "action_label": "打开 AI 与语音"
         },
         "failure_text": "",
         "show_result": false,

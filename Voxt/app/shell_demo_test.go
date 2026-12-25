@@ -25,7 +25,7 @@ func TestShellDemoActionControls(t *testing.T) {
 		{name: "nav settings", fixture: "en/nav-sidebar", steps: steps("Settings"), want: []string{"navigate /settings"}},
 		{name: "notice dismiss", fixture: "en/notices-warning", steps: steps("Dismiss"), want: []string{"dismissNotice n1"}},
 		{name: "notice clear", fixture: "en/notices-stack", steps: steps("Clear all"), want: []string{"clearNotices"}},
-		{name: "notice action", fixture: "en/notices-models-both", steps: steps("Open Speech models"), want: []string{"noticeCardAction problem/models"}},
+		{name: "notice action", fixture: "en/notices-models-both", steps: steps("Open AI and speech"), want: []string{"noticeCardAction problem/models"}},
 		{name: "notice helper", fixture: "en/notices-helper-missing", steps: steps("Restart helper"), want: []string{"noticeCardAction problem/helper"}},
 		{name: "notice link", fixture: "en/notices-actions", steps: steps("Open"), want: []string{"noticeCardAction n5"}},
 		{name: "logs copy all", fixture: "en/logs-lines", steps: steps("Copy all lines shown"), want: []string{"copyLogLines [5 4 3 2 1]"}},

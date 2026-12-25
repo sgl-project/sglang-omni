@@ -17,7 +17,8 @@ package main
 // app's: each press of the Rewrite shortcut on it is a click on it, so it
 // shows above every window at once and VoxtNew comes in front with it
 // once the selection is read (cardFront); the user drags it by its
-// margins, a window manager moves it, and the user's next app covers it.
+// margins, a window manager moves it, and it stays above the user's next
+// app, whose selected text it quotes (rewrite_box_quote.go).
 // Closing it gives the front back to the app the user was in
 // (giveFrontBack); an insert activates that app first (deliver).
 // Over another app's full screen, where macOS shows no ordinary window of
@@ -30,16 +31,12 @@ package main
 // with the same instruction (StartRequest.Text).
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/imgconv"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -54,11 +51,7 @@ type rewriteBox struct {
 	open, shown bool           // shown: the window shows
 	area        mygo.Rectangle // the screen the window opened on
 	frame       mygo.Rectangle
-	dragging    bool      // the user holds the card (draggedBounds): boxFrame leaves it there
 	target      proto.App // the app in front when the box opened
-	// dragged is how far the user moved the card from where it opens
-	// (boxDraggedTo): showBox restores the shared card position after a close.
-	dragged struct{ x, y int }
 	// raise brings the window in front at the next boxSync: each press of
 	// the Rewrite shortcut on the card (it opens it, sends, asks in it)
 	// is a click on it. front is how it takes the front (cardFront).
@@ -67,12 +60,24 @@ type rewriteBox struct {
 	// session is the recording session's id ("" when it ended); sending
 	// a resend's after a failure.
 	session, sending string
+	// unsent is the session the stop square withdrew before its answer had
+	// a word (boxStop): it ends as a failure would, nothing dropped.
+	unsent string
+	// failed: the last send failed (boxEnded); the header's Try again
+	// sends it again.
+	failed bool
 	// typedFollowUp marks a session that cleared the editor when its
 	// typed follow-up started, so boxKeep keeps only edits after that.
 	typedFollowUp bool
 	// selection is the text selected when the shortcut fired (the
 	// session reads it; the box shows it).
-	selection         string
+	selection string
+	// source is the app the selection was made in when that is not target;
+	// looked the text last found selected (boxWatchSelection), watching
+	// says a look is due.
+	source            proto.App
+	looked            string
+	watching          bool
 	text              string
 	textSegments      []boxTextSegment
 	nextTextID        int
@@ -102,13 +107,19 @@ type rewriteBox struct {
 	// focusText: the text box takes the focus on show; winShown: the
 	// window is on screen (native only).
 	focusText bool
-	showTip   bool
-	win       boxWindow
-	winShown  bool
-	panel     bool // win is a panel, over another app's full screen (boxPanel)
-	style     mygo.VibrancyStyle
-	ui        rewriteBoxLocalUI
-	resize    cardResize // a resize from the card's edges in progress
+	// quiet: its voice session ended with nothing said; it waits for a
+	// typed instruction.
+	quiet    bool
+	showTip  bool
+	win      boxWindow
+	winShown bool
+	panel    bool // win is a panel, over another app's full screen (boxPanel)
+	style    mygo.VibrancyStyle
+	ui       rewriteBoxLocalUI
+	resize   cardResize // a resize from the card's edges in progress
+	fitH     int        // the face's height its content asks for; 0 until it is drawn
+	wide     bool       // it held a long answer: layout.CardLongW wide until it closes
+	last     *boxLast   // what win shows while it closes
 }
 
 // rewriteBoxViewState is the input box's display state.
@@ -117,44 +128,59 @@ type rewriteBoxViewState struct {
 	Selection string
 	// Conversation: the card holds an answer, or one is being written:
 	// the answer card's content shows above the text box (wall 122).
-	Conversation         bool
-	Card                 *sessionCardViewState
-	Sessions             []sessionChipViewState // the session row (#4005)
-	CardSessionID        string
-	CardWidth            int
-	SelectionBlock       boxTextSegment
-	Text                 string
-	TextSegments         []boxTextSegment
-	Thumbnails           []*boxBitmap
-	ImageInfo            []boxImageInfo
-	ManualImages         int
-	VoiceLine            string
-	EditorPlaceholder    string
-	Subtitle             string
-	SubtitleError        bool
-	CanSend              bool
-	EnterSends           bool // Enter sends: not while it records with Settings → Shortcuts' Return switch off
-	Limit                bool
-	FocusText            bool
-	ShowTip              bool
-	Radius               float32
-	Alpha                float32
-	Palette, ReadingFont string
-	DarkFace             bool // note (luojiaxuan): settings.Overlay.Dark
+	Conversation  bool
+	Card          *sessionCardViewState
+	Sessions      []sessionChipViewState // the session row (#4005)
+	CardSessionID string
+	CardWidth     int
+	FaceWidth     int // the face's width: the voice line's under the text box
+	FaceHeight    int
+	TurnsMax      float32 // the turns' height at most: past it they scroll
+	Stoppable     bool    // the card's send is answered: the stop square (boxStop)
+	CanSwitch     bool    // its recording can switch feature: the header's icon is Tab
+	CanRetry      bool    // the last send failed: the header's Try again
+	// SelectionAppName is the app the selection is from ("": not known,
+	// the quote says "Selected text").
+	SelectionAppName                string
+	SelectionBlock                  boxTextSegment
+	Text                            string
+	TextSegments                    []boxTextSegment
+	Thumbnails                      []*boxBitmap
+	ImageInfo                       []boxImageInfo
+	ManualImages                    int
+	VoiceLine                       string
+	VoiceLive                       bool // VoiceLine is what is being said: it shows in the composer's field
+	EditorPlaceholder               string
+	Subtitle                        string
+	SubtitleError                   bool
+	NoticeAction, NoticeActionLabel string
+	CanSend                         bool
+	EnterSends                      bool // Enter sends: not while it records with Settings › Shortcuts' Return switch off
+	Limit                           bool
+	FocusText                       bool
+	ShowTip                         bool
+	Radius                          float32
+	Alpha                           float32
+	Palette, ReadingFont            string
+	DarkFace                        bool // note (luojiaxuan): settings.Overlay.Dark
 }
 
 // rewriteBoxActions are the input box's user intents.
 type rewriteBoxActions struct {
-	viewState       func() rewriteBoxViewState
-	close           func()
-	escape          func()
-	card            sessionOverlayActions // the answer card's, for the blocks drawn here
-	cardLocal       func() sessionOverlayLocal
-	cardMeasured    func([]sessionOverlayMeasurement)
-	resize          func(edges uint8, dx, dy float32)
-	endResize       func()
+	viewState    func() rewriteBoxViewState
+	close        func()
+	escape       func()
+	card         sessionOverlayActions // the answer card's, for the blocks drawn here
+	cardLocal    func() sessionOverlayLocal
+	cardMeasured func([]sessionOverlayMeasurement)
+	resize       func(edges uint8, dx, dy float32)
+	endResize    func()
+
 	send            func()
+	stop            func() // the stop square (boxStop)
+	switchMode      func() // the header's icon: Tab (switchNext)
 	speak           func()
+	drawn           func() // after each drawing
 	drop            func([]string)
 	chooseImages    func()
 	chooseFile      func()
@@ -164,12 +190,14 @@ type rewriteBoxActions struct {
 	remove          func(int)
 	removeText      func(int)
 	removeSelection func()
+	resetPlace      func()
 	removeAutoImage func()
 	textChanged     func(string)
 	segmentChanged  func(int, string)
 	dismissTip      func()
 	focused         func()
-	moved           func() // the user dragged the window
+	moved           func()        // the user dragged the window
+	fit             func(float32) // the face's height its content asks for (boxFit)
 }
 
 // boxWindow is the box's panel as boxSync and closeBoxWindow use it
@@ -185,7 +213,10 @@ type boxWindow interface {
 	Hide()
 	Destroy()
 	SetVibrancyStyle(mygo.VibrancyStyle)
+	SetOpacity(float64)
+	SetIgnoreMouseEvents(bool)
 	IsOnActiveSpace() bool
+	IsFocused() bool
 }
 
 // openBox opens the input box and starts the microphone with it (the
@@ -208,7 +239,8 @@ func (a *app) openBox(target proto.App, req session.StartRequest) bool {
 // showBox shows the box for its session id.
 func (a *app) showBox(target proto.App, id string) {
 	if !a.box.open {
-		a.box = rewriteBox{showTip: !a.prefs.Setup.RewriteBoxTipDismissed && a.prefs.Setup.RewriteBoxOpens < 3, dragged: a.ov.cardDragged}
+		a.box = rewriteBox{showTip: !a.prefs.Setup.RewriteBoxTipDismissed && a.prefs.Setup.RewriteBoxOpens < 3}
+		a.restoreAskDraft()
 		if a.prefs.Setup.RewriteBoxOpens < 3 {
 			a.updateSettings(func(s *settings.Settings) {
 				if s.Setup.RewriteBoxOpens < 3 {
@@ -221,8 +253,9 @@ func (a *app) showBox(target proto.App, id string) {
 	a.box.target, a.box.session = target, id
 	a.box.sending, a.box.instruction, a.box.selection = "", "", ""
 	a.box.selectionSuppressed, a.box.automaticImageSuppressed = false, false
-	a.box.typedFollowUp = false
+	a.box.typedFollowUp, a.box.wide, a.box.ui.face = false, false, sheetFace{}
 	a.box.focusText = true
+	a.box.source, a.box.looked = proto.App{}, ""
 	a.boxSync()
 }
 
@@ -233,20 +266,45 @@ func (a *app) closeBox() {
 	if id := a.boxSessionID(); id != "" && id != a.bgID && a.sess.State.Live() && a.sess.ID == id {
 		a.cancelSession()
 	}
+	a.cancelBoxDictation()
+	a.rememberAskDraft()
 	a.dropBox()
 	a.boxSync()
+}
+
+// cancelBoxDictation ends the dictation into the box as the box goes: with
+// nothing on screen the microphone stayed on.
+func (a *app) cancelBoxDictation() {
+	if a.boxDictationID != "" && a.sess.ID == a.boxDictationID {
+		a.cancelSession()
+	}
 }
 
 // boxCloseCard is the card's Close button (and its window's close): the
 // answer it holds closes with it.
 func (a *app) boxCloseCard() {
-	answered, target := a.boxAnswered(), a.box.target.PID
+	defer a.giveFrontBack(a.box.target.PID)()
+	answered := a.boxAnswered()
 	a.closeBox()
 	if answered {
-		a.closeAnswer() // which gives the front back
-		return
+		a.closeAnswer()
 	}
-	a.giveFrontBack(target)
+}
+
+// boxStop is the card's stop square while its answer is written: with
+// some of it written the answer stops there and the card keeps it
+// (stopLLM); before a word the request is withdrawn and the card comes
+// back as it was sent, to change and send again (boxEnded).
+func (a *app) boxStop() {
+	id := a.boxSessionID()
+	switch {
+	case id == "" || a.sess.ID != id || a.sess.State != session.Composing:
+	case a.sess.CanStop():
+		a.stopLLM()
+	default:
+		a.box.unsent = id
+		a.cancelSession()
+	}
 }
 
 // boxEscape is Esc in the card: a follow-up on its way is cancelled and
@@ -273,9 +331,9 @@ func (a *app) boxKeep() {
 	keepText := a.box.typedFollowUp
 	text, textSegments, nextTextID := a.box.text, a.box.textSegments, a.box.nextTextID
 	win, winShown, panel, style, area, frame, ui := a.box.win, a.box.winShown, a.box.panel, a.box.style, a.box.area, a.box.frame, a.box.ui
-	target, dragged, front := a.box.target, a.box.dragged, a.box.front
+	target, front, looked := a.box.target, a.box.front, a.box.looked
 	ui.segmentText = nil // Segment IDs restart with the emptied input.
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, dragged: dragged, front: front, ui: ui}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, front: front, looked: looked, ui: ui, wide: a.box.wide, last: a.box.last}
 	if keepText {
 		a.box.text, a.box.textSegments, a.box.nextTextID = text, textSegments, nextTextID
 		a.box.textSegmentsDirty = true
@@ -289,7 +347,9 @@ func (a *app) boxKeep() {
 // dropBox drops the box's state, closing the window first: zeroing win
 // before boxSync ran would strand the panel on screen, unreachable.
 func (a *app) dropBox() {
-	a.closeBoxWindow()
+	if !a.foldBoxWindow() {
+		a.closeBoxWindow()
+	}
 	a.box = rewriteBox{}
 	a.boxShare.reset()
 	a.boxShare.suppressAutomatic(false, false)
@@ -302,8 +362,16 @@ func (a *app) dropBox() {
 // boxShortcutSend is the Rewrite shortcut pressed again, or its hold let
 // go, while the card records: like a click on the card, it brings the
 // card in front of the windows over it; then it sends (boxSend).
-func (a *app) boxShortcutSend() {
+func (a *app) boxShortcutSend(front proto.App) {
 	a.box.raise = true
+	if a.boxPending == 0 && !a.box.selectionSuppressed && !isSelf(front) && a.sess.State == session.Recording {
+		a.boxShare.clearError()
+		a.boxShare.approveReview()
+		a.closeLangMenu()
+		a.mgr.StopIn(a.sess.ID, front) // what is selected there now goes along
+		a.boxSync()
+		return
+	}
 	a.boxSync()
 	a.boxSend()
 }
@@ -363,52 +431,9 @@ func (a *app) boxSend() {
 	a.box.typedFollowUp = false // a resend keeps its original clear-on-end behavior
 	id, n := a.startSessionID(req)
 	if n == nil && id != "" {
-		a.box.sending, a.box.err = id, ""
+		a.box.sending, a.box.err, a.box.failed = id, "", false
 		a.boxSync()
 	}
-}
-
-// boxEnded takes the end of one of the box's sessions (sessionEnded).
-func (a *app) boxEnded(s session.Snapshot) {
-	switch s.ID {
-	case a.box.session:
-		a.box.session = ""
-	case a.box.sending:
-		a.box.sending = ""
-	default:
-		return
-	}
-	switch s.State {
-	case session.Done:
-		if a.boxAnswered() {
-			a.boxKeep() // the answer is in the card, which takes the next follow-up
-		} else {
-			a.dropBox() // inserted, or nothing to show
-		}
-	case session.Failed:
-		// Nothing of the box's is dropped: it comes back with the
-		// error, the text and the pictures kept, the instruction ready
-		// for Enter. A model failure replaces an informational skip notice.
-		if a.box.err == "" || s.Problem != nil && s.Problem.Code == session.ProblemLLM {
-			a.box.err, _, _ = sessionProblemText(s.Problem)
-		}
-		if s.Spoken != "" {
-			a.box.instruction = s.Spoken
-		} else if s.Raw != "" {
-			a.box.instruction = s.Raw
-		}
-		if s.Selection != "" {
-			a.box.selection = s.Selection
-		}
-		a.box.shown = true
-	default: // cancelled: as Esc always did; a follow-up's leaves the answer
-		if a.boxAnswered() {
-			a.boxKeep()
-		} else {
-			a.dropBox()
-		}
-	}
-	a.boxSync()
 }
 
 // boxReserve takes a dropped or pasted picture's number: the send
@@ -474,104 +499,6 @@ func (a *app) boxRemoveAutoImage() {
 	a.boxSync()
 }
 
-// boxClipboardImages are the clipboard's picture formats the helper reads
-// (clipboard.image: PNG, JPEG, HEIC, TIFF, WebP; MyGo lists TIFF as PNG).
-var boxClipboardImages = []transfer.Format{transfer.PNG, "image/jpeg", "image/heic", "image/webp"}
-
-// boxImageFileExtensions are the copied files the helper turns into a
-// picture (an image type ImageIO decodes).
-var boxImageFileExtensions = []string{".png", ".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".gif", ".webp", ".bmp"}
-
-// boxCopiedImageFile says whether the clipboard's first copied file is a
-// picture: the helper reads only that one.
-func boxCopiedImageFile(svc uiServices) bool {
-	paths, err := svc.ReadClipboardData(transfer.FileList).Files()
-	return err == nil && len(paths) > 0 && slices.Contains(boxImageFileExtensions, strings.ToLower(filepath.Ext(paths[0])))
-}
-
-// boxPaste is ⌘V in the box: a picture on the clipboard goes into the
-// box. An image file copied in Finder is the picture although Finder
-// also puts its name there as text (the helper reads the file, HEIC
-// too); any other text wins, as with the copied-image setting (a copied
-// spreadsheet range or styled text brings a picture of itself along).
-// Text pastes as ever. It reports whether the key was taken.
-func (a *app) boxPaste(svc uiServices) bool {
-	formats := svc.ClipboardFormats()
-	has := func(f transfer.Format) bool { return slices.Contains(formats, f) }
-	switch {
-	case has(transfer.FileList):
-		if !boxCopiedImageFile(svc) {
-			return false // another file: its name pastes
-		}
-	case has(transfer.Text), !slices.ContainsFunc(boxClipboardImages, has):
-		return false
-	}
-	switch {
-	case len(a.box.images)+a.boxPending >= boxMaxImages:
-		a.box.limit = true
-		a.boxSync()
-		return true
-	default:
-		gen := a.boxGen
-		seq := a.boxReserve()
-		helperCall(a, proto.MethodClipboardImage, proto.ClipboardImageParams{}, 3*time.Second, func(res proto.ClipboardImageResult, err error) {
-			errText := ""
-			switch {
-			case err != nil:
-				res.JPEG, errText = nil, i18n.T("This image could not be read.")
-			case res.TooLarge || len(res.JPEG) > imgconv.MaxFileBytes:
-				res.JPEG, errText = nil, i18n.T("This image is too large.")
-			case len(res.JPEG) == 0:
-				errText = i18n.T("This image could not be read.")
-			}
-			a.boxConverted(gen, seq, res.JPEG, errText, i18n.T("Clipboard"))
-		})
-		return true
-	}
-}
-
-// boxDrop takes picture files dropped on the box.
-func (a *app) boxDrop(files []string) {
-	if !a.box.open {
-		return
-	}
-	remaining := max(0, boxMaxImages-len(a.box.images)-a.boxPending)
-	rejected := len(files) > remaining
-	files = files[:min(len(files), remaining)]
-	if len(files) == 0 {
-		if rejected {
-			a.box.limit = true
-			a.boxSync()
-		}
-		return
-	}
-	gen := a.boxGen
-	seqs := make([]int, len(files))
-	for i := range files {
-		seqs[i] = a.boxReserve()
-	}
-	a.async(func() {
-		for i, f := range files {
-			jpeg, err := imgconv.JPEGFile(f)
-			seq := seqs[i]
-			a.post(func() {
-				errText := ""
-				if err != nil {
-					errText, jpeg = i18n.T("This image could not be read; paste it (⌘V) instead."), nil
-				}
-				a.boxConverted(gen, seq, jpeg, errText, filepath.Base(f))
-			})
-		}
-		if rejected {
-			a.post(func() {
-				if gen == a.boxGen {
-					a.box.limit = true
-					a.boxSync()
-				}
-			})
-		}
-	})
-}
 func (a *app) boxSessionID() string {
 	if a.box.sending != "" {
 		return a.box.sending

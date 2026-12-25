@@ -1,0 +1,26 @@
+{
+  "name": "meeting-card-saved",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "meeting",
+    "state": "done",
+    "mode": "",
+    "dot": "off",
+    "elapsed_text": "0:00",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "会议",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "saved": true,
+    "rows": null
+  }
+}

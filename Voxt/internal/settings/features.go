@@ -32,8 +32,10 @@ type Features struct {
 	// session whose text goes to the Notes page instead of where the
 	// cursor is. Only a tap; empty keys: off.
 	Note Hotkey `json:"note"`
-	// TasksOn enables the experimental DeepSeek Harness integration.
-	TasksOn bool `json:"tasksOn,omitempty"`
+	// TasksOn shows Tasks, the DeepSeek Harness integration (the settings
+	// file only). On by default since 12-2026: a document without it, from
+	// when it was off, turns on.
+	TasksOn bool `json:"tasksOn"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
@@ -79,11 +81,10 @@ type Features struct {
 	// voiceEndCommandText), and is left out of the text; "" is off. Only
 	// a speech model that streams hears it (internal/session).
 	EndWord string `json:"endWord,omitempty"`
-	// Hidden are the features left out of the sidebar, Home and the
-	// command palette (Settings → General, as Voxt 1.x's home could):
-	// HideTranslate, HideRewrite, HideAppEnhancement, HideNotes,
-	// HideMeetings. A hidden feature's shortcuts and scene rules are off;
-	// its settings and saved data stay.
+	// Hidden are the pages left out of the sidebar, Home and the command
+	// palette (the settings file only): HideNotes, HideMeetings. A hidden
+	// page's shortcut is off; its settings and saved data stay. The other
+	// ids, of features that had a page until 12-2026, are ignored.
 	Hidden []string `json:"hidden,omitempty"`
 	// CardSizes are the answer card's sizes by feature (store.Kind:
 	// transcribe, translate, rewrite), 0 small, 1
@@ -112,12 +113,14 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// Tasks are opt-in under General or Experimental. Other pages are visible by default.
+// Tasks can be turned off in the settings file.
 func (f Features) IsHidden(id string) bool {
 	if id == "tasks" {
 		return !f.TasksOn
 	}
-	return slices.Contains(f.Hidden, id)
+	// Only the pages of what is saved can be hidden; an older document may
+	// name others, which have no page any more.
+	return (id == HideNotes || id == HideMeetings) && slices.Contains(f.Hidden, id)
 }
 
 // CardSizeSteps is how many sizes the answer card has.
