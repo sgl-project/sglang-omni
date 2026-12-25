@@ -1,0 +1,944 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/arkasr.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5472 at commit feef0c6380b7. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/arkasr.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/arkasr.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>18 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>9 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>53 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-ark-asr-3b">
+<h1 data-eq="1">ARK-ASR-3B</h1>
+<p class="mk mk-chg" data-mk="b-84"><a class="reference external" href="https://huggingface.co/AutoArk-AI/ARK-ASR-3B">ARK-ASR-3B</a> (AutoArk-AI, Apache-2.0)
+is a multilingual open ASR model served through the OpenAI-compatible
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint. It accepts one uploaded audio file per
+request and returns text. Architecturally it is a Whisper-style audio tower
+(RoPE self-attention) plus an MLP frame-merge adapter feeding a dense Qwen2 LM,
+so it runs on the same single-stage batched ASR pipeline as Qwen3-ASR and reuses
+SGLang’s native Qwen2 decoder. The checkpoint’s tokenizer and config are loaded
+with <code class="docutils literal notranslate"><span class="pre">trust_remote_code=True</span></code> (the served <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> also sets it), so the
+first launch will prompt to execute the checkpoint’s bundled code.</p>
+<p class="mk mk-del" data-mk="b-1039">ARK-ASR does not support <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>; that endpoint returns HTTP 400. Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+<section id="b-prerequisites">
+<h2 data-eq="2">Prerequisites</h2>
+<p data-eq="3">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then download the model:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="4"><span></span>hf<span class="w"> </span>download<span class="w"> </span>AutoArk-AI/ARK-ASR-3B
+</pre></div>
+</div>
+</section>
+<section id="b-server-configuration">
+<h2 data-eq="5">Server Configuration</h2>
+<p data-eq="6">ARK-ASR runs a single ASR stage on one GPU, in <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code> by default. On CUDA with TP=1, serving <code class="docutils literal notranslate"><span class="pre">AutoArk-AI/ARK-ASR-3B</span></code>, a pinned <code class="docutils literal notranslate"><span class="pre">AutoArk-AI/ARK-ASR-3B&#64;&lt;revision&gt;</span></code> specification, or its Hugging Face cache snapshot enables synchronous DFlash with the registry-pinned draft. Other devices, TP sizes and unregistered checkpoints keep plain decoding unless a draft is explicitly configured.</p>
+<p class="mk mk-mov" data-mk="b-2503">DFlash decodes synchronously by default. Without a draft, async decode overlaps host-side result processing with the next GPU decode forward for batches of at least two requests; disable it with <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">false</span></code> or tune the threshold with <code class="docutils literal notranslate"><span class="pre">--async-lookahead-min-batch-size</span></code>.</p>
+<p class="mk mk-mov" data-mk="b-2981">Request concurrency and audio-encoder batching are controlled separately:</p>
+<ul class="simple">
+<li><p class="mk mk-mov" data-mk="b-3086"><code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">64</span></code> and limits requests admitted by the ASR scheduler. With a cap of 32, a full cap admitted queued requests one or two per prefill: on one H200 the server without a draft served 141 SeedTTS English clips/s at 64 concurrent requests, against 263 with a cap of 64, and the two caps match from 1 to 32 requests.</p></li>
+<li><p class="mk mk-mov" data-mk="b-3594"><code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">8</span></code> and limits the number of uncached
+audio items processed by one encoder forward. Larger cache-miss batches are
+processed as sequential encoder microbatches, so request concurrency does
+not directly create an unbounded encoder batch.</p></li>
+</ul>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-4434">The encoder activation memory is in addition to the model weights and KV
+cache. For long clips or high concurrency, leave additional runtime headroom
+by lowering SGLang’s static memory fraction, for example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-4712"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-5199"><code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> controls the SGLang memory budget for model weights and
+the KV-cache pool; it does not replace <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code>. The two
+settings protect different parts of the serving path. ARK does not override
+SGLang’s default static memory fraction; use <code class="docutils literal notranslate"><span class="pre">0.75</span></code> when long clips or high
+concurrency still need additional encoder headroom and the reduced KV-cache
+capacity is acceptable.</p>
+<section id="b-speculative-decoding">
+<h3 class="mk mk-mov" data-mk="b-5864">Speculative Decoding</h3>
+<p class="mk mk-mov" data-mk="b-5894">The default decoder verifies tokens proposed by the 19-language DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/ARK-ASR-3B-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/ARK-ASR-3B-dflash</span></code></a> on one CUDA GPU. Its revision is pinned in the draft registry. Use the stage’s disable switch to serve without a draft:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-6368"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-6876">On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. On that 24 GB card it takes 23% of the KV pool (173,139 tokens against 224,562) plus a 0.82 GB draft pool, more than the 13% measured on an H200 below. On XPU the draft decodes synchronously and verifies greedily, so a request with <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> above 1 returns HTTP 400 while the draft is on; a one-token request samples its token in the target prefill and is served. See <a class="reference internal" href="../../../other_platforms/installation_xpu.html#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>.</p>
+<p class="mk mk-mov" data-mk="b-7808">The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-7995"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/ARK-ASR-3B-dflash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-8647">To overlap verification with host work, add <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">true</span></code>; this delays streamed first text. The draft turns torch.compile off for the stage: on SGLang 0.5.23 the compiled path makes each verify step several times slower, and a draft that accepted 6.8 tokens per round gained nothing at one request at a time. Results for the default are under <a class="reference internal" href="#b-prefill-coalescing"><span class="std std-ref">Prefill Coalescing</span></a>, and the first-text comparison command is in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4165">#4165</a>.</p>
+<p class="mk mk-mov" data-mk="b-9381">The draft reserves 13% of the KV pool. The draft checkpoint sets the default block size; <code class="docutils literal notranslate"><span class="pre">--asr.engine.speculative_num_draft_tokens</span></code> overrides it. The default context budget includes speculative KV reserve; an explicit <code class="docutils literal notranslate"><span class="pre">--context-length</span></code> must leave room for that reserve as well as the prompt and output.</p>
+</section>
+<section id="b-prefill-coalescing">
+<h3 class="mk mk-mov" data-mk="b-9884">Prefill Coalescing</h3>
+<p class="mk mk-mov" data-mk="b-9912">Without the draft, ARK-ASR holds newly built requests briefly so the scheduler can admit a larger prefill batch: two request-build workers, a 32 ms deadline and a threshold of 16 requests. Opt-in speculative overlap keeps these defaults. Synchronous DFlash instead uses four workers, starts each request’s build when the request arrives, and does not hold prefills. These defaults are resolved after selecting the decoding mode; explicit <code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code>, <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> and <code class="docutils literal notranslate"><span class="pre">early_request_builds</span></code> settings take precedence, and an explicit <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> brings the hold back under DFlash.</p>
+<p class="mk mk-mov" data-mk="b-10836">With these defaults, the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.</p>
+<p class="mk mk-mov" data-mk="b-11203">For example, to use the 32 ms no-draft deadline with DFlash:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-11334"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.prefill_coalesce_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.prefill_coalesce_wait_ms<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-11999">Admission is released after either the request threshold or wait deadline is
+reached; it can release earlier when pending request-build work drains. Set
+<code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_coalesce_requests</span> <span class="pre">0</span></code> to disable coalescing. Tune these values for the
+target request distribution and latency requirements.</p>
+</section>
+</section>
+<section id="b-transcribe-audio">
+<h2 data-eq="8">Transcribe Audio</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-13462"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s2">"tests/data/query_to_cars.wav"</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+        <span class="s2">"http://localhost:8000/v1/audio/transcriptions"</span><span class="p">,</span>
+        <span class="n">data</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"AutoArk-AI/ARK-ASR-3B"</span><span class="p">,</span>
+            <span class="s2">"language"</span><span class="p">:</span> <span class="s2">"en"</span><span class="p">,</span>
+            <span class="s2">"response_format"</span><span class="p">:</span> <span class="s2">"json"</span><span class="p">,</span>
+        <span class="p">},</span>
+        <span class="n">files</span><span class="o">=</span><span class="p">{</span><span class="s2">"file"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"query_to_cars.wav"</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="s2">"audio/wav"</span><span class="p">)},</span>
+        <span class="n">timeout</span><span class="o">=</span><span class="mi">300</span><span class="p">,</span>
+    <span class="p">)</span>
+
+<span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()[</span><span class="s2">"text"</span><span class="p">])</span>
+</pre></div>
+</div>
+</section>
+<section id="b-stream-transcription">
+<h2 class="mk mk-mov" data-mk="b-15520">Stream Transcription</h2>
+<p class="mk mk-del" data-mk="b-15550">Set the multipart <code class="docutils literal notranslate"><span class="pre">stream</span></code> field to <code class="docutils literal notranslate"><span class="pre">true</span></code> and keep <code class="docutils literal notranslate"><span class="pre">response_format</span></code> as
+<code class="docutils literal notranslate"><span class="pre">json</span></code> or <code class="docutils literal notranslate"><span class="pre">text</span></code> to receive Server-Sent Events (SSE):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-16112"><span></span>curl<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">stream</span><span class="o">=</span><span class="nb">true</span>
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-17171">The response contains zero or more <code class="docutils literal notranslate"><span class="pre">transcript.text.delta</span></code> events, followed
+by one <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event with the complete post-processed
+transcript, then <code class="docutils literal notranslate"><span class="pre">data:</span> <span class="pre">[DONE]</span></code>. Streaming primarily reduces time to first
+text; it does not change the final transcript.</p>
+<p class="mk mk-mov" data-mk="b-17689">Treat <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> as the authoritative transcript: it is the same
+post-processed string as the non-stream <code class="docutils literal notranslate"><span class="pre">text</span></code> field. Incremental
+<code class="docutils literal notranslate"><span class="pre">transcript.text.delta</span></code> events are a live preview. Concatenating them may
+differ from <code class="docutils literal notranslate"><span class="pre">done</span></code> by leading or trailing whitespace (the final adapter
+<code class="docutils literal notranslate"><span class="pre">.strip()</span></code>s the full decode). Persist <code class="docutils literal notranslate"><span class="pre">done.text</span></code>, not <code class="docutils literal notranslate"><span class="pre">&quot;&quot;.join(deltas)</span></code>.</p>
+</section>
+<section id="b-request-parameters">
+<h2 data-eq="10">Request Parameters</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="11"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-del row-even" data-mk="b-18921"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
+<td><p>file</p></td>
+<td><p>required</p></td>
+<td><p>Audio file uploaded as multipart form data</p></td>
+</tr>
+<tr class="mk mk-del row-odd" data-mk="b-19149"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>server default</p></td>
+<td><p>Model identifier</p></td>
+</tr>
+<tr class="row-even" data-eq="12"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">en</span></code></p></td>
+<td><p>Language hint recorded on the request. The transcription instruction is a fixed English prompt (<code class="docutils literal notranslate"><span class="pre">Please</span> <span class="pre">transcribe</span> <span class="pre">this</span> <span class="pre">audio.</span></code>); ARK-ASR auto-detects the spoken language, so this field does not switch prompt templates.</p></td>
+</tr>
+<tr class="row-odd" data-eq="13"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+</tr>
+<tr class="mk mk-del row-even" data-mk="b-20508"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Emit SSE text deltas. Streaming accepts only <code class="docutils literal notranslate"><span class="pre">json</span></code> or <code class="docutils literal notranslate"><span class="pre">text</span></code> response formats</p></td>
+</tr>
+<tr class="row-odd" data-eq="14"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code> (greedy)</p></td>
+<td><p>Sampling temperature. When unset or <code class="docutils literal notranslate"><span class="pre">0</span></code>, SGLang’s sampling normalization selects greedy decoding (<code class="docutils literal notranslate"><span class="pre">top_k=1</span></code>); no non-zero temperature is substituted. A negative value returns HTTP 422.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="b-response-formats">
+<h3 data-eq="15">Response Formats</h3>
+<p data-eq="16">The three <code class="docutils literal notranslate"><span class="pre">response_format</span></code> values return different shapes:</p>
+<ul>
+<li><p data-eq="17"><strong><code class="docutils literal notranslate"><span class="pre">text</span></code></strong> — the raw transcript as <code class="docutils literal notranslate"><span class="pre">text/plain</span></code>.</p></li>
+<li><p data-eq="18"><strong><code class="docutils literal notranslate"><span class="pre">json</span></code></strong> — <code class="docutils literal notranslate"><span class="pre">{&quot;text&quot;:</span> <span class="pre">&quot;...&quot;,</span> <span class="pre">&quot;usage&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;duration&quot;,</span> <span class="pre">&quot;seconds&quot;:</span> <span class="pre">&lt;int&gt;}}</span></code>.</p></li>
+<li><p data-eq="19"><strong><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code></strong> — the OpenAI verbose shape, built by the default transcription
+adapter (whole transcript as a single segment):</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="20"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"task"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transcribe"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"en"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"duration"</span><span class="p">:</span><span class="w"> </span><span class="mf">12.34</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"segments"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mf">12.34</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"usage"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"duration"</span><span class="p">,</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">13</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+</li>
+</ul>
+<p data-eq="21"><code class="docutils literal notranslate"><span class="pre">language</span></code> and <code class="docutils literal notranslate"><span class="pre">usage</span></code> are omitted when unknown (<code class="docutils literal notranslate"><span class="pre">exclude_none</span></code>). If the uploaded
+audio’s duration cannot be probed, <code class="docutils literal notranslate"><span class="pre">duration</span></code> and the segment end time are <code class="docutils literal notranslate"><span class="pre">0.0</span></code>.</p>
+</section>
+</section>
+<section id="b-audio-handling">
+<h2 data-eq="22">Audio Handling</h2>
+<ul class="simple">
+<li><p data-eq="23">Audio is resampled to <strong>16 kHz</strong> before feature extraction.</p></li>
+<li><p data-eq="24">Features use a 128-bin log-mel front end (stock <code class="docutils literal notranslate"><span class="pre">WhisperFeatureExtractor</span></code>).</p></li>
+<li><p data-eq="25">The feature extractor truncates at the <strong>30-second Whisper boundary</strong>
+(<code class="docutils literal notranslate"><span class="pre">n_samples</span> <span class="pre">=</span> <span class="pre">480000</span></code>); audio longer than 30 s is truncated to its first 30 s.
+Mel padding is <code class="docutils literal notranslate"><span class="pre">&quot;longest&quot;</span></code>, so short clips do not pay the full 30 s of FFT.</p></li>
+<li><p data-eq="26">The audio-token count fed to the LM is <code class="docutils literal notranslate"><span class="pre">(mel_frames</span> <span class="pre">+</span> <span class="pre">1)</span> <span class="pre">//</span> <span class="pre">2</span> <span class="pre">//</span> <span class="pre">merge_factor</span></code>
+with <code class="docutils literal notranslate"><span class="pre">merge_factor</span> <span class="pre">=</span> <span class="pre">4</span></code> (conv2 stride-2 down-sampling, then a 4-frame merge).</p></li>
+</ul>
+</section>
+<section id="b-dtype">
+<h2 data-eq="27">dtype</h2>
+<ul class="simple">
+<li><p data-eq="28">Default serving dtype is <strong><code class="docutils literal notranslate"><span class="pre">bfloat16</span></code></strong>. This is the validated path: the native
+audio-encoder reimplementation was checked for parity against the reference
+<code class="docutils literal notranslate"><span class="pre">transformers</span></code> implementation on identical mel inputs.</p></li>
+<li><p data-eq="29">A <code class="docutils literal notranslate"><span class="pre">float16</span></code> path is also exposed. The encoder layers clamp the post-residual
+activations under fp16 (matching the reference <code class="docutils literal notranslate"><span class="pre">modeling_audio.py</span></code>) so large
+activations stay finite; this clamp is a no-op under <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>.</p></li>
+</ul>
+</section>
+<section id="b-apple-silicon">
+<h2 class="mk mk-mov" data-mk="b-27518">Apple Silicon</h2>
+<p class="mk mk-mov" data-mk="b-27541">On macOS arm64, ARK-ASR-3B runs through the existing Torch/MPS compatibility
+path without a converted checkpoint or model-specific code changes:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-27756"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">DYLD_LIBRARY_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>brew<span class="w"> </span>--prefix<span class="w"> </span>ffmpeg@7<span class="k">)</span><span class="s2">/lib</span><span class="si">${</span><span class="nv">DYLD_LIBRARY_PATH</span><span class="p">:+:</span><span class="nv">$DYLD_LIBRARY_PATH</span><span class="si">}</span><span class="s2">"</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-28859">This path was validated on a MacBook Air with an M4 and 16 GB of unified
+memory using the official checkpoint and <code class="docutils literal notranslate"><span class="pre">tests/data/query_to_cars.wav</span></code>. The
+server returned the expected transcript through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+</section>
+<section id="b-ascend-npu">
+<h2 class="mk mk-mov" data-mk="b-29275">Ascend NPU</h2>
+<p class="mk mk-mov" data-mk="b-29295">ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-29432"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/arkasr_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-29911">See the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> for environment setup.</p>
+</section>
+<section id="b-marker-token-suppression">
+<h2 data-eq="30">Marker-Token Suppression</h2>
+<p data-eq="31">The stock checkpoint ships no <code class="docutils literal notranslate"><span class="pre">bad_words_ids</span></code>, so plain <code class="docutils literal notranslate"><span class="pre">skip_special_tokens=True</span></code>
+decoding can leak non-special added markers (e.g. <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|audio|&gt;</span></code>) on
+adversarial / OOD audio. The request builder defensively suppresses every reserved
+marker (all special + <code class="docutils literal notranslate"><span class="pre">&lt;...&gt;</span></code>-added ids except EOS) at sampling via <code class="docutils literal notranslate"><span class="pre">logit_bias</span></code>
+and strips them on decode. This is a verified no-op on clean speech.</p>
+</section>
+<section id="b-pre-lm-audio-encoder">
+<h2 class="mk mk-mov" data-mk="b-31079">Pre-LM Audio Encoder</h2>
+<p class="mk mk-mov" data-mk="b-31109">Audio encoding runs <strong>before LM admission</strong>, not inside the LM forward. The
+audio encoder executes at request-build time on a dedicated worker thread and
+CUDA stream, and a request is admitted only once its complete LM-ready
+embedding is attached (<code class="docutils literal notranslate"><span class="pre">MultimodalDataItem.precomputed_embeddings</span></code>). Without
+this, every admission stalls the running decode batch for the whole encoder
+forward on the scheduler thread and the default stream.</p>
+<p class="mk mk-mov" data-mk="b-31636">Encoded embeddings are cached in a bounded CPU LRU keyed on the audio
+fingerprint plus a namespace digest of the encoder pipeline (checkpoint path,
+model config including <code class="docutils literal notranslate"><span class="pre">merge_factor</span></code>, mel front-end fields, dtype, attention
+backend). Changing any of those re-keys the cache rather than serving a stale
+embedding. Concurrent requests for identical audio are deduplicated
+single-flight, so the clip is encoded once.</p>
+<p class="mk mk-mov" data-mk="b-32132">Request building submits encoder work without waiting for the GPU. The
+scheduler holds the built LM request outside its waiting queue until that
+request’s encoder future completes, then performs normal admission on the
+scheduler thread. A bounded encoder queue applies backpressure before mel
+tensors can accumulate without limit.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-mov row-odd" data-mk="b-32544"><th class="head"><p>knob</p></th>
+<th class="head"><p>default</p></th>
+<th class="head"><p>meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-mov row-even" data-mk="b-32695"><td><p><code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Off falls back to encoding inside the LM forward.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="b-32997"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_cache_max_entries</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
+<td><p>Max cached embeddings.</p></td>
+</tr>
+<tr class="mk mk-mov row-even" data-mk="b-33274"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_cache_size_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">GiB</span></code></p></td>
+<td><p>Byte budget; LRU evicts past it.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="b-33587"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Max queued requests drained into one <code class="docutils literal notranslate"><span class="pre">get_audio_feature</span></code> call.</p></td>
+</tr>
+<tr class="mk mk-mov row-even" data-mk="b-33971"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_wait_ms</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Batch-formation window. <code class="docutils literal notranslate"><span class="pre">0</span></code> is a greedy drain: items queued while the previous group encoded are taken instantly, so an idle-arrival request pays no batching latency.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="b-34463"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_pending</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">32</span></code></p></td>
+<td><p>Max encoder items waiting behind the active batch.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="b-how-this-relates-to-encoder-max-batch-size">
+<span id="b-how-this-relates-to-encoder_max_batch_size"></span><h3 class="mk mk-del" data-mk="b-34904">How this relates to <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code></h3>
+<p class="mk mk-mov" data-mk="b-35031">The two batch knobs act at different levels and both stay in force:</p>
+<ul class="simple">
+<li><p class="mk mk-mov" data-mk="b-35130"><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> decides <strong>how many queued requests are handed to one
+<code class="docutils literal notranslate"><span class="pre">get_audio_feature</span></code> call</strong>.</p></li>
+<li><p class="mk mk-mov" data-mk="b-35410"><code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> decides <strong>how that call is executed</strong> — it pads and
+masks the group, then splits it into sequential microbatches to bound
+encoder activation memory.</p></li>
+</ul>
+<p class="mk mk-mov" data-mk="b-35688">Both default to <code class="docutils literal notranslate"><span class="pre">8</span></code>, so one drained group is exactly one encoder microbatch.
+Raising <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> above <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> turns a group
+into several bounded forwards; it never widens a single forward, so it does
+not change peak encoder activation memory.</p>
+<p class="mk mk-mov" data-mk="b-36187"><code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code> defaults to <strong>4</strong> for synchronous DFlash and <strong>2</strong> otherwise; <code class="docutils literal notranslate"><span class="pre">request_build_max_pending</span></code> defaults to <strong>16</strong>. These workers only perform CPU request construction; encoder concurrency and backpressure are owned by the separate pre-LM queue.</p>
+</section>
+</section>
+<section id="b-encoder-cuda-graph">
+<h2 class="mk mk-mov" data-mk="b-36703">Encoder CUDA Graph</h2>
+<p class="mk mk-mov" data-mk="b-36731">The audio encoder CUDA Graph is enabled by default. At startup it captures
+batch buckets derived from <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> (powers of two, plus the
+limit itself; the default of 8 yields <code class="docutils literal notranslate"><span class="pre">1/2/4/8</span></code>) and mel-frame buckets in
+64-frame steps up to about 10 s (1024 frames). Longer clips, any uncaptured
+bucket, and a failed capture or replay use the eager encoder; requests never
+trigger capture.</p>
+<p class="mk mk-mov" data-mk="b-37280">The graphs are captured after SGLang’s generation CUDA graphs and before the
+pre-LM encoder service. To profile eager encoder execution:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-37487"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_encoder_cuda_graph<span class="w"> </span><span class="nb">false</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="b-37811">Or in a pipeline config:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-37906"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_encoder_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+</section>
+<section id="b-benchmarking">
+<h2 data-eq="32">Benchmarking</h2>
+<p data-eq="33">Use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span> <span class="pre">asr/seedtts-en</span></code> to sweep ASR concurrency on
+SeedTTS reference audio through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. Pass
+<code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">AutoArk-AI/ARK-ASR-3B</span></code>; the shared request and metric logic lives in
+<code class="docutils literal notranslate"><span class="pre">benchmarks.tasks.asr</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="c1"># Download the test set once:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts
+
+<span class="c1"># Launch ARK-ASR:</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+
+<span class="c1"># Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm
+
+<span class="c1"># Quick smoke on a 20-sample subset:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">20</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">2</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span>
+
+<span class="c1"># Measure text TTFT and inter-chunk latency through the SSE endpoint:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">20</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">2</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--stream
+</pre></div>
+</div>
+<p data-eq="35">The command reports corpus WER, throughput, and latency per concurrency level.
+Transcription accuracy tracks the official <code class="docutils literal notranslate"><span class="pre">transformers</span></code> checkpoint on the same
+audio.</p>
+</section>
+<section id="b-known-limitations">
+<h2 data-eq="36">Known Limitations</h2>
+<ul class="simple">
+<li><p data-eq="37">The endpoint accepts one uploaded file per request.</p></li>
+<li><p data-eq="38"><code class="docutils literal notranslate"><span class="pre">prompt</span></code> is accepted by the HTTP endpoint for OpenAI compatibility, but
+ARK-ASR currently ignores it (the transcription instruction is fixed).</p></li>
+<li><p data-eq="39">Audio is resampled to 16 kHz and truncated at 30 s before transcription.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-ark-asr-3b">
+<h1 data-eq="1">ARK-ASR-3B</h1>
+<p class="mk mk-add" data-mk="h-84"><a class="reference external" href="https://huggingface.co/AutoArk-AI/ARK-ASR-3B">ARK-ASR-3B</a> (AutoArk-AI, Apache-2.0)
+is a multilingual open ASR model served through the OpenAI-compatible
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint. It accepts one uploaded audio file per
+request and returns text. Shared request fields, SSE streaming, and the Python
+client are covered in <a class="reference internal" href="../../../basic_usage/asr.html"><span class="std std-doc">ASR Model Usage</span></a>. This page keeps
+the ARK-ASR launch recipe, its request behavior, its tuning options, and its
+limits.</p>
+<p class="mk mk-chg" data-mk="h-749">Architecturally it is a Whisper-style audio tower (RoPE self-attention) plus an
+MLP frame-merge adapter feeding a dense Qwen2 LM, so it runs on the same
+single-stage batched ASR pipeline as Qwen3-ASR and reuses SGLang’s native Qwen2
+decoder.</p>
+<section id="h-prerequisites">
+<h2 data-eq="2">Prerequisites</h2>
+<p data-eq="3">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then download the model:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="4"><span></span>hf<span class="w"> </span>download<span class="w"> </span>AutoArk-AI/ARK-ASR-3B
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-1492">The checkpoint’s tokenizer and config are loaded with <code class="docutils literal notranslate"><span class="pre">trust_remote_code=True</span></code>
+(the served <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> also sets it), so the first launch will prompt to
+execute the checkpoint’s bundled code.</p>
+</section>
+<section id="h-server-configuration">
+<h2 data-eq="5">Server Configuration</h2>
+<p data-eq="6">ARK-ASR runs a single ASR stage on one GPU, in <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code> by default. On CUDA with TP=1, serving <code class="docutils literal notranslate"><span class="pre">AutoArk-AI/ARK-ASR-3B</span></code>, a pinned <code class="docutils literal notranslate"><span class="pre">AutoArk-AI/ARK-ASR-3B&#64;&lt;revision&gt;</span></code> specification, or its Hugging Face cache snapshot enables synchronous DFlash with the registry-pinned draft. Other devices, TP sizes and unregistered checkpoints keep plain decoding unless a draft is explicitly configured.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-2943">Wait in another terminal until <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200; it returns HTTP 503
+while the server is starting:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3195"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-3317">The default launch needs no further flags. Request concurrency, memory
+headroom, the decoding modes, and the audio encoder options are covered under
+<a class="reference internal" href="#h-tuning"><span class="std std-ref">Tuning</span></a>.</p>
+<section id="h-apple-silicon">
+<h3 class="mk mk-mov" data-mk="h-3592">Apple Silicon</h3>
+<p class="mk mk-mov" data-mk="h-3615">On macOS arm64, ARK-ASR-3B runs through the existing Torch/MPS compatibility
+path without a converted checkpoint or model-specific code changes:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-3830"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">DYLD_LIBRARY_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>brew<span class="w"> </span>--prefix<span class="w"> </span>ffmpeg@7<span class="k">)</span><span class="s2">/lib</span><span class="si">${</span><span class="nv">DYLD_LIBRARY_PATH</span><span class="p">:+:</span><span class="nv">$DYLD_LIBRARY_PATH</span><span class="si">}</span><span class="s2">"</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-4933">This path was validated on a MacBook Air with an M4 and 16 GB of unified
+memory using the official checkpoint and <code class="docutils literal notranslate"><span class="pre">tests/data/query_to_cars.wav</span></code>. The
+server returned the expected transcript through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+</section>
+<section id="h-ascend-npu">
+<h3 class="mk mk-mov" data-mk="h-5349">Ascend NPU</h3>
+<p class="mk mk-mov" data-mk="h-5369">ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-5506"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/arkasr_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-5985">See the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> for environment setup.</p>
+</section>
+</section>
+<section id="h-transcribe-audio">
+<h2 data-eq="8">Transcribe Audio</h2>
+<p class="mk mk-add" data-mk="h-6241">Upload a complete audio file:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-7191">The <code class="docutils literal notranslate"><span class="pre">json</span></code> response carries the transcript in <code class="docutils literal notranslate"><span class="pre">text</span></code>;
+<a class="reference internal" href="#h-response-formats"><span class="std std-ref">Response Formats</span></a> shows each shape. The Python client in
+<a class="reference internal" href="../../../basic_usage/asr.html#use-python"><span class="std std-ref">ASR Model Usage</span></a> works as written after one
+substitution: replace the <code class="docutils literal notranslate"><span class="pre">model</span></code> value <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code> with
+<code class="docutils literal notranslate"><span class="pre">AutoArk-AI/ARK-ASR-3B</span></code>.</p>
+<section id="h-stream-transcription">
+<h3 class="mk mk-mov" data-mk="h-8045">Stream Transcription</h3>
+<p class="mk mk-add" data-mk="h-8075">Set the multipart <code class="docutils literal notranslate"><span class="pre">stream</span></code> field to <code class="docutils literal notranslate"><span class="pre">true</span></code> and keep <code class="docutils literal notranslate"><span class="pre">response_format</span></code> as
+<code class="docutils literal notranslate"><span class="pre">json</span></code> or <code class="docutils literal notranslate"><span class="pre">text</span></code> to receive Server-Sent Events (SSE). The curl command and
+event sequence in <a class="reference internal" href="../../../basic_usage/asr.html#stream-transcription"><span class="std std-ref">ASR Model Usage</span></a>
+and the Python delta consumer in
+<a class="reference internal" href="../../../basic_usage/asr.html#consume-the-delta-stream"><span class="std std-ref">Consume the Delta Stream</span></a> work
+with the same <code class="docutils literal notranslate"><span class="pre">model</span></code> substitution. Streaming primarily reduces time to first
+text; it does not change the final transcript.</p>
+<p class="mk mk-mov" data-mk="h-9132">Treat <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> as the authoritative transcript: it is the same
+post-processed string as the non-stream <code class="docutils literal notranslate"><span class="pre">text</span></code> field. Incremental
+<code class="docutils literal notranslate"><span class="pre">transcript.text.delta</span></code> events are a live preview. Concatenating them may
+differ from <code class="docutils literal notranslate"><span class="pre">done</span></code> by leading or trailing whitespace (the final adapter
+<code class="docutils literal notranslate"><span class="pre">.strip()</span></code>s the full decode). Persist <code class="docutils literal notranslate"><span class="pre">done.text</span></code>, not <code class="docutils literal notranslate"><span class="pre">&quot;&quot;.join(deltas)</span></code>.</p>
+</section>
+</section>
+<section id="h-request-parameters">
+<h2 data-eq="10">Request Parameters</h2>
+<p class="mk mk-add" data-mk="h-10107">The table lists only ARK-ASR-specific behavior. For the shared fields <code class="docutils literal notranslate"><span class="pre">file</span></code>,
+<code class="docutils literal notranslate"><span class="pre">model</span></code>, and <code class="docutils literal notranslate"><span class="pre">stream</span></code>, see
+<a class="reference internal" href="../../../basic_usage/asr.html#request-parameters"><span class="std std-ref">ASR Model Usage</span></a>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="11"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="12"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">en</span></code></p></td>
+<td><p>Language hint recorded on the request. The transcription instruction is a fixed English prompt (<code class="docutils literal notranslate"><span class="pre">Please</span> <span class="pre">transcribe</span> <span class="pre">this</span> <span class="pre">audio.</span></code>); ARK-ASR auto-detects the spoken language, so this field does not switch prompt templates.</p></td>
+</tr>
+<tr class="row-odd" data-eq="13"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="14"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code> (greedy)</p></td>
+<td><p>Sampling temperature. When unset or <code class="docutils literal notranslate"><span class="pre">0</span></code>, SGLang’s sampling normalization selects greedy decoding (<code class="docutils literal notranslate"><span class="pre">top_k=1</span></code>); no non-zero temperature is substituted. A negative value returns HTTP 422.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-12590"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>integer</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">256</span></code></p></td>
+<td><p>Output-token limit for the request; must be at least <code class="docutils literal notranslate"><span class="pre">1</span></code>.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-12988"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Accepted for OpenAI compatibility and ignored; the transcription instruction is fixed.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="h-response-formats">
+<h3 data-eq="15">Response Formats</h3>
+<p data-eq="16">The three <code class="docutils literal notranslate"><span class="pre">response_format</span></code> values return different shapes:</p>
+<ul>
+<li><p data-eq="17"><strong><code class="docutils literal notranslate"><span class="pre">text</span></code></strong> — the raw transcript as <code class="docutils literal notranslate"><span class="pre">text/plain</span></code>.</p></li>
+<li><p data-eq="18"><strong><code class="docutils literal notranslate"><span class="pre">json</span></code></strong> — <code class="docutils literal notranslate"><span class="pre">{&quot;text&quot;:</span> <span class="pre">&quot;...&quot;,</span> <span class="pre">&quot;usage&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;duration&quot;,</span> <span class="pre">&quot;seconds&quot;:</span> <span class="pre">&lt;int&gt;}}</span></code>.</p></li>
+<li><p data-eq="19"><strong><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code></strong> — the OpenAI verbose shape, built by the default transcription
+adapter (whole transcript as a single segment):</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="20"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"task"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transcribe"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"en"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"duration"</span><span class="p">:</span><span class="w"> </span><span class="mf">12.34</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"segments"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mf">12.34</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"usage"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"duration"</span><span class="p">,</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">13</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+</li>
+</ul>
+<p data-eq="21"><code class="docutils literal notranslate"><span class="pre">language</span></code> and <code class="docutils literal notranslate"><span class="pre">usage</span></code> are omitted when unknown (<code class="docutils literal notranslate"><span class="pre">exclude_none</span></code>). If the uploaded
+audio’s duration cannot be probed, <code class="docutils literal notranslate"><span class="pre">duration</span></code> and the segment end time are <code class="docutils literal notranslate"><span class="pre">0.0</span></code>.</p>
+</section>
+</section>
+<section id="h-audio-handling">
+<h2 data-eq="22">Audio Handling</h2>
+<ul class="simple">
+<li><p data-eq="23">Audio is resampled to <strong>16 kHz</strong> before feature extraction.</p></li>
+<li><p data-eq="24">Features use a 128-bin log-mel front end (stock <code class="docutils literal notranslate"><span class="pre">WhisperFeatureExtractor</span></code>).</p></li>
+<li><p data-eq="25">The feature extractor truncates at the <strong>30-second Whisper boundary</strong>
+(<code class="docutils literal notranslate"><span class="pre">n_samples</span> <span class="pre">=</span> <span class="pre">480000</span></code>); audio longer than 30 s is truncated to its first 30 s.
+Mel padding is <code class="docutils literal notranslate"><span class="pre">&quot;longest&quot;</span></code>, so short clips do not pay the full 30 s of FFT.</p></li>
+<li><p data-eq="26">The audio-token count fed to the LM is <code class="docutils literal notranslate"><span class="pre">(mel_frames</span> <span class="pre">+</span> <span class="pre">1)</span> <span class="pre">//</span> <span class="pre">2</span> <span class="pre">//</span> <span class="pre">merge_factor</span></code>
+with <code class="docutils literal notranslate"><span class="pre">merge_factor</span> <span class="pre">=</span> <span class="pre">4</span></code> (conv2 stride-2 down-sampling, then a 4-frame merge).</p></li>
+</ul>
+</section>
+<section id="h-dtype">
+<h2 data-eq="27">dtype</h2>
+<ul class="simple">
+<li><p data-eq="28">Default serving dtype is <strong><code class="docutils literal notranslate"><span class="pre">bfloat16</span></code></strong>. This is the validated path: the native
+audio-encoder reimplementation was checked for parity against the reference
+<code class="docutils literal notranslate"><span class="pre">transformers</span></code> implementation on identical mel inputs.</p></li>
+<li><p data-eq="29">A <code class="docutils literal notranslate"><span class="pre">float16</span></code> path is also exposed. The encoder layers clamp the post-residual
+activations under fp16 (matching the reference <code class="docutils literal notranslate"><span class="pre">modeling_audio.py</span></code>) so large
+activations stay finite; this clamp is a no-op under <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>.</p></li>
+</ul>
+</section>
+<section id="h-marker-token-suppression">
+<h2 data-eq="30">Marker-Token Suppression</h2>
+<p data-eq="31">The stock checkpoint ships no <code class="docutils literal notranslate"><span class="pre">bad_words_ids</span></code>, so plain <code class="docutils literal notranslate"><span class="pre">skip_special_tokens=True</span></code>
+decoding can leak non-special added markers (e.g. <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|audio|&gt;</span></code>) on
+adversarial / OOD audio. The request builder defensively suppresses every reserved
+marker (all special + <code class="docutils literal notranslate"><span class="pre">&lt;...&gt;</span></code>-added ids except EOS) at sampling via <code class="docutils literal notranslate"><span class="pre">logit_bias</span></code>
+and strips them on decode. This is a verified no-op on clean speech.</p>
+</section>
+<section id="h-tuning">
+<h2 class="mk mk-add" data-mk="h-20122">Tuning</h2>
+<p class="mk mk-add" data-mk="h-20138">The sections below cover request concurrency and memory headroom, the
+decoding modes, and the audio encoder.</p>
+<section id="h-concurrency-and-memory">
+<h3 class="mk mk-add" data-mk="h-20292">Concurrency and Memory</h3>
+<p class="mk mk-mov" data-mk="h-20324">Request concurrency and audio-encoder batching are controlled separately:</p>
+<ul class="simple">
+<li><p class="mk mk-mov" data-mk="h-20429"><code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">64</span></code> and limits requests admitted by the ASR scheduler. With a cap of 32, a full cap admitted queued requests one or two per prefill: on one H200 the server without a draft served 141 SeedTTS English clips/s at 64 concurrent requests, against 263 with a cap of 64, and the two caps match from 1 to 32 requests.</p></li>
+<li><p class="mk mk-mov" data-mk="h-20937"><code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">8</span></code> and limits the number of uncached
+audio items processed by one encoder forward. Larger cache-miss batches are
+processed as sequential encoder microbatches, so request concurrency does
+not directly create an unbounded encoder batch.</p></li>
+</ul>
+<p class="mk mk-mov" data-mk="h-21374">The encoder activation memory is in addition to the model weights and KV
+cache. For long clips or high concurrency, leave additional runtime headroom
+by lowering SGLang’s static memory fraction, for example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-21652"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-22139"><code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> controls the SGLang memory budget for model weights and
+the KV-cache pool; it does not replace <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code>. The two
+settings protect different parts of the serving path. ARK does not override
+SGLang’s default static memory fraction; use <code class="docutils literal notranslate"><span class="pre">0.75</span></code> when long clips or high
+concurrency still need additional encoder headroom and the reduced KV-cache
+capacity is acceptable.</p>
+</section>
+<section id="h-speculative-decoding">
+<h3 class="mk mk-mov" data-mk="h-22815">Speculative Decoding</h3>
+<p class="mk mk-mov" data-mk="h-22845">The default decoder verifies tokens proposed by the 19-language DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/ARK-ASR-3B-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/ARK-ASR-3B-dflash</span></code></a> on one CUDA GPU. Its revision is pinned in the draft registry. Use the stage’s disable switch to serve without a draft:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-23319"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-23827">On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. On that 24 GB card it takes 23% of the KV pool (173,139 tokens against 224,562) plus a 0.82 GB draft pool, more than the 13% measured on an H200 below. On XPU the draft decodes synchronously and verifies greedily, so a request with <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> above 1 returns HTTP 400 while the draft is on; a one-token request samples its token in the target prefill and is served. See <a class="reference internal" href="../../../other_platforms/installation_xpu.html#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>.</p>
+<p class="mk mk-mov" data-mk="h-24759">The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-24946"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/ARK-ASR-3B-dflash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-25598">DFlash decodes synchronously by default. Without a draft, async decode overlaps host-side result processing with the next GPU decode forward for batches of at least two requests; disable it with <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">false</span></code> or tune the threshold with <code class="docutils literal notranslate"><span class="pre">--async-lookahead-min-batch-size</span></code>.</p>
+<p class="mk mk-mov" data-mk="h-26076">To overlap verification with host work, add <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">true</span></code>; this delays streamed first text. The draft turns torch.compile off for the stage: on SGLang 0.5.23 the compiled path makes each verify step several times slower, and a draft that accepted 6.8 tokens per round gained nothing at one request at a time. Results for the default are under <a class="reference internal" href="#h-prefill-coalescing"><span class="std std-ref">Prefill Coalescing</span></a>, and the first-text comparison command is in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4165">#4165</a>.</p>
+<p class="mk mk-mov" data-mk="h-26810">The draft reserves 13% of the KV pool. The draft checkpoint sets the default block size; <code class="docutils literal notranslate"><span class="pre">--asr.engine.speculative_num_draft_tokens</span></code> overrides it. The default context budget includes speculative KV reserve; an explicit <code class="docutils literal notranslate"><span class="pre">--context-length</span></code> must leave room for that reserve as well as the prompt and output.</p>
+</section>
+<section id="h-prefill-coalescing">
+<h3 class="mk mk-mov" data-mk="h-27313">Prefill Coalescing</h3>
+<p class="mk mk-mov" data-mk="h-27341">Without the draft, ARK-ASR holds newly built requests briefly so the scheduler can admit a larger prefill batch: two request-build workers, a 32 ms deadline and a threshold of 16 requests. Opt-in speculative overlap keeps these defaults. Synchronous DFlash instead uses four workers, starts each request’s build when the request arrives, and does not hold prefills. These defaults are resolved after selecting the decoding mode; explicit <code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code>, <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> and <code class="docutils literal notranslate"><span class="pre">early_request_builds</span></code> settings take precedence, and an explicit <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> brings the hold back under DFlash.</p>
+<p class="mk mk-mov" data-mk="h-28265">With these defaults, the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.</p>
+<p class="mk mk-mov" data-mk="h-28632">For example, to use the 32 ms no-draft deadline with DFlash:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-28763"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.prefill_coalesce_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.prefill_coalesce_wait_ms<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-29428">Admission is released after either the request threshold or wait deadline is
+reached; it can release earlier when pending request-build work drains. Set
+<code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_coalesce_requests</span> <span class="pre">0</span></code> to disable coalescing. Tune these values for the
+target request distribution and latency requirements.</p>
+</section>
+<section id="h-pre-lm-audio-encoder">
+<h3 class="mk mk-mov" data-mk="h-29880">Pre-LM Audio Encoder</h3>
+<p class="mk mk-mov" data-mk="h-29910">Audio encoding runs <strong>before LM admission</strong>, not inside the LM forward. The
+audio encoder executes at request-build time on a dedicated worker thread and
+CUDA stream, and a request is admitted only once its complete LM-ready
+embedding is attached (<code class="docutils literal notranslate"><span class="pre">MultimodalDataItem.precomputed_embeddings</span></code>). Without
+this, every admission stalls the running decode batch for the whole encoder
+forward on the scheduler thread and the default stream.</p>
+<p class="mk mk-mov" data-mk="h-30437">Encoded embeddings are cached in a bounded CPU LRU keyed on the audio
+fingerprint plus a namespace digest of the encoder pipeline (checkpoint path,
+model config including <code class="docutils literal notranslate"><span class="pre">merge_factor</span></code>, mel front-end fields, dtype, attention
+backend). Changing any of those re-keys the cache rather than serving a stale
+embedding. Concurrent requests for identical audio are deduplicated
+single-flight, so the clip is encoded once.</p>
+<p class="mk mk-mov" data-mk="h-30933">Request building submits encoder work without waiting for the GPU. The
+scheduler holds the built LM request outside its waiting queue until that
+request’s encoder future completes, then performs normal admission on the
+scheduler thread. A bounded encoder queue applies backpressure before mel
+tensors can accumulate without limit.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-mov row-odd" data-mk="h-31345"><th class="head"><p>knob</p></th>
+<th class="head"><p>default</p></th>
+<th class="head"><p>meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-mov row-even" data-mk="h-31496"><td><p><code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Off falls back to encoding inside the LM forward.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="h-31798"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_cache_max_entries</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
+<td><p>Max cached embeddings.</p></td>
+</tr>
+<tr class="mk mk-mov row-even" data-mk="h-32075"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_cache_size_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">GiB</span></code></p></td>
+<td><p>Byte budget; LRU evicts past it.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="h-32388"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Max queued requests drained into one <code class="docutils literal notranslate"><span class="pre">get_audio_feature</span></code> call.</p></td>
+</tr>
+<tr class="mk mk-mov row-even" data-mk="h-32772"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_wait_ms</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Batch-formation window. <code class="docutils literal notranslate"><span class="pre">0</span></code> is a greedy drain: items queued while the previous group encoded are taken instantly, so an idle-arrival request pays no batching latency.</p></td>
+</tr>
+<tr class="mk mk-mov row-odd" data-mk="h-33264"><td><p><code class="docutils literal notranslate"><span class="pre">pre_lm_max_pending</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">32</span></code></p></td>
+<td><p>Max encoder items waiting behind the active batch.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p id="h-how-this-relates-to-encoder-max-batch-size" class="mk mk-add" data-mk="h-33586"><strong>How <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> relates to <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code></strong></p>
+<p class="mk mk-mov" data-mk="h-33868">The two batch knobs act at different levels and both stay in force:</p>
+<ul class="simple">
+<li><p class="mk mk-mov" data-mk="h-33967"><code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> decides <strong>how many queued requests are handed to one
+<code class="docutils literal notranslate"><span class="pre">get_audio_feature</span></code> call</strong>.</p></li>
+<li><p class="mk mk-mov" data-mk="h-34247"><code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> decides <strong>how that call is executed</strong> — it pads and
+masks the group, then splits it into sequential microbatches to bound
+encoder activation memory.</p></li>
+</ul>
+<p class="mk mk-mov" data-mk="h-34525">Both default to <code class="docutils literal notranslate"><span class="pre">8</span></code>, so one drained group is exactly one encoder microbatch.
+Raising <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> above <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> turns a group
+into several bounded forwards; it never widens a single forward, so it does
+not change peak encoder activation memory.</p>
+<p class="mk mk-mov" data-mk="h-35024"><code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code> defaults to <strong>4</strong> for synchronous DFlash and <strong>2</strong> otherwise; <code class="docutils literal notranslate"><span class="pre">request_build_max_pending</span></code> defaults to <strong>16</strong>. These workers only perform CPU request construction; encoder concurrency and backpressure are owned by the separate pre-LM queue.</p>
+</section>
+<section id="h-encoder-cuda-graph">
+<h3 class="mk mk-mov" data-mk="h-35529">Encoder CUDA Graph</h3>
+<p class="mk mk-mov" data-mk="h-35557">The audio encoder CUDA Graph is enabled by default. At startup it captures
+batch buckets derived from <code class="docutils literal notranslate"><span class="pre">encoder_max_batch_size</span></code> (powers of two, plus the
+limit itself; the default of 8 yields <code class="docutils literal notranslate"><span class="pre">1/2/4/8</span></code>) and mel-frame buckets in
+64-frame steps up to about 10 s (1024 frames). Longer clips, any uncaptured
+bucket, and a failed capture or replay use the eager encoder; requests never
+trigger capture.</p>
+<p class="mk mk-mov" data-mk="h-36106">The graphs are captured after SGLang’s generation CUDA graphs and before the
+pre-LM encoder service. To profile eager encoder execution:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-36313"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_encoder_cuda_graph<span class="w"> </span><span class="nb">false</span>
+</pre></div>
+</div>
+<p class="mk mk-mov" data-mk="h-36637">Or in a pipeline config:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-36732"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_encoder_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+</section>
+</section>
+<section id="h-benchmarking">
+<h2 data-eq="32">Benchmarking</h2>
+<p data-eq="33">Use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span> <span class="pre">asr/seedtts-en</span></code> to sweep ASR concurrency on
+SeedTTS reference audio through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. Pass
+<code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">AutoArk-AI/ARK-ASR-3B</span></code>; the shared request and metric logic lives in
+<code class="docutils literal notranslate"><span class="pre">benchmarks.tasks.asr</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="c1"># Download the test set once:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts
+
+<span class="c1"># Launch ARK-ASR:</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+
+<span class="c1"># Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm
+
+<span class="c1"># Quick smoke on a 20-sample subset:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">20</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">2</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span>
+
+<span class="c1"># Measure text TTFT and inter-chunk latency through the SSE endpoint:</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">20</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">2</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--stream
+</pre></div>
+</div>
+<p data-eq="35">The command reports corpus WER, throughput, and latency per concurrency level.
+Transcription accuracy tracks the official <code class="docutils literal notranslate"><span class="pre">transformers</span></code> checkpoint on the same
+audio.</p>
+<p class="mk mk-add" data-mk="h-40896">The report fields are described in
+<a class="reference internal" href="../../../basic_usage/asr.html#benchmarking"><span class="std std-ref">ASR Model Usage</span></a>, and the full flag set is
+in the <a class="reference internal" href="../../../developer_reference/asr_bench.html"><span class="std std-doc">ASR benchmark runbook</span></a>.</p>
+</section>
+<section id="h-known-limitations">
+<h2 data-eq="36">Known Limitations</h2>
+<ul class="simple">
+<li><p data-eq="37">The endpoint accepts one uploaded file per request.</p></li>
+<li><p class="mk mk-add" data-mk="h-41396">ARK-ASR supports transcription only; <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> returns
+HTTP 400. See <a class="reference internal" href="../../../basic_usage/audio_translations.html#model-support"><span class="std std-ref">Audio Translations</span></a>.</p></li>
+<li><p data-eq="38"><code class="docutils literal notranslate"><span class="pre">prompt</span></code> is accepted by the HTTP endpoint for OpenAI compatibility, but
+ARK-ASR currently ignores it (the transcription instruction is fixed).</p></li>
+<li><p data-eq="39">Audio is resampled to 16 kHz and truncated at 30 s before transcription.</p></li>
+<li><p class="mk mk-add" data-mk="h-42037">The model produces no segment timestamps: <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns the whole
+transcript as one segment, and <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> return HTTP 400.</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-749", "b-84"], ["h-3592", "b-27518"], ["h-3615", "b-27541"], ["h-3830", "b-27756"], ["h-4933", "b-28859"], ["h-5349", "b-29275"], ["h-5369", "b-29295"], ["h-5506", "b-29432"], ["h-5985", "b-29911"], ["h-8045", "b-15520"], ["h-9132", "b-17689"], ["h-20324", "b-2981"], ["h-20429", "b-3086"], ["h-20937", "b-3594"], ["h-21374", "b-4434"], ["h-21652", "b-4712"], ["h-22139", "b-5199"], ["h-22815", "b-5864"], ["h-22845", "b-5894"], ["h-23319", "b-6368"], ["h-23827", "b-6876"], ["h-24759", "b-7808"], ["h-24946", "b-7995"], ["h-25598", "b-2503"], ["h-26076", "b-8647"], ["h-26810", "b-9381"], ["h-27313", "b-9884"], ["h-27341", "b-9912"], ["h-28265", "b-10836"], ["h-28632", "b-11203"], ["h-28763", "b-11334"], ["h-29428", "b-11999"], ["h-29880", "b-31079"], ["h-29910", "b-31109"], ["h-30437", "b-31636"], ["h-30933", "b-32132"], ["h-31345", "b-32544"], ["h-31496", "b-32695"], ["h-31798", "b-32997"], ["h-32075", "b-33274"], ["h-32388", "b-33587"], ["h-32772", "b-33971"], ["h-33264", "b-34463"], ["h-33868", "b-35031"], ["h-33967", "b-35130"], ["h-34247", "b-35410"], ["h-34525", "b-35688"], ["h-35024", "b-36187"], ["h-35529", "b-36703"], ["h-35557", "b-36731"], ["h-36106", "b-37280"], ["h-36313", "b-37487"], ["h-36637", "b-37811"], ["h-36732", "b-37906"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
