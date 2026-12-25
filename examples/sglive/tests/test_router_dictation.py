@@ -13,7 +13,6 @@ from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_parameters
 from patching import patch_all
-from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -147,42 +146,51 @@ def test_stop_is_offered_only_while_a_task_runs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
+    ("content", "verdict"),
+    [
+        ("change", "change"),
+        ("Stop.", "stop"),
+        ("other: this is not a change", "other"),
+        ('{"tool": "ignore"}', "ignore"),
+        ("<think>a change?</think>progress", "progress"),
+        ("", "ignore"),
+        ("I cannot tell.", "ignore"),
+    ],
 )
-def test_progress_is_available_only_for_the_current_task(words: str, xml: bool) -> None:
-    """A progress question could replace the task when its wording was unfamiliar."""
+def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
+    """The router saw the last events only, and read ignore written as text as a new request, which ended the task."""
+    sent: list[dict] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        tools = tool_parameters(body["tools"])
-        assert ("progress:" in body["messages"][0]["content"]) == ("progress" in tools)
-        assert not tools.get("progress")
-        message: dict[str, JsonValue]
-        if xml:
-            message = {"content": "<function=progress></function>"}
-        else:
-            message = {
-                "tool_calls": [{"function": {"name": "progress", "arguments": "{}"}}]
-            }
-        return httpx.Response(200, json={"choices": [{"message": message}]})
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
 
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
-            request = http, "http://model/v1", "model", words
-            route = await router.route_request(
-                *request, [], "", "", allow_progress=True
+            heard = await router.judge_for_task(
+                http,
+                "http://model/v1",
+                "model",
+                "改成周六的",
+                ["查周五的机票", "只要直飞的"],
+                [f"click {row}" for row in range(30)],
+                "Front window: Safari",
+                "",
             )
-            assert route == {"action": "progress"}
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(*request, [], "", "")
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(
-                    *request, [], "", "", is_dictation_mode=True, allow_progress=True
-                )
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(*request, TYPED, "", "", allow_progress=True)
+            assert heard == verdict
 
     asyncio.run(run())
+    (body,) = sent
+    asked = body["messages"][1]["content"]
+    assert "tools" not in body
+    assert (
+        asked.index("查周五的机票")
+        < asked.index("只要直飞的")
+        < asked.index("改成周六的")
+    )
+    assert "Steps so far: 30" in asked and "click 25" not in asked
 
 
 @pytest.mark.parametrize(

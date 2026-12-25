@@ -340,6 +340,10 @@ class Speech:
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                if not self.carried:
+                    self.speech_offer = self.offer
+                else:
+                    pass
                 self.close_screen()
                 self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,

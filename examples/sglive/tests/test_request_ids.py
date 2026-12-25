@@ -16,7 +16,7 @@ from gateway.config import Settings
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
-from patching import patch_all
+from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 
 TYPE = {"action": "type", "text": "hello"}
@@ -89,7 +89,6 @@ class Session:
         model,
         words: str,
         *context,
-        allow_progress: bool = False,
         allow_stop: bool = False,
     ) -> dict:
         if words in ("route slowly", "work slowly"):
@@ -97,7 +96,7 @@ class Session:
         else:
             pass
         if words == "Any progress?":
-            return {"action": "progress" if allow_progress else "ignore"}
+            return {"action": "ignore"}
         else:
             return {"action": "ignore" if words == "chat" else "look"}
 
@@ -140,6 +139,7 @@ async def connected(
         "SPECULATE": speculate,
         "SESSION_LOG": tmp_path / "session.jsonl",
         "route_request": session.route,
+        "judge_for_task": judge_by(session.route),
     }.items():
         patch_all(monkeypatch, "session", name, value)
     monkeypatch.setattr(Executor, "run", lambda agent, task: session.run(agent, task))
