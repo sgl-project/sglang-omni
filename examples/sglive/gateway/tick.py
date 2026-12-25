@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import math
 import re
@@ -173,6 +174,20 @@ def valid_point(point) -> bool:
     except (TypeError, ValueError):
         return False
     return True
+
+
+def steps(action: dict) -> list[dict]:
+    """The inputs that make up an action, each of which the gate judges: the tap of a TYPE can land on a button, and a newline presses Enter, which can send."""
+    if action["action"] != "TYPE":
+        return [action]
+    else:
+        first, *others = re.split(r"\r\n|\r|\n", str(action.get("value", "")))
+    taps = [{"action": "CLICK", "point": action["point"]}] if "point" in action else []
+    typed = {"action": "TYPE", "value": first, "clear": bool(action.get("clear"))}
+    lines = [
+        ({"action": "ENTER"}, {"action": "TYPE", "value": line}) for line in others
+    ]
+    return [*taps, typed, *itertools.chain.from_iterable(lines)]
 
 
 def decision(answer: str) -> tuple[str, dict | None]:
@@ -379,9 +394,6 @@ class Phone:
         elif name == "LONGPRESS":
             await self.long_press(*self.css(action.get("point")))
         elif name == "TYPE":
-            if "point" in action:
-                await self.tap(*self.css(action["point"]))
-                await asyncio.sleep(0.1)
             await self.type(str(action.get("value", "")), bool(action.get("clear")))
         elif name in ("SWIPE", "DRAG"):
             start, end = self.css(action.get("point1")), self.css(action.get("point2"))
@@ -625,17 +637,24 @@ class TickEpisode:
         return kind == "done"
 
     async def execute(self, action: dict, rec: dict) -> None:
-        if self.gate is not None and not await self.gate(action):
-            rec["held"] = self.held = True
-            return
-        rec["t_sent_action"] = await self.clock()
-        self.log.append(f"t={rec['t_sent_action']:.1f}s 动作：{rec['action']}")
-        started = time.monotonic()
+        started = None
         try:
-            await self.phone.run(action)
+            for step in steps(action):
+                if self.gate is not None and not await self.gate(step):
+                    rec["held"] = self.held = True
+                    return
+                elif started is None:
+                    rec["t_sent_action"] = await self.clock()
+                    self.log.append(
+                        f"t={rec['t_sent_action']:.1f}s 动作：{rec['action']}"
+                    )
+                    started = time.monotonic()
+                else:
+                    await asyncio.sleep(0.1)
+                await self.phone.run(step)
         except PlaywrightError as exc:
             rec["error"] = str(exc).splitlines()[0][:200]
-        rec["exec_s"] = time.monotonic() - started
+        rec["exec_s"] = 0.0 if started is None else time.monotonic() - started
         rec["action_done_wall"] = time.time()
         if action["action"] == "ANSWER":
             self.answers.append(str(action.get("value", "")))

@@ -11,18 +11,28 @@ from gateway.tick import TickPolicy
 
 # note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
 TICK_LIMIT_S = 120.0
+PRESSES = {"CLICK": "click", "DOUBLE_TAP": "double_click", "LONGPRESS": "long_press"}
 
 
 def gated(action: dict) -> dict:
     """A tick policy action in the executor's own action format, for the confirmation gate and the clients."""
-    kind = action["action"]
-    point = action.get("point")
-    if kind in ("CLICK", "DOUBLE_TAP", "LONGPRESS") and point:
-        return {"action": "click", "x": point[0], "y": point[1]}
-    elif kind == "TYPE":
-        return {"action": "type", "text": str(action.get("value", ""))}
-    else:
-        return {"action": kind.lower()}
+
+    def at(name: str) -> tuple[float, float]:
+        # note (XXXXRT666): the phone takes the middle of the screen for a missing point, so the gate must judge that place.
+        x, y = action.get(name, (500, 500))
+        return float(x), float(y)
+
+    match action["action"]:
+        case "CLICK" | "DOUBLE_TAP" | "LONGPRESS" as kind:
+            x, y = at("point")
+            return {"action": PRESSES[kind], "x": x, "y": y}
+        case "DRAG":
+            (x, y), (to_x, to_y) = at("point1"), at("point2")
+            return {"action": "drag", "x": x, "y": y, "to_x": to_x, "to_y": to_y}
+        case "TYPE":
+            return {"action": "type", "text": str(action.get("value", ""))}
+        case kind:
+            return {"action": kind.lower()}
 
 
 class TickExecutor(Executor):
@@ -35,8 +45,13 @@ class TickExecutor(Executor):
             self.base_url, self.model, headers=executor_headers(self.key_variable)
         )
 
+        judged: dict = {}
+
         async def gate(action: dict) -> bool:
-            return await self.allowed(gated(action), None)
+            nonlocal judged
+            judged = gated(action)
+            async with self.reading():
+                return await self.allowed(judged, None)
 
         async def on_action(action: dict, rec: dict) -> None:
             point = action.get("point") or action.get("point1")
@@ -47,7 +62,8 @@ class TickExecutor(Executor):
                 # note (luojiaxuan): the usage that carries prompt_tokens arrives after the action has started.
                 prompt_tokens=None,
                 cached_tokens=None,
-                action=gated(action),
+                # note (XXXXRT666): the gate has added the name of the control that a press lands on.
+                action={**judged, **gated(action)},
             )
             self.metrics.append(metric)
             await self.emit(

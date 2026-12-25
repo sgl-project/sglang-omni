@@ -290,13 +290,17 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
     """The first action used to end the task with a TypeError."""
 
     async def run() -> None:
-        async with session([CLICK, COMPLETE]) as (gateway, client, page):
+        async with session([CLICK, COMPLETE], label="Keypad") as (
+            gateway,
+            client,
+            page,
+        ):
             gateway.start_text("Answer the call", 0.0)
             await finished(gateway)
         page.touchscreen.tap.assert_awaited_once_with(180, 240)
         [action] = client.of("action")
         assert (action["action"], action["status"]) == (
-            {"action": "click", "x": 500, "y": 300},
+            {"action": "click", "x": 500, "y": 300, "target": "Keypad"},
             "succeeded",
         )
         [done] = client.of("done")
@@ -306,15 +310,30 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
     asyncio.run(run())
 
 
-def test_a_declined_action_ends_the_task() -> None:
-    """The policy used to decide on the same action again and again, each time with a new question."""
+@pytest.mark.parametrize(
+    "action",
+    [
+        '{"action": "CLICK", "point": [500, 300]}',
+        '{"action": "LONGPRESS"}',
+        '{"action": "DRAG"}',
+        '{"action": "ENTER"}',
+        '{"action": "TYPE", "point": [500, 300], "value": "hi"}',
+        '{"action": "TYPE", "value": "hi\\n"}',
+    ],
+)
+def test_a_declined_action_ends_the_task(action: str) -> None:
+    """The policy used to decide on the same action again and again, each time with a new question. A TYPE that taps Send or ends with a newline sent without a question, and one without a point ended the task with a KeyError."""
 
     async def run() -> None:
-        async with session([CLICK] * 5, label="Send") as (gateway, client, page):
+        replies = [f"<ANSWER>{action}</ANSWER>"] * 5
+        async with session(replies, label="Send") as (gateway, client, page):
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
-        assert len(client.of("confirm_request")) == 1
+        assert client.of("error") == []
+        assert len(client.of("confirm_request")) == len(client.of("declined")) == 1
         page.touchscreen.tap.assert_not_awaited()
+        page.mouse.down.assert_not_awaited()
+        page.keyboard.press.assert_not_awaited()
 
     asyncio.run(run())
 
