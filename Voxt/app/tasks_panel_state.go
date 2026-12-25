@@ -145,6 +145,7 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 		if first.Tone == toneWork {
 			// Leave room for the count and time even with a long action.
 			switch {
+			case first.Loads: // the status says what it waits for
 			case first.planIndex > 0:
 				capsule.Text = cutTitle(oneLine(first.Now), 21) + " " + itoa(first.planIndex) + "/" + itoa(len(first.Todos))
 			case first.Step != "":

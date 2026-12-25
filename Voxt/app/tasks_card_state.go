@@ -45,6 +45,7 @@ type taskViewState struct {
 	Status  string `json:"status"`
 	Hint    string `json:"hint,omitempty"`  // when a paused task goes on
 	Sends   bool   `json:"sends,omitempty"` // a screenshot is on its way to a model
+	Loads   bool   `json:"loads,omitempty"` // Status says that a model is loading
 	Tone    string `json:"tone"`
 	Time    string `json:"time"`
 	Running bool   `json:"running"`
@@ -112,6 +113,7 @@ type taskStateInput struct {
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
 	Sends                bool // a screenshot is on its way to a model (tasks_sglive.go)
+	Loads                bool // its request waits for a model that is still loading (tasks_sglive_loading.go)
 	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
 	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
@@ -177,6 +179,9 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}
 	addTaskProgress(translator, &task, in)
+	if in.Loads && s.State == harness.Working && !in.Paused {
+		task.Status, task.Loads = translator.T("Loading the model"), true
+	}
 	if in.Paused {
 		task.Status, task.Hint = translator.T("Paused"), translator.T("It goes on after you send your words, or stop editing them.")
 	}
