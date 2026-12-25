@@ -102,6 +102,7 @@ def decide(root: Path, candidate: Path) -> GateReport:
 
 
 def test_a_gain_beyond_the_noise_passes(tmp_path: Path) -> None:
+    """A legacy pass said that nothing waited for a person, although legacy reads no stale verdict."""
     report = decide(tmp_path, write_run(tmp_path / "b", set(range(10)), prompt="b"))
 
     assert report.verdict == "pass" and report.reasons == []
@@ -109,9 +110,17 @@ def test_a_gain_beyond_the_noise_passes(tmp_path: Path) -> None:
     # 1.645 * sqrt(2 / 2 + 2 / 1)
     assert report.caught_defects.noise == pytest.approx(2.849, abs=0.001)
     assert (
+        "**Pass.** No undecided match is left on the cases every run scored, and "
+        "recall rose by more than the noise while false positives did not; legacy "
+        "does not count the stale verdicts each run's coverage.json lists."
+    ) in render_gate(report)
+    # Only model_only, which counts the stale verdicts, says that nothing waits.
+    formal = render_gate(report.model_copy(update={"evaluation_view": "model_only"}))
+    assert (
         "**Pass.** Nothing on the cases every run scored waits for a person, and "
         "recall rose by more than the noise while false positives did not."
-    ) in render_gate(report)
+    ) in formal
+    assert "coverage.json" not in formal
 
 
 def test_a_gain_within_the_noise_needs_a_person(tmp_path: Path) -> None:

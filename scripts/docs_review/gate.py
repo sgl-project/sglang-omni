@@ -808,10 +808,17 @@ def metric_row(label: str, metric: MetricChange, denominator: int) -> str:
 def render_gate(report: GateReport) -> str:
     if report.verdict == "incomplete":
         verdict = "**Incomplete.** " + " ".join(report.reasons)
-    elif report.verdict == "pass":
+    elif report.verdict == "pass" and report.evaluation_view == "model_only":
         verdict = (
             "**Pass.** Nothing on the cases every run scored waits for a person, "
             "and recall rose by more than the noise while false positives did not."
+        )
+    elif report.verdict == "pass":
+        # legacy reads only the undecided matches cases.json records, never a stale verdict.
+        verdict = (
+            "**Pass.** No undecided match is left on the cases every run scored, and "
+            "recall rose by more than the noise while false positives did not; "
+            "legacy does not count the stale verdicts each run's coverage.json lists."
         )
     else:
         verdict = "**Needs a person.** " + " ".join(report.reasons)
