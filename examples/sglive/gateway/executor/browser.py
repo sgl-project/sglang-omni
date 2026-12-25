@@ -419,7 +419,6 @@ class BrowserActions:
                 if field is None:
                     positioned = False
                 else:
-                    self.handles.append(field)
                     positioned = await self.answered(
                         field.evaluate(
                             "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
