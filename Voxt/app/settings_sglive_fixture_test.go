@@ -41,15 +41,17 @@ type fakeSGLive struct {
 	speech, speechName string
 	cloud, ready       bool
 	opened             []bool // with the microphone on or off
+	closed             int
 }
 
 func replaceSGLive(t *testing.T, fake *fakeSGLive) {
 	t.Helper()
-	state, speech, open := sgliveBarNow, sgliveHears, sgliveBarOpen
+	state, speech, open, shut := sgliveBarNow, sgliveHears, sgliveBarOpen, sgliveBarClose
 	sgliveBarNow = func(*app) sgliveView { return fake.view }
 	sgliveHears = func(*app) (string, string, bool, bool) { return fake.speech, fake.speechName, fake.cloud, fake.ready }
 	sgliveBarOpen = func(_ *app, mic bool) { fake.opened = append(fake.opened, mic) }
-	t.Cleanup(func() { sgliveBarNow, sgliveHears, sgliveBarOpen = state, speech, open })
+	sgliveBarClose = func(*app) { fake.closed++ }
+	t.Cleanup(func() { sgliveBarNow, sgliveHears, sgliveBarOpen, sgliveBarClose = state, speech, open, shut })
 }
 
 func (f sgliveFixture) apply(t *testing.T, a *app) {

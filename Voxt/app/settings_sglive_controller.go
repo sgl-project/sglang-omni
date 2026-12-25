@@ -13,9 +13,10 @@ import (
 
 // What the settings ask of the running SGLive (sglive_seam.go). Tests replace them.
 var (
-	sgliveBarNow  = (*app).sgliveNow
-	sgliveHears   = (*app).sgliveRecognizer
-	sgliveBarOpen = (*app).openSGLive
+	sgliveBarNow   = (*app).sgliveNow
+	sgliveHears    = (*app).sgliveRecognizer
+	sgliveBarOpen  = (*app).openSGLive
+	sgliveBarClose = (*app).closeSGLive
 )
 
 func (a *app) updateSGLive(change func(*settings.SGLive)) {
@@ -30,7 +31,7 @@ func (a *app) setSGLiveOn(on bool) {
 	}
 	if !on {
 		a.stopPictureCheck()
-		a.closeSGLive()
+		sgliveBarClose(a)
 	}
 	a.updateSGLive(func(s *settings.SGLive) { s.On = on })
 }
