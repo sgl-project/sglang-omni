@@ -134,7 +134,7 @@ def script_models(
         self.turns = getattr(self, "turns", 0) + 1
         yield await reply(text, self.turns)
 
-    async def route_request(http, url, model, text, *context) -> dict:
+    async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
 
     monkeypatch.setattr(Executor, "deltas", deltas)

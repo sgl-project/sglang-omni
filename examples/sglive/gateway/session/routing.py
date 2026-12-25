@@ -758,6 +758,7 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
+            is_busy = self.task is not None and not self.task.done()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -766,7 +767,7 @@ class Routing:
                 and not CLIENT
                 and progress is None
                 and instant(text) is None
-                and not (self.task and not self.task.done())
+                and not is_busy
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
@@ -796,6 +797,7 @@ class Routing:
                     EXECUTOR_REASONING,
                     is_same_window,
                     **({"allow_progress": True} if progress is not None else {}),
+                    **({"allow_stop": True} if is_busy else {}),
                 )
                 draft = None
                 try:
@@ -858,6 +860,13 @@ class Routing:
                                 "reason": "stale_progress",
                             }
                         )
+                    return
+                elif route["action"] == "stop":
+                    if not from_text:
+                        self.mark_speech_consumed("Task stopped (voice).")
+                    else:
+                        pass
+                    await self.stop("voice", since)
                     return
                 elif route["action"] == "ignore":
                     self.pending_text = None
