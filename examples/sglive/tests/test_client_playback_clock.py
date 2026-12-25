@@ -172,7 +172,7 @@ const sandbox = {
   },
   navigator: { language: "zh-CN" },
   location: { host: "localhost:8000" },
-  localStorage: {},
+  localStorage: process.argv[2] ? { speaker: process.argv[2] } : {},
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
   AudioWorkletNode: FakeAudioWorkletNode,
@@ -1175,6 +1175,87 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+SPEAKER_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+async function run() {
+  activeWs.onopen();
+  const scenario = "__CASE__";
+  const speaker = getElement("speaker");
+  const choose = id => { speaker.value = id; return speaker.onchange(); };
+  const play = async () => { sendAudio(0.1); await new Promise(setImmediate); };
+  const output = () => contexts.at(-1).sinkId || "default";
+  const sinks = [];
+  let resolveLate, rejectLate;
+  FakeAudioContext.prototype.setSinkId = async function(id) {
+    sinks.push(id);
+    if (id === "busy") throw new Error("busy");
+    if (id === "slow") await new Promise((resolve, reject) => { resolveLate = resolve; rejectLate = reject; });
+    this.sinkId = id;
+  };
+
+  if (scenario === "unplugged") {
+    sandbox.Option = class { constructor(text, value) { this.value = value; } };
+    sandbox.navigator.mediaDevices = { enumerateDevices: async () => [{kind:"audiooutput", deviceId:"default", label:"Default"}] };
+    let selected;
+    Object.defineProperty(speaker, "value", {
+      get: () => selected,
+      set: id => { selected = speaker.children.some(option => option.value === id) ? id : ""; },
+    });
+    await sandbox.listDevices();
+    assert.equal(speaker.value, "default");
+    assert.equal(sandbox.localStorage.speaker, "usb");
+  } else if (scenario === "busy") {
+    await play();
+    assert.deepEqual([speaker.value, output(), sandbox.localStorage.speaker], ["default", "default", "busy"]);
+    getElement("stop").onclick();
+    await play();
+    assert.deepEqual(sinks, ["busy"]);
+    const errors = getElement("log").children.filter(line => line.className === "err");
+    assert.deepEqual(errors.map(line => line.textContent), [vm.runInContext('texts.speakerFailed("busy")', sandbox)]);
+  } else if (scenario === "switch") {
+    await choose("usb");
+    assert.equal(sandbox.localStorage.speaker, undefined);
+    await play();
+    await choose("busy");
+    assert.deepEqual([speaker.value, output(), sandbox.localStorage.speaker], ["usb", "usb", "usb"]);
+    getElement("stop").onclick();
+    await play();
+    assert.deepEqual(sinks, ["usb", "busy", "usb"]);
+    getElement("stop").onclick();
+    await choose("busy");
+    await play();
+    assert.equal(output(), "usb");
+  } else {
+    await play();
+    const switching = choose("slow");
+    if (scenario === "stop") {
+      getElement("stop").onclick();
+      await choose("usb");
+      await play();
+      resolveLate();
+      await switching;
+      assert.deepEqual([speaker.value, output(), sandbox.localStorage.speaker], ["usb", "usb", "usb"]);
+    } else {
+      await choose(scenario === "empty" ? "" : "default");
+      if (scenario === "reject") rejectLate(new Error("late"));
+      else resolveLate();
+      await switching;
+      assert.deepEqual([speaker.value, output()], ["default", "default"]);
+      assert.equal(sandbox.localStorage.speaker, scenario === "empty" ? undefined : "default");
+    }
+    if (scenario === "reject") {
+      contexts.at(-1).sinkId = "";
+      const before = sinks.length;
+      await choose("busy");
+      assert.deepEqual(sinks.slice(before), ["busy"]);
+    }
+  }
+  console.log(JSON.stringify({passed: true}));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 DEVICES_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const plugged = ["default", "usb", "busy"];
@@ -1286,11 +1367,19 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
-    def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
+    def run_client_harness(
+        self, scenario: str = PLAYBACK_SCENARIO_JS, *, saved_speaker: str = ""
+    ) -> dict:
         html = CLIENT_HTML.read_text(encoding="utf-8")
         self.assertRegex(html, re.compile(r"<script>[\s\S]*</script>"))
         proc = subprocess.run(
-            ["node", "-e", HARNESS_SETUP_JS + scenario, str(CLIENT_HTML)],
+            [
+                "node",
+                "-e",
+                HARNESS_SETUP_JS + scenario,
+                str(CLIENT_HTML),
+                saved_speaker,
+            ],
             check=True,
             capture_output=True,
             encoding="utf-8",
@@ -1522,6 +1611,40 @@ console.log(JSON.stringify({ passed: true }));
                     ),
                     {"passed": True},
                 )
+
+    def test_speaker_selection(self) -> None:
+        """A failed or superseded switch left the selected output out of sync."""
+        for case, saved in (
+            ("unplugged", "usb"),
+            ("busy", "busy"),
+            ("switch", ""),
+            ("stop", ""),
+            ("empty", ""),
+            ("default", ""),
+            ("reject", ""),
+        ):
+            with self.subTest(case=case):
+                scenario = SPEAKER_SCENARIO_JS.replace("__CASE__", case)
+                self.assertEqual(
+                    self.run_client_harness(
+                        PLAYBACK_SCENARIO_JS + scenario, saved_speaker=saved
+                    ),
+                    {"passed": True},
+                )
+
+    def test_saved_speaker_without_output_selection(self) -> None:
+        """A saved speaker dropped the first audio chunk without output selection."""
+        scenario = r"""
+sendAudio(0.1);
+sendAudio(0.1);
+console.log(JSON.stringify(contexts[0].starts));
+"""
+        self.assertEqual(
+            self.run_client_harness(
+                PLAYBACK_SCENARIO_JS + scenario, saved_speaker="usb"
+            ),
+            [0, 0.1],
+        )
 
     def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
         """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
