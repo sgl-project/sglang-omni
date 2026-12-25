@@ -84,6 +84,8 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 }
 
 func TestSessionDemoHiddenFixtures(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)

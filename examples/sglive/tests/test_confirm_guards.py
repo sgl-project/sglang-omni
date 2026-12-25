@@ -2,12 +2,13 @@
 
 import asyncio
 import html
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
-from gateway.executor.actions import is_checkout
+from gateway.executor.actions import is_checkout, is_command, parse_action
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -60,6 +61,39 @@ def test_key_on_focused_send_asks_first(action: dict) -> None:
         assert await page.title() == ""
 
     run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize(
+    "selector, asks",
+    [
+        ("#row", True),
+        ("body", True),
+        ("#check", True),
+        ("#line", False),
+        ("#area", False),
+        ("#rich", False),
+        ("#shadow", False),
+        ("iframe", False),
+    ],
+)
+def test_backspace_asks_unless_it_edits_a_text(selector: str, asks: bool) -> None:
+    content = """<div id=row tabindex=0>A message</div><input type=checkbox id=check>
+    <input id=line><textarea id=area></textarea><div id=rich contenteditable>x</div><div id=shadow></div>
+    <iframe srcdoc="<body contenteditable>x</body>"></iframe>
+    <script>shadow.attachShadow({mode:'open',delegatesFocus:true}).innerHTML='<input>'</script>"""
+
+    async def check(page) -> None:
+        if selector == "iframe":
+            await page.frame_locator("iframe").locator("body").focus()
+        elif selector != "body":
+            await page.focus(selector)
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": "Backspace"}, None)
+        assert (allowed, confirm.await_count) == (not asks, int(asks))
+
+    run_on_page(content, check)
 
 
 def test_enter_after_clicking_send_is_flagged() -> None:
@@ -150,6 +184,51 @@ def test_repeat_is_judged_by_the_control_pressed() -> None:
         assert [action.get("again", False) for action in asked] == [False, True, False]
 
     run_on_page(MAIL + "<button id=delete>Delete</button>", check)
+
+
+@pytest.mark.parametrize(
+    "fields,asked",
+    [
+        ("<input value='nora@example.com'>", "Send (nora@example.com)"),
+        ("<input value='Nora <a@x.org>, b@x.org'>", "Send (a@x.org, b@x.org)"),
+        ("<input value='a@x b@x c@x d@x e@x'>", "Send (a@x, b@x, c@x +2)"),
+        ("<input value=Nora>", "Send"),
+        ("<input type=password value=me@x.org><input>", "Send"),
+    ],
+    ids=["one", "with a name", "many", "no address", "password"],
+)
+def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> None:
+    async def check(page) -> None:
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40, "element": "Send"}
+        assert await runner.allowed(action, None)
+        assert [question["target"] for question in questions] == [asked]
+        assert action["target"] == "Send"
+
+    run_on_page(
+        f'<main>{fields}<div><button style="{PLACE}">Send</button></div></main>'
+        "<footer><input value=other@x.org></footer>",
+        check,
+    )
+
+
+def test_a_risky_key_that_presses_no_button_still_asks() -> None:
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "press_key", "key": "Command+w"}
+        assert not await runner.allowed(action, None)
+        assert confirm.await_args.args[0].get("target") is None
+
+    run_on_page("<input value=me@x.org autofocus>", check)
 
 
 def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -769,3 +848,61 @@ def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
         assert len(asked) == 2 and not any("again" in action for action in asked)
 
     on_shop({SHOP: START.replace("Start", "Continue")}, check)
+
+
+@pytest.mark.parametrize(
+    "line,asks",
+    [
+        ("ask click 500 500 Subscribe", True),
+        ("ask enter", True),
+        ("click 500 500 Subscribe", False),
+        # Without the mark, the word list still counts.
+        ("click 500 500 Send", True),
+    ],
+)
+def test_the_mark_of_the_model_adds_a_question(
+    monkeypatch: pytest.MonkeyPatch, line: str, asks: bool
+) -> None:
+    replies = [f"{line}\n", "done"]
+    asked: list[dict] = []
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        async def refuse(action: dict) -> bool:
+            asked.append(action)
+            return False
+
+        await page.focus("button")
+        runner = Executor("", "local", Tabs([page]), no_events, refuse)
+        runner.may_act.set()
+        await runner.run("subscribe me")
+        assert bool(asked) == asks
+        # Refused, so not pressed.
+        assert await page.title() == ("" if asks else "pressed")
+
+    run_on_page(
+        "<button onclick=\"document.title='pressed'\" "
+        'style="position:fixed;inset:0">Subscribe</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])
+def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
+    # As a command that cannot be read, the model gets it back; as prose it would be dropped without a word.
+    assert is_command(line)
+    with pytest.raises(ValueError):
+        parse_action(line)
+
+
+def test_a_marked_action_ends_a_typed_text_but_a_sentence_does_not() -> None:
+    assert is_command("ask click 640 400 Send", in_text=True)
+    for line in ("ask enter", "ask enter."):
+        assert is_command(line, in_text=True)
+    for line in ("ask key customers for feedback", "ask open questions first"):
+        assert not is_command(line, in_text=True)

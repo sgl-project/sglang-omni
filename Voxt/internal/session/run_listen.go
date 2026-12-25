@@ -410,6 +410,8 @@ func (r *run) listen() (string, bool) {
 	var err error
 	salvaged := ""
 	if _, ok := r.streamer(); ok {
+		octx, ready, stop := r.openBound(actx)
+		defer stop()
 		for openDone != nil {
 			select {
 			case <-r.ctx.Done():
@@ -470,17 +472,18 @@ func (r *run) listen() (string, bool) {
 				r.enableEarlyPieces()
 				finals = r.feed(stream)
 				maybeWarm()
+				actx = ready()
 			case <-waitNote:
 				waitNote = nil
 				r.waitDue.Store(true)
 				r.noteWait()
-			case <-actx.Done():
+			case <-octx.Done():
 				if r.ctx.Err() != nil || r.cancelled.Load() {
 					r.endCancelled(stream)
 					return "", false
 				}
 				r.recognitionFailed = true
-				r.endFailed(r.timeoutProblem(actx), nil)
+				r.endFailed(r.timeoutProblem(octx), nil)
 				return "", false
 			}
 		}

@@ -19,7 +19,7 @@ class ConfirmationContent:
         secondary: AppKit.NSColor,
     ) -> None:
         self.view = view
-        self.guidance = AppKit.NSTextField.labelWithString_("请说“确认”或“取消”")
+        self.guidance = AppKit.NSTextField.labelWithString_("")
         self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(12))
         self.guidance.setTextColor_(secondary)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
@@ -55,8 +55,7 @@ class ConfirmationContent:
         action: str,
         width_points: float,
         maximum_height_points: float,
-        *,
-        guidance: str = "请说“确认”或“取消”",
+        guidance: str,
     ) -> float:
         content = action, width_points, maximum_height_points, guidance
         if content == self.content:

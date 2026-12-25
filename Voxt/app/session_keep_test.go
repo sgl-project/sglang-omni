@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -287,6 +288,9 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
+	i18n.SetLocale("en")
 	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}

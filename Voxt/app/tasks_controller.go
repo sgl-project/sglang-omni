@@ -72,9 +72,11 @@ type taskItem struct {
 	// Neither is saved with the task.
 	target             proto.App
 	field              string
-	inserting, sending bool      // Insert is on its way, or the user's words are
-	sendStopped        bool      // Stop took precedence before the words reached the runtime.
-	resumeStarted      time.Time // first words of this turn are a generated resume request
+	did                *sgliveDid // for said; nil: not known (tasks_sglive_did.go)
+	said               []string   // the user's last words
+	inserting, sending bool       // Insert is on its way, or the user's words are
+	sendStopped        bool       // Stop took precedence before the words reached the runtime.
+	resumeStarted      time.Time  // first words of this turn are a generated resume request
 	waitingDraft       *waitingTaskDraft
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
@@ -138,7 +140,8 @@ type tasksModel struct {
 	selection taskSelection
 	target    proto.App
 	field     string
-	spoken    bool // even a missing input field supersedes the previous spoken target
+	home      proto.App // the app the user was in as they spoke
+	spoken    bool      // even a missing input field supersedes the previous spoken target
 	// heardFor is the task the words being spoken now are for, as the
 	// shortcut was pressed.
 	heardFor      string
@@ -190,7 +193,11 @@ func (a *app) taskListening() string {
 // task to. The text that was selected in target goes along as context,
 // which the draft shows and the user can take out.
 func (a *app) taskSpoken(text, selection string, target proto.App, field, to string) {
-	if a.keepLateSpeech(to, text, selection, target, field) {
+	a.taskHeard(taskSpeech{text, selection, target, field, target}, to)
+}
+
+func (a *app) taskHeard(said taskSpeech, to string) {
+	if a.keepLateSpeech(to, said) {
 		return
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
@@ -205,7 +212,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 		}
 	}
 	next := a.currentTaskDraft()
-	next.appendSpeech(text, selection, target, field)
+	next.appendSpeech(said)
 	a.showTaskDraft(next)
 	if a.tasksWatched() {
 		a.tasksUI.focusDraft = true

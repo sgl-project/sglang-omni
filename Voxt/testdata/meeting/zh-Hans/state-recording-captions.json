@@ -23,7 +23,7 @@
     "status_text": "会议进行中",
     "elapsed_text": "1:05:02",
     "mode_title": "字幕",
-    "mode_hint": "字幕条，原文和译文，像屏幕上的字幕",
+    "mode_hint": "在字幕条中显示最新一句",
     "finishing_text": "正在结束会议…",
     "problem_key": "",
     "problem_text": "",
@@ -48,15 +48,9 @@
         "selected": false
       },
       {
-        "id": "translate",
-        "title": "实时翻译",
-        "hint": "每句附上译文",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "字幕",
-        "hint": "字幕条，原文和译文，像屏幕上的字幕",
+        "hint": "在字幕条中显示最新一句",
         "selected": true
       },
       {
@@ -67,19 +61,26 @@
       }
     ],
     "presenting": true,
+    "translation_on": true,
     "target_title": "→ 简体中文",
     "targets": [
-      {
-        "id": "en",
-        "title": "英语",
-        "hint": "",
-        "selected": false
-      },
       {
         "id": "zh-Hans",
         "title": "简体中文",
         "hint": "",
         "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "自动",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "英语",
+        "hint": "",
+        "selected": false
       },
       {
         "id": "zh-Hant",

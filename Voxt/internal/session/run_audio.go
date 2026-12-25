@@ -45,23 +45,21 @@ func SpeechHints(s settings.Settings, terms []store.Term) []string {
 // speech context on the Speech models page, then the active remote
 // service's recognition prompt template when the session uses one.
 func (r *run) speechContext() string {
-	global := strings.TrimSpace(r.settings.Dictionary.SpeechContext)
-	tpl := r.remoteRecognitionPrompt()
-	main := MainLanguage(r.settings, r.m.cfg.Locale())
-	return asr.BuildSpeechPrompt(global, tpl, main, r.settings.General.OtherLanguages, r.hints())
+	return SpeechContext(r.settings, r.m.cfg.Locale(), r.svc.ASRInfo.ID, r.hints())
 }
 
-func (r *run) remoteRecognitionPrompt() string {
-	id := strings.TrimSpace(r.svc.ASRInfo.ID)
-	if id == "" {
-		return ""
-	}
-	for _, p := range r.settings.Providers.ASR {
-		if p.ID == id {
-			return p.RecognitionPrompt
+// SpeechContext applies the same global context and provider template to
+// ordinary dictation, meeting tracks and subtitles.
+func SpeechContext(s settings.Settings, locale, id string, hints []string) string {
+	id = strings.TrimSpace(id)
+	var tpl string
+	for _, p := range s.Providers.ASR {
+		if id != "" && p.ID == id {
+			tpl = p.RecognitionPrompt
+			break
 		}
 	}
-	return ""
+	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
 }
 
 func (r *run) speechLang() string {

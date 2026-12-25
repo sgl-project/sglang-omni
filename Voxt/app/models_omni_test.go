@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
@@ -429,5 +430,74 @@ func TestWarmSpeech(t *testing.T) {
 	a.pump("the helper again", a.helperReady)
 	if launched(models.ASRFast) != 1 || launched(models.ASRAccurate) != 1 {
 		t.Errorf("after the helper started again: %d and %d launches", launched(models.ASRFast), launched(models.ASRAccurate))
+	}
+}
+
+// TestOmniWarmOnInstall: where omni.WarmOnInstall (Windows), the
+// Transcribe speech model starts loading once its download ends, not at its
+// first session; elsewhere a download loads nothing.
+func TestOmniWarmOnInstall(t *testing.T) {
+	t.Cleanup(func() { omniWarmOnInstall = omni.WarmOnInstall })
+	fakeOmni(t, omnitest.Opts{})
+	events := omniEvents(t)
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast}})
+	waitLoaded := func(what string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind == resident.Loaded && ev.ID == models.ASRFast {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("%s: the speech model did not load", what)
+			}
+		}
+	}
+	waitLoaded("the app's start") // helperlink.go warms it
+	a.unloadOmni(models.ASRFast)
+	waitUnloaded(t, events, models.ASRFast)
+	if a.meetMgr == nil {
+		t.Fatal("no meeting manager")
+	}
+	a.meetSnap.State = meeting.StateRecording  // its model is not retired
+	a.modelStatus = map[string]models.Status{} // before: nothing installed
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("during a meeting: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	a.meetSnap.State = meeting.StateIdle
+	omniWarmOnInstall = false // macOS: the first use loads it
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("without WarmOnInstall: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	omniWarmOnInstall = true
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	waitLoaded("the download's end")
+}
+
+// TestOmniMeetingHoldNoWait: a meeting does not wait for its models to
+// load (a cold load is minutes on Windows), nor does its end.
+func TestOmniMeetingHoldNoWait(t *testing.T) {
+	fakeOmni(t, omnitest.Opts{Mode: omnitest.ModeHang})
+	a := newSessionApp(t, "", func(s *settings.Settings) { s.Features.Meeting.ASR = models.ASRFast }, realLocal{installed: []string{models.ASRFast}})
+	done := make(chan struct{})
+	go func() {
+		release := a.omniMeetingHold()
+		release()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the meeting waited for its model to load")
 	}
 }

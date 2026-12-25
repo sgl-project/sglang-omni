@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -49,6 +50,7 @@ type taskPanel struct {
 	question       int             // the question the number keys answer
 	blurredSession string          // The user left this voice draft before recognition finished.
 	micSession     string          // A click in the card keeps the original insertion target.
+	micHome        proto.App       // the app that the user was in at that click
 	win            taskPanelWindow
 	result         taskResultNotice
 }
@@ -437,7 +439,7 @@ func (a *app) taskMicrophone() {
 	a.tasks.heardFor = a.tasks.to
 	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession = id
+		a.panel.micSession, a.panel.micHome = id, a.previewApp()
 	}
 }
 
