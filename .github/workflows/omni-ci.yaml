@@ -562,6 +562,8 @@ jobs:
           elif [ "$PARTITION" = collect ]; then
             echo "::notice::This revision has no partition coverage recorder, so its partitions are not checked."
             exit 0
+          else
+            :
           fi
           if [ "$PARTITION" = collect ]; then
             "$OMNI_CI_PYTHON" -m pytest "${selection[@]}" --collect-only -qq "${coverage_report[@]}"

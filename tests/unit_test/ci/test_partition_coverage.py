@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -126,7 +127,7 @@ TRYLAST_COLLECTION_FINISH_HOOK = "import pytest\n@pytest.hookimpl(trylast=True)\
         ("conftest.py", TRYLAST_MODIFYITEMS_HOOK),
         (
             "conftest.py",
-            "import pytest\n@pytest.hookimpl(wrapper=True)\ndef pytest_collection_modifyitems(config, items):\n    yield\n    config.hook.pytest_deselected(items=items[1::2])\n    items[:] = items[::2]\n",
+            "import pytest\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collection_modifyitems(config, items):\n    yield\n    config.hook.pytest_deselected(items=items[1::2])\n    items[:] = items[::2]\n",
         ),
         (
             "conftest.py",
@@ -174,7 +175,7 @@ def test_partition_coverage_fails_when_a_hook_selects_after_the_partition(
 def test_partition_coverage_accepts_exact_shards_with_every_outcome(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Parametrized cases, a module that skips itself, skip, xfail and a failing shard are each accounted for once."""
+    """Parametrized cases, a module that skips itself, skip, xfail and a failing shard are each accounted for once; the failing and the empty shard are reported."""
     shard_returncodes, manifest_root = run_shards_and_reference(
         tmp_path,
         {
@@ -187,11 +188,12 @@ def test_partition_coverage_accepts_exact_shards_with_every_outcome(
     )
 
     assert sorted(shard_returncodes) == [0, 1, 5]
-    assert partition_coverage.main(["--partitions", "3", str(manifest_root)]) == 0
-    assert (
-        "Unpartitioned collection selects 7 tests; the shards select 7."
-        in capsys.readouterr().out
-    )
+    assert partition_coverage.main(["--partitions", "3", str(manifest_root)]) == 1
+    output = capsys.readouterr().out
+    assert "exited 1 on its last attempt" in output
+    assert "exited 5 on its last attempt" in output
+    assert "missing" not in output and "duplicated" not in output
+    assert "Unpartitioned collection selects 7 tests; the shards select 7." in output
 
 
 def build_manifest(
@@ -275,9 +277,28 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
             [
                 build_manifest("shard", ["t.py::a", "t.py::b"], 0),
                 build_manifest("shard", ["u.py::c"], 1, exit_status=1),
-                build_manifest("shard", [], 1, pytest_attempt=2),
             ],
-            "Shard 1 selected different tests on different pytest attempts.",
+            "Shard 1 exited 1 on its last attempt, so its tests did not all run and pass.",
+        ),
+        (
+            [
+                build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+                {
+                    **build_manifest("shard", ["u.py::c"], 1),
+                    "outcome_by_node_id": {"u.py::c": "error"},
+                },
+            ],
+            "Shard 1 exited 0 although 1 test(s) failed: u.py::c.",
+        ),
+        (
+            [
+                build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+                {
+                    **build_manifest("shard", ["u.py::c"], 1),
+                    "outcome_by_node_id": {"u.py::c": "passed", "t.py::a": "passed"},
+                },
+            ],
+            "Shard 1 ran tests it did not select: 1 unselected test(s): t.py::a.",
         ),
         (
             [
@@ -302,7 +323,9 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
         "unfinished-shard",
         "unrun-tests",
         "failed-tests-with-exit-0",
-        "attempts-disagree",
+        "last-attempt-failed",
+        "error-with-exit-0",
+        "ran-unselected",
         "commit-mismatch",
         "partition-out-of-range",
     ],
@@ -569,9 +592,27 @@ def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
         for step in workflow["jobs"]["unit-test-cpu-coverage"]["steps"]
     )
 
+    upload_step = next(
+        step
+        for step in cpu_job["steps"]
+        if step.get("name") == "Upload partition coverage report"
+    )
+    coverage_job = workflow["jobs"]["unit-test-cpu-coverage"]
+    download_step = next(
+        step
+        for step in coverage_job["steps"]
+        if step.get("name") == "Download partition coverage reports"
+    )
+
     assert shard_ids == list(range(len(shard_ids)))
     assert run_step["env"]["PARTITIONS"] == str(len(shard_ids))
     assert f"--partitions {len(shard_ids)} " in check_scripts
+    assert run_step["run"].count('"${coverage_report[@]}"') == 2
+    assert "!cancelled()" in upload_step["if"]
+    assert upload_step["with"]["name"].startswith("cpu-coverage-")
+    assert download_step["with"]["pattern"] == "cpu-coverage-*"
+    assert "unit-test-cpu" in coverage_job["needs"]
+    assert "!cancelled()" in coverage_job["if"]
 
 
 def test_partition_coverage_counts_a_test_collected_twice_twice() -> None:
@@ -681,3 +722,210 @@ def test_partition_coverage_passes_exactly_when_the_shards_conserve_every_case()
     """Any split of the collected multiset passes; dropping, repeating or inventing one case fails and names it."""
     for seed in range(500):
         check_case_conservation(seed)
+
+
+def test_partition_coverage_fails_a_shard_whose_exit_status_a_hook_rewrites_to_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The shard process exits 0, but its report keeps the status pytest reached, so the unrun and failed tests are not hidden."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": "import pytest\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_sessionfinish(session):\n    yield\n    session.exitstatus = 0\n",
+            "tests/test_a.py": "def test_a():\n    assert False\ndef test_b():\n    pass\n",
+        },
+        {"tests/test_a.py": 1.0},
+        partition_count=1,
+    )
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert "Shard 0 exited 1 on its last attempt" in capsys.readouterr().out
+
+
+def run_shard_attempt(workspace: Path, shard_directory: Path) -> int:
+    """Run one pytest attempt of shard 0 of 1 as run_flaky_pytest.sh does, into the shard's report directory."""
+    return run_pytest(
+        workspace,
+        [
+            "tests/",
+            "-x",
+            "-p",
+            "scripts.ci.utils.pytest_partition",
+            "--auto-partition-id",
+            "0",
+            "--auto-partition-size",
+            "1",
+            "--partition-model-file",
+            str(workspace / "durations.json"),
+            "-p",
+            "scripts.ci.utils.pytest_partition_coverage",
+            "--partition-coverage-dir",
+            str(shard_directory),
+        ],
+    ).returncode
+
+
+@pytest.mark.parametrize(
+    "first_attempt_import",
+    ["import os\nos._exit(1)\n", "raise ConnectionError('flaky download')\n"],
+    ids=["exits-during-collection", "import-error"],
+)
+def test_partition_coverage_accepts_a_retry_after_a_transient_collection_failure(
+    tmp_path: Path, first_attempt_import: str
+) -> None:
+    """Only the last attempt counts, so a first attempt that failed while collecting does not fail a retry that ran everything."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "tests/test_a.py": "def test_a():\n    pass\n",
+            "tests/test_b.py": "def test_b():\n    pass\n",
+        },
+        {"tests/test_a.py": 1.0, "tests/test_b.py": 1.0},
+        partition_count=1,
+    )
+    workspace = tmp_path / "workspace"
+    shard_directory = tmp_path / "retried-shard"
+    (workspace / "tests" / "test_b.py").write_text(
+        first_attempt_import, encoding="utf-8"
+    )
+    first_returncode = run_shard_attempt(workspace, shard_directory)
+    (workspace / "tests" / "test_b.py").write_text(
+        "def test_b():\n    pass\n", encoding="utf-8"
+    )
+    retry_returncode = run_shard_attempt(workspace, shard_directory)
+    reference_directory = manifest_root / "collect"
+
+    assert shard_returncodes == [0]
+    assert first_returncode != 0 and retry_returncode == 0
+    loaded = [
+        *partition_coverage.load_manifests(reference_directory)[0],
+        *partition_coverage.load_manifests(shard_directory)[0],
+    ]
+    assert partition_coverage.verify_coverage(loaded, 1).errors == []
+
+
+def test_partition_coverage_counts_skips_and_expected_failures_on_a_passing_shard_as_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "tests/test_marks.py": (
+                "import pytest\n"
+                "def test_passes():\n    pass\n"
+                "@pytest.mark.skip\n"
+                "def test_skipped():\n    pass\n"
+                "@pytest.mark.xfail\n"
+                "def test_xfailed():\n    assert False\n"
+                "@pytest.mark.xfail\n"
+                "def test_xpassed():\n    pass\n"
+            ),
+        },
+        {"tests/test_marks.py": 1.0},
+        partition_count=1,
+    )
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 0
+    assert re.search(
+        r"\| 0 \| \d+\.1 \| 0 \| 4 \| 1 \| 0 \| 0 \| 1 \| 1 \| 1 \| 0 \|",
+        capsys.readouterr().out,
+    )
+
+
+def test_partition_coverage_uses_the_latest_reference() -> None:
+    """A re-run collect job leaves a newer reference, and only that one counts."""
+    stale_reference = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::old"])
+    reference = {**REFERENCE_MANIFEST, "run_attempt": 2}
+    shards = [
+        build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+        build_manifest("shard", ["u.py::c"], 1),
+    ]
+
+    assert (
+        partition_coverage.verify_coverage(
+            [stale_reference, reference, *shards], 2
+        ).errors
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected_error"),
+    [
+        (
+            build_manifest("reference", ["t.py::a"], exit_status=2),
+            "The unpartitioned reference collection exited 2, so its test list is not trusted.",
+        ),
+        (
+            build_manifest("reference", []),
+            "The unpartitioned reference collection selected no tests.",
+        ),
+    ],
+    ids=["reference-failed", "reference-empty"],
+)
+def test_partition_coverage_rejects_a_reference_that_cannot_be_trusted(
+    reference: partition_coverage.CoverageManifest, expected_error: str
+) -> None:
+    shards = [build_manifest("shard", [], 0), build_manifest("shard", [], 1)]
+
+    assert partition_coverage.verify_coverage([reference, *shards], 2).errors == [
+        expected_error
+    ]
+
+
+def test_partition_coverage_writes_the_job_summary_and_error_annotations(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary_path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    for index, manifest in enumerate(
+        [REFERENCE_MANIFEST, build_manifest("shard", ["t.py::a", "t.py::b"], 0)]
+    ):
+        (tmp_path / f"{index}.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert partition_coverage.main(["--partitions", "2", str(tmp_path / "")]) == 1
+    summary = summary_path.read_text(encoding="utf-8")
+    output = capsys.readouterr().out
+    assert summary.startswith("### CPU partition coverage: FAILED")
+    assert "| 0 | 1.1 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |" in summary
+    assert (
+        "::error title=CPU partition coverage::No report from shard(s) [1] of 2."
+        in output
+    )
+
+
+def test_partition_coverage_refuses_pytest_xdist(tmp_path: Path) -> None:
+    """xdist workers would each write a report for part of a shard, so the recorder refuses to run under it."""
+    pytest.importorskip("xdist")
+    workspace = tmp_path / "workspace"
+    (workspace / "tests").mkdir(parents=True)
+    (workspace / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n", encoding="utf-8"
+    )
+    (workspace / "tests" / "test_a.py").write_text(
+        "def test_a():\n    pass\n", encoding="utf-8"
+    )
+
+    completed = run_pytest(
+        workspace,
+        [
+            "tests/",
+            "-p",
+            "xdist",
+            "-n",
+            "2",
+            "-p",
+            "scripts.ci.utils.pytest_partition_coverage",
+            "--partition-coverage-dir",
+            str(tmp_path / "partition-coverage"),
+        ],
+    )
+
+    assert completed.returncode == 4
+    assert "--partition-coverage-dir is not supported with pytest-xdist." in (
+        completed.stdout + completed.stderr
+    )

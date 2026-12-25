@@ -105,6 +105,16 @@ def verify_coverage(
             "The unpartitioned reference collection did not finish, so its test list is incomplete."
         )
         return report
+    elif reference["exit_status"] != 0:
+        report.errors.append(
+            f"The unpartitioned reference collection exited {reference['exit_status']}, so its test list is not trusted."
+        )
+        return report
+    elif not reference["selected_node_ids"]:
+        report.errors.append(
+            "The unpartitioned reference collection selected no tests."
+        )
+        return report
     else:
         pass
     missing_partition_ids = sorted(
@@ -120,17 +130,15 @@ def verify_coverage(
     for partition_id, candidates in sorted(shards_by_partition_id.items()):
         shard = latest_attempt(candidates)
         final_shards[partition_id] = shard
-        same_run_attempts = [
-            candidate
-            for candidate in candidates
-            if candidate["run_attempt"] == shard["run_attempt"]
-        ]
-        if any(
-            Counter(attempt["selected_node_ids"]) != Counter(shard["selected_node_ids"])
-            for attempt in same_run_attempts
-        ):
+        ran_unselected = Counter(
+            node_id
+            for node_id in shard["outcome_by_node_id"]
+            if node_id not in shard["selected_node_ids"]
+        )
+        if ran_unselected:
             report.errors.append(
-                f"Shard {partition_id} selected different tests on different pytest attempts."
+                f"Shard {partition_id} ran tests it did not select: "
+                + format_node_ids("unselected test(s)", ran_unselected)
             )
         else:
             pass
@@ -164,7 +172,9 @@ def verify_coverage(
             else:
                 pass
         else:
-            pass
+            report.errors.append(
+                f"Shard {partition_id} exited {shard['exit_status']} on its last attempt, so its tests did not all run and pass."
+            )
     commits = {
         reference["commit"],
         *(shard["commit"] for shard in final_shards.values()),
@@ -270,7 +280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     title = "CPU partition coverage: " + (
         "FAILED"
         if errors
-        else "each collected test was selected by exactly one shard, and every shard that exited 0 ran all of its tests"
+        else "each collected test was selected by exactly one shard, and every shard ran all of its tests and passed"
     )
     summary = "\n".join(
         [
