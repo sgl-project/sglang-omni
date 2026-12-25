@@ -687,6 +687,10 @@ func TestCheckSGLive(t *testing.T) {
 	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Code != ProblemConflict || p[0].Other != Task {
 		t.Fatalf("%+v", p)
 	}
+	f.Task.Keys, f.SessionsOn, f.Sessions[0] = "", true, f.SGLive.Shortcut
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Other != Session1 {
+		t.Fatalf("a session's keys: %+v", p)
+	}
 	f.SGLive.On = false
 	if p := Check(f); len(p) != 0 {
 		t.Fatalf("SGLive is off: %+v", p)
