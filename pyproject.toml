@@ -204,7 +204,6 @@ markers = [
 ]
 
 [tool.ruff.lint]
-exclude = ["tests/**"]
 select = [
     "ANN401",   # Disallow Any in function annotations
     "B006",     # Mutable argument defaults
