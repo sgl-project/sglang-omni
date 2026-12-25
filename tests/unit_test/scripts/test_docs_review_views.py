@@ -1073,6 +1073,16 @@ def test_no_confirmed_group_scores_by_report_order_on_every_small_group(
             assert isinstance(merged, dict)
             assert not {keys["caught"], keys["stale"]} & set(merged), members
             assert set(merged.values()) <= {keys[name] for name in members}
+            # The group counts once: a credited or a stale member stands for it, else an undecided one, else one false positive; a stale member always counts.
+            false_positive_ids = rows[0]["false_positive_ids"]
+            assert isinstance(false_positive_ids, list)
+            left = {name for name in members if keys[name] in false_positive_ids}
+            if "caught" in members or "stale" in members:
+                assert left == {"stale"} & set(members), members
+            elif "undecided" in members:
+                assert left == {"undecided"}, members
+            else:
+                assert len(left) == 1, members
 
 
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
