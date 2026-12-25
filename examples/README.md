@@ -32,6 +32,10 @@ that exports its preset map, then register that map in `_omni_launcher.py`.
 Keep model defaults, stage mutations, and request schemas in the model-local
 module; `_omni_launcher.py` owns only registry and CLI dispatch.
 
+## ExecuTorch speech recognition
+
+[`executorch_asr`](executorch_asr/README.md) times Qwen3-ASR 0.6B and MOSS-Transcribe-Diarize as ExecuTorch programs on an NVIDIA GPU. It is an experiment and needs its own environment.
+
 ## Qwen3-Omni Server
 
 Text output:

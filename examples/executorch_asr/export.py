@@ -1,0 +1,271 @@
+"""Export a speech recognition model and its DFlash draft to ExecuTorch programs for NVIDIA GPUs."""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import executorch.backends.cuda.quantize_op_dispatch  # noqa: F401  (sends quantized products to Triton kernels)
+import torch
+import torch._inductor.config as inductor_config
+import torch.nn as nn
+from draft import Draft, Prefill, Round
+from executorch.backends.cuda.cuda_backend import CudaBackend
+from executorch.backends.cuda.cuda_partitioner import CudaPartitioner
+from executorch.backends.cuda.dp4a_planar_int6_tensor import CudaDp4aPlanarInt6Tensor
+from executorch.examples.models.gemma4_31b.cuda_packers import (
+    pack_embedding_for_cuda,
+    pack_linear_for_cuda,
+)
+from executorch.exir import (
+    EdgeCompileConfig,
+    ExecutorchBackendConfig,
+    to_edge_transform_and_lower,
+)
+from executorch.exir.passes import MemoryPlanningPass
+from executorch.exir.passes.propagate_device_pass import PropagateDeviceConfig
+from executorch.extension.llm.export.quant.convert import to_default
+from executorch.extension.llm.export.quant.quantize import quantize_weight
+from executorch.extension.llm.export.quant.recipe import QuantConfig
+from huggingface_hub import snapshot_download
+from modules import QwenEncoder, load_checkpoint
+from torch._inductor.decomposition import conv1d_to_conv2d
+from torch._inductor.runtime.triton_heuristics import (
+    CachingAutotuner,
+    _KernelCompileResult,
+)
+from torch.export import Dim, ExportedProgram, export
+from torchao.quantization import IntxUnpackedToInt8Tensor
+from transformers import Qwen2TokenizerFast
+from triton import Config
+
+CACHE_LENGTH = 2048
+MAX_WINDOWS = 8
+MAX_AUDIO_ROWS = 1500
+# note (XXXXRT): an RTX 4090 or 5090 kernel has 99 KiB of shared memory, less than an H100's.
+RTX_SHARED_MEMORY_BYTES = 101376
+
+
+@dataclass(kw_only=True)
+class ModelSource:
+    checkpoint: str
+    checkpoint_revision: str
+    draft: str
+    draft_revision: str
+    is_attention_int6: bool
+
+
+MODELS = {
+    "qwen3-asr-0.6b": ModelSource(
+        checkpoint="Qwen/Qwen3-ASR-0.6B",
+        checkpoint_revision="5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+        draft="wilsonzheng0327/Qwen3-ASR-0.6B-dflash",
+        draft_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+        is_attention_int6=False,
+    ),
+    "moss-transcribe-diarize": ModelSource(
+        checkpoint="OpenMOSS-Team/MOSS-Transcribe-Diarize",
+        checkpoint_revision="10304d926740cf5a5cee05a268086e3265197910",
+        draft="wilsonzheng0327/MOSS-Transcribe-Diarize-dflash",
+        draft_revision="2e3f00b0932112e4f92a4ef67a4cd60ee855056c",
+        is_attention_int6=True,
+    ),
+}
+
+
+def least_error_scales(weight: torch.Tensor) -> torch.Tensor:
+    """For each group of 16 weights in a row, the int6 scale of the least squared error out of five."""
+    groups = weight.view(weight.shape[0], -1, 16, 1)
+    peaks = groups.abs().amax(2).clamp(min=1e-8)
+    steps = torch.tensor([31.0, 32.0, 33.0, 35.0, 37.0], device=weight.device)
+    scales = (peaks / steps).to(torch.bfloat16).float()
+    levels = (groups / scales[:, :, None]).round().clamp(-32, 31)
+    errors = (levels * scales[:, :, None] - groups).pow(2).sum(2)
+    return scales.gather(-1, errors.argmin(-1, keepdim=True))
+
+
+def quantize_int6(weight: torch.Tensor) -> CudaDp4aPlanarInt6Tensor:
+    # note (XXXXRT): in parts, because the output head would need 10 GB of GPU memory at once.
+    scales = torch.cat([least_error_scales(x) for x in weight.float().split(8192)])
+    levels = (weight.float().view(*scales.shape[:2], 16) / scales).round()
+    scales = scales[..., 0].to(torch.bfloat16)
+    return CudaDp4aPlanarInt6Tensor._from_intx_int8(
+        IntxUnpackedToInt8Tensor(
+            levels.clamp(-32, 31).to(torch.int8).view(weight.shape),
+            scales,
+            torch.zeros_like(scales, dtype=torch.int8),
+            torch.int6,
+            (1, 16),
+            torch.bfloat16,
+            None,
+        )
+    )
+
+
+def quantize(decoder: nn.Module, is_attention_int6: bool) -> None:
+    """Quantize products to int4 and embeddings to int8, or attention and output head to int6 with the embeddings left as they are.
+
+    int8 products have no kernel for the eight rows of a draft block.
+    """
+    int4 = QuantConfig(4, 32, False, "hqq")
+    for name, module in decoder.named_modules():
+        is_int6 = is_attention_int6 and (".self_attn." in name or name == "lm_head")
+        if isinstance(module, nn.Linear) and is_int6:
+            packed = quantize_int6(module.weight.cuda()).to("cpu")
+            module.weight = nn.Parameter(packed, requires_grad=False)
+        elif isinstance(module, nn.Linear):
+            weight = to_default(name, quantize_weight(module.weight.cuda(), int4))
+            pack_linear_for_cuda(module, {"weight": weight.to("cpu")})
+        elif isinstance(module, nn.Embedding) and not is_attention_int6:
+            int8 = QuantConfig(8, module.embedding_dim, True, "min_max")
+            weight = to_default(name, quantize_weight(module.weight.cuda(), int8))
+            pack_embedding_for_cuda(module, {"weight": weight.to("cpu")})
+
+
+def patch_long_prefill() -> None:
+    """Drop a kernel choice that only caches of 16384 rows and more use, but whose comparison limits every exported prefill to 511 rows."""
+    attention = importlib.import_module("executorch.backends.cuda.triton.kernels.sdpa")
+    assert CACHE_LENGTH < attention._TMA_PREFILL_LKV_THRESHOLD
+    attention._tma_prefill_config = lambda head_dim, query_len: None
+
+
+def target_architecture(architecture: str) -> None:
+    """Time kernels on this GPU, but package them for another architecture."""
+    os.environ["ET_CUDA_TARGET_SMEM_BYTES"] = str(RTX_SHARED_MEMORY_BYTES)
+    inductor_config.cuda.arch = architecture
+    precompile = CachingAutotuner._precompile_config
+
+    def load_then_precompile(
+        self: CachingAutotuner, config: Config, *, cc_override: str | int | None = None
+    ) -> _KernelCompileResult:
+        # note (XXXXRT): a kernel that a worker process compiled returns without its function, which compiling it again needs.
+        if cc_override is not None:
+            self._ensure_kernel_loaded()
+        return precompile(self, config, cc_override=cc_override)
+
+    CachingAutotuner._precompile_config = load_then_precompile
+
+
+def lower(programs: dict[str, ExportedProgram], name: str, output: Path) -> None:
+    """Compile the programs and write them as one name.pte with their weights in name.ptd."""
+    started = time.perf_counter()
+    partitioners = {
+        method: [
+            CudaPartitioner(
+                [
+                    CudaBackend.generate_method_name_compile_spec(method),
+                    CudaBackend.generate_data_name_compile_spec(name),
+                ]
+            )
+        ]
+        for method in programs
+    }
+    edge = to_edge_transform_and_lower(
+        programs,
+        partitioner=partitioners,
+        compile_config=EdgeCompileConfig(
+            _check_ir_validity=False, _skip_dim_order=True
+        ),
+    )
+    program = edge.to_executorch(
+        config=ExecutorchBackendConfig(
+            extract_delegate_segments=True,
+            emit_mutable_buffer_names=True,
+            memory_planning_pass=MemoryPlanningPass(
+                alloc_graph_input=False, alloc_graph_output=False
+            ),
+            propagate_device_config=PropagateDeviceConfig(
+                skip_h2d_for_method_inputs=True, skip_d2h_for_method_outputs=True
+            ),
+        )
+    )
+    with (output / f"{name}.pte").open("wb") as file:
+        program.write_to_file(file)
+    program.write_tensor_data_to_file(str(output))
+    print(f"{name}: exported in {time.perf_counter() - started:.0f} s", flush=True)
+
+
+@torch.no_grad()
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", choices=sorted(MODELS))
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--architecture",
+        choices=("89", "120"),
+        help="package for RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
+    )
+    arguments = parser.parse_args()
+    source, output = MODELS[arguments.model], arguments.output
+    patch_long_prefill()
+    if arguments.architecture:
+        target_architecture(arguments.architecture)
+
+    checkpoint = Path(
+        snapshot_download(source.checkpoint, revision=source.checkpoint_revision)
+    )
+    draft_folder = Path(snapshot_download(source.draft, revision=source.draft_revision))
+    output.mkdir(parents=True, exist_ok=True)
+    tokenizer = Qwen2TokenizerFast.from_pretrained(checkpoint)
+    tokenizer.backend_tokenizer.save(str(output / "tokenizer.json"))
+    settings = {
+        "model": arguments.model,
+        "cache_length": CACHE_LENGTH,
+        "encoder_windows": MAX_WINDOWS,
+    }
+    (output / "settings.json").write_text(json.dumps(settings))
+
+    encoder, decoder = load_checkpoint(checkpoint, CACHE_LENGTH)
+    encoder.cuda()
+    windows = Dim("windows", min=1, max=MAX_WINDOWS)
+    if isinstance(encoder, QwenEncoder):
+        mel = torch.zeros(2, 128, 800, dtype=torch.bfloat16, device="cuda")
+        encoder_inputs = (mel, torch.full((2,), 104, device="cuda"))
+    else:
+        encoder_inputs = (
+            torch.zeros(2, 80, 3000, dtype=torch.bfloat16, device="cuda"),
+        )
+    encode = export(
+        encoder,
+        encoder_inputs,
+        dynamic_shapes=tuple({0: windows} for _ in encoder_inputs),
+        strict=True,
+    )
+    # note (XXXXRT): Triton only has a kernel for two-dimensional convolutions.
+    encode = encode.run_decompositions(
+        {torch.ops.aten.conv1d.default: conv1d_to_conv2d}
+    )
+    lower({"encode": encode}, "encoder", output)
+    encoder.cpu()
+
+    draft = Draft(draft_folder, CACHE_LENGTH)
+    quantize(decoder, source.is_attention_int6)
+    quantize(draft, is_attention_int6=False)
+    decoder.cuda()
+    draft.cuda()
+    rows = Dim("rows", min=2, max=CACHE_LENGTH - 1)
+    audio_rows = Dim("audio_rows", min=2, max=MAX_AUDIO_ROWS)
+    hidden_size = decoder.embed_tokens.embedding_dim
+    prefill = export(
+        Prefill(decoder, draft),
+        (
+            torch.zeros(1, 300, dtype=torch.long, device="cuda"),
+            torch.zeros(208, hidden_size, dtype=torch.bfloat16, device="cuda"),
+            torch.zeros(300, dtype=torch.long, device="cuda"),
+            torch.arange(300, device="cuda"),
+        ),
+        dynamic_shapes=({1: rows}, {0: audio_rows}, {0: rows}, {0: rows}),
+        strict=True,
+    )
+    one = torch.zeros(1, dtype=torch.long, device="cuda")
+    draft_round = export(Round(decoder, draft), (one, one.clone()), strict=True)
+    lower({"round": draft_round, "prefill": prefill}, "decoder", output)
+
+
+if __name__ == "__main__":
+    main()
