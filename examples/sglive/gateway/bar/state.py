@@ -15,6 +15,7 @@ from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
 LINE_CHARACTERS = 120
+MAX_TEXT_CHARACTERS = 10_000
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
 QUEUED_LINES = 256
 EXIT_SECONDS = 2.0
@@ -668,33 +669,50 @@ class BarProcess:
         if not isinstance(event, dict) or self.control_loop is None:
             return
         try:
-            if event.get("type") == "bar_ack" and type(event.get("id")) is int:
+            event_type = event.get("type")
+            if event_type == "bar_ack" and type(event.get("id")) is int:
                 self.control_loop.call_soon_threadsafe(self.acknowledge, event["id"])
             elif (
-                event.get("type") == "bar_command"
+                event_type == "bar_command"
                 and event.get("command")
                 in ("toggle_mic", "stop", "end", "compose", "cancel_compose")
                 and self.command is not None
             ):
                 self.control_loop.call_soon_threadsafe(self.command, event["command"])
-            elif (
-                event.get("type") == "question_response"
-                and type(event.get("id")) is int
-                and event["id"] > 0
-                and isinstance(event.get("text"), str)
-                and 0 < len(event["text"].strip()) <= 10000
-                and self.reply is not None
-            ):
-                self.control_loop.call_soon_threadsafe(
-                    self.reply, event["id"], event["text"].strip()
-                )
-            elif (
-                event.get("type") == "bar_text"
-                and isinstance(event.get("text"), str)
-                and 0 < len(event["text"].strip()) <= 10000
-                and self.text is not None
-            ):
-                self.control_loop.call_soon_threadsafe(self.text, event["text"].strip())
+            elif event_type == "question_response":
+                text = event.get("text")
+                stripped_text = text.strip() if isinstance(text, str) else ""
+                if (
+                    type(event.get("id")) is int
+                    and event["id"] > 0
+                    and 0 < len(stripped_text) <= MAX_TEXT_CHARACTERS
+                    and self.reply is not None
+                ):
+                    self.control_loop.call_soon_threadsafe(
+                        self.reply, event["id"], stripped_text
+                    )
+                elif self.command is not None:
+                    self.control_loop.call_soon_threadsafe(
+                        self.command, "cancel_compose"
+                    )
+                else:
+                    pass
+            elif event_type == "bar_text":
+                text = event.get("text")
+                stripped_text = text.strip() if isinstance(text, str) else ""
+                if (
+                    0 < len(stripped_text) <= MAX_TEXT_CHARACTERS
+                    and self.text is not None
+                ):
+                    self.control_loop.call_soon_threadsafe(self.text, stripped_text)
+                elif self.command is not None:
+                    self.control_loop.call_soon_threadsafe(
+                        self.command, "cancel_compose"
+                    )
+                else:
+                    pass
+            else:
+                pass
         except RuntimeError:
             # The gateway may have closed its loop before the bar finished leaving.
             return
