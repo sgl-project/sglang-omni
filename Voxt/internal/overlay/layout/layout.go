@@ -87,13 +87,14 @@ const (
 	LiveMaxW   = LiveTextW + 2*LivePadX
 	LiveH      = RowH + LiveGap + LineH + 2*LivePadY
 	FadeW      = 16 // the line's left edge fades out over this, scrolled
-	// With Overlay.LiveLines: the capture bar is at least LinesW wide
-	// (330); its text wraps at LinesTextW from the first word, and
+	// With Overlay.LiveLines: the capture bar is LinesW wide, or as wide
+	// as the user drags it, from LinesMinW; its text wraps at LinesTextW from the first word, and
 	// the bar grows by its lines up to LinesMax of them (LineH each); past
 	// that they scroll in it, the newest showing. With no text the bar is
 	// its row alone (PillH).
-	LinesW     = 330
-	LinesTextW = LinesW - 2*LivePadX
+	LinesTextW = 480
+	LinesW     = LinesTextW + 2*LivePadX
+	LinesMinW  = 330
 	LinesMax   = 10
 	// After the waveform in the row, Gap before the matched group's name
 	// (SceneSize, at most SceneMaxW wide).

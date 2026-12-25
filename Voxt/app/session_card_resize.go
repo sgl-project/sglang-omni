@@ -20,7 +20,7 @@ func (c answerCardWindow) face() (mygo.Rectangle, int, int) {
 }
 func (c answerCardWindow) minFace() (int, int) {
 	if c.sizeKey() == recordingSizeKey {
-		return layout.LinesW, linesMinH
+		return layout.LinesMinW, linesMinH
 	}
 	return layout.AnswerW, layout.CardChrome + cardResizeBodyMin
 }

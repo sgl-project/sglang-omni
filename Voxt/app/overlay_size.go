@@ -43,15 +43,15 @@ func liveLinesKey(text, font string) ovSized {
 // linesMinH is the least height the recording bar with lines is dragged to.
 var linesMinH = layout.LinesHeight(cardResizeBodyMin)
 
-// linesFace is the bar's size with text in lines, at least minW wide: as
+// linesFace is the bar's size with text in lines, its row rowW wide: as
 // high as the text, or the size the user dragged it to.
-func linesFace(pill *sessionPillViewState, text string, minW int, input sessionOverlayLayoutInput) (int, int, bool) {
+func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
 	if pill.Frame.W > 0 {
-		w, h := layout.FitFace(pill.Frame.W, pill.Frame.H, minW, linesMinH, input.WorkArea, input.Overlay.Margin)
+		w, h := layout.FitFace(pill.Frame.W, pill.Frame.H, max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
 		return w, h, true
 	}
 	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont))
-	return minW, layout.LinesHeight(measured.h), exact
+	return max(layout.LinesW, rowW), layout.LinesHeight(measured.h), exact
 }
 
 func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 0, ""} }
@@ -232,11 +232,11 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			model.Width, model.Exact = workingCapsuleW(pill, measureWidth)
 			model.Height = layout.WorkH
 			if input.Overlay.LiveLines && pill.LockedText != "" { // the recording's face, as it was
-				minW, exact := max(layout.LinesW, model.Width), false
+				rowW, exact := model.Width, false
 				if model.LiveID == state.SessionID {
-					minW = max(minW, model.LiveWidth)
+					rowW = max(rowW, model.LiveWidth)
 				}
-				model.Width, model.Height, exact = linesFace(pill, pill.LockedText, minW, input)
+				model.Width, model.Height, exact = linesFace(pill, pill.LockedText, rowW, input)
 				model.Exact = model.Exact && exact
 			}
 			break
@@ -246,15 +246,15 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		text := pill.LiveText
 		hint := pill.LiveHint && pill.Starting // the starting icon says what it waits for: no text under the row
 		if input.Overlay.LiveLines {
-			minW := max(layout.LinesW, row+2*layout.LivePadX) // the pill's row may be wider than the lines
+			rowW := row + 2*layout.LivePadX // it may be wider than the lines
 			var exact bool
-			model.Width, model.Height, exact = linesFace(pill, text, minW, input)
+			model.Width, model.Height, exact = linesFace(pill, text, rowW, input)
 			if text == "" || hint {
 				model.Height = layout.PillH // the row alone, until the first word
 				break
 			}
 			model.Exact = model.Exact && exact
-			model.LiveID, model.LiveWidth = state.SessionID, minW // for when it works
+			model.LiveID, model.LiveWidth = state.SessionID, rowW // for when it works
 			break
 		}
 		model.Height = layout.PillH

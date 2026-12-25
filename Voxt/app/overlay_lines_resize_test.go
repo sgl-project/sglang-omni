@@ -25,6 +25,9 @@ func TestRecordingLinesResize(t *testing.T) {
 	tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
 	frames(tt)
 	w, h, from := a.ov.w, a.ov.h, a.ov.frame
+	if w != 480+2*layout.LivePadX {
+		t.Errorf("before a drag the bar is %d wide, want text 480 wide in it", w)
+	}
 	x, y := float32(layout.Pad+w-4), float32(layout.Pad+h-4)
 	tt.Press(x, y)
 	tt.Move(x+50, y+30)
@@ -57,7 +60,7 @@ func TestRecordingLinesResize(t *testing.T) {
 	}
 	a.resizeCard(cardEdgeRight|cardEdgeBottom, -5000, -5000)
 	a.endCardResize()
-	if a.ov.w != layout.LinesW || a.ov.h != linesMinH {
+	if a.ov.w != layout.LinesMinW || a.ov.h != linesMinH {
 		t.Errorf("dragged small: %d by %d", a.ov.w, a.ov.h)
 	}
 }
