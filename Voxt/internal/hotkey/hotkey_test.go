@@ -151,8 +151,6 @@ func TestBuildDefaults(t *testing.T) {
 	}
 }
 
-// TestBuildLeavesOutAHiddenNotes: hiding Notes in Settings → General
-// stops its shortcut, as hiding Translate stops Translate's (#4224).
 // TestBuildSGLive: its shortcut is a tap while it is on, and no other feature
 // loses its keys to it.
 func TestBuildSGLive(t *testing.T) {
@@ -175,6 +173,8 @@ func TestBuildSGLive(t *testing.T) {
 	}
 }
 
+// TestBuildLeavesOutAHiddenNotes: hiding Notes in Settings → General
+// stops its shortcut, as hiding Translate stops Translate's (#4224).
 func TestBuildLeavesOutAHiddenNotes(t *testing.T) {
 	f := settings.Defaults().Features
 	f.Hidden = []string{settings.HideNotes}
