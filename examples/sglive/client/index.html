@@ -854,7 +854,7 @@ ws.onmessage = async (message) => {
       throw error;
     }
   }
-  if (!ended && !parallel?.taskEvent(e)) displayEvent(e);
+  if (!ended && !parallel?.taskEvent(e)) return displayEvent(e);
 };
 function displayEvent(e) {
   if (e.type === "session_state") {
