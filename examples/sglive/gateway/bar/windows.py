@@ -1,16 +1,38 @@
-"""The status bar on Windows: a picture above every window that takes no click and no focus."""
+"""The status bar on Windows: a picture above every window. With --controls it takes clicks and text, and otherwise neither."""
 
 from __future__ import annotations
 
 import ctypes
+import json
+import math
+import os
 import queue
 import sys
 import time
 import tkinter
 from ctypes import wintypes
 
-from gateway.bar.image import BarFonts, draw_base, draw_wave
-from gateway.bar.state import BAR_HEIGHT, CARD_HEIGHT, GAP, WIDTH, Phase, start_reading
+from gateway.bar.image import (
+    BUTTON_LEFT,
+    STATUS_LEFT,
+    BarFonts,
+    Control,
+    control_at,
+    draw_base,
+    draw_wave,
+)
+from gateway.bar.state import (
+    BAR_HEIGHT,
+    CARD_HEIGHT,
+    GAP,
+    GLASS,
+    TEXT,
+    WIDTH,
+    BarView,
+    Phase,
+    button_command,
+    start_reading,
+)
 from PIL import Image, ImageFont
 
 MARGIN = 12
@@ -18,7 +40,10 @@ POLL_MILLISECONDS = 50
 GA_ROOT = 2
 GWL_EXSTYLE = -20
 # Layered lets the window show a picture with an opacity of its own for every pixel; transparent lets clicks fall through; no-activate keeps the focus where it was; a tool window has no taskbar button.
-BAR_STYLE = 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080
+CLICK_THROUGH = 0x00000020
+BAR_STYLE = 0x00080000 | CLICK_THROUGH | 0x08000000 | 0x00000080
+SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
+DRAG_THRESHOLD_POINTS = 4
 SPI_GETWORKAREA = 0x0030
 PER_MONITOR_AWARE = 2
 MONITOR_DEFAULTTOPRIMARY = 1
@@ -82,6 +107,7 @@ user32.GetWindowDisplayAffinity.argtypes = [
 ]
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetDC.restype, user32.GetDC.argtypes = wintypes.HDC, [wintypes.HWND]
 gdi32.CreateCompatibleDC.restype = wintypes.HDC
 gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
@@ -121,7 +147,97 @@ def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size)
 
 
+def send_message(message: dict[str, str | int]) -> None:
+    try:
+        sys.stdout.write(json.dumps(message) + "\n")
+        sys.stdout.flush()
+    except OSError:
+        # The gateway is gone, and the end of its events closes the bar.
+        pass
+
+
+def send_command(command: str) -> None:
+    send_message({"type": "bar_command", "command": command})
+
+
+def is_hidden_from_capture(window: int) -> bool:
+    """Leaves the window out of screen captures, and says whether this Windows can."""
+    affinity = wintypes.DWORD()
+    user32.SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
+    user32.GetWindowDisplayAffinity(window, ctypes.byref(affinity))
+    return affinity.value == WDA_EXCLUDEFROMCAPTURE
+
+
+class TextField:
+    """A text field over the status line, in a window of its own, as a picture cannot hold one. It has the keyboard only while it is open."""
+
+    def __init__(self, root: tkinter.Tk, scale: float) -> None:
+        self.window = tkinter.Toplevel(root)
+        self.window.withdraw()
+        self.window.overrideredirect(True)
+        self.window.attributes("-topmost", True)
+        # A negative size is in pixels, so it follows the scaling of the bar and not that of Tk.
+        self.entry = tkinter.Entry(
+            self.window,
+            font=("Microsoft YaHei UI", -round(13.5 * scale)),
+            background=GLASS,
+            foreground=TEXT,
+            insertbackground=TEXT,
+            borderwidth=0,
+            highlightthickness=0,
+        )
+        self.entry.pack(fill="both", expand=True)
+        self.window.update_idletasks()
+        self.handle = user32.GetAncestor(self.window.winfo_id(), GA_ROOT)
+        self.is_open = False
+        self.question_id: int | None = None
+        self.return_to: int | None = None
+        self.entry.bind("<Return>", lambda event: self.close(submit=True))
+        self.entry.bind("<Escape>", lambda event: self.stop())
+        self.entry.bind("<FocusOut>", lambda event: self.close(submit=False))
+
+    def open(self, question_id: int | None, geometry: str) -> None:
+        # The gateway holds the task while the user types.
+        send_command("compose")
+        self.is_open = True
+        self.question_id = question_id
+        self.return_to = user32.GetForegroundWindow()
+        self.window.geometry(geometry)
+        self.window.deiconify()
+        # Hidden again each time, as Tk can make a new window when it shows one.
+        self.handle = user32.GetAncestor(self.window.winfo_id(), GA_ROOT)
+        is_hidden_from_capture(self.handle)
+        user32.SetForegroundWindow(self.handle)
+        self.entry.focus_force()
+
+    def stop(self) -> None:
+        send_command("stop")
+        self.close(submit=False)
+
+    def close(self, submit: bool) -> None:
+        if not self.is_open:
+            return
+        else:
+            self.is_open = False
+        text = self.entry.get().strip()
+        # Tk takes two seconds to hide a window that still has the keyboard.
+        user32.SetForegroundWindow(self.return_to)
+        self.window.withdraw()
+        if submit and text:
+            self.entry.delete(0, "end")
+            if self.question_id is None:
+                send_message({"type": "bar_text", "text": text})
+            else:
+                send_message(
+                    {"type": "question_response", "id": self.question_id, "text": text}
+                )
+        else:
+            # The text stays for the next time.
+            send_command("cancel_compose")
+
+
 def main() -> None:
+    has_controls = "--controls" in sys.argv
     in_use = user32.GetForegroundWindow()
     # Note (Yanchuan Tang): per monitor, as in the gateway. With one setting for the whole process, Windows stretches the bar on a monitor whose scaling differs from it, which blurs it.
     shcore.SetProcessDpiAwareness(PER_MONITOR_AWARE)
@@ -155,16 +271,16 @@ def main() -> None:
     user32.SetWindowLongW(
         window, GWL_EXSTYLE, user32.GetWindowLongW(window, GWL_EXSTYLE) | BAR_STYLE
     )
-    affinity = wintypes.DWORD()
-    user32.SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
-    user32.GetWindowDisplayAffinity(window, ctypes.byref(affinity))
-    if affinity.value != WDA_EXCLUDEFROMCAPTURE:
+    if not is_hidden_from_capture(window):
         # Note (Yanchuan Tang): an older Windows would capture the bar, as itself or as a black box, and the model would act on what it sees. No bar is the safe way out.
         sys.exit(
             "The status bar needs Windows 10 version 2004 or later; running without it."
         )
     # Note (Yanchuan Tang): reading starts only now that the bar is sure to stay. Python aborts a process that leaves while a thread of it waits on the input, with a fatal error after the message above.
     views = start_reading()
+    field = TextField(root, scale) if has_controls else None
+    # How far the user has dragged the bar from its place.
+    moved_x = moved_y = 0
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(screen)
     pixels = ctypes.c_void_p()
@@ -172,8 +288,17 @@ def main() -> None:
     bitmap_size = None
     opacity = BLENDFUNCTION(0, 0, 255, AC_SRC_ALPHA)
 
+    def place() -> None:
+        """Puts the bar where the user left it, inside the work area."""
+        nonlocal left, top
+        middle = work_area.left + (work_area.right - work_area.left - width) // 2
+        lowest = work_area.bottom - height - round(MARGIN * scale)
+        left = max(work_area.left, min(middle + moved_x, work_area.right - width))
+        top = max(work_area.top, min(lowest + moved_y, work_area.bottom - height))
+        root.geometry(f"{width}x{height}+{left}+{top}")
+
     def show(picture: Image.Image) -> None:
-        nonlocal bitmap, original_bitmap, bitmap_size, width, height, left, top
+        nonlocal bitmap, original_bitmap, bitmap_size, width, height
         if bitmap_size != picture.size:
             width, height = picture.size
             # A negative height puts the first row at the top, as in the picture.
@@ -199,9 +324,7 @@ def main() -> None:
                 gdi32.DeleteObject(bitmap)
             bitmap = replacement
             bitmap_size = picture.size
-            left = work_area.left + (work_area.right - work_area.left - width) // 2
-            top = work_area.bottom - height - round(MARGIN * scale)
-            root.geometry(f"{width}x{height}+{left}+{top}")
+            place()
         # Windows wants blue first, and every color already multiplied by its opacity.
         data = picture.convert("RGBa").tobytes("raw", "BGRa")
         ctypes.memmove(pixels, data, len(data))
@@ -219,9 +342,95 @@ def main() -> None:
 
     phase = Phase.IDLE
     base: Image.Image | None = None
+    current: BarView | None = None
+    is_shown = not has_controls
+    pressed_at: tuple[int, int] | None = None
+    drag_from: tuple[int, int] | None = None
+
+    def set_click_through(is_through: bool) -> None:
+        style = user32.GetWindowLongW(window, GWL_EXSTYLE)
+        wanted = style | CLICK_THROUGH if is_through else style & ~CLICK_THROUGH
+        if wanted != style:
+            user32.SetWindowLongW(window, GWL_EXSTYLE, wanted)
+        else:
+            pass
+
+    def press(event: tkinter.Event) -> None:
+        nonlocal pressed_at, drag_from
+        pressed_at, drag_from = (event.x_root, event.y_root), None
+
+    def drag(event: tkinter.Event) -> None:
+        nonlocal moved_x, moved_y, drag_from
+        if pressed_at is None:
+            return
+        elif drag_from is None:
+            distance = math.dist(pressed_at, (event.x_root, event.y_root))
+            if distance < DRAG_THRESHOLD_POINTS * scale:
+                return
+            else:
+                drag_from = pressed_at
+        else:
+            pass
+        start_left, start_top = left, top
+        step_x, step_y = event.x_root - drag_from[0], event.y_root - drag_from[1]
+        drag_from = event.x_root, event.y_root
+        moved_x, moved_y = moved_x + step_x, moved_y + step_y
+        place()
+        # A step past the edge of the work area is dropped, so the way back starts at once.
+        moved_x += left - start_left - step_x
+        moved_y += top - start_top - step_y
+        if base is not None:
+            show(draw_wave(base, phase, time.monotonic(), scale))
+        else:
+            pass
+
+    def release(event: tkinter.Event) -> None:
+        nonlocal pressed_at
+        was_pressed, pressed_at = pressed_at is not None and drag_from is None, None
+        if was_pressed and current is not None and current.interactive:
+            click(control_at(event.x / scale, event.y / scale, height / scale))
+        else:
+            pass
+
+    def click(control: Control | None) -> None:
+        if control is Control.CLOSE:
+            field.close(submit=False)
+            send_command("end")
+        elif control is Control.BUTTON:
+            command = button_command(current)
+            if command is not None:
+                send_command(command)
+            else:
+                pass
+        elif control is Control.COMPOSE and not field.is_open:
+            field_height = round(24 * scale)
+            field_top = top + height - round((BAR_HEIGHT + 24) / 2 * scale)
+            field_left = left + round(STATUS_LEFT * scale)
+            field_width = round((BUTTON_LEFT - 8 - STATUS_LEFT) * scale)
+            field.open(
+                None if current.confirming else current.question_id,
+                f"{field_width}x{field_height}+{field_left}+{field_top}",
+            )
+        else:
+            pass
+
+    if has_controls:
+        send_message({"type": "bar_process", "id": os.getpid()})
+        root.bind("<ButtonPress-1>", press)
+        root.bind("<B1-Motion>", drag)
+        root.bind("<ButtonRelease-1>", release)
+        # Nothing is connected yet.
+        user32.ShowWindow(window, SW_HIDE)
+    else:
+        pass
 
     def hand_back() -> None:
         nonlocal in_use
+        if field is not None and field.is_open:
+            # The user is typing into the bar.
+            return
+        else:
+            pass
         # Note (Yanchuan Tang): the first window of a new process comes up in front and takes the keyboard, whatever its styles say, so it is handed back to the window that had it.
         in_front = user32.GetForegroundWindow()
         if in_front == window:
@@ -234,9 +443,10 @@ def main() -> None:
         root.bind(moment, lambda event: hand_back())
 
     def refresh() -> None:
-        nonlocal phase, base
+        nonlocal phase, base, current, is_shown
         hand_back()
         latest = None
+        ack_ids = []
         while True:
             try:
                 view = views.get_nowait()
@@ -246,12 +456,34 @@ def main() -> None:
                 root.destroy()
                 return
             latest = view
+            if view.pointer_ack_id is not None:
+                ack_ids.append(view.pointer_ack_id)
+            else:
+                pass
+        if latest is not None and has_controls:
+            current = latest
+            set_click_through(not latest.interactive)
+            for ack_id in ack_ids:
+                send_message({"type": "bar_ack", "id": ack_id})
+            if latest.connected != is_shown:
+                is_shown = latest.connected
+                user32.ShowWindow(window, SW_SHOWNOACTIVATE if is_shown else SW_HIDE)
+            else:
+                pass
+            if not latest.interactive:
+                # A click of the agent must not land in the text field either.
+                field.close(submit=False)
+            else:
+                pass
+        else:
+            pass
         if latest is not None:
             phase, base = latest.phase, draw_base(
                 latest,
                 scale,
                 fonts,
                 max_height=work_area.bottom - work_area.top - round(2 * MARGIN * scale),
+                controls=has_controls,
             )
         # An idle wave stands still, so the window is left alone until the view changes.
         if base is not None and (latest is not None or phase is not Phase.IDLE):
