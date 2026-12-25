@@ -624,7 +624,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     /// Self-heals Aliyun speech configs corrupted by Build 141's `/v1/models` auto-enable dump
-    /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` overwriting the user's working ASR model).
+    /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` or file-only `fun-asr-flash-2026-06-15`
+    /// overwriting the user's working ASR model).
     @discardableResult
     public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
         var changed = false
@@ -632,7 +633,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         if speech.engine == .remote,
            SavedProviderProfile.canonicalPreset(for: speech.preset) == "aliyun" {
             let trimmed = speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !ProviderModelDiscovery.isLikelySpeechModel(trimmed) {
+            if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
                 speech.model = fallbackModel
                 changed = true
             }
@@ -643,18 +644,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 continue
             }
             let trimmed = savedSpeechServices[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !ProviderModelDiscovery.isLikelySpeechModel(trimmed) {
+            if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
                 savedSpeechServices[idx].model = fallbackModel
                 changed = true
             }
         }
         for idx in providerAccounts.indices where providerAccounts[idx].providerID == "aliyun" {
             let enabled = providerAccounts[idx].enabledModels
-            let hasNonASRQwenAudio = enabled.contains { raw in
-                let lower = raw.lowercased()
-                return lower.hasPrefix("qwen-audio-") && !ProviderModelDiscovery.isLikelySpeechModel(raw)
-            }
-            if enabled.count >= 50 && hasNonASRQwenAudio && !enabled.contains(fallbackModel) {
+            if enabled.count >= 50 && !enabled.contains(fallbackModel) {
                 providerAccounts[idx].enabledModels = []
                 changed = true
             }

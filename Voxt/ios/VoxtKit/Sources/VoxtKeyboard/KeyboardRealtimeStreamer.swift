@@ -70,6 +70,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     private var isSendingFrame = false
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyTimeoutTask: Task<Void, Never>?
+    private var aliyunSessionUpdateSent = false
+    private var aliyunCreatedFallbackTask: Task<Void, Never>?
     private var uncommittedPCMBytes = 0
     private var softCommitInFlight = false
 
@@ -113,10 +115,14 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.sonioxRealtime, wsURL, plan.model)
             case "ws_aliyun_realtime":
-                guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
+                guard plan.stream,
+                      SpeechModelCompatibility.isSupportedSpeechModel(plan.model, forProvider: "aliyun"),
+                      let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.aliyunRealtime, wsURL, plan.model)
             case "ws_aliyun_inference":
-                guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
+                guard plan.stream,
+                      SpeechModelCompatibility.isSupportedSpeechModel(plan.model, forProvider: "aliyun"),
+                      let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.aliyunInference, wsURL, plan.model)
             case "http_multipart":
                 guard let rt = plan.realtimeURL, !rt.isEmpty, let wsURL = URL(string: rt) else { return nil }
@@ -149,6 +155,9 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             let model = config.speechModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "fun-asr-realtime"
                 : config.speechModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard SpeechModelCompatibility.isSupportedSpeechModel(model, forProvider: "aliyun") else {
+                return nil
+            }
             let lowerModel = model.lowercased()
             // Non-realtime Qwen3 ASR models (e.g. qwen3-asr-flash) use HTTP /compatible-mode/v1/chat/completions
             // with native system context rather than DashScope's WebSocket inference/realtime APIs.
@@ -771,10 +780,46 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 }
                 self.markReadyAndFlush(ws)
             }
-        case .aliyunRealtime, .aliyunInference:
+        case .aliyunRealtime:
+            let fallback = Task.detached(priority: .userInitiated) { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                self?.sendAliyunSessionUpdateOnce(ws)
+            }
+            let cancelNow: Bool = lock.withLock {
+                if closed || aliyunSessionUpdateSent {
+                    return true
+                }
+                aliyunCreatedFallbackTask?.cancel()
+                aliyunCreatedFallbackTask = fallback
+                return false
+            }
+            if cancelNow {
+                fallback.cancel()
+            }
+        case .aliyunInference:
             enqueueFrame(.string(json)) { [weak self] err in
                 if let err { self?.markFailed("init_send:\(err.localizedDescription)") }
             }
+        }
+    }
+
+    private func sendAliyunSessionUpdateOnce(_ ws: URLSessionWebSocketTask) {
+        let (shouldSend, fallbackToCancel): (Bool, Task<Void, Never>?) = lock.withLock {
+            guard !closed, task === ws, !aliyunSessionUpdateSent else { return (false, nil) }
+            aliyunSessionUpdateSent = true
+            let t = aliyunCreatedFallbackTask
+            aliyunCreatedFallbackTask = nil
+            return (true, t)
+        }
+        fallbackToCancel?.cancel()
+        guard shouldSend else { return }
+        guard let json = buildInitialHandshakeJSONForTesting() else {
+            markFailed("marshal_init")
+            return
+        }
+        enqueueFrame(.string(json)) { [weak self] err in
+            if let err { self?.markFailed("init_send:\(err.localizedDescription)") }
         }
     }
 
@@ -982,6 +1027,12 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 }
                 handleServerEvent(data)
             } catch {
+                let keepText = (mode == .aliyunRealtime || mode == .aliyunInference)
+                    && lock.withLock { finishing && !joinedLocked().isEmpty }
+                if keepText {
+                    completeFinishIfWaiting(fallbackReason: nil)
+                    return
+                }
                 markFailed("recv:\(error.localizedDescription)")
                 return
             }
@@ -1130,6 +1181,11 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         guard let ev = try? JSONDecoder().decode(ServerEvent.self, from: data),
               let evType = ev.type else { return }
         switch evType {
+        case "session.created":
+            if mode == .aliyunRealtime, let ws = lock.withLock({ task }) {
+                sendAliyunSessionUpdateOnce(ws)
+            }
+
         case "session.updated":
             if mode == .aliyunRealtime, let ws = lock.withLock({ task }) {
                 markReadyAndFlush(ws)
@@ -1300,8 +1356,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     }
 
     private func closeInternal(reason: String) {
-        let (ws, recv, timer): (URLSessionWebSocketTask?, Task<Void, Never>?, Task<Void, Never>?) = lock.withLock {
-            if closed { return (nil, nil, nil) }
+        let (ws, recv, timer, createdTimer): (URLSessionWebSocketTask?, Task<Void, Never>?, Task<Void, Never>?, Task<Void, Never>?) = lock.withLock {
+            if closed { return (nil, nil, nil, nil) }
             closed = true
             let w = task
             task = nil
@@ -1309,12 +1365,15 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             receiveTask = nil
             let t = finishTimeoutTask
             finishTimeoutTask = nil
+            let ct = aliyunCreatedFallbackTask
+            aliyunCreatedFallbackTask = nil
             pendingChunks.removeAll(keepingCapacity: false)
             outgoingQueue.removeAll(keepingCapacity: false)
             outgoingHead = 0
             isSendingFrame = false
-            return (w, r, t)
+            return (w, r, t, ct)
         }
+        createdTimer?.cancel()
         timer?.cancel()
         recv?.cancel()
         ws?.cancel(with: .normalClosure, reason: Data(reason.utf8))

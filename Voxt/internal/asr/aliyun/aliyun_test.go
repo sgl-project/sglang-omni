@@ -1,11 +1,16 @@
 package aliyun
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/asrtest"
 )
@@ -283,5 +288,172 @@ func TestCloseAfterFinal(t *testing.T) {
 	st.Close()
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("Close took %v", d)
+	}
+}
+
+func TestNewRejectsNonRealtimeFileModels(t *testing.T) {
+	for _, m := range []string{
+		"fun-asr-flash-2026-06-15",
+		"fun-asr-flash",
+		"fun-asr-mtl",
+		"paraformer-v2",
+		"sensevoice-v1",
+	} {
+		if _, err := New(asr.Config{Key: "k", Model: m}); asr.KindOf(err) != asr.KindConfig {
+			t.Errorf("non-realtime model %q: got %v, want KindConfig", m, err)
+		}
+	}
+	for _, ok := range []string{
+		"fun-asr-realtime",
+		"fun-asr-realtime-2026-02-28",
+		"paraformer-realtime-v2",
+		"qwen3-asr-flash-realtime-2026-02-10",
+		"qwen-audio-3.0-asr-flash-streaming",
+		"something-new",
+	} {
+		if _, err := New(asr.Config{Key: "k", Model: ok}); err != nil {
+			t.Errorf("valid model %q unexpectedly rejected: %v", ok, err)
+		}
+	}
+}
+
+func TestRealtimeWaitsForSessionCreatedBeforeUpdate(t *testing.T) {
+	var sawEarlyUpdate atomic.Bool
+	var sentCreated atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := r.Context()
+
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			for {
+				_, data, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				var msg struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(data, &msg) != nil {
+					continue
+				}
+				if msg.Type == "session.update" {
+					if !sentCreated.Load() {
+						sawEarlyUpdate.Store(true)
+						conn.CloseNow()
+						return
+					}
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.updated"}`))
+				} else if msg.Type == "session.finish" {
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.finished"}`))
+					return
+				}
+			}
+		}()
+
+		time.Sleep(40 * time.Millisecond)
+		sentCreated.Store(true)
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created"}`))
+		<-readDone
+	}))
+	defer srv.Close()
+
+	c, err := New(asr.Config{Key: testKey, Model: "qwen3-asr-flash-realtime-2026-02-10", Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, err := c.Open(ctx, asr.StreamRequest{SampleRate: asr.SampleRate})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+	if sawEarlyUpdate.Load() {
+		t.Fatal("client sent session.update before receiving session.created")
+	}
+	_ = st.Finish()
+	for range st.Events() {
+	}
+}
+
+func TestRealtimeTrailingEOFPreservesTranscriptAndSalvage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := r.Context()
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created"}`))
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			switch msg.Type {
+			case "session.update":
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.updated"}`))
+			case "session.finish":
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"1","transcript":"你好世界","language":"zh"}`))
+				time.Sleep(15 * time.Millisecond)
+				// Force raw TCP EOF without session.finished or WS close frame.
+				conn.CloseNow()
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(asr.Config{Key: testKey, Model: "qwen3-asr-flash-realtime-2026-02-10", Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, err := c.Open(ctx, asr.StreamRequest{SampleRate: asr.SampleRate})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+	if err := st.Send(make([]byte, 3200)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	var gotFinal string
+	var gotErr error
+	for ev := range st.Events() {
+		switch ev.Kind {
+		case asr.EventFinal:
+			gotFinal = ev.Text
+		case asr.EventError:
+			gotErr = ev.Err
+		}
+	}
+	if gotErr != nil {
+		t.Fatalf("trailing EOF discarded transcript with error: %v", gotErr)
+	}
+	if gotFinal != "你好世界" {
+		t.Fatalf("gotFinal = %q, want %q", gotFinal, "你好世界")
+	}
+	salv, ok := st.(asr.Salvager)
+	if !ok {
+		t.Fatalf("aliyun stream does not implement asr.Salvager")
+	}
+	if got := salv.Salvage(); got != "你好世界" {
+		t.Fatalf("Salvage() = %q, want %q", got, "你好世界")
 	}
 }

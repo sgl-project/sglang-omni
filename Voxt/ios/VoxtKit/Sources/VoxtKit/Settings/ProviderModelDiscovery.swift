@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// OpenAI-compatible `GET /models` model discovery helper for custom providers.
 /// Works identically with standard OAuth 2.1 Bearer tokens and static API keys.
@@ -96,30 +97,13 @@ public enum ProviderModelDiscovery {
         "asr",
     ]
 
-    private static let speechModelTokens = [
-        "whisper",
-        "transcribe",
-        "asr",
-        "stt",
-        "voxtral",
-        "sensevoice",
-        "paraformer",
-        "scribe",
-        "nova-",
-        "stepaudio",
-    ]
+    public static func isLikelySpeechModel(_ id: String) -> Bool {
+        SpeechModelCompatibility.isLikelySpeechModel(id)
+    }
 
-    private static let nonSpeechModelTokens = [
-        "tts",
-        "cosyvoice",
-        "sambert",
-        "omni",
-        "voice-chat",
-        "speech-to-speech",
-        "s2s",
-        "realtime-preview",
-        "-chat",
-    ]
+    public static func isSupportedSpeechModel(_ id: String, forProvider providerID: String) -> Bool {
+        SpeechModelCompatibility.isSupportedSpeechModel(id, forProvider: providerID)
+    }
 
     public static func modelsEndpointURL(from rawBaseURL: String) -> URL? {
         var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -237,17 +221,6 @@ public enum ProviderModelDiscovery {
             return true
         }
         return false
-    }
-
-    public static func isLikelySpeechModel(_ id: String) -> Bool {
-        let lower = id.lowercased()
-        if nonSpeechModelTokens.contains(where: { lower.contains($0) }) {
-            return false
-        }
-        if lower.hasPrefix("qwen-audio-") && !(lower.contains("asr") || lower.contains("transcribe")) {
-            return false
-        }
-        return speechModelTokens.contains(where: { lower.contains($0) })
     }
 
     public static func isLikelyLanguageModel(_ id: String) -> Bool {

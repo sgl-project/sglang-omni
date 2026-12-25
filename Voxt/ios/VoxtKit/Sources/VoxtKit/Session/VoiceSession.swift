@@ -1898,6 +1898,12 @@ public final class VoiceSession: ObservableObject {
                             try await session.append(next[...])
                         } catch {
                             self.liveStreamFailed = true
+                            self.env.diagnostics.record(.asr, "asr.stream.error", fields: [
+                                "phase": "push",
+                                "preset": speechPreset,
+                                "model": snapshot.speech.model,
+                                "err": "\(error)",
+                            ])
                             await session.cancel()
                             self.liveStream = nil
                             return
@@ -1907,6 +1913,12 @@ public final class VoiceSession: ObservableObject {
                 }
             } catch {
                 self.liveStreamFailed = true
+                self.env.diagnostics.record(.asr, "asr.stream.error", fields: [
+                    "phase": "start",
+                    "preset": speechPreset,
+                    "model": snapshot.speech.model,
+                    "err": "\(error)",
+                ])
             }
         }
     }

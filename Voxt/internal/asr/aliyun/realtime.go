@@ -100,6 +100,8 @@ func (p *realtimeProto) sessionUpdate() []byte {
 
 func (p *realtimeProto) start() [][]byte { return [][]byte{p.sessionUpdate()} }
 
+func (p *realtimeProto) waitCreated() bool { return true }
+
 func (p *realtimeProto) audio(frame []byte) (websocket.MessageType, []byte) {
 	return websocket.MessageText, mustJSON(rtEvent{EventID: p.eventID(), Type: "input_audio_buffer.append", Audio: base64.StdEncoding.EncodeToString(frame)})
 }
@@ -129,6 +131,8 @@ func (p *realtimeProto) handle(data []byte, finishing bool) (step, error) {
 		return stepIgnore, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(ev.Type)) {
+	case "session.created":
+		return stepCreated, nil
 	case "session.updated":
 		return stepStarted, nil
 	case "conversation.item.input_audio_transcription.text":

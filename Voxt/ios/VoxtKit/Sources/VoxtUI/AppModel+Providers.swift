@@ -325,7 +325,7 @@ extension AppModel {
             let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom"
                 ? updated.llmBaseURL
                 : updated.speechEndpoint
-            let hasEnabledSpeech = updated.enabledModels.contains(where: { ProviderModelDiscovery.isLikelySpeechModel($0) })
+            let hasEnabledSpeech = updated.enabledModels.contains(where: { ProviderModelDiscovery.isSupportedSpeechModel($0, forProvider: canonical) })
             let resolvedModel: String = {
                 let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !existingModel.isEmpty,
@@ -338,17 +338,20 @@ extension AppModel {
                 }
                 if let firstSpeech = updated.enabledModels.first(where: {
                     let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelySpeechModel(trimmed)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
                 }) {
                     return firstSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if !updated.supportsLanguage,
-                   let firstEnabled = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                   let firstEnabled = updated.enabledModels.first(where: {
+                       let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                       return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+                   }) {
                     return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if let firstCustomSpeech = updated.customModelIDs.first(where: {
                     let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelySpeechModel(trimmed)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
                 }) {
                     return firstCustomSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -513,13 +516,13 @@ extension AppModel {
         let cachedBase = discoveryBaseURL(for: account)
         if !cachedBase.isEmpty, let cached = ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults) {
             for m in cached where !m.isEmpty && !list.contains(m) {
-                if !account.supportsLanguage || ProviderModelDiscovery.isLikelySpeechModel(m) {
+                if ProviderModelDiscovery.isSupportedSpeechModel(m, forProvider: canonical) {
                     list.append(m)
                 }
             }
         }
         for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
-            if !account.supportsLanguage || ProviderModelDiscovery.isLikelySpeechModel(custom) {
+            if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
                 list.append(custom)
             }
         }
@@ -636,7 +639,11 @@ extension AppModel {
             if let llmSlot = llmSlotID(for: updated),
                let idx = settings.savedLanguageModels.firstIndex(where: { $0.id == llmSlot }),
                settings.savedLanguageModels[idx].model == cleanModel {
-                let fallback = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? ""
+                let llmCanonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+                let fallback = updated.enabledModels.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
+                }) ?? presets.first(where: { $0.id == llmCanonical })?.defaultModel ?? ""
                 settings.savedLanguageModels[idx].model = fallback
                 if settings.languageModel.preset == llmSlot {
                     settings.languageModel.model = fallback
@@ -645,7 +652,11 @@ extension AppModel {
             if let speechSlot = speechSlotID(for: updated),
                let idx = settings.savedSpeechServices.firstIndex(where: { $0.id == speechSlot }),
                settings.savedSpeechServices[idx].model == cleanModel {
-                let fallback = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? ""
+                let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+                let fallback = updated.enabledModels.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: speechCanonical)
+                }) ?? speechPresets.first(where: { $0.id == speechCanonical })?.defaultModel ?? ""
                 settings.savedSpeechServices[idx].model = fallback
                 if settings.speech.preset == speechSlot {
                     settings.speech.model = fallback

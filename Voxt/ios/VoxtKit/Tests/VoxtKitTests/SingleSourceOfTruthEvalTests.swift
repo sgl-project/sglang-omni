@@ -325,4 +325,99 @@ struct SingleSourceOfTruthEvalTests {
         #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
         #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.isEmpty == true)
     }
+
+    @Test func speechModelFilterRejectsNonRealtimeAliyunModels() {
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-flash-2026-06-15", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-mtl", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("paraformer-v2", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("sensevoice-v1", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-flash-8k-realtime", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("qwen-audio-3.1-realtime-flash", forProvider: "aliyun"))
+
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-realtime", forProvider: "aliyun"))
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-realtime-2026-02-28", forProvider: "aliyun"))
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("qwen3-asr-flash-realtime", forProvider: "aliyun"))
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("qwen3-asr-flash-realtime-2026-02-10", forProvider: "aliyun"))
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("qwen3-asr-flash", forProvider: "aliyun"))
+        #expect(ProviderModelDiscovery.isSupportedSpeechModel("qwen-audio-3.0-asr-flash-streaming", forProvider: "aliyun"))
+    }
+
+    @Test @MainActor
+    func corruptedAliyunFileModelAndBloatedListWithoutQwenAudioSelfHeal() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var bad = AppSettings()
+        bad.speech.engine = .remote
+        bad.speech.preset = "aliyun"
+        bad.speech.model = "fun-asr-flash-2026-06-15"
+        bad.savedSpeechServices = [
+            SavedProviderProfile(id: "aliyun", preset: "aliyun", endpoint: "", model: "fun-asr-flash-2026-06-15")
+        ]
+        // 60 models with NO qwen-audio-* entry and NO fun-asr-realtime.
+        let bloated = (0..<60).map { "qwen-chat-\($0)" }
+        bad.providerAccounts = [
+            ProviderAccount(id: "aliyun", providerID: "aliyun", supportsSpeech: true, supportsLanguage: true, enabledModels: bloated)
+        ]
+        try SettingsStore(directory: dir).save(bad)
+
+        let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
+        #expect(app.settings.speech.model == "fun-asr-realtime")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
+        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.isEmpty == true)
+    }
+
+    @Test @MainActor
+    func setModelEnabledFiltersFallbackByCapabilityOnDualAliyunAccount() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.leb.fallback.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
+        var (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-test")
+        #expect(err == nil)
+        acct.enabledModels = ["qwen-plus", "qwen-max", "qwen3-asr-flash-realtime", "fun-asr-realtime"]
+        _ = app.saveProviderAccount(acct)
+
+        app.activateSpeechModel(account: acct, model: "qwen3-asr-flash-realtime")
+        app.activateLanguageModel(account: acct, model: "qwen-plus")
+
+        // Disabling active speech model must fall back to another speech model, never an LLM.
+        app.setModelEnabled(false, modelID: "qwen3-asr-flash-realtime", accountID: acct.id)
+        #expect(app.settings.speech.model == "fun-asr-realtime")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
+
+        // Disabling active language model must fall back to another language model, never an ASR model.
+        app.setModelEnabled(false, modelID: "qwen-plus", accountID: acct.id)
+        #expect(app.settings.languageModel.model == "qwen-max")
+        #expect(app.settings.savedLanguageModels.first(where: { $0.id == "dashscope" })?.model == "qwen-max")
+    }
+
+    @Test func keyboardRealtimeStreamerRejectsNonRealtimeAliyunModels() {
+        let base = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "aliyun",
+            speechModel: "fun-asr-flash-2026-06-15",
+            liveStreamingEnabled: true
+        )
+        #expect(!KeyboardRealtimeStreamer.supports(config: base, apiKey: "sk-test"))
+
+        var voiceChat = base
+        voiceChat.speechModel = "qwen-audio-3.1-realtime-flash"
+        #expect(!KeyboardRealtimeStreamer.supports(config: voiceChat, apiKey: "sk-test"))
+
+        var validRealtime = base
+        validRealtime.speechModel = "qwen3-asr-flash-realtime-2026-02-10"
+        #expect(KeyboardRealtimeStreamer.supports(config: validRealtime, apiKey: "sk-test"))
+
+        var validInference = base
+        validInference.speechModel = "fun-asr-realtime"
+        #expect(KeyboardRealtimeStreamer.supports(config: validInference, apiKey: "sk-test"))
+    }
 }

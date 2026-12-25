@@ -155,6 +155,8 @@ func contextText(hints []string, prompt string, withHints bool) string {
 
 func (p *inferenceProto) start() [][]byte { return [][]byte{p.runTask()} }
 
+func (p *inferenceProto) waitCreated() bool { return false }
+
 func (p *inferenceProto) audio(frame []byte) (websocket.MessageType, []byte) {
 	return websocket.MessageBinary, frame
 }

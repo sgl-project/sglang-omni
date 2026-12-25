@@ -223,6 +223,23 @@ func isNonASRModel(name string) bool {
 	return false
 }
 
+// isNonRealtimeFileModel rejects DashScope batch/file ASR models (such as
+// fun-asr-flash-2026-06-15, fun-asr-mtl, paraformer-v2, sensevoice-v1) that
+// do not speak the WebSocket realtime/inference streaming protocol.
+func isNonRealtimeFileModel(name string) bool {
+	n := norm(name)
+	if strings.HasPrefix(n, "fun-asr") && !strings.Contains(n, "realtime") && !strings.Contains(n, "streaming") {
+		return true
+	}
+	if strings.HasPrefix(n, "paraformer") && !strings.Contains(n, "realtime") {
+		return true
+	}
+	if strings.HasPrefix(n, "sensevoice") {
+		return true
+	}
+	return false
+}
+
 // Endpoint is the WebSocket URL for what the user typed and model:
 //
 //   - "" is the Beijing default of the model's protocol.
@@ -309,6 +326,9 @@ func New(cfg asr.Config) (*Client, error) {
 	info := modelInfo(name)
 	if isNonASRModel(name) {
 		return nil, asr.Errorf(ID, asr.KindConfig, "model %s is not a speech-to-text (ASR) model; switch to fun-asr-realtime or qwen3-asr-flash-realtime", name)
+	}
+	if isNonRealtimeFileModel(name) {
+		return nil, asr.Errorf(ID, asr.KindConfig, "model %s is a batch/file model and does not support realtime streaming; switch to fun-asr-realtime, qwen3-asr-flash-realtime, or qwen3-asr-flash", name)
 	}
 	if info.rate8k {
 		return nil, asr.Errorf(ID, asr.KindConfig, "model %s takes 8 kHz telephone audio only; Voxt records at 16 kHz", name)
