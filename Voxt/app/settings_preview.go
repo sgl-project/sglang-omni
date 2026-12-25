@@ -6,7 +6,6 @@ package main
 
 import (
 	"math"
-	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
@@ -19,7 +18,7 @@ const (
 	// barPreviewNear and barPreviewFar are how far from its edge the bar
 	// is at the least and at the most Distance from the edge.
 	barPreviewNear, barPreviewFar = 10, 44
-	previewMove                   = 200 * time.Millisecond
+	previewMove                   = motionBase
 )
 
 // previewWall is the picture behind the previews: the prototype's --wall.

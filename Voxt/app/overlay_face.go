@@ -199,8 +199,7 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, fon
 
 // liveLine is the live text on one line, width DIPs wide: at the left while
 // it fits (wall 181: the text is never centred), else scrolled so that its
-// newest words show at the right edge, sliding left as more come (180 ms,
-// Voxt's 0.2 s ease-out), the letters at the left edge fading out to say
+// newest words show at the right edge, sliding left as more come (motionQuick), the letters at the left edge fading out to say
 // that more came before. The key is the session's: a new one starts where
 // its text is, not sliding.
 func liveLine(c *ui.Context, text string, width float32, motion, preview bool, font string) {

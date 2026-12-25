@@ -20,7 +20,7 @@ const (
 	insightsDeckH      = insightsDeckPad + insightsCardH + 18 + 8 + 20 + insightsDeckButton + insightsDeckPad
 	insightsDeckR      = 26
 	// insightsSlide is how long a card takes to come in.
-	insightsSlide = 280 * time.Millisecond
+	insightsSlide = motionBase
 )
 
 // insightsDeckDialog is the card's window.
