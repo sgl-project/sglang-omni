@@ -85,6 +85,22 @@ CONTROL_JS = (
     "return [e.childElementCount?'':own(e)+(e.currentSrc||e.src||''),r?row.get(r):'',"
     "e.checkVisibility({opacityProperty:true,visibilityProperty:true}),e.childElementCount?'':e.textContent]};"
 )
+# Only controls with a name and kind participate in dispatch context comparisons.
+ACTIONABLE_JS = (
+    "const actionKey=(e,ownName)=>{const actionable=e.matches('a,button,input,select,textarea,[role=button]')||"
+    "e.isContentEditable||(e.matches('label')&&!!e.control);if(!actionable)return null;"
+    "const root=e.getRootNode(),labelled=(e.getAttribute('aria-labelledby')||'').split(/\\s+/)"
+    ".filter(Boolean).map(id=>root.getElementById?.(id)?.textContent||'').join(' ').trim();"
+    "const labels=[...(e.labels||[])].map(l=>l.textContent).join(' ').trim();"
+    "const text=e.matches('input[type=button],input[type=submit],input[type=reset]')?e.value:"
+    "e.matches('input,select,textarea')||e.isContentEditable?'':(ownName||own(e)).slice(e.tagName.length);"
+    "const name=(labelled||e.getAttribute('aria-label')||labels||text||e.title||e.placeholder||e.name||'')"
+    ".replace(/\\s+/g,' ').trim();"
+    "return [e.tagName,e.getAttribute('role')||'',e.matches('input,button,select')?e.type:'',name]};"
+    "const enabled=e=>{if(e.matches(':disabled'))return false;"
+    "for(let n=e;n;n=n.assignedSlot||n.parentElement||n.getRootNode().host)"
+    "if(n.matches('[aria-disabled=\"true\" i],[inert]'))return false;return true};"
+)
 # What names a place with no control, such as a seat in a drawn plan: the nearest words to its left and above it, and the
 # nearest that the page shows only once, because rows can end in the same count and every card can say Delete.
 # The one closest to the point counts as well: in a dense grid, a name in the next row can be more level with it.
@@ -112,8 +128,9 @@ WORDS_JS = (
 # seen: every element that was drawn, with its place and its text with its row's. What lies over a control, or is none
 # that is listed, is known by these.
 LAYOUT_JS = (
-    f"()=>{{{CONTROL_JS}{WORDS_JS}const layout=all().map(c=>{{const r=rect(c);"
-    "return [c,r,text(c),open(c,r),own(c)]});"
+    f"()=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}const layout=all().map(c=>{{const r=rect(c),opened=open(c,r),name=own(c);"
+    "const key=opened&&r.width&&r.height?actionKey(c,name):null;"
+    "return [c,r,text(c),opened,name,key?enabled(c):false,key]});"
     "layout.seen=new Map(roots().flatMap(root=>[...root.querySelectorAll(root.body?'body,body *':'*')])"
     ".filter(e=>e.getClientRects().length).map(e=>[e,[whole(e),mark(e)]]));"
     "layout.words=words();return layout}"
@@ -130,11 +147,13 @@ LAYOUT_JS = (
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
-    f"([layout,points,eased,again])=>{{{CONTROL_JS}{WORDS_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
+    f"([layout,points,eased,again,checkContext])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
+    "const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
     # Whether the text of a row, more than the control's own, only grew in one place after its start.
     "const grown=(was,now,name)=>{const [a,b,own]=[was,now,name].map(t=>bare(t).replace(/\\s/g,''));let i=0;"
     "while(i<a.length&&a[i]===b[i])i++;return again&&i>0&&a!==own&&b.slice(i).endsWith(a.slice(i))};"
+    "let current;const controls=()=>current??=all();const target=()=>{"
     "const found=points.map(([aim,land])=>{const path=under(...land),cover=path.at(-1);"
     "const still=e=>{const before=layout.seen.get(e);if(!before||!on(before[0],...land))return false;"
     "const [name,old,visible,label]=before[1],[next,now,seen]=mark(e);"
@@ -147,8 +166,8 @@ IN_PLACE_JS = (
     "if(!c){const stayed=still(path[0]);"
     "return !(again&&stayed)&&renamed(layout.words,words(),...aim,eased)?false:stayed||null}"
     "const live=e=>e.isConnected&&!!e.ownerDocument.defaultView;const was=new Map(layout.map(([e,,t])=>[e,t]));"
-    "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
-    "const same=live(c)&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
+    "const drawn=new Map(controls().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
+    "const same=live(c)&&text(c)===old?[c]:controls().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
     "const longer=()=>grown(old.slice(name.length+1),text(c).slice(own(c).length+1),name.slice(c.tagName.length));"
     "const kept=()=>named()&&(rowOf(c)?eased&&(digits()||longer()):eased||digits());"
@@ -158,7 +177,15 @@ IN_PLACE_JS = (
     "const there=now.filter(e=>[aim,land].some(p=>on(rect(e),...p)));"
     "if(there.some(e=>!opened||open(e,rect(e),on(rect(e),...land)?land:null)))return true;"
     "return still(cover)&&there.some(e=>on(rect(e),...land))});"
-    "return found.includes(false)?false:found.includes(null)?null:true}"
+    "return found.includes(false)?false:found.includes(null)?null:true};"
+    "const placed=target();if(!checkContext)return placed;if(placed===false)return [placed,false];"
+    # Compare reachable controls by name, kind and enabled state, ignoring node identity and position.
+    "const add=(counts,key,active)=>{const signature=JSON.stringify([...key.slice(0,3),bare(key[3]),active]);"
+    "counts.set(signature,(counts.get(signature)||0)+1)};const before=new Map(),after=new Map();"
+    "for(const [,r,,opened,,active,key] of layout)if(opened&&r.width&&r.height&&key)add(before,key,active);"
+    "for(const c of controls()){const r=rect(c);if(!r.width||!r.height||!open(c,r))continue;"
+    "const key=actionKey(c);if(key)add(after,key,enabled(c))}"
+    "return [placed,before.size!==after.size||[...before].some(([key,count])=>after.get(key)!==count)]}"
 )
 # The element at a point of a document, or the one with the focus, through its open shadow roots.
 INNERMOST_JS = (

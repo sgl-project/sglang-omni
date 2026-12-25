@@ -32,7 +32,12 @@ from gateway.executor.page_scripts import (
     SUBMITS,
     TEXT_INPUTS,
 )
-from gateway.executor.screen import ScreenSample, VisualChange, classify_wait_change
+from gateway.executor.screen import (
+    ScreenSample,
+    VisualChange,
+    classify_wait_change,
+    spatial_visual_change,
+)
 from gateway.executor.targets import (
     changed_under,
     control_key,
@@ -517,21 +522,30 @@ class PageChecks:
         return await self.held(LAYOUT_JS)
 
     async def place(
-        self, layout: JSHandle | None, points: list, again: bool, acted: bool
-    ) -> bool | None:
+        self,
+        layout: JSHandle | None,
+        points: list,
+        again: bool,
+        acted: bool,
+        *,
+        check_context: bool = False,
+    ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
-            return None
+            return None, False
         try:
-            return await self.answered(
-                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
+            result = await self.answered(
+                self.page.evaluate(
+                    IN_PLACE_JS, [layout, points, again or acted, again, check_context]
+                )
             )
+            return result if check_context else (result, False)
         except PlaywrightError:
             # Navigation invalidates the saved layout. A different page can have
             # an identical button at the same pixels, so take another look.
-            return False
+            return False, False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
@@ -568,7 +582,7 @@ class PageChecks:
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
-        check_context also checks for a strong change elsewhere using the dispatch screenshot.
+        check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
@@ -589,22 +603,30 @@ class PageChecks:
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
                 changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                strong = spatial = context_changed = False
+                if check_context:
+                    before, after = ScreenSample(shot), ScreenSample(fresh)
+                    strong = (
+                        classify_wait_change(before, after, strong_only=True)
+                        is VisualChange.STRONG
+                    )
+                    spatial = strong and spatial_visual_change(before, after)
                 if MACOS:
                     place = self.listed_place(action, target)
                 else:
-                    place = await self.place(
-                        layout, list(zip([aim, *points[1:]], points)), again, acted
+                    place, context_changed = await self.place(
+                        layout,
+                        list(zip([aim, *points[1:]], points)),
+                        again,
+                        acted,
+                        check_context=strong and not spatial and (not changed or again),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                moved = place is False or (changed and not (again and place))
-                if check_context and not moved:
-                    moved = (
-                        classify_wait_change(ScreenSample(shot), ScreenSample(fresh))
-                        is VisualChange.STRONG
-                    )
-                else:
-                    pass
+                target_moved = place is False or (changed and not (again and place))
+                moved = target_moved or (
+                    check_context and strong and (spatial or context_changed)
+                )
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)

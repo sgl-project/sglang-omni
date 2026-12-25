@@ -10,7 +10,13 @@ import httpx
 import pytest
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
-from gateway.executor.screen import ScreenSample, VisualChange, classify_wait_change
+from gateway.executor.screen import (
+    ScreenSample,
+    VisualChange,
+    classify_wait_change,
+    spatial_visual_change,
+)
+from gateway.executor.targets import changed_under
 from PIL import Image
 from playwright.async_api import async_playwright
 
@@ -289,7 +295,17 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("scenario", ["weak-ready", "weak-ticker", "strong-animation"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "weak-ready",
+        "weak-ticker",
+        "strong-animation",
+        "weak-structured-periodic",
+        "weak-structured-random",
+        "weak-structured-ready",
+    ],
+)
 def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scenario):
     monkeypatch.setattr(executor, "MAX_STEPS", 25)
 
@@ -305,19 +321,60 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
         <script>window.refreshes=window.finishes=0</script>
         <span id="ticker">0</span><button id="refresh" onclick="window.refreshes++">Refresh</button>
         <section id="panel"><button id="finish" hidden onclick="window.finishes++">Finish</button></section>"""
+        structured = scenario.startswith("weak-structured-")
+        if structured:
+            html += """<style>
+            canvas{position:absolute;left:0;top:0;pointer-events:none}
+            #target-bg{position:absolute;left:100px;top:340px;width:200px;height:120px;background:#222;z-index:1}
+            #refresh,#panel{z-index:2} #ticker{z-index:3}
+            button,button:hover,button:active,button:focus{
+                appearance:none;background:#eee;color:#000;border:1px solid #767676;outline:none;box-shadow:none
+            }
+            </style>
+            <canvas id="background" width="1280" height="800"></canvas><div id="target-bg"></div>
+            <script>
+            window.paint=(phase,random)=>{const ctx=document.querySelector('#background').getContext('2d');
+                let seed=phase;for(let x=0;x<8;x++)for(let y=0;y<5;y++){
+                    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+                    const k=random?seed>>>30:(x+y+phase)%4,v=25+40*k;
+                    ctx.fillStyle=`rgb(${v},${v},${v})`;ctx.fillRect(x*160,y*160,160,160);
+                }};
+            </script>"""
+            html += f"<script>paint(0,{str(scenario != 'weak-structured-periodic').lower()})</script>"
         async with browser_page(html) as page:
             runner = runner_for(page)
             captured, frames, capture_counts, releases, feedback = [], [], [], [], []
             wait_capture_end = None
             real_screenshot = page.screenshot
             adaptive = wait.WaitPace.wait
-            stale = scenario == "weak-ready"
+            stale = scenario in ("weak-ready", "weak-structured-ready")
             strong_wake = scenario == "strong-animation"
+            moved_on, place = runner.moved_on, runner.place
+            context_checks, context_results = [], []
 
             async def screenshot(**options):
                 sample = await real_screenshot(**options)
                 captured.append(sample)
                 return sample
+
+            async def checked_place(*args, **options):
+                result = await place(*args, **options)
+                if options.get("check_context"):
+                    assert result[0] is True
+                    context_results.append(result[1])
+                return result
+
+            async def checked_move(*args, **options):
+                result = await moved_on(*args, **options)
+                context_checks.append(options["check_context"])
+                if structured and options["check_context"]:
+                    before, after = ScreenSample(args[0]), ScreenSample(captured[-1])
+                    assert classify_wait_change(before, after) is VisualChange.STRONG
+                    assert not spatial_visual_change(before, after)
+                    assert not changed_under(
+                        before.data, after.data, runner.pixel(args[1]), 96
+                    )
+                return result
 
             async def observe(self, capture, **options):
                 nonlocal wait_capture_end
@@ -362,8 +419,13 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                     yield "click 156 500 Refresh\nwait\n"
                 elif len(frames) == 2:
                     assert frames[-1] == releases[0]
-                    assert image_from_request(image).getpixel((1200, 600))[0] < 100
-                    if stale:
+                    if structured:
+                        await page.evaluate(
+                            "([random,ready])=>{paint(1,random);document.querySelector('#finish').hidden=!ready}",
+                            [scenario != "weak-structured-periodic", stale],
+                        )
+                    elif stale:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
                         await page.evaluate(
                             """() => {
                             document.querySelector('#panel').classList.add('ready');
@@ -371,15 +433,20 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                         }"""
                         )
                     elif strong_wake:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
                         await page.evaluate(
                             "document.querySelector('#panel').style.background='purple'"
                         )
                     else:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
                         await page.locator("#ticker").evaluate("e => e.textContent='2'")
                     yield "click 156 500 Refresh\n" + ("wait\n" if stale else "")
                 elif len(frames) == 3 and stale:
                     assert "SKIPPED" in text
-                    assert image_from_request(image).getpixel((1200, 600))[0] > 220
+                    if structured:
+                        assert frames[-1] == captured[-1] and frames[-1] != releases[0]
+                    else:
+                        assert image_from_request(image).getpixel((1200, 600))[0] > 220
                     assert await page.evaluate("window.refreshes") == 1
                     yield "click 781 500 Finish\n"
                 else:
@@ -387,6 +454,9 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
 
             monkeypatch.setattr(page, "screenshot", screenshot)
             monkeypatch.setattr(runner, "emit", emit)
+            if structured:
+                monkeypatch.setattr(runner, "place", checked_place)
+                monkeypatch.setattr(runner, "moved_on", checked_move)
             monkeypatch.setattr(wait.WaitPace, "wait", observe)
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert await runner.run("Use the available control") == "finished"
@@ -394,6 +464,9 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                 [1, 1] if stale else [2, 0]
             )
             assert len(feedback) == int(stale)
+            if structured:
+                assert context_checks.count(True) == 1
+                assert context_results == [stale]
             assert [metric.action["action"] for metric in runner.metrics] == [
                 "click",
                 "wait",
