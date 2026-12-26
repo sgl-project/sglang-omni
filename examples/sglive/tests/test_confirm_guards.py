@@ -226,17 +226,21 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
-def test_send_rechecks_the_address_after_confirmation() -> None:
-    """A confirmation for the original recipient allowed sending to a different one."""
+@pytest.mark.parametrize("recipient", ["a@b.c", ""])
+def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
+    """A recipient added or replaced during confirmation could receive the message."""
 
-    async def check(page) -> None:
-        async def confirm(question: dict) -> bool:
-            assert "a@b.c" in question["target"]
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == (
+                f"Send ({recipient})" if recipient else "Send"
+            )
             await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
             return True
 
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        await page.fill("#to", recipient)
         await page.focus("#send")
         with pytest.raises(PlaywrightError, match="confirmation target changed"):
             await runner.allowed({"action": "enter"}, None)
