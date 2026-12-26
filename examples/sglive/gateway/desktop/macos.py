@@ -456,6 +456,8 @@ class DesktopPage:
     url = "desktop://macos"
     pointer_bar: BarProcess | None = None
     last_display_id: int | None = None
+    # The target of the last click, while nothing but typing has followed it.
+    typing_target: Target | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -931,6 +933,36 @@ class DesktopPage:
                 raise
         return element != approved_focus
 
+    def accepts_unseen_paste(self, target: Target) -> bool:
+        """Whether text can go to the place just clicked in an app that does not say what has the focus."""
+        # The target has the input generation, so any input of the user since the click makes it another one.
+        return (
+            bool(target.window)
+            and self.typing_target == target
+            and not is_chromium(target.pid)
+            and ax.hides_focus(target.pid)
+        )
+
+    async def paste_unseen(self, target: Target, text: str) -> None:
+        """Paste into an app such as WeChat, which draws its own text fields and reports none of them."""
+        with ax.Paste(text) as paste:
+            self.check(target)
+            ax.check_input(None, for_typing=True)
+            if not self.accepts_unseen_paste(target):
+                raise PlaywrightError("Text focus changed before paste")
+            elif not paste.owns_clipboard():
+                raise PlaywrightError("Clipboard changed before paste")
+            else:
+                keypress("Command+v")
+            try:
+                await asyncio.sleep(PASTE_GRACE_S)
+            except asyncio.CancelledError:
+                # As in type_text: the Command+V can still be queued.
+                await asyncio.sleep(PASTE_GRACE_S)
+                raise
+        # Nothing tells whether the text arrived. This ends the step, so the model looks before it presses Return.
+        raise Unanswered("The app does not say whether the text was entered")
+
     async def press_listed(
         self,
         target: Target,
@@ -1115,7 +1147,17 @@ class DesktopPage:
     ) -> dict[str, str | bool | tuple[float, float] | None] | None:
         kind = action["action"]
         is_typing = kind in ("type", "type_text")
-        if expected_text_focus is ...:
+        # A routed type_text has no next look at the screen, so it needs a field that it can check.
+        is_unseen = (
+            kind == "type"
+            and expected_text_focus is None
+            and self.accepts_unseen_paste(target)
+        )
+        if not is_typing:
+            self.typing_target = None
+        else:
+            pass
+        if is_unseen or expected_text_focus is ...:
             expected_text_focus = None
         elif is_typing and expected_text_focus is None:
             raise PlaywrightError("No focused text target")
@@ -1183,6 +1225,8 @@ class DesktopPage:
             if kind == "open_app":
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
+            elif is_unseen:
+                await self.paste_unseen(target, action["text"])
             elif is_typing:
                 was_rebuilt = await self.type_text(
                     target,
@@ -1344,6 +1388,10 @@ class DesktopPage:
                         modifier_flags(held),
                     )
                     execution_method = "pointer"
+                    # A click on a listed control or one that adds to a selection does not choose a place to type.
+                    self.typing_target = (
+                        target if control is None and not held else None
+                    )
                 else:
                     execution_method = "accessibility"
                 if control and control.get("role") == "menu":
