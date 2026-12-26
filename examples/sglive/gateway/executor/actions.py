@@ -31,6 +31,14 @@ ENDS_STEP = (
     "ignore",
 )
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
+KIMI_CONTROL_CLICK = re.compile(
+    r"[^<>`]*<\|open\|>tools<\|sep\|>"
+    r'<\|open\|>call tool="computer" index="[0-9]+"<\|sep\|>'
+    r'<\|open\|>argument key="action" type="string"<\|sep\|>'
+    r"(click #[0-9]+)<\|close\|>argument<\|sep\|>"
+    r"<\|close\|>call<\|sep\|><\|close\|>tools<\|sep\|>"
+    r"(?:<\|close\|>message<\|sep\|>)?\s*"
+)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 XML_POINT = re.compile(
     r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"

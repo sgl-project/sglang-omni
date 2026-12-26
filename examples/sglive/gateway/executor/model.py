@@ -13,6 +13,7 @@ import anthropic
 import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
+    KIMI_CONTROL_CLICK,
     LINE_COMMANDS,
     TOOL_CALL,
     ActionText,
@@ -610,6 +611,13 @@ class ModelCalls:
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
+        elif not yielded and not self.cut_off and "kimi" in self.model.lower():
+            # A second call can arrive in a later delta. Only accept a single complete numbered click.
+            match = KIMI_CONTROL_CLICK.fullmatch(ActionText().feed(self.last_reply))
+            if match:
+                yield self.read_line(match.group(1))
+            else:
+                pass
 
     def log_no_command(self, attempt: str) -> None:
         """Record what the model wrote instead of a command."""

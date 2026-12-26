@@ -375,6 +375,62 @@ def test_snap_needs_every_word_of_the_name() -> None:
     assert targets.hits_named(words, {"tag": "canvas", "control": False, "text": ""})
 
 
+KIMI_CLICK = (
+    '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+    '<|open|>argument key="action" type="string"<|sep|>click #11<|close|>argument<|sep|>'
+    "<|close|>call<|sep|><|close|>tools<|sep|>"
+)
+KIMI_POINT = KIMI_CLICK.replace(
+    "click #11",
+    'click<|close|>argument<|sep|><|open|>argument key="coordinate" type="array"<|sep|>[123, 50]',
+)
+
+
+@pytest.mark.parametrize(
+    "model_name, reply, expected",
+    [
+        ("moonshotai/Kimi-K3", "I need to read the sum first." + KIMI_CLICK, [11]),
+        ("kimi-k3.1", KIMI_CLICK + "<|close|>message<|sep|>\n", [11]),
+        (
+            "kimi-k3",
+            "Let me open the first one."
+            + KIMI_CLICK.replace("#11", "#2")
+            + "<|close|>message<|sep|>",
+            [2],
+        ),
+        ("kimi-k3", "<think>Check the page</think>\n" + KIMI_CLICK, [11]),
+        ("kimi-k3", KIMI_POINT, []),
+        ("kimi-k3", KIMI_CLICK.replace("computer", "other"), []),
+        ("kimi-k3", KIMI_CLICK.removesuffix("<|close|>tools<|sep|>"), []),
+        ("kimi-k3", KIMI_CLICK + "\n" + KIMI_CLICK, []),
+        ("kimi-k3", "<think>" + KIMI_CLICK + "</think>", []),
+        ("kimi-k3", "```\n" + KIMI_CLICK + "\n```", []),
+        ("kimi-k3", "click #4\n" + KIMI_CLICK, [4]),
+        ("local", KIMI_CLICK, []),
+    ],
+)
+def test_kimi_control_click_when_there_is_no_command_line(
+    monkeypatch: pytest.MonkeyPatch, model_name: str, reply: str, expected: list[int]
+) -> None:
+    prompts = []
+
+    async def deltas(*args: object) -> AsyncIterator[str]:
+        prompts.append(args[-1])
+        for offset in range(0, len(reply), 7):
+            yield reply[offset : offset + 7]
+
+    async def read() -> list[tuple[dict, str]]:
+        actor = Executor("", model_name, Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", deltas)
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    assert asyncio.run(read()) == [
+        ({"action": "click", "id": number}, f"click #{number}") for number in expected
+    ]
+    assert len(prompts) == (1 if expected else 2)
+
+
 def test_malformed_numbered_click_is_a_failed_step() -> None:
     runner = Executor("", "local", Tabs([None]), None, None)
     assert runner.read_action("click #send") == {"action": "unreadable"}
