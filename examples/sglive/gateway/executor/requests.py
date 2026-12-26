@@ -26,7 +26,6 @@ from pydantic import JsonValue
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
-CALL_NUMBERS = itertools.count(1)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
 # loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
@@ -72,7 +71,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     records of the request can be found by its id and lined up with the gateway's.
     """
     turn = TURN.get()
-    call_id = f"{turn.id if turn else 'gateway'}-{kind}-{next(CALL_NUMBERS)}"
+    # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
+    call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
     sent_ns = time.time_ns()
     try:
         yield call_id
@@ -93,8 +93,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
 
 
 def with_call_id(body: dict, call_id: str) -> dict:
-    """SGLang names its own records of a request after its rid; OpenAI's hosted API rejects the field."""
-    if uses_sglang_extensions(body["model"]):
+    """SGLang names its own records of a request after its rid; hosted APIs reject the field, as with_reasoning knows."""
+    if config.request_shape is None and uses_sglang_extensions(body["model"]):
         return {**body, "rid": call_id}
     else:
         return body

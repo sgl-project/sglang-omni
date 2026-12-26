@@ -17,7 +17,12 @@ from types import ModuleType
 
 import pytest
 from gateway import config
-from gateway.executor.requests import LINE_MAX_TOKENS, line_body, with_reasoning
+from gateway.executor.requests import (
+    LINE_MAX_TOKENS,
+    line_body,
+    with_call_id,
+    with_reasoning,
+)
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
@@ -350,6 +355,7 @@ def test_a_request_shape_replaces_the_sglang_fields(
 
     plain = request()
     assert plain["stream_options"]["continuous_usage_stats"]
+    assert with_call_id(plain, "call")["rid"] == "call"
     shape = config.RequestShape(
         max_tokens_field="max_completion_tokens",
         extra_body={"stream_options": {"extra": 1}, "temperature": None, "top_p": 0.5},
@@ -366,6 +372,7 @@ def test_a_request_shape_replaces_the_sglang_fields(
         "stream_options": {"include_usage": True, "extra": 1},
         "top_p": 0.5,
     }
+    assert "rid" not in with_call_id(request(), "call")
 
 
 @pytest.mark.parametrize("temperature", [None, 1])
