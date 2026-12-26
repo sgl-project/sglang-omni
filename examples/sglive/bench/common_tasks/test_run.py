@@ -28,7 +28,7 @@ from common_tasks.core import (  # noqa: E402
     select_tasks,
 )
 from common_tasks.report import completion_verdict, show_completion  # noqa: E402
-from common_tasks.run import MeteredStream, note_usage  # noqa: E402
+from common_tasks.run import MeteredStream, action_lines, note_usage  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     ROUTE_S,
     STEP_S,
@@ -217,6 +217,22 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     assert all(
         text.startswith("Session so far:\n(nothing yet)") for text in server.routed
     )
+
+
+def test_streamed_text_updates_one_action_line() -> None:
+    start = {
+        "type": "action",
+        "action_id": 1,
+        "action": {"action": "type", "text": "a"},
+    }
+    more = {"type": "action_text", "action_id": 1}
+    events = [
+        (0, start),
+        (1, more | {"action": {"action": "type", "text": "ab"}}),
+        (2, more | {"action": {"action": "type", "text": "abc"}}),
+    ]
+    assert action_lines(events) == ["type abc"]
+    assert start["action"]["text"] == "a"
 
 
 def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
