@@ -299,7 +299,7 @@ Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 | `asr` | string | `""` | Speech model (see above) |
 | `llm` | string | `""` | Language model (see above) |
 | `prompt` | string | `""` | Your rules: added to the built-in prompt |
-| `showCard` | bool | `false`; Rewrite `true` | In this file only: Settings → How it works lists it once changed. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. A document written before `panel` starts at the default |
+| `showCard` | bool | `false`; Rewrite `true` | Settings → Transcribe, Translate or Rewrite → Show the result in a card. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. |
 
 And their own fields:
 
@@ -496,9 +496,6 @@ These are only in the settings file: every setting taken out of the window is he
 | `appearance.openingMillis` | Opening speed | `2000`; `3000`, `1000` |
 | `overlay.liveLines` | Live text on several lines | `true`; `false` is one line |
 | `features.returnFinishes` | Return finishes recording | `true` |
-| `features.transcribe.showCard` | Transcribe shows a card | `false` |
-| `features.translate.showCard` | Translate shows a card | `false` |
-| `features.rewrite.showCard` | Ask shows a card | `true` |
 | `features.strictShortcuts` | Strict shortcuts | `false` |
 | `features.translate.cleanup` | Basic clean-up for Translate | `true` |
 | `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |

@@ -248,6 +248,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
 			add(now.Transcribe.Structure, feature, "structure", "/settings/transcribe", translator.T("Paragraphs and lists"), onOff(true))
 		}
+		add(now.ShowsCard(feature) != was.Features.ShowsCard(feature), feature, "card", "/settings/"+feature, translator.T("Show the result in a card"), onOff(now.ShowsCard(feature)))
 		add(own.Prompt != "", feature, "prompt", "/settings/"+feature, translator.T("Your own instructions"), "")
 	}
 	add(now.SessionsOn, hotkey.Rewrite, "sessions", "/settings/experiments", translator.T("Sessions"), onOff(true))
@@ -285,6 +286,8 @@ func revertLabChange(s *settings.Settings, id string) {
 		own.LLM = ""
 	case "prompt":
 		own.Prompt = ""
+	case "card":
+		s.Features.SetShowsCard(feature, was.Features.ShowsCard(feature))
 	case "endword":
 		s.Features.EndWord = ""
 	case "when":
