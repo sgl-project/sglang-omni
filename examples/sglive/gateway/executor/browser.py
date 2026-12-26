@@ -590,7 +590,11 @@ class BrowserActions:
                 else:
                     positioned = await self.answered(
                         field.evaluate(
-                            "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
+                            "e=>{if(e.isContentEditable){"
+                            "const selection=e.getRootNode().getSelection?.();"
+                            "if(!selection||selection.isCollapsed)return false;"
+                            "selection.collapseToEnd();return true;}"
+                            "if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
                             "e.setSelectionRange(e.value.length,e.value.length);return true}"
                         )
                     )
