@@ -523,6 +523,27 @@ def test_npu_attention_capture_registers_and_applies_an_explicit_fia_task(monkey
     assert calls[2:] == [("update_end", "update-stream"), ("record", "update-stream")]
 
 
+@pytest.mark.parametrize("frame_counts", [[7, 93], [200, 301, 99]])
+def test_mel_chunks_preserve_valid_frames_and_zero_padding(
+    frame_counts: list[int],
+) -> None:
+    features = [
+        torch.randn(1, MEL_BINS, 2 * (frames + 11))[:, :, ::2]
+        for frames in frame_counts
+    ]
+    plan = plan_mel_chunks(
+        features, frame_counts, chunk_width=100, dtype=torch.bfloat16
+    )
+
+    expected = [
+        chunk.T
+        for feature, frames in zip(features, frame_counts, strict=True)
+        for chunk in feature[0, :, :frames].split(100, dim=1)
+    ]
+    padded = torch.nn.utils.rnn.pad_sequence(expected, batch_first=True).transpose(1, 2)
+    torch.testing.assert_close(plan.chunked_features, padded.bfloat16(), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("frame_counts", [[1], [99, 100, 101], [200, 307]])
 @pytest.mark.parametrize("convolution_batch_size", [1, 16])
 def test_host_planned_preamble_matches_eager(frame_counts, convolution_batch_size):
