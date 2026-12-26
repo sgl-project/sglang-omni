@@ -423,6 +423,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_batch,
                             repetitions,
                         )
+                    needs_settle = False
                     settle_until = None
                 if not DESKTOP:
                     self.tabs.follow()
@@ -450,6 +451,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else None
                 )
                 observed_at = None
+                pending = None
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -1383,6 +1385,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             moved, recheck = place is False, place is None
                         else:
                             pass
+                        repeated_click = (
+                            click_input is not None
+                            and last_successful_click is not None
+                            and len(results) == communication_results
+                            and not fresh_look
+                            and same_action(last_successful_click, click_input)
+                        )
                         moved = (
                             moved
                             or recheck
@@ -1395,18 +1404,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 aim,
                                 fresh_look,
                                 len(results) > communication_results,
+                                check_controls=repeated_click and pending is not None,
                                 check_context=(
-                                    wait_pace is not None
+                                    repeated_click
+                                    and wait_pace is not None
                                     and observed_wait_index is not None
                                     and observed_wait_index == last_screen_history_index
                                     and self.metrics[-1].step == step - 1
                                     and wait_pace.last_wake_change
                                     is not VisualChange.STRONG
-                                    and len(results) == communication_results
-                                    and not fresh_look
-                                    and click_input is not None
-                                    and last_successful_click is not None
-                                    and same_action(last_successful_click, click_input)
                                 ),
                                 dispatch_screenshots=dispatch_screenshots,
                             )
