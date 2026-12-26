@@ -2353,6 +2353,38 @@ public final class VoiceSession: ObservableObject {
                 let configured = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
                 return configured.isEmpty ? llmLabel : configured
             }()
+            let breakdownPathKind: PerformancePathKind = (settings.speech.engine == .local || settings.speech.engine == .onDevice) ? .local : .remote
+            let breakdownASRSubStages: [PerformanceSubStageMetric] = {
+                guard let aneRun else { return [] }
+                var rows: [PerformanceSubStageMetric] = []
+                if let loadMs = aneRun.loadMs, loadMs > 0 {
+                    rows.append(PerformanceSubStageMetric(kind: .asrLoad, ms: loadMs, state: aneRun.wasColdLoad ? nil : "warm"))
+                } else if !aneRun.wasColdLoad {
+                    rows.append(PerformanceSubStageMetric(kind: .asrLoad, ms: 0, state: "warm"))
+                }
+                if let encodeMs = aneRun.encodeMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrAcousticEncode, ms: encodeMs))
+                }
+                if let prefillMs = aneRun.prefillMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrPrefill, ms: prefillMs))
+                }
+                if let decodeMs = aneRun.decodeMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrDecode, ms: decodeMs))
+                }
+                return rows
+            }()
+            let breakdown = PerformanceStageBreakdown(
+                pathKind: breakdownPathKind,
+                dspEngine: dspMs != nil ? "go_rnnoise" : nil,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: reportedLlmMs,
+                asrSubStages: breakdownASRSubStages,
+                llmSubStages: [],
+                asrColdLoad: aneRun?.wasColdLoad,
+                tokPerSec: aneRun?.tokPerSec,
+                rtf: aneRun?.rtf
+            )
             let entryMetrics = HistoryPerformanceMetrics(
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
@@ -2366,7 +2398,8 @@ public final class VoiceSession: ObservableObject {
                 tokPerSec: aneRun?.tokPerSec,
                 rtf: aneRun?.rtf,
                 ttftMs: aneRun?.ttftMs,
-                chunks: aneRun?.chunks
+                chunks: aneRun?.chunks,
+                breakdown: breakdown
             )
             let endBat = TelemetryAnalytics.currentBatterySample()
             let endResident = TelemetryAnalytics.currentResidentMB()
@@ -2400,7 +2433,8 @@ public final class VoiceSession: ObservableObject {
                 wasColdLoad: aneRun?.wasColdLoad ?? false,
                 memoryMode: Self.telemetryMemoryMode(for: settings.speech),
                 idleUnloadSec: Self.telemetryIdleUnloadSec(for: settings.speech),
-                detail: localRunDetail
+                detail: localRunDetail,
+                breakdown: breakdown
             ))
             result = answer.text
             title = answer.title ?? ""

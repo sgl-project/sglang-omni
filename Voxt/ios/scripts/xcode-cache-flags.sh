@@ -65,7 +65,7 @@ voxt_default_derived_data() {
 
 VOXT_XCODE_MAJOR=""
 if command -v xcodebuild >/dev/null 2>&1; then
-  VOXT_XCODE_MAJOR="$(xcodebuild -version 2>/dev/null | awk '/^Xcode /{split($2, a, "."); print a[1]; exit}')"
+  VOXT_XCODE_MAJOR="$(xcodebuild -version 2>/dev/null | awk '/^Xcode /{if (!done) {split($2, a, "."); print a[1]; done=1}}')"
 fi
 export VOXT_XCODE_MAJOR
 

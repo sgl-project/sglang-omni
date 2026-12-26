@@ -112,7 +112,6 @@
 "Also available in your providers" = "已配置提供方中的其他可用模型";
 "Also use this OpenAI key for speech recognition" = "同时用这个 OpenAI 密钥做高精度语音识别";
 "An export is already running." = "正在导出配置，请稍候。";
-"ANE compile" = "ANE 编译";
 "Anonymize personal info" = "分享前自动脱敏";
 "Another app is using the microphone, such as a call. Try again when it ends." = "另一个 App 正在使用麦克风（例如通话），结束后再试。";
 "Another download is in progress" = "正在下载另一个模型";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "在 Voxt 追问近期语音记忆";
 "Ask Recent Voxt Voice Memory" = "向近期 Voxt 语音记忆提问";
 "Ask Siri directly" = "可直接对 Siri 说";
-"Audio DSP" = "音频降噪";
 "Audio recording" = "原始录音";
 "Audio recordings" = "音频文件";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "这段音频超出了本机神经网络模型的单段上限，请尝试更短录音或切换云端语音识别模型。";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "%d 个连接器自动发送失败。";
 "Auto-space English & numbers" = "英文、数字前后加空格";
 "Available" = "可用";
-"Avg / P95 latency" = "平均 / P95 时延";
-"Background Jetsam" = "后台内存终止";
 "Background mic" = "后台收音";
 "Background mic host" = "后台收音宿主";
 "Background mic ready — switch back to speak" = "后台收音已就绪，切回刚才的 App 即可说话";
 "Background standby" = "后台待机时长";
 "Base URL, https://…/v1" = "基础地址，https://…/v1";
-"Battery" = "电量";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "电量消耗仅统计未充电时的运行。原始记录仅保存在本机，并会以 performance_metrics.json 打包进诊断 ZIP。";
 "Bearer token" = "Bearer 令牌";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "都留在内存里：整理开始得更快，但占内存多，iOS 可能会关闭 Voxt。";
 "Brand owners" = "品牌权利方";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "内置系统提示词模板";
 "By provider and API" = "按提供方和 API";
 "By scenario" = "按场景指定";
-"By stage" = "按阶段";
 "Cancel" = "取消";
 "Cancelled" = "已取消";
 "Cannot record right in the keyboard" = "无法在键盘里直接录音";
@@ -415,7 +408,6 @@
 "Extended" = "含敏感项";
 "Failed to load" = "加载失败";
 "failed to load" = "加载失败";
-"Failures" = "失败";
 "Fair" = "偏温";
 "Fast" = "速度快";
 "Fast streaming" = "实时流式";
@@ -546,7 +538,6 @@
 "Last 30 min" = "最近 30 分钟";
 "Last 5 min" = "最近 5 分钟";
 "Last ANE run" = "最近一次 ANE 实测";
-"Latency" = "时延";
 "Latency, error rates, memory, and battery impact" = "各阶段时延、出错率、内存和电量消耗";
 "Later" = "稍后提醒";
 "Latest" = "最近";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "内存策略、下载源和运行记录";
 "Memory strategy (1 model)" = "内存策略（单模型）";
 "Memory strategy (2 models)" = "内存策略（双模型）";
-"Memory warning" = "内存警告";
 "Merged with existing items; nothing on this iPhone is erased." = "与现有内容合并，不会抹掉本机已有词条。";
 "Merges today's notes into one digest" = "把今天零碎录音合并为一份总结";
-"Metric" = "指标";
 "Microphone" = "麦克风";
 "missing" = "缺失";
 "Model" = "模型";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "此版本暂不支持下载模型。";
 "Model ID" = "模型 ID";
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
-"Model load" = "模型加载";
 "Model unavailable" = "模型不可用";
-"Model unload" = "模型卸载";
 "Models" = "模型";
 "Models / Language cleanup" = "模型和语音 / 文字整理";
 "Models / Providers" = "模型和语音 / 提供方";
@@ -656,7 +643,6 @@
 "No matching records." = "没有找到匹配的记录。";
 "No matching repositories." = "没有找到匹配的仓库。";
 "No matching settings." = "没有匹配的设置项。";
-"No runs recorded in this window." = "该时间范围内暂无记录。";
 "No saved audio in selected items" = "所选记录中没有已保存的音频";
 "No speech model is selected yet." = "当前尚未选择语音识别模型。";
 "No speech models are enabled for this provider yet." = "此提供方下暂未启用任何语音识别模型。";
@@ -1090,7 +1076,6 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型加载失败。请重试；如果一直失败，请重新拷贝模型。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型和这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
-"Thermal states" = "发热状态";
 "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "这些未分类模型可能不适合你的场景，也可能无法正常使用。请根据你对模型的了解自行决定是否启用。";
 "Thinking…" = "正在思考…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "已在 Voxt 上测试的第三方开源模型，直接从 Hugging Face 下载。";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "这将清空全部 %d 条转录、总结和已保存录音，累计语音统计仍会保留。";
 "Time range" = "时间范围";
 "Time saved" = "省下打字";
-"Time window" = "时间范围";
 "Timed out waiting for the recording transcript to finish." = "等待录音转录完成超时。";
 "Today" = "今天";
 "Todoist projects" = "Todoist 项目";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "环境太吵，打开 Voxt 开启降噪";
 "Total" = "总耗时";
 "Total runs" = "总运行次数";
-"Total utterance" = "单次完整听写";
 "Trademarks" = "商标声明";
 "Transcribe" = "转录";
 "Transcribe system prompt" = "转录系统提示词";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "立即释放内存";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "每次听写结束立刻卸载，不占后台内存；下次开口预热约 0.4–1 秒。";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "每次听写结束立刻卸载以节省内存，下次开口短暂预热。";
-"Unplugged battery drain" = "未充电耗电";
 "Unsupported" = "不支持";
 "Unsupported language model API: %@" = "暂不支持的语言模型接口：%@";
 "Unsupported language model auth: %@" = "不支持的语言模型鉴权方式：%@";
@@ -1228,3 +1210,33 @@
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "Your voice snapshot" = "你的语音统计";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“嗨凯伦，嗯，4B 的暖气周二就坏了，呃，这周能派人来看看吗？谢谢”";
+
+"%d cold loads" = "%d 次冷加载";
+"100Hz high-pass + gain norm (Swift)" = "100Hz 高通滤波 + 音量归一化（Swift 本地）";
+"Acoustic encode" = "声学编码";
+"Avg" = "均值";
+"Choose time range and privacy options before exporting" = "在导出前选择时间范围和脱敏选项";
+"Cold load" = "冷加载";
+"Cold loads" = "冷加载次数";
+"Decode" = "解码生成";
+"Encode" = "编码压缩";
+"First token" = "首字等待";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "完整的 P50 到 P99 统计和每条原始耗时明细都只保存在这台 iPhone 上，随诊断包中的 performance_metrics.json 导出。";
+"Go to export settings" = "前往导出设置";
+"Load model" = "加载到内存";
+"On-device (%d)" = "本机 (%d 次)";
+"Prefill" = "预热处理";
+"RNNoise denoise (Go local)" = "RNNoise 降噪（Go 本地引擎）";
+"Receive" = "接收返回";
+"Remote (%d)" = "远程 (%d 次)";
+"Reused" = "已复用";
+"Server wait" = "服务端推理";
+"Slow P95" = "慢尾 P95";
+"Stage breakdown" = "分阶段耗时";
+"Stream" = "生成接收";
+"Swap load" = "轮换加载";
+"Thermal warning" = "过热告警";
+"Typical / Slow tail" = "典型 / 慢尾";
+"Typical P50" = "典型 P50";
+"Upload" = "音频上传";
+"Warm" = "已常驻";

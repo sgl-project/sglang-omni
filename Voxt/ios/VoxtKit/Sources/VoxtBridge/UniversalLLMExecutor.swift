@@ -430,7 +430,8 @@ public struct UniversalLLMExecutor: Sendable {
         prediction: String? = nil,
         onDelta: (@Sendable (String) -> Void)? = nil,
         onRotatedSecret: (@Sendable (String) -> Void)? = nil,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
         guard ["chat_completions", "responses", "anthropic_messages"].contains(plan.wireAPI) else {
             throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
@@ -456,6 +457,7 @@ public struct UniversalLLMExecutor: Sendable {
             onDelta: onDelta,
             onRotatedSecret: onRotatedSecret,
             session: session,
+            taskDelegate: taskDelegate,
             allowExtras: true,
             allowPrediction: true,
             allowReasoningEffort: true,
@@ -473,6 +475,7 @@ public struct UniversalLLMExecutor: Sendable {
         onDelta: (@Sendable (String) -> Void)?,
         onRotatedSecret: (@Sendable (String) -> Void)?,
         session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil,
         allowExtras: Bool,
         allowPrediction: Bool,
         allowReasoningEffort: Bool,
@@ -512,13 +515,15 @@ public struct UniversalLLMExecutor: Sendable {
                     request: req,
                     plan: plan,
                     onDelta: onDelta,
-                    session: session
+                    session: session,
+                    taskDelegate: taskDelegate
                 )
             } else {
                 return try await performNonStreaming(
                     request: req,
                     plan: plan,
-                    session: session
+                    session: session,
+                    taskDelegate: taskDelegate
                 )
             }
         } catch let err as UniversalLLMError {
@@ -539,6 +544,7 @@ public struct UniversalLLMExecutor: Sendable {
                     onDelta: onDelta,
                     onRotatedSecret: onRotatedSecret,
                     session: session,
+                    taskDelegate: taskDelegate,
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
                     allowReasoningEffort: allowReasoningEffort,
@@ -562,6 +568,7 @@ public struct UniversalLLMExecutor: Sendable {
                         onDelta: onDelta,
                         onRotatedSecret: onRotatedSecret,
                         session: session,
+                        taskDelegate: taskDelegate,
                         allowExtras: allowExtras,
                         allowPrediction: allowPrediction,
                         allowReasoningEffort: false,
@@ -586,6 +593,7 @@ public struct UniversalLLMExecutor: Sendable {
                         onDelta: onDelta,
                         onRotatedSecret: onRotatedSecret,
                         session: session,
+                        taskDelegate: taskDelegate,
                         allowExtras: false,
                         allowPrediction: false,
                         allowReasoningEffort: allowReasoningEffort,
@@ -610,7 +618,7 @@ public struct UniversalLLMExecutor: Sendable {
                 )
                 var fallbackReq = req
                 fallbackReq.httpBody = try JSONSerialization.data(withJSONObject: fallbackBody)
-                return try await performNonStreaming(request: fallbackReq, plan: plan, session: session)
+                return try await performNonStreaming(request: fallbackReq, plan: plan, session: session, taskDelegate: taskDelegate)
             }
             throw error
         }
@@ -778,9 +786,10 @@ public struct UniversalLLMExecutor: Sendable {
         request: URLRequest,
         plan: ResolvedLLMPlan,
         onDelta: (@Sendable (String) -> Void)?,
-        session: URLSession
+        session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request, delegate: taskDelegate)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             var errText = ""
@@ -884,9 +893,10 @@ public struct UniversalLLMExecutor: Sendable {
     private func performNonStreaming(
         request: URLRequest,
         plan: ResolvedLLMPlan,
-        session: URLSession
+        session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: taskDelegate)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let raw = String(data: data.prefix(4096), encoding: .utf8) ?? ""

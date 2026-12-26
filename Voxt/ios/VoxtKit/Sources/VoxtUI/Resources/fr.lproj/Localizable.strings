@@ -112,7 +112,6 @@
 "Also available in your providers" = "Également disponible chez vos fournisseurs";
 "Also use this OpenAI key for speech recognition" = "Utiliser aussi cette clé OpenAI pour la reconnaissance vocale";
 "An export is already running." = "Un export est déjà en cours.";
-"ANE compile" = "Compilation ANE";
 "Anonymize personal info" = "Anonymiser les données personnelles";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Une autre app utilise le micro, par exemple lors d’un appel. Réessayez une fois celui-ci terminé.";
 "Another download is in progress" = "Un autre téléchargement est en cours";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Interroger ma mémoire vocale récente dans Voxt";
 "Ask Recent Voxt Voice Memory" = "Interroger la mémoire vocale récente Voxt";
 "Ask Siri directly" = "Demander directement à Siri";
-"Audio DSP" = "DSP audio";
 "Audio recording" = "Enregistrement audio";
 "Audio recordings" = "Enregistrements audio";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Le segment audio dépasse la limite du modèle sur l'appareil. Essayez un extrait plus court ou un modèle distant.";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "Échec de l’envoi automatique vers %d connecteur(s).";
 "Auto-space English & numbers" = "Espaces autour de l’anglais et des chiffres";
 "Available" = "Disponible";
-"Avg / P95 latency" = "Latence moy. / P95";
-"Background Jetsam" = "Arrêt mémoire en arrière-plan";
 "Background mic" = "Micro en arrière-plan";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Micro en arrière-plan prêt — revenez pour parler";
 "Background standby" = "Veille en arrière-plan";
 "Base URL, https://…/v1" = "URL de base, https://…/v1";
-"Battery" = "Batterie";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "La batterie ne compte que les exécutions sur batterie. Les données restent sur cet iPhone et sont exportées dans le ZIP sous performance_metrics.json.";
 "Bearer token" = "Jeton Bearer";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Les deux modèles en mémoire : la correction démarre plus tôt, mais utilise plus de mémoire et iOS peut fermer Voxt.";
 "Brand owners" = "Titulaires des marques";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "Prompts système intégrés";
 "By provider and API" = "Par fournisseur et API";
 "By scenario" = "Par scénario";
-"By stage" = "Par étape";
 "Cancel" = "Annuler";
 "Cancelled" = "Annulé";
 "Cannot record right in the keyboard" = "Enregistrement impossible dans le clavier";
@@ -415,7 +408,6 @@
 "Extended" = "Étendu";
 "Failed to load" = "Échec du chargement";
 "failed to load" = "échec du chargement";
-"Failures" = "Échecs";
 "Fair" = "Modéré";
 "Fast" = "Rapide";
 "Fast streaming" = "Temps réel";
@@ -546,7 +538,6 @@
 "Last 30 min" = "30 dernières min";
 "Last 5 min" = "5 dernières min";
 "Last ANE run" = "Dernière exécution ANE";
-"Latency" = "Latence";
 "Latency, error rates, memory, and battery impact" = "Latence, erreurs, mémoire et batterie";
 "Later" = "Plus tard";
 "Latest" = "Récent";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "Mémoire, source et historique";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "Alerte mémoire";
 "Merged with existing items; nothing on this iPhone is erased." = "Fusionné avec les éléments existants ; rien n’est effacé sur cet iPhone.";
 "Merges today's notes into one digest" = "Fusionne les notes du jour en un résumé";
-"Metric" = "Métrique";
 "Microphone" = "Micro";
 "missing" = "manquant";
 "Model" = "Modèle";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "Les téléchargements de modèles ne sont pas disponibles dans cette version.";
 "Model ID" = "ID du modèle";
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modèle (ex. gpt-4.1-mini)";
-"Model load" = "Chargement du modèle";
 "Model unavailable" = "Modèle indisponible";
-"Model unload" = "Déchargement du modèle";
 "Models" = "Modèles";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "Aucun enregistrement correspondant.";
 "No matching repositories." = "Aucun dépôt correspondant.";
 "No matching settings." = "Aucun réglage correspondant.";
-"No runs recorded in this window." = "Aucune exécution enregistrée sur cette période.";
 "No saved audio in selected items" = "Aucun audio enregistré dans les éléments sélectionnés";
 "No speech model is selected yet." = "Aucun modèle vocal n’est sélectionné.";
 "No speech models are enabled for this provider yet." = "Aucun modèle vocal n’est encore activé pour ce fournisseur.";
@@ -1090,7 +1076,6 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "Impossible de charger les modèles. Réessayez ; si le problème persiste, copiez-les à nouveau.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Les modèles ne correspondent pas à cette version de Voxt. Supprimez les anciens dossiers de modèles, puis copiez ceux de cette version.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Les modèles n’ont pas été copiés entièrement. Copiez-les à nouveau et attendez la fin de la copie.";
-"Thermal states" = "États thermiques";
 "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Ces modèles non catégorisés peuvent ne pas convenir à votre besoin et ne pas fonctionner ici. Activez-les uniquement si vous connaissez leur rôle.";
 "Thinking…" = "Réflexion…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Modèles ouverts tiers testés avec Voxt, téléchargés directement depuis Hugging Face.";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Cela supprimera les %d transcriptions, résumés et enregistrements enregistrés. Vos statistiques cumulées seront conservées.";
 "Time range" = "Période";
 "Time saved" = "Temps gagné";
-"Time window" = "Période";
 "Timed out waiting for the recording transcript to finish." = "Délai dépassé en attendant la fin de la transcription.";
 "Today" = "Aujourd’hui";
 "Todoist projects" = "Projets Todoist";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "Trop bruyant — ouvrez Voxt pour réduire le bruit";
 "Total" = "Total";
 "Total runs" = "Total des exécutions";
-"Total utterance" = "Énoncé complet";
 "Trademarks" = "Marques déposées";
 "Transcribe" = "Transcrire";
 "Transcribe system prompt" = "Prompt système de transcription";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "Libérer la RAM maintenant";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "Batterie consommée (débranché)";
 "Unsupported" = "Non pris en charge";
 "Unsupported language model API: %@" = "API de modèle de langue non prise en charge : %@";
 "Unsupported language model auth: %@" = "Authentification de modèle de langage non prise en charge : %@";
@@ -1228,3 +1210,33 @@
 "Your transcripts appear here." = "Vos transcriptions apparaissent ici.";
 "Your voice snapshot" = "Votre bilan vocal";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "« salut karen euh le chauffage du 4B marche plus depuis mardi, hum, tu peux envoyer quelqu’un cette semaine ? merci »";
+
+"%d cold loads" = "%d chargements à froid";
+"100Hz high-pass + gain norm (Swift)" = "Passe-haut 100Hz + normalisation (Swift)";
+"Acoustic encode" = "Encodage acoustique";
+"Avg" = "Moy.";
+"Choose time range and privacy options before exporting" = "Choisissez la période et la confidentialité avant l’export";
+"Cold load" = "Chargement à froid";
+"Cold loads" = "Chargements à froid";
+"Decode" = "Décodage";
+"Encode" = "Encodage";
+"First token" = "Premier token";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Les mesures P50 à P99 complètes et le détail brut restent sur cet iPhone et s’exportent dans performance_metrics.json.";
+"Go to export settings" = "Ouvrir les réglages d’export";
+"Load model" = "Chargement";
+"On-device (%d)" = "Sur l’appareil (%d)";
+"Prefill" = "Pré-remplissage";
+"RNNoise denoise (Go local)" = "Débruitage RNNoise (Go local)";
+"Receive" = "Réception";
+"Remote (%d)" = "Distant (%d)";
+"Reused" = "Réutilisée";
+"Server wait" = "Attente serveur";
+"Slow P95" = "Lent P95";
+"Stage breakdown" = "Détail par étape";
+"Stream" = "Flux";
+"Swap load" = "Rechargement";
+"Thermal warning" = "Alerte thermique";
+"Typical / Slow tail" = "Typique / Lent";
+"Typical P50" = "Typique P50";
+"Upload" = "Envoi";
+"Warm" = "Chaud";

@@ -112,7 +112,6 @@
 "Also available in your providers" = "Также доступно у ваших провайдеров";
 "Also use this OpenAI key for speech recognition" = "Также использовать этот ключ OpenAI для распознавания речи";
 "An export is already running." = "Экспорт уже выполняется.";
-"ANE compile" = "Компиляция ANE";
 "Anonymize personal info" = "Обезличивать личные данные";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Другое приложение использует микрофон, например для звонка. Повторите попытку после его завершения.";
 "Another download is in progress" = "Идёт другая загрузка";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Спросить недавнюю голосовую память в Voxt";
 "Ask Recent Voxt Voice Memory" = "Спросить недавнюю голосовую память Voxt";
 "Ask Siri directly" = "Скажите Siri напрямую";
-"Audio DSP" = "Аудио DSP";
 "Audio recording" = "Аудиозапись";
 "Audio recordings" = "Аудиозаписи";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Фрагмент аудио слишком длинный для локальной нейросети. Попробуйте более короткую запись или облачную модель.";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "Не удалось автоматически отправить в %d коннектор(ов).";
 "Auto-space English & numbers" = "Пробелы вокруг английских слов и цифр";
 "Available" = "Доступно";
-"Avg / P95 latency" = "Средняя / P95 задержка";
-"Background Jetsam" = "Завершение по памяти в фоне";
 "Background mic" = "Фоновый микрофон";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Фоновый микрофон готов — вернитесь, чтобы говорить";
 "Background standby" = "Фоновое ожидание";
 "Base URL, https://…/v1" = "Базовый URL, https://…/v1";
-"Battery" = "Батарея";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Расход батареи считается только без зарядки. Данные хранятся только на этом iPhone и выгружаются в ZIP как performance_metrics.json.";
 "Bearer token" = "Bearer-токен";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Обе модели в памяти: обработка начинается раньше, но расход памяти выше, и iOS может закрыть Voxt.";
 "Brand owners" = "Правообладатели";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "Встроенные системные промпты";
 "By provider and API" = "По провайдерам и API";
 "By scenario" = "По сценарию";
-"By stage" = "По этапам";
 "Cancel" = "Отмена";
 "Cancelled" = "Отменено";
 "Cannot record right in the keyboard" = "Запись прямо в клавиатуре недоступна";
@@ -415,7 +408,6 @@
 "Extended" = "Расширенный";
 "Failed to load" = "Не удалось загрузить";
 "failed to load" = "не удалось загрузить";
-"Failures" = "Failures";
 "Fair" = "Умеренный";
 "Fast" = "Быстрая";
 "Fast streaming" = "В реальном времени";
@@ -546,7 +538,6 @@
 "Last 30 min" = "Последние 30 мин";
 "Last 5 min" = "Последние 5 мин";
 "Last ANE run" = "Последний запуск ANE";
-"Latency" = "Задержка";
 "Latency, error rates, memory, and battery impact" = "Задержка, ошибки, память и батарея";
 "Later" = "Позже";
 "Latest" = "Последнее";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "Память, источник и журнал запусков";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "Предупреждение о памяти";
 "Merged with existing items; nothing on this iPhone is erased." = "Объединяется с существующими записями; данные на этом iPhone не удаляются.";
 "Merges today's notes into one digest" = "Объединяет сегодняшние заметки в сводку";
-"Metric" = "Метрика";
 "Microphone" = "Микрофон";
 "missing" = "отсутствует";
 "Model" = "Модель";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "Загрузка моделей недоступна в этой сборке.";
 "Model ID" = "ID модели";
 "Model ID (e.g. gpt-4.1-mini)" = "ID модели (напр. gpt-4.1-mini)";
-"Model load" = "Загрузка модели";
 "Model unavailable" = "Модель недоступна";
-"Model unload" = "Выгрузка модели";
 "Models" = "Модели";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "Подходящие записи не найдены.";
 "No matching repositories." = "Подходящие репозитории не найдены.";
 "No matching settings." = "Подходящих настроек нет.";
-"No runs recorded in this window." = "В этом периоде записей нет.";
 "No saved audio in selected items" = "Среди выбранных записей нет сохранённого аудио";
 "No speech model is selected yet." = "Модель речи еще не выбрана.";
 "No speech models are enabled for this provider yet." = "Для этого провайдера пока не включены речевые модели.";
@@ -1090,7 +1076,6 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "Не удалось загрузить модели. Повторите попытку; если ошибка повторится, скопируйте модели ещё раз.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Модели не соответствуют этой версии Voxt. Удалите старые папки моделей, затем скопируйте модели для этой версии.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Модели скопированы не полностью. Скопируйте их ещё раз и дождитесь завершения копирования.";
-"Thermal states" = "Тепловые состояния";
 "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Эти модели без категории могут не подойти для вашей задачи и могут не работать здесь. Включайте их, только если знаете их назначение.";
 "Thinking…" = "Думает…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Сторонние открытые модели, проверенные с Voxt. Загружаются напрямую с Hugging Face.";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Будут удалены все %d расшифровок, сводок и сохранённых записей. Общая статистика голоса сохранится.";
 "Time range" = "Период";
 "Time saved" = "Сэкономлено";
-"Time window" = "Период";
 "Timed out waiting for the recording transcript to finish." = "Истекло время ожидания завершения расшифровки.";
 "Today" = "Сегодня";
 "Todoist projects" = "Проекты Todoist";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "Слишком шумно — откройте Voxt для шумоподавления";
 "Total" = "Всего";
 "Total runs" = "Всего запусков";
-"Total utterance" = "Вся фраза";
 "Trademarks" = "Товарные знаки";
 "Transcribe" = "Расшифровка";
 "Transcribe system prompt" = "Системный промпт расшифровки";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "Выгрузить из ОЗУ";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "Расход батареи без зарядки";
 "Unsupported" = "Не поддерживается";
 "Unsupported language model API: %@" = "Неподдерживаемый API языковой модели: %@";
 "Unsupported language model auth: %@" = "Неподдерживаемая авторизация языковой модели: %@";
@@ -1228,3 +1210,33 @@
 "Your transcripts appear here." = "Здесь появятся ваши расшифровки.";
 "Your voice snapshot" = "Ваша голосовая сводка";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "«привет, карен, эээ, в квартире 4B во вторник сломался обогреватель, мм, можешь прислать кого-нибудь на этой неделе? спасибо»";
+
+"%d cold loads" = "%d холодных загрузок";
+"100Hz high-pass + gain norm (Swift)" = "ФВЧ 100Гц + нормализация (Swift)";
+"Acoustic encode" = "Акустич. кодирование";
+"Avg" = "Сред.";
+"Choose time range and privacy options before exporting" = "Выберите период и приватность перед экспортом";
+"Cold load" = "Холодная загрузка";
+"Cold loads" = "Холодные загрузки";
+"Decode" = "Декодирование";
+"Encode" = "Кодирование";
+"First token" = "Первый токен";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Полные метрики P50–P99 и сырые детали остаются на этом iPhone и экспортируются в performance_metrics.json.";
+"Go to export settings" = "Перейти к экспорту";
+"Load model" = "Загрузка модели";
+"On-device (%d)" = "На устройстве (%d)";
+"Prefill" = "Префилл";
+"RNNoise denoise (Go local)" = "Шумоподавление RNNoise (Go)";
+"Receive" = "Получение";
+"Remote (%d)" = "Удалённо (%d)";
+"Reused" = "Повторное";
+"Server wait" = "Ожидание сервера";
+"Slow P95" = "Медл. P95";
+"Stage breakdown" = "По этапам";
+"Stream" = "Поток";
+"Swap load" = "Смена модели";
+"Thermal warning" = "Перегрев";
+"Typical / Slow tail" = "Типич. / Медл.";
+"Typical P50" = "Типич. P50";
+"Upload" = "Загрузка";
+"Warm" = "В памяти";

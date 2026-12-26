@@ -114,6 +114,7 @@ import AppKit
             "DiagnosticsSettings.swift",
             "DiagnosticsViews.swift",
             "OpenSourceLicensesView.swift",
+            "PerformanceStageBreakdownCard.swift",
             "VoxtDesignCatalogView.swift",
             "OnDeviceAdvancedDiagnosticsView.swift",
         ]

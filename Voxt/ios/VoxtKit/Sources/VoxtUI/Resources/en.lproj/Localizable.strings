@@ -112,7 +112,6 @@
 "Also available in your providers" = "Also available in your providers";
 "Also use this OpenAI key for speech recognition" = "Also use this OpenAI key for speech recognition";
 "An export is already running." = "An export is already running.";
-"ANE compile" = "ANE compile";
 "Anonymize personal info" = "Anonymize personal info";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Another app is using the microphone, such as a call. Try again when it ends.";
 "Another download is in progress" = "Another download is in progress";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Ask my recent voice memory in Voxt";
 "Ask Recent Voxt Voice Memory" = "Ask Recent Voxt Voice Memory";
 "Ask Siri directly" = "Ask Siri directly";
-"Audio DSP" = "Audio DSP";
 "Audio recording" = "Audio recording";
 "Audio recordings" = "Audio recordings";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model.";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "Auto-send failed for %d connector(s).";
 "Auto-space English & numbers" = "Auto-space English & numbers";
 "Available" = "Available";
-"Avg / P95 latency" = "Avg / P95 latency";
-"Background Jetsam" = "Background Jetsam";
 "Background mic" = "Background mic";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Background mic ready — switch back to speak";
 "Background standby" = "Background standby";
 "Base URL, https://…/v1" = "Base URL, https://…/v1";
-"Battery" = "Battery";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json.";
 "Bearer token" = "Bearer token";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.";
 "Brand owners" = "Brand owners";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "Built-in system prompts";
 "By provider and API" = "By provider and API";
 "By scenario" = "By scenario";
-"By stage" = "By stage";
 "Cancel" = "Cancel";
 "Cancelled" = "Cancelled";
 "Cannot record right in the keyboard" = "Cannot record right in the keyboard";
@@ -415,7 +408,6 @@
 "Extended" = "Extended";
 "Failed to load" = "Failed to load";
 "failed to load" = "failed to load";
-"Failures" = "Failures";
 "Fair" = "Fair";
 "Fast" = "Fast";
 "Fast streaming" = "Fast streaming";
@@ -546,7 +538,6 @@
 "Last 30 min" = "Last 30 min";
 "Last 5 min" = "Last 5 min";
 "Last ANE run" = "Last ANE run";
-"Latency" = "Latency";
 "Latency, error rates, memory, and battery impact" = "Latency, error rates, memory, and battery impact";
 "Later" = "Later";
 "Latest" = "Latest";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "Memory mode, download source, and run history";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "Memory warning";
 "Merged with existing items; nothing on this iPhone is erased." = "Merged with existing items; nothing on this iPhone is erased.";
 "Merges today's notes into one digest" = "Merges today's notes into one digest";
-"Metric" = "Metric";
 "Microphone" = "Microphone";
 "missing" = "missing";
 "Model" = "Model";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "Model downloads are not available in this build.";
 "Model ID" = "Model ID";
 "Model ID (e.g. gpt-4.1-mini)" = "Model ID (e.g. gpt-4.1-mini)";
-"Model load" = "Model load";
 "Model unavailable" = "Model unavailable";
-"Model unload" = "Model unload";
 "Models" = "Models";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "No matching records.";
 "No matching repositories." = "No matching repositories.";
 "No matching settings." = "No matching settings.";
-"No runs recorded in this window." = "No runs recorded in this window.";
 "No saved audio in selected items" = "No saved audio in selected items";
 "No speech model is selected yet." = "No speech model is selected yet.";
 "No speech models are enabled for this provider yet." = "No speech models are enabled for this provider yet.";
@@ -1090,7 +1076,6 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "The models could not be loaded. Try again; if it keeps failing, copy the models again.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "The models were not copied completely. Copy them again and wait until the copy finishes.";
-"Thermal states" = "Thermal states";
 "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do.";
 "Thinking…" = "Thinking…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Third-party open models tested with Voxt, downloaded directly from Hugging Face.";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept.";
 "Time range" = "Time range";
 "Time saved" = "Time saved";
-"Time window" = "Time window";
 "Timed out waiting for the recording transcript to finish." = "Timed out waiting for the recording transcript to finish.";
 "Today" = "Today";
 "Todoist projects" = "Todoist projects";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "Too noisy — open Voxt for noise cancel";
 "Total" = "Total";
 "Total runs" = "Total runs";
-"Total utterance" = "Total utterance";
 "Trademarks" = "Trademarks";
 "Transcribe" = "Transcribe";
 "Transcribe system prompt" = "Transcribe system prompt";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "Unload RAM now";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "Unplugged battery drain";
 "Unsupported" = "Unsupported";
 "Unsupported language model API: %@" = "Unsupported language model API: %@";
 "Unsupported language model auth: %@" = "Unsupported language model auth: %@";
@@ -1228,3 +1210,33 @@
 "Your transcripts appear here." = "Your transcripts appear here.";
 "Your voice snapshot" = "Your voice snapshot";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”";
+
+"%d cold loads" = "%d cold loads";
+"100Hz high-pass + gain norm (Swift)" = "100Hz high-pass + gain norm (Swift)";
+"Acoustic encode" = "Acoustic encode";
+"Avg" = "Avg";
+"Choose time range and privacy options before exporting" = "Choose time range and privacy options before exporting";
+"Cold load" = "Cold load";
+"Cold loads" = "Cold loads";
+"Decode" = "Decode";
+"Encode" = "Encode";
+"First token" = "First token";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json.";
+"Go to export settings" = "Go to export settings";
+"Load model" = "Load model";
+"On-device (%d)" = "On-device (%d)";
+"Prefill" = "Prefill";
+"RNNoise denoise (Go local)" = "RNNoise denoise (Go local)";
+"Receive" = "Receive";
+"Remote (%d)" = "Remote (%d)";
+"Reused" = "Reused";
+"Server wait" = "Server wait";
+"Slow P95" = "Slow P95";
+"Stage breakdown" = "Stage breakdown";
+"Stream" = "Stream";
+"Swap load" = "Swap load";
+"Thermal warning" = "Thermal warning";
+"Typical / Slow tail" = "Typical / Slow tail";
+"Typical P50" = "Typical P50";
+"Upload" = "Upload";
+"Warm" = "Warm";

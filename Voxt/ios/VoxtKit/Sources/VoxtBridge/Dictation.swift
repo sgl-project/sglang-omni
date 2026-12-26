@@ -866,6 +866,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
     public var residentMB: Double?
     public var peakResidentMB: Double?
     public var thermalState: String?
+    public var breakdown: PerformanceStageBreakdown?
 
     private enum CodingKeys: String, CodingKey {
         case id, date, feature, speech, result, warning, seconds, audioFileName, failedError
@@ -873,6 +874,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         case totalMs, dspMs, asrMs, llmMs, speechProvider, llmProvider, speechModel, llmModel, errorCategory, memoryMode
         case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
         case residentMB, peakResidentMB, thermalState
+        case breakdown
     }
 
     public init(
@@ -903,7 +905,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         batteryCharging: Bool? = nil,
         residentMB: Double? = nil,
         peakResidentMB: Double? = nil,
-        thermalState: String? = nil
+        thermalState: String? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         self.id = id
         self.date = date
@@ -933,6 +936,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         self.residentMB = residentMB
         self.peakResidentMB = peakResidentMB
         self.thermalState = thermalState
+        self.breakdown = breakdown
     }
 
     public init(from decoder: Decoder) throws {
@@ -965,6 +969,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         residentMB = try c.decodeIfPresent(Double.self, forKey: .residentMB)
         peakResidentMB = try c.decodeIfPresent(Double.self, forKey: .peakResidentMB)
         thermalState = try c.decodeIfPresent(String.self, forKey: .thermalState)
+        breakdown = try c.decodeIfPresent(PerformanceStageBreakdown.self, forKey: .breakdown)
     }
 }
 

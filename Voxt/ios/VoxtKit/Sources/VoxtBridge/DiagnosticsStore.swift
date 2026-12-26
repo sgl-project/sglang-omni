@@ -66,6 +66,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
         public let idleUnloadSec: Int?
         public let detail: String?
         public let energyMJ: Int?
+        public let breakdown: PerformanceStageBreakdown?
 
         private enum CodingKeys: String, CodingKey {
             case id, timestamp, source, stage, speechProvider, llmProvider
@@ -74,6 +75,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
             case residentMB, peakResidentMB, thermalState
             case modelLoadMs, wasColdLoad, wasCompiled, memoryMode, idleUnloadSec, detail, energyMJ
+            case breakdown
         }
 
         public init(
@@ -103,7 +105,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
             memoryMode: String = "",
             idleUnloadSec: Int? = nil,
             detail: String? = nil,
-            energyMJ: Int? = nil
+            energyMJ: Int? = nil,
+            breakdown: PerformanceStageBreakdown? = nil
         ) {
             self.id = id
             self.timestamp = timestamp
@@ -132,6 +135,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             self.idleUnloadSec = idleUnloadSec
             self.detail = detail
             self.energyMJ = energyMJ
+            self.breakdown = breakdown
         }
 
         public init(from decoder: Decoder) throws {
@@ -163,6 +167,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             idleUnloadSec = try c.decodeIfPresent(Int.self, forKey: .idleUnloadSec)
             detail = try c.decodeIfPresent(String.self, forKey: .detail)
             energyMJ = try c.decodeIfPresent(Int.self, forKey: .energyMJ)
+            breakdown = try c.decodeIfPresent(PerformanceStageBreakdown.self, forKey: .breakdown)
         }
     }
 
@@ -232,7 +237,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 memory_mode TEXT NOT NULL DEFAULT '',
                 idle_unload_sec INTEGER,
                 detail TEXT,
-                energy_mj INTEGER
+                energy_mj INTEGER,
+                breakdown_json TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_runs(ts);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_id ON telemetry_runs(id);
@@ -260,6 +266,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             ("idle_unload_sec", "ALTER TABLE telemetry_runs ADD COLUMN idle_unload_sec INTEGER;"),
             ("detail", "ALTER TABLE telemetry_runs ADD COLUMN detail TEXT;"),
             ("energy_mj", "ALTER TABLE telemetry_runs ADD COLUMN energy_mj INTEGER;"),
+            ("breakdown_json", "ALTER TABLE telemetry_runs ADD COLUMN breakdown_json TEXT;"),
         ]
         for (col, sql) in migrations where !existing.contains(col) {
             try? execLocked(sql)
@@ -465,8 +472,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 success, error_category,
                 battery_before, battery_after, battery_delta, battery_charging,
                 resident_mb, peak_mb, thermal_state,
-                model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj, breakdown_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
@@ -508,6 +515,11 @@ public final class DiagnosticsStore: @unchecked Sendable {
         bindInt(25, run.idleUnloadSec)
         bindOptText(26, run.detail)
         bindInt(27, run.energyMJ)
+        let breakdownJSON: String? = run.breakdown.flatMap { bd in
+            guard let data = try? JSONEncoder().encode(bd) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        bindOptText(28, breakdownJSON)
         _ = sqlite3_step(stmt)
 
         telemetryInsertsSincePrune += 1
@@ -552,7 +564,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
                    success, error_category,
                    battery_before, battery_after, battery_delta, battery_charging,
                    resident_mb, peak_mb, thermal_state,
-                   model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj
+                   model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj, breakdown_json
             FROM (
                 SELECT * FROM telemetry_runs
                 \(whereSQL)
@@ -611,7 +623,11 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 memoryMode: colText(23) ?? "",
                 idleUnloadSec: colInt(24),
                 detail: colText(25),
-                energyMJ: colInt(26)
+                energyMJ: colInt(26),
+                breakdown: colText(27).flatMap { raw in
+                    guard let data = raw.data(using: .utf8) else { return nil }
+                    return try? JSONDecoder().decode(PerformanceStageBreakdown.self, from: data)
+                }
             ))
         }
         return rows

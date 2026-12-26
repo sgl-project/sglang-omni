@@ -60,7 +60,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let feature: DictationFeature
         let config: ExperimentalKeyboardMicConfig
         let stopAt: ContinuousClock.Instant
+        let dspMs: Int?
+        let dspEngine: String?
         let asrMs: Int
+        let asrSubStages: [PerformanceSubStageMetric]
+        let uploadBytes: Int?
+        let audioCodec: String?
+        let asrConnectionReused: Bool?
         let channelRef: DictationChannel?
         let skipFailureHistorySave: Bool
         let startBatteryPct: Int?
@@ -174,7 +180,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startResidentMB: Double?,
         endBatteryPct: Int?,
         endBatteryCharging: Bool,
-        detail: String? = nil
+        detail: String? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         let endResident = currentResidentMB()
         let charging = startBatteryCharging || endBatteryCharging
@@ -207,7 +214,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             peakResidentMB: peakMB,
             thermalState: currentThermalState(),
             memoryMode: "remote",
-            detail: detail
+            detail: detail,
+            breakdown: breakdown
         ))
     }
 
@@ -263,6 +271,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 return v > 0 ? v : nil
             }()
             let thermal = Self.currentThermalState()
+            let rawBreakdown = PerformanceStageBreakdown(
+                pathKind: .remote,
+                dspEngine: ctx.dspEngine,
+                dspMs: ctx.dspMs,
+                asrMs: ctx.asrMs,
+                llmMs: nil,
+                asrSubStages: ctx.asrSubStages,
+                llmSubStages: [],
+                uploadBytes: ctx.uploadBytes,
+                audioCodec: ctx.audioCodec,
+                asrConnectionReused: ctx.asrConnectionReused
+            )
             let historyItem = PendingKeyboardHistoryItem(
                 date: Date(),
                 feature: ctx.feature,
@@ -271,6 +291,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 warning: "",
                 seconds: Double(rawDurMs) / 1000.0,
                 totalMs: totalStopMs,
+                dspMs: ctx.dspMs,
                 asrMs: ctx.asrMs,
                 llmMs: nil,
                 speechProvider: Self.speechProviderLabel(for: ctx.config),
@@ -284,7 +305,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 batteryCharging: charging,
                 residentMB: endResident,
                 peakResidentMB: peakMB,
-                thermalState: thermal
+                thermalState: thermal,
+                breakdown: rawBreakdown
             )
             Self.recordDirectTelemetry(
                 channel: ctx.channelRef,
@@ -293,6 +315,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 feature: ctx.feature,
                 audioDurationMs: rawDurMs,
                 totalMs: totalStopMs,
+                dspMs: ctx.dspMs,
                 asrMs: ctx.asrMs,
                 llmMs: nil,
                 success: true,
@@ -300,7 +323,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: ctx.startBatteryCharging,
                 startResidentMB: ctx.startResidentMB,
                 endBatteryPct: endBat.percent,
-                endBatteryCharging: endBat.charging
+                endBatteryCharging: endBat.charging,
+                breakdown: rawBreakdown
             )
             ctx.channelRef?.appendKeyboardDiagnostic(
                 event: "kb.webkit.use_raw",
@@ -668,6 +692,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }()
                 let translateFailed = (feature == .translate && res.status != "ok")
                 let llmRan = (reportedLlmMs != nil)
+                let liveBreakdown = PerformanceStageBreakdown(
+                    pathKind: .remote,
+                    dspEngine: nil,
+                    dspMs: nil,
+                    asrMs: nil,
+                    llmMs: reportedLlmMs,
+                    asrSubStages: [],
+                    llmSubStages: llmRan ? (res.httpMetrics?.subStages(isLLM: true) ?? []) : [],
+                    llmConnectionReused: llmRan ? res.httpMetrics?.reusedConnection : nil
+                )
                 let historyItem = PendingKeyboardHistoryItem(
                     date: Date(),
                     feature: feature,
@@ -688,7 +722,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     batteryCharging: charging,
                     residentMB: endResident,
                     peakResidentMB: peakMB,
-                    thermalState: thermal
+                    thermalState: thermal,
+                    breakdown: liveBreakdown
                 )
                 Self.recordDirectTelemetry(
                     channel: channelRef,
@@ -703,7 +738,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     startBatteryCharging: batBefore.charging,
                     startResidentMB: resBeforeMB,
                     endBatteryPct: endBat.percent,
-                    endBatteryCharging: endBat.charging
+                    endBatteryCharging: endBat.charging,
+                    breakdown: liveBreakdown
                 )
                 // Strictly write-before-onComplete for dismiss durability; O(1) move from active spool when no carriedPrefix.
                 channelRef?.appendPendingHistory(
@@ -836,8 +872,17 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
 
             var deferredStatsTask: Task<PCM16Stats, Never>?
+            var dspMs: Int?
+            var dspEngine: String?
+            var asrNetworkStart = asrStart
+            var asrSubStages: [PerformanceSubStageMetric] = []
+            var uploadBytes: Int?
+            var asrConnectionReused: Bool?
             if realtimeResolved {
                 rawTranscript = streamedResult
+                if wsMs >= 0 {
+                    asrSubStages = [PerformanceSubStageMetric(kind: .asrConnect, ms: wsMs)]
+                }
                 // Overlap acoustic stats with LLM call; awaited strictly BEFORE appendPendingHistory & onComplete.
                 deferredStatsTask = Task.detached(priority: .utility) {
                     Self.analyzePCM16(pcm16, sampleRate: 16_000)
@@ -846,25 +891,41 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 try Task.checkCancellation()
                 // Full-buffer 100 Hz high-pass filter + single-pass acoustic analysis & soft normalization
                 // runs strictly off @MainActor and ONLY when batch upload is actually needed.
+                let dspStart = ContinuousClock.now
                 let filteredPCM = PCM16HighPassFilter.filter(pcm16, sampleRate: 16_000, cutoffHz: 100)
                 let stats = Self.analyzePCM16(filteredPCM, sampleRate: 16_000)
                 audioStats = stats
                 let (normalizedPCM, appliedGainDB) = Self.normalizePCM16(filteredPCM, sampleRate: 16_000, precomputed: stats)
                 gainDB = appliedGainDB
+                dspMs = max(1, Self.elapsedMs(since: dspStart))
+                dspEngine = "swift_hpf_norm"
                 channelRef?.appendKeyboardDiagnostic(
                     event: "kb.webkit.audio",
-                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=\(String(format: "%+.1f", gainDB)) hpf=100Hz\(hasResumedPrefix ? " resumed=true" : "")"
+                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) dspMs=\(dspMs ?? 0) gainDB=\(String(format: "%+.1f", gainDB)) hpf=100Hz\(hasResumedPrefix ? " resumed=true" : "")"
                 )
+                asrNetworkStart = ContinuousClock.now
+                let encodeStart = ContinuousClock.now
                 let encoded = Self.encodeBatchAudio(pcm16: normalizedPCM, config: config)
+                let encodeMs = Self.elapsedMs(since: encodeStart)
+                uploadBytes = encoded.data.count
                 uploadKB = max(1, encoded.data.count / 1024)
                 audioCodec = encoded.format
+                let asrMetrics = HTTPStageMetricsCollector()
                 rawTranscript = try await Self.transcribe(
                     audio: encoded.data,
                     fileName: encoded.fileName,
                     contentType: encoded.contentType,
                     config: config,
-                    apiKey: speechKey
+                    apiKey: speechKey,
+                    metricsCollector: asrMetrics
                 )
+                if let snap = asrMetrics.snapshot() {
+                    asrConnectionReused = snap.reusedConnection
+                    if let sent = snap.uploadBytes, sent > 0 { uploadBytes = sent }
+                    asrSubStages = snap.subStages(encodeMs: encodeMs, isLLM: false)
+                } else {
+                    asrSubStages = [PerformanceSubStageMetric(kind: .encode, ms: encodeMs)]
+                }
                 if activeStreamer != nil {
                     path = hasResumedPrefix ? "batch_resumed" : "batch_fallback(\(fallbackReason ?? "empty"))"
                 } else if hasResumedPrefix {
@@ -873,7 +934,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
 
             let transcript = Self.applyDictionaryAliases(rawTranscript, entries: config.dictionaryAliases)
-            let asrMs = Self.elapsedMs(since: asrStart)
+            let asrMs = Self.elapsedMs(since: asrNetworkStart)
             try Task.checkCancellation()
 
             if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -884,7 +945,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     feature: feature,
                     config: config,
                     stopAt: stopAt,
+                    dspMs: dspMs,
+                    dspEngine: dspEngine,
                     asrMs: asrMs,
+                    asrSubStages: asrSubStages,
+                    uploadBytes: uploadBytes,
+                    audioCodec: audioCodec,
+                    asrConnectionReused: asrConnectionReused,
                     channelRef: channelRef,
                     skipFailureHistorySave: skipFailureHistorySave,
                     startBatteryPct: startBatteryPct,
@@ -899,6 +966,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             var cleaned: String
             let llmStatus: String
             let resolvedModel: String
+            var llmHTTPMetrics: HTTPStageTimingSnapshot?
             var headStart = "miss"
             if let activeSpeculative {
                 switch await activeSpeculative.resolveOrPrefix(finalText: transcript) {
@@ -918,6 +986,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         cleaned = smartRes.text
                         llmStatus = smartRes.status
                         resolvedModel = smartRes.model
+                        llmHTTPMetrics = smartRes.httpMetrics
                         headStart = "smart_\(smartRes.mode)"
                     } else {
                         let res = await Self.maybeProcessLLM(
@@ -929,6 +998,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         cleaned = res.text
                         llmStatus = res.status
                         resolvedModel = res.model
+                        llmHTTPMetrics = res.httpMetrics
                         headStart = "smart_fallback"
                     }
                 case .none:
@@ -941,6 +1011,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     cleaned = res.text
                     llmStatus = res.status
                     resolvedModel = res.model
+                    llmHTTPMetrics = res.httpMetrics
                 }
             } else {
                 let res = await Self.maybeProcessLLM(
@@ -952,6 +1023,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 cleaned = res.text
                 llmStatus = res.status
                 resolvedModel = res.model
+                llmHTTPMetrics = res.httpMetrics
             }
             cleaned = Self.applyTranscribeFormatting(cleaned, feature: feature, config: config)
             let llmMs = Self.elapsedMs(since: llmStart)
@@ -1000,6 +1072,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 return v > 0 ? v : nil
             }()
             let thermal = Self.currentThermalState()
+            let runBreakdown = PerformanceStageBreakdown(
+                pathKind: .remote,
+                dspEngine: dspEngine,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: reportedLlmMs,
+                asrSubStages: asrSubStages,
+                llmSubStages: llmRan ? (llmHTTPMetrics?.subStages(isLLM: true) ?? []) : [],
+                uploadBytes: uploadBytes,
+                audioCodec: audioCodec,
+                asrConnectionReused: asrConnectionReused,
+                llmConnectionReused: llmRan ? llmHTTPMetrics?.reusedConnection : nil
+            )
             let historyItem = PendingKeyboardHistoryItem(
                 date: Date(),
                 feature: feature,
@@ -1010,6 +1095,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 noiseFloorDB: audioStats?.p10FloorDB,
                 speechLevelDB: audioStats?.p90SpeechDB,
                 totalMs: totalStopMs,
+                dspMs: dspMs,
                 asrMs: asrMs,
                 llmMs: reportedLlmMs,
                 speechProvider: Self.speechProviderLabel(for: config),
@@ -1023,7 +1109,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 batteryCharging: charging,
                 residentMB: endResident,
                 peakResidentMB: peakMB,
-                thermalState: thermal
+                thermalState: thermal,
+                breakdown: runBreakdown
             )
             Self.recordDirectTelemetry(
                 channel: channelRef,
@@ -1032,6 +1119,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 feature: feature,
                 audioDurationMs: rawDurMs,
                 totalMs: totalStopMs,
+                dspMs: dspMs,
                 asrMs: asrMs,
                 llmMs: reportedLlmMs,
                 success: true,
@@ -1039,7 +1127,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: startBatteryCharging,
                 startResidentMB: startResidentMB,
                 endBatteryPct: endBat.percent,
-                endBatteryCharging: endBat.charging
+                endBatteryCharging: endBat.charging,
+                breakdown: runBreakdown
             )
             if let pendingRawSlot, !pendingRawSlot.tryClaimCompletion() {
                 return
@@ -1199,15 +1288,17 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 completedRaw: completeSentences,
                 isFinalHint: false,
                 cleanFull: { raw in
-                    await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                    let r = await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                    return (r.text, r.status, r.model)
                 },
                 cleanSmartDelta: { settled, delta in
-                    await Self.maybeProcessSmartIncrementalLLM(
+                    let r = await Self.maybeProcessSmartIncrementalLLM(
                         alreadyCleaned: settled,
                         rawDelta: delta,
                         config: config,
                         apiKey: llmKey
                     )
+                    return (r.text, r.status, r.model, r.mode)
                 }
             )
         }
@@ -1375,16 +1466,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         rawDelta: String,
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
-    ) async -> (text: String, status: String, model: String, mode: String) {
+    ) async -> (text: String, status: String, model: String, mode: String, httpMetrics: HTTPStageTimingSnapshot?) {
         guard config.transcribeCleanup else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "cleanup_off", "none", "off")
+            return (joinCleaned(alreadyCleaned, rawDelta), "cleanup_off", "none", "off", nil)
         }
         guard config.llmKeyOptional || !apiKey.isEmpty else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "no_key", "none", "no_key")
+            return (joinCleaned(alreadyCleaned, rawDelta), "no_key", "none", "no_key", nil)
         }
         let plan = resolveExecutionPlan(for: config)
         guard let plan, !plan.endpoint.isEmpty, !plan.model.isEmpty else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", config.llmModel, "no_config")
+            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", config.llmModel, "no_config", nil)
         }
         let model = plan.model
 
@@ -1417,6 +1508,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
 
         let userContent = "<already_cleaned>\n\(boundedCleaned)\n</already_cleaned>\n<input>\n\(rawDelta)\n</input>"
+        let metricsCollector = HTTPStageMetricsCollector()
         do {
             let raw = try await UniversalLLMExecutor.shared.execute(
                 plan: plan,
@@ -1428,32 +1520,34 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 onRotatedSecret: { rotated in
                     Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
                 },
-                session: Self.ephemeralSession
+                session: Self.ephemeralSession,
+                taskDelegate: metricsCollector
             )
+            let snap = metricsCollector.snapshot()
             let baseClean = boundedCleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             if let rep = extractSemanticTag(raw, tag: "replace"), !rep.isEmpty {
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: rep), "ok", model, "replace")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: rep), "ok", model, "replace", snap)
             }
             if let para = extractSemanticTag(raw, tag: "append_paragraph"), !para.isEmpty {
                 let updated = baseClean + "\n\n" + para
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "para")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "para", snap)
             }
             if let line = extractSemanticTag(raw, tag: "append_line"), !line.isEmpty {
                 let updated = baseClean + "\n" + line
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "line")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "line", snap)
             }
             if let app = extractSemanticTag(raw, tag: "append"), !app.isEmpty {
                 let updated = joinCleaned(baseClean, app)
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append", snap)
             }
             let fallback = extractOutputTag(raw)
             guard !fallback.isEmpty else {
-                return (joinCleaned(alreadyCleaned, rawDelta), "empty_output", model, "empty")
+                return (joinCleaned(alreadyCleaned, rawDelta), "empty_output", model, "empty", snap)
             }
             let updated = joinCleaned(baseClean, fallback)
-            return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append")
+            return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append", snap)
         } catch {
-            return (joinCleaned(alreadyCleaned, rawDelta), "err:\(error.localizedDescription.prefix(60))", model, "err")
+            return (joinCleaned(alreadyCleaned, rawDelta), "err:\(error.localizedDescription.prefix(60))", model, "err", metricsCollector.snapshot())
         }
     }
 
@@ -1621,19 +1715,20 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     /// zombie half-open sockets that stall past the first-attempt timeout.
     nonisolated private static func performRequestWithRetry(
         _ request: URLRequest,
-        firstAttemptTimeout: TimeInterval = 8
+        firstAttemptTimeout: TimeInterval = 8,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> (Data, URLResponse) {
         var first = request
         first.timeoutInterval = min(request.timeoutInterval, firstAttemptTimeout)
         do {
-            return try await ephemeralSession.data(for: first)
+            return try await ephemeralSession.data(for: first, delegate: taskDelegate)
         } catch let err as URLError where isTransientSocketError(err) {
             let freshCfg = URLSessionConfiguration.ephemeral
             freshCfg.waitsForConnectivity = false
             freshCfg.timeoutIntervalForRequest = request.timeoutInterval
             let freshSession = URLSession(configuration: freshCfg)
             defer { freshSession.finishTasksAndInvalidate() }
-            return try await freshSession.data(for: request)
+            return try await freshSession.data(for: request, delegate: taskDelegate)
         }
     }
 
@@ -1896,7 +1991,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         wav: Data,
         model: String,
         config: ExperimentalKeyboardMicConfig,
-        apiKey: String
+        apiKey: String,
+        metricsCollector: HTTPStageMetricsCollector? = nil
     ) async throws -> String {
         let plan = config.asrPlan
         let dataURI = "data:audio/wav;base64,\(wav.base64EncodedString())"
@@ -1972,7 +2068,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20)
+        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20, taskDelegate: metricsCollector)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let msg = String(data: data.prefix(4096), encoding: .utf8) ?? "HTTP \(status)"
@@ -2003,7 +2099,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         fileName: String,
         contentType: String,
         config: ExperimentalKeyboardMicConfig,
-        apiKey: String
+        apiKey: String,
+        metricsCollector: HTTPStageMetricsCollector? = nil
     ) async throws -> String {
         let plan = config.asrPlan
         if plan?.transport == "ws_soniox" || (plan == nil && config.speechPreset.lowercased() == "soniox") {
@@ -2035,7 +2132,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             throw PipelineError.badEndpoint
         }
         if plan?.transport == "http_chat_audio" || url.path.lowercased().hasSuffix("/chat/completions") {
-            return try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey)
+            return try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey, metricsCollector: metricsCollector)
         }
         let isBasic = plan?.basic ?? (config.speechPreset.lowercased() == "zhipu")
         let langHeader = (plan?.languageHeader?.isEmpty == false)
@@ -2138,7 +2235,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         req.httpBody = body
 
         let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
-        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout)
+        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout, taskDelegate: metricsCollector)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
@@ -2385,13 +2482,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         apiKey: String,
         predictionOverride: String? = nil,
         onDelta: (@Sendable (String) -> Void)? = nil
-    ) async -> (text: String, status: String, model: String) {
+    ) async -> (text: String, status: String, model: String, httpMetrics: HTTPStageTimingSnapshot?) {
         let shouldRun = (feature == .translate) || config.transcribeCleanup
-        guard shouldRun else { return (speech, "cleanup_off", "none") }
-        guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none") }
+        guard shouldRun else { return (speech, "cleanup_off", "none", nil) }
+        guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none", nil) }
         guard let plan = resolveExecutionPlan(for: config),
               !plan.endpoint.isEmpty, !plan.model.isEmpty else {
-            return (speech, "no_config", config.llmModel)
+            return (speech, "no_config", config.llmModel, nil)
         }
         let model = plan.model
 
@@ -2407,6 +2504,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         } else {
             prediction = nil
         }
+        let metricsCollector = HTTPStageMetricsCollector()
         do {
             let livePreviewBridge: (@Sendable (String) -> Void)?
             if let onDelta {
@@ -2429,13 +2527,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 onRotatedSecret: { rotated in
                     Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
                 },
-                session: Self.ephemeralSession
+                session: Self.ephemeralSession,
+                taskDelegate: metricsCollector
             )
+            let snap = metricsCollector.snapshot()
             let extracted = extractOutputTag(raw)
-            guard !extracted.isEmpty else { return (speech, "empty_output", model) }
-            return (extracted, "ok", model)
+            guard !extracted.isEmpty else { return (speech, "empty_output", model, snap) }
+            return (extracted, "ok", model, snap)
         } catch {
-            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model)
+            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model, metricsCollector.snapshot())
         }
     }
 

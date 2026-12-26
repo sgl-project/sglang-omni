@@ -190,17 +190,21 @@ struct UIContractEvalTests {
     @Test func historyPerformanceCardUsesPureMonochromeRowsAndShowsLLMModel() throws {
         let history = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"), encoding: .utf8)
         let cardStart = try #require(history.range(of: "private struct HistoryPerformanceCard: View"))
-        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(4500, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
-        #expect(cardSlice.contains("metrics.llmModel"))
-        #expect(cardSlice.contains("stageRow("))
-        #expect(!cardSlice.contains("Circle()"))
-        #expect(!cardSlice.contains("Color.blue"))
-        #expect(!cardSlice.contains("Color.teal"))
-        #expect(!cardSlice.contains("Color.orange"))
-        #expect(!cardSlice.contains("Color.amber"))
-        #expect(!cardSlice.contains("Text(verbatim: path)"))
-        #expect(cardSlice.contains("localizedPathLabel("))
-        #expect(cardSlice.contains("stageRow(label: \"DSP\", ms: metrics.dspMs, emptyText: L(\"Off\"))"))
+        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(400, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
+        #expect(cardSlice.contains("PerformanceStageBreakdownCard("))
+
+        let unified = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("PerformanceStageBreakdownCard.swift"), encoding: .utf8)
+        #expect(unified.contains("metrics.llmModel"))
+        #expect(unified.contains("stageRow("))
+        #expect(!unified.contains("Circle()"))
+        #expect(!unified.contains("Color.blue"))
+        #expect(!unified.contains("Color.teal"))
+        #expect(!unified.contains("Color.orange"))
+        #expect(!unified.contains("Color.amber"))
+        #expect(!unified.contains("Text(verbatim: path)"))
+        #expect(unified.contains("localizedPathLabel("))
+        #expect(unified.contains("label: \"DSP\""))
+        #expect(unified.contains("emptyText: L(\"Off\")"))
 
         let statusBarURL = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtDesign/Components/VoxtStatusBar.swift")
         let statusBar = try String(contentsOf: statusBarURL, encoding: .utf8)
@@ -256,5 +260,25 @@ struct UIContractEvalTests {
         #expect(picker.contains("Enable anyway"))
         #expect(picker.contains("Enable it only if you know what it does."))
         #expect(!picker.contains("provider's discretion"))
+    }
+
+    @Test func historyAndDeveloperTelemetryShareUnifiedBreakdownCardAndCanonicalExportJump() throws {
+        let uiDir = Self.uiSourcesURL()
+        let history = try String(contentsOf: uiDir.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let telemetry = try String(contentsOf: uiDir.appendingPathComponent("DeveloperTelemetryView.swift"), encoding: .utf8)
+        let card = try String(contentsOf: uiDir.appendingPathComponent("PerformanceStageBreakdownCard.swift"), encoding: .utf8)
+
+        #expect(history.contains("PerformanceStageBreakdownCard("))
+        #expect(telemetry.contains("PerformanceStageBreakdownCard("))
+        #expect(telemetry.contains("performance.stat.p50"))
+        #expect(telemetry.contains("performance.stat.p95"))
+        #expect(telemetry.contains("performance.openExportSettings"))
+        #expect(!telemetry.contains("performance.stat.scrubber"))
+        #expect(!telemetry.contains("ScrollView(.horizontal"))
+        #expect(!telemetry.contains("exportDiagnosticBundle("))
+        #expect(card.contains("PerformanceStageBreakdown"))
+        #expect(!card.contains("·"))
+        #expect(!card.contains("•"))
+        #expect(!card.contains("—"))
     }
 }

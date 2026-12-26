@@ -2033,8 +2033,12 @@ public final class AppModel: ObservableObject {
     }
 
     func telemetrySummary(for window: TelemetryTimeWindow) -> TelemetrySummary {
-        let runs = DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
+        let runs = telemetryRuns(for: window)
         return TelemetryAnalytics.summarize(runs: runs, window: window)
+    }
+
+    func telemetryRuns(for window: TelemetryTimeWindow) -> [DiagnosticsStore.TelemetryRun] {
+        DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
     }
 
     func clearTelemetryRuns() {
@@ -3818,7 +3822,8 @@ public final class AppModel: ObservableObject {
                     speechEngine: speechLabel,
                     llmProvider: entry.item.llmProvider ?? "",
                     llmModel: llmModel,
-                    path: "keyboard_direct"
+                    path: "keyboard_direct",
+                    breakdown: entry.item.breakdown
                 )
             }
             var audioID: UUID?

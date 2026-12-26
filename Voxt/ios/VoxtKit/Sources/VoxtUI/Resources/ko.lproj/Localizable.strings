@@ -112,7 +112,6 @@
 "Also available in your providers" = "연결된 제공자의 기타 사용 가능한 모델";
 "Also use this OpenAI key for speech recognition" = "이 OpenAI 키를 음성 인식에도 사용";
 "An export is already running." = "내보내기가 이미 진행 중입니다.";
-"ANE compile" = "ANE 컴파일";
 "Anonymize personal info" = "개인정보 익명화";
 "Another app is using the microphone, such as a call. Try again when it ends." = "통화 등 다른 앱에서 마이크를 사용 중입니다. 사용이 끝나면 다시 시도하세요.";
 "Another download is in progress" = "다른 다운로드가 진행 중입니다";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Voxt의 최근 음성 기억에 질문";
 "Ask Recent Voxt Voice Memory" = "최근 Voxt 음성 메모리에 질문";
 "Ask Siri directly" = "Siri에게 바로 말하기";
-"Audio DSP" = "오디오 DSP";
 "Audio recording" = "오디오 녹음";
 "Audio recordings" = "오디오 녹음";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "오디오 구간이 기기 내 모델의 처리 한도를 초과했습니다. 더 짧게 녹음하거나 원격 음성 인식 모델을 사용해 보세요.";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "%d개 커넥터로 자동 전송하지 못했습니다.";
 "Auto-space English & numbers" = "영문과 숫자 앞뒤 공백 자동 추가";
 "Available" = "사용 가능";
-"Avg / P95 latency" = "평균 / P95 지연";
-"Background Jetsam" = "백그라운드 메모리 종료";
 "Background mic" = "백그라운드 마이크";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "백그라운드 마이크 준비 완료 — 이전 앱으로 돌아가 말하세요";
 "Background standby" = "백그라운드 대기";
 "Base URL, https://…/v1" = "기본 URL, https://…/v1";
-"Battery" = "배터리";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "배터리 소모는 미충전 상태 실행만 집계합니다. 원본 기록은 이 iPhone에만 저장되며 진단 ZIP의 performance_metrics.json으로 내보내집니다.";
 "Bearer token" = "Bearer 토큰";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "두 모델 모두 로드됨: 다듬기가 더 빨리 시작되지만 메모리를 더 많이 사용하며 iOS가 Voxt를 종료할 수 있습니다.";
 "Brand owners" = "브랜드 소유자";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "내장 시스템 프롬프트";
 "By provider and API" = "제공업체 및 API별";
 "By scenario" = "상황별";
-"By stage" = "단계별";
 "Cancel" = "취소";
 "Cancelled" = "취소됨";
 "Cannot record right in the keyboard" = "키보드에서 바로 녹음할 수 없습니다";
@@ -415,7 +408,6 @@
 "Extended" = "확장";
 "Failed to load" = "로드 실패";
 "failed to load" = "로드 실패";
-"Failures" = "실패";
 "Fair" = "약간 따뜻함";
 "Fast" = "빠름";
 "Fast streaming" = "실시간 스트리밍";
@@ -546,7 +538,6 @@
 "Last 30 min" = "최근 30분";
 "Last 5 min" = "최근 5분";
 "Last ANE run" = "최근 ANE 실행";
-"Latency" = "지연";
 "Latency, error rates, memory, and battery impact" = "지연 시간, 오류율, 메모리 및 배터리 영향";
 "Later" = "나중에";
 "Latest" = "최근";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "메모리 모드, 다운로드 소스, 실행 기록";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "메모리 경고";
 "Merged with existing items; nothing on this iPhone is erased." = "기존 항목과 병합되며 이 iPhone의 데이터는 삭제되지 않습니다.";
 "Merges today's notes into one digest" = "오늘 녹음을 하나의 요약으로 통합";
-"Metric" = "지표";
 "Microphone" = "마이크";
 "missing" = "누락됨";
 "Model" = "모델";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "이 빌드에서는 모델 다운로드를 사용할 수 없습니다.";
 "Model ID" = "모델 ID";
 "Model ID (e.g. gpt-4.1-mini)" = "모델 ID (예: gpt-4.1-mini)";
-"Model load" = "모델 로드";
 "Model unavailable" = "모델을 사용할 수 없음";
-"Model unload" = "모델 언로드";
 "Models" = "모델";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "일치하는 레코드가 없습니다.";
 "No matching repositories." = "일치하는 저장소가 없습니다.";
 "No matching settings." = "일치하는 설정이 없습니다.";
-"No runs recorded in this window." = "이 기간에 기록된 실행이 없습니다.";
 "No saved audio in selected items" = "선택한 항목에 저장된 오디오가 없습니다";
 "No speech model is selected yet." = "아직 음성 인식 모델이 선택되지 않았습니다.";
 "No speech models are enabled for this provider yet." = "이 제공자에 활성화된 음성 인식 모델이 아직 없습니다.";
@@ -1090,7 +1076,6 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "모델을 로드하지 못했습니다. 다시 시도하고, 계속 실패하면 모델을 다시 복사하세요.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "모델이 이 Voxt 버전과 일치하지 않습니다. 기존 모델 폴드러를 삭제하고 이 버전에 맞는 모델을 복사하세요.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "모델이 완전히 복사되지 않았습니다. 다시 복사하고 복사가 완료될 때까지 기다리세요.";
-"Thermal states" = "발열 상태";
 "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "이 미분류 모델은 사용 목적에 맞지 않거나 작동하지 않을 수 있습니다. 모델의 용도를 이해한 뒤 직접 판단해 활성화하세요.";
 "Thinking…" = "생각 중…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt에서 테스트된 서드파티 오픈 모델이며 Hugging Face에서 직접 다운로드됩니다.";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "%d개의 전사, 요약 및 저장된 녹음을 모두 삭제합니다. 누적 음성 통계는 유지됩니다.";
 "Time range" = "기간";
 "Time saved" = "절약한 시간";
-"Time window" = "시간 범위";
 "Timed out waiting for the recording transcript to finish." = "녹음 전사 완료 대기 시간이 초과되었습니다.";
 "Today" = "오늘";
 "Todoist projects" = "Todoist 프로젝트";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "주변이 시끄러워요 — Voxt를 열어 소음 제거 켜기";
 "Total" = "전체";
 "Total runs" = "총 실행 횟수";
-"Total utterance" = "전체 발화";
 "Trademarks" = "상표 안내";
 "Transcribe" = "받아쓰기";
 "Transcribe system prompt" = "받아쓰기 시스템 프롬프트";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "지금 RAM 해제";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "미충전 배터리 소모";
 "Unsupported" = "지원 안 됨";
 "Unsupported language model API: %@" = "지원하지 않는 언어 모델 API: %@";
 "Unsupported language model auth: %@" = "지원되지 않는 언어 모델 인증 방식: %@";
@@ -1228,3 +1210,33 @@
 "Your transcripts appear here." = "받아쓴 기록이 여기에 표시됩니다.";
 "Your voice snapshot" = "나의 음성 스냅샷";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“안녕하세요 카렌, 음 4B호 히터가 화요일부터 안 나오는데, 어 이번 주에 사람 좀 보내주실 수 있나요? 감사합니다”";
+
+"%d cold loads" = "콜드 로드 %d회";
+"100Hz high-pass + gain norm (Swift)" = "100Hz 하이패스 + 볼륨 정규화(Swift 로컬)";
+"Acoustic encode" = "음향 인코딩";
+"Avg" = "평균";
+"Choose time range and privacy options before exporting" = "내보내기 전에 기간 및 익명화 설정 선택";
+"Cold load" = "콜드 로드";
+"Cold loads" = "콜드 로드 횟수";
+"Decode" = "디코딩";
+"Encode" = "인코딩";
+"First token" = "첫 토큰";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "전체 P50~P99 지표와 실행별 원본 내역은 이 iPhone에만 저장되며 진단 ZIP의 performance_metrics.json으로 내보내집니다.";
+"Go to export settings" = "내보내기 설정으로 이동";
+"Load model" = "모델 로드";
+"On-device (%d)" = "기기 내 (%d회)";
+"Prefill" = "프리필";
+"RNNoise denoise (Go local)" = "RNNoise 잡음 제거(Go 로컬)";
+"Receive" = "수신";
+"Remote (%d)" = "원격 (%d회)";
+"Reused" = "재사용됨";
+"Server wait" = "서버 추론";
+"Slow P95" = "느린 꼬리 P95";
+"Stage breakdown" = "단계별 소요 시간";
+"Stream" = "스트림";
+"Swap load" = "교체 로드";
+"Thermal warning" = "발열 경고";
+"Typical / Slow tail" = "일반 / 느린 꼬리";
+"Typical P50" = "일반 P50";
+"Upload" = "업로드";
+"Warm" = "상주 중";
