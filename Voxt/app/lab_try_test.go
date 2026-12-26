@@ -38,11 +38,39 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "MY-SAVED-RULES") || !strings.Contains(got[0], "um hello there") {
 		t.Fatalf("requests %q", got)
 	}
-	if a.shownPath() != "/settings/transcribe" || !has(tt, "Hello there.") {
+	if a.shownPath() != "/settings/transcribe" || !hasExact(tt, "Hello there.") {
 		t.Fatalf("at %q: %q", a.shownPath(), tt.Texts())
 	}
 	if a.labTestFor("translate").input == "um hello there" {
 		t.Error("another feature's test kept this one's text")
+	}
+}
+
+// TestLabTestShowsWhatIsInserted: the test's answer is tidied as a session's
+// is, for each feature.
+func TestLabTestShowsWhatIsInserted(t *testing.T) {
+	for feature, answer := range map[string]string{
+		"transcribe": "I removed the filler.\n<output>\nHello there.\n</output>",
+		"translate":  "“Hello there.”",
+		"rewrite":    "<selected_text>\nHello there.\n</selected_text>",
+	} {
+		srv, _ := mockOpenAI(t, answer)
+		useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
+		a, _, tt := newTestApp(t)
+		a.updateSettings(func(s *settings.Settings) {
+			s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
+			s.Features.Transcribe.Prompt = "MY-RULES"
+		})
+		a.readUnreadKeys()
+		a.runLabTest(feature)
+		frames(tt)
+		res := a.labTestFor(feature).res
+		if res == nil {
+			t.Fatalf("%s: no answer", feature)
+		}
+		if res.answer != "Hello there." {
+			t.Errorf("%s: %q, error %q", feature, res.answer, res.err)
+		}
 	}
 }
 

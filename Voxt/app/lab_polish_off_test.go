@@ -19,6 +19,7 @@ func TestLabWithPolishOff(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.Enhance, s.Features.Transcribe.Prompt = false, "MY-RULES"
 	})
+	readyModels(a)
 	a.lab.ui.full = true
 	frames(tt)
 	for _, gone := range []string{"Instructions", "Hide the full text", "MY-RULES", "Clean-up rules", "When it polishes", "Test"} {
@@ -26,11 +27,26 @@ func TestLabWithPolishOff(t *testing.T) {
 			t.Errorf("%q shows with AI polish off", gone)
 		}
 	}
+	const heard = "um so Tuesday’s design review is moved to Thursday at 3 pm"
+	previews := func() (n int) {
+		for _, text := range tt.Texts() {
+			if text == heard {
+				n++
+			}
+		}
+		return n
+	}
+	if got := previews(); got != 2 { // what you say, and the same typed
+		t.Errorf("the preview shows the words as heard %d times", got)
+	}
 	if !has(tt, "Nothing is sent to the AI while this is off") {
 		t.Errorf("no word on why: %q", tt.Texts())
 	}
 	clickControl(t, tt, "AI polish")
 	frames(tt)
+	if got := previews(); got != 1 {
+		t.Errorf("polished, the preview shows the words as heard %d times", got)
+	}
 	if !a.prefs.Features.Transcribe.Enhance || !has(tt, "MY-RULES") || !hasExact(tt, "Instructions") {
 		t.Errorf("not back: %q", tt.Texts())
 	}

@@ -5,6 +5,7 @@ package main
 // (llm_debug.go) also changes the instructions.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -113,7 +114,20 @@ func (a *app) runLabTest(feature string) {
 		a.runLabMeetingTest(feature, u, setup)
 		return
 	}
-	a.sendLLMDebug(u, a.labTestInput(feature, u), setup)
+	a.sendLLMDebug(u, a.labTestInput(feature, u), setup, labTestAnswer)
+}
+
+// labTestAnswer is a model's answer as a session would insert it: without the
+// <output> tags the request asks for, say.
+func labTestAnswer(in compose.Input, out compose.Output, answer string) string {
+	inputs, quoted := []string{in.Text + "\n" + in.Typed + "\n" + in.Instruction}, cmp.Or(in.Text, in.Instruction)
+	switch in.Task {
+	case compose.Transcribe:
+		return compose.CleanOutput(answer, in.Text, out.Custom())
+	case compose.Rewrite:
+		return compose.CleanRewrite(answer, inputs, false, quoted)
+	}
+	return compose.CleanWithInputs(answer, inputs, quoted)
 }
 
 // labTestInput is the request a session in the test's app would send,
