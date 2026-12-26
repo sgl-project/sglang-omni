@@ -48,7 +48,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
-- **Dictionary suggestions** no longer combine edits on both sides of a comma into one term (#6168).
+- **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
@@ -131,7 +131,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
-- **词典建议**不再把逗号两侧的修改合成一个词条（#6168）。
+- **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。

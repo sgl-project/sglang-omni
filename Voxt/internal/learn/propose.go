@@ -53,7 +53,7 @@ func suggestionFromEdit(inserted, baseline, final string) (Suggestion, string) {
 		return Suggestion{}, e.skip
 	}
 	term, heard := directTerm(e.before, e.after)
-	if term == "" {
+	if term == "" || !relatedSpelling(heard, term) {
 		return Suggestion{}, skipNotTerm
 	}
 	beforeBare, termBare := withoutNumbers(heard), withoutNumbers(term)
@@ -199,24 +199,8 @@ func changeWindow(baseline, final string) window {
 	for suffix < min(len(base), len(end))-prefix && base[len(base)-1-suffix] == end[len(end)-1-suffix] {
 		suffix++
 	}
-	// Joining two Latin words may also remove a closing punctuation mark.
-	// Keep the entire pair, without expanding into adjacent Chinese text.
-	if prefix > 0 && prefix+1 < len(base) && base[prefix] == ' ' && isASCIIWord(base[prefix-1]) && isASCIIWord(base[prefix+1]) {
-		left, right := prefix-1, prefix+1
-		for left > 0 && isASCIIWord(base[left-1]) {
-			left--
-		}
-		for right < len(base) && isASCIIWord(base[right]) {
-			right++
-		}
-		// The right word must survive intact, with no other edits.
-		last := right
-		if right < len(base) && unicode.IsPunct(base[right]) && len(base)-suffix == right+1 {
-			last++
-		}
-		if string(end[prefix:]) == string(base[prefix+1:right])+string(base[last:]) {
-			return window{baseStart: left, baseEnd: right, before: string(base[left:right]), after: string(end[left : right-1])}
-		}
+	if w, ok := identifierWindow(base, end, prefix, suffix); ok {
+		return w
 	}
 	baseStart, baseEnd := expandToWord(base, prefix, max(prefix, len(base)-suffix))
 	finalStart, finalEnd := expandToWord(end, prefix, max(prefix, len(end)-suffix))
@@ -290,6 +274,9 @@ func directTerm(before, after string) (term, heard string) {
 		return strings.Trim(s, " \t.,;:!?，。；：！？\"'()[]{}<>《》“”‘’「」【】")
 	}
 	heard, term = clean(before), clean(after)
+	if allHan(heard) && allHan(term) {
+		term, heard = hanCorrection(heard, term)
+	}
 	// Word expansion can include the Chinese sentence around a Latin name.
 	a, b := []rune(heard), []rune(term)
 	for len(a) > 0 && len(b) > 0 && a[0] == b[0] && isIdeograph(a[0]) {
