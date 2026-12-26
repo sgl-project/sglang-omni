@@ -829,18 +829,22 @@ class BrowserActions:
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
             )
+            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
+            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
+            if picker_open:
+                await select.press("Escape")
+            else:
+                pass
             if greyed[0]:
+                if picker_open:
+                    await select.evaluate(close_picker)
+                else:
+                    pass
                 raise PlaywrightError(
                     "the dropdown is greyed out; something else may have to be turned on or chosen first"
                 )
             else:
                 pass
-            if picker_open:
-                await select.press("Escape")
-            else:
-                pass
-            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
-            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:

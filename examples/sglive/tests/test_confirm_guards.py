@@ -653,7 +653,7 @@ def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
     run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
 
 
-@pytest.mark.parametrize("option", ["B", "missing", "C"])
+@pytest.mark.parametrize("option", ["B", "missing", "C", "greyed dropdown"])
 def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
     """The open picker covered the next checkbox when the model retried a selection."""
 
@@ -674,6 +674,11 @@ def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) ->
         elif option == "C":
             with pytest.raises(PlaywrightError, match="greyed out"):
                 await runner.execute(action)
+            assert await dropdown.input_value() == "A"
+        elif option == "greyed dropdown":
+            await dropdown.evaluate("e=>e.setAttribute('aria-disabled','true')")
+            with pytest.raises(PlaywrightError, match="the dropdown is greyed out"):
+                await runner.execute(action | {"option": "B"})
             assert await dropdown.input_value() == "A"
         else:
             await runner.execute(action)
