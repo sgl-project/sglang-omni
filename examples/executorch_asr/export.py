@@ -69,7 +69,8 @@ class ModelSource:
     checkpoint_revision: str
     draft: str
     draft_revision: str
-    is_attention_int6: bool
+    int6_products: tuple[str, ...]
+    is_embedding_int8: bool
 
 
 MODELS = {
@@ -78,21 +79,25 @@ MODELS = {
         checkpoint_revision="5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
         draft="wilsonzheng0327/Qwen3-ASR-0.6B-dflash",
         draft_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
-        is_attention_int6=False,
+        int6_products=(),
+        is_embedding_int8=True,
     ),
     "qwen3-asr-1.7b": ModelSource(
         checkpoint="Qwen/Qwen3-ASR-1.7B",
         checkpoint_revision="7278e1e70fe206f11671096ffdd38061171dd6e5",
         draft="wilsonzheng0327/Qwen3-ASR-1.7B-dflash",
         draft_revision="d62bd4051e68282e02f93de774036a35f22f1373",
-        is_attention_int6=False,
+        # note (XXXXRT): with int4 products it sometimes starts with a wrong language or none, and then loses or invents text.
+        int6_products=(".self_attn.", ".mlp.", "lm_head"),
+        is_embedding_int8=True,
     ),
     "moss-transcribe-diarize": ModelSource(
         checkpoint="OpenMOSS-Team/MOSS-Transcribe-Diarize",
         checkpoint_revision="10304d926740cf5a5cee05a268086e3265197910",
         draft="wilsonzheng0327/MOSS-Transcribe-Diarize-dflash",
         draft_revision="2e3f00b0932112e4f92a4ef67a4cd60ee855056c",
-        is_attention_int6=True,
+        int6_products=(".self_attn.", "lm_head"),
+        is_embedding_int8=False,
     ),
 }
 
@@ -126,21 +131,25 @@ def quantize_int6(weight: torch.Tensor) -> CudaDp4aPlanarInt6Tensor:
     )
 
 
-def quantize(decoder: nn.Module, is_attention_int6: bool) -> None:
-    """Quantize products to int4 and embeddings to int8, or attention and output head to int6 with the embeddings left as they are.
+def quantize(
+    decoder: nn.Module,
+    int6_products: tuple[str, ...] = (),
+    is_embedding_int8: bool = True,
+) -> None:
+    """Quantize the products with one of int6_products in their names to int6 and the others to int4.
 
     int8 products have no kernel for the eight rows of a draft block.
     """
     int4 = QuantConfig(4, 32, False, "hqq")
     for name, module in decoder.named_modules():
-        is_int6 = is_attention_int6 and (".self_attn." in name or name == "lm_head")
+        is_int6 = any(part in name for part in int6_products)
         if isinstance(module, nn.Linear) and is_int6:
             packed = quantize_int6(module.weight.cuda()).to("cpu")
             module.weight = nn.Parameter(packed, requires_grad=False)
         elif isinstance(module, nn.Linear):
             weight = to_default(name, quantize_weight(module.weight.cuda(), int4))
             pack_linear_for_cuda(module, {"weight": weight.to("cpu")})
-        elif isinstance(module, nn.Embedding) and not is_attention_int6:
+        elif isinstance(module, nn.Embedding) and is_embedding_int8:
             int8 = QuantConfig(8, module.embedding_dim, True, "min_max")
             weight = to_default(name, quantize_weight(module.weight.cuda(), int8))
             pack_embedding_for_cuda(module, {"weight": weight.to("cpu")})
@@ -362,8 +371,8 @@ def main() -> None:
     encoder.cpu()
 
     draft = Draft(draft_folder, CACHE_LENGTH)
-    quantize(decoder, source.is_attention_int6)
-    quantize(draft, is_attention_int6=False)
+    quantize(decoder, source.int6_products, source.is_embedding_int8)
+    quantize(draft)
     decoder.cuda()
     draft.cuda()
     rows = Dim("rows", min=2, max=MAX_PREFILL_ROWS)

@@ -47,16 +47,16 @@ const exportedRepo = "XXXXRT/executorch-asr-cuda"
 // are in the folder of its name.
 var exportedModels = map[string]Model{
 	ASRAccurate: {
-		Name: "Qwen3-ASR 1.7B (4bit)", Quant: "4bit",
-		Repo: exportedRepo, Revision: "d057f1990a1c56394ba0d4d3aa94cb2accbcec59",
+		Name: "Qwen3-ASR 1.7B", Quant: "6bit",
+		Repo: exportedRepo, Revision: "ed615213317380feeefff4244fa0cabd309a2360",
 		Files: []File{
-			{"decoder.ptd", 1543979392, "619f42c256099391cf3446a825df701d89fcf171b1e9c039ef25c3729839d9d3", true},
+			{"decoder.ptd", 1960628096, "29054e70c7d717ae6b6172a2f0e0a26b2d99d52af99fa2364092fba2135ef476", true},
 			{"encoder.ptd", 635047680, "adf8de04ba0a7717bb8b3da65d516d7961410429b8f8eb71a11202b922b8d142", true},
-			{"linux/decoder.pte", 79314592, "96fec46b074441147c0f6c24de6176314204f0fa6ddfd28c4f913acaf2e92177", true},
+			{"linux/decoder.pte", 82182024, "ad0df81638579dfd2db27f4365f7ef91748c6017dff26f289930826ac8144b76", true},
 			{"linux/encoder.pte", 37864840, "c060e3bdb857bfcd83a080e39efbe22346ca7bd48e1a6d4a93091254f4e22891", true},
 			{"settings.json", 193, "b453f390d87eae2f44529b2151d39c46a6fae3f9b49a95ea217b8fafdfaa690f", false},
 			{"tokenizer.json", 11429653, "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05", true},
-			{"windows/decoder.pte", 115840916, "aa284ee95bd9fc18b59b3231c9b85effdb74a9354317fd6cdafbe042ef465dc6", true},
+			{"windows/decoder.pte", 117667405, "2b7a95c3314c7975e66501b1a504b530d6dbccd62417c48570bb9b0a515c0082", true},
 			{"windows/encoder.pte", 50426272, "6c3602ec57c8b659e19c7c7d7e9430603a81971aa8e026f35702e05126bc243a", true},
 		},
 	},
