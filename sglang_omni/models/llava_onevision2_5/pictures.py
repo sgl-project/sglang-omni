@@ -12,8 +12,11 @@ from PIL.TiffImagePlugin import TILELENGTH, TILEWIDTH
 
 from sglang_omni.models.llava_onevision2_5.constants import INVALID_REQUEST_PREFIX
 
+# note (Yanchuan): of the picture as it was sent; a 4K camera and a 12 megapixel photo fit.
+LIVE_PICTURE_MAX_PIXELS = 4096 * 4096
 # note (Yanchuan): some formats, such as IPTC and icons, can state one size and hold a larger picture, or are decoded as they are opened, so their size cannot be checked first.
-CHAT_PICTURE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
+LIVE_PICTURE_FORMATS = ("JPEG", "PNG", "WEBP")
+CHAT_PICTURE_FORMATS = (*LIVE_PICTURE_FORMATS, "GIF", "BMP", "TIFF")
 
 
 def read_picture(

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Turn images and videos into LLaVA-OneVision-2.5 vision inputs."""
+"""Turn images, videos and live frames into LLaVA-OneVision-2.5 vision inputs."""
 
 from __future__ import annotations
 
@@ -21,6 +21,11 @@ from transformers.vision_utils import get_vision_position_ids
 
 from sglang_omni.models.llava_onevision2_5.constants import INVALID_REQUEST_PREFIX
 from sglang_omni.models.llava_onevision2_5.hf_config import SPATIAL_MERGE_SIZE
+from sglang_omni.models.llava_onevision2_5.pictures import (
+    LIVE_PICTURE_FORMATS,
+    LIVE_PICTURE_MAX_PIXELS,
+    read_picture,
+)
 
 try:
     from decord import DECORDError, VideoReader
@@ -36,11 +41,13 @@ DEFAULT_VIDEO_MAX_PIXELS = 1605632
 MAX_GROUP_PIXELS = 32 * 1024**2
 MAX_SOURCE_FRAME_PIXELS = 64 * 1024**2
 MAX_KEPT_PIXELS = 128 * 1024**2
+LIVE_FRAME_MIN_PIXELS = 4096
+LIVE_FRAME_MAX_PIXELS = 258048
 
 
 @dataclass(frozen=True, kw_only=True)
 class FrameGrid:
-    """Patch grid of one frame; frame_number counts the frames of the source, and is 0 for an image."""
+    """Patch grid of one frame; frame_number is milliseconds for a live frame."""
 
     frame_number: int
     patch_rows: int
@@ -365,5 +372,26 @@ def prepare_video(
         frame_seconds=[number / source_frames_per_second for number in frame_numbers],
         min_pixels=image_processor.size.shortest_edge,
         max_pixels=image_processor.size.longest_edge,
+        image_processor=image_processor,
+    )
+
+
+def prepare_live_frame(
+    frame: bytes, milliseconds: int, image_processor: Qwen2VLImageProcessor
+) -> VisualInput:
+    """One encoded frame of a live stream, stamped with its arrival time."""
+    return build_visual_input(
+        kind="video",
+        frames=[
+            read_picture(
+                frame,
+                formats=LIVE_PICTURE_FORMATS,
+                max_pixels=LIVE_PICTURE_MAX_PIXELS,
+            )
+        ],
+        frame_numbers=[milliseconds],
+        frame_seconds=[milliseconds / 1000],
+        min_pixels=LIVE_FRAME_MIN_PIXELS,
+        max_pixels=LIVE_FRAME_MAX_PIXELS,
         image_processor=image_processor,
     )
