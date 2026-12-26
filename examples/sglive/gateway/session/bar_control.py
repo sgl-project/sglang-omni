@@ -12,7 +12,7 @@ from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
 from gateway.executor.options import DESKTOP, MACOS
-from gateway.session.options import ROOT
+from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
@@ -28,8 +28,13 @@ class BarControl:
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
         if DESKTOP:
+            args += ["--controls", *(["--cursor"] if MACOS else [])]
+            if REPLY_SECONDS is not None:
+                args += ["--reply-seconds", str(REPLY_SECONDS)]
+            else:
+                pass
             process = subprocess.Popen(
-                [*args, "--controls", *(["--cursor"] if MACOS else [])],
+                args,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=ROOT,

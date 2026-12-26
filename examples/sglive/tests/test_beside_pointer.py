@@ -291,6 +291,48 @@ def test_the_windows_reply_stays_where_it_opened(
     windows.run(script)
 
 
+@pytest.mark.parametrize("is_beside_pointer", [True, False])
+def test_the_windows_reply_goes_after_the_chosen_seconds_unless_it_is_read(
+    monkeypatch: pytest.MonkeyPatch, is_beside_pointer: bool
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["windows", "--controls", "--reply-seconds", "5"])
+    clock = Mock(monotonic=Mock(return_value=100.0))
+    monkeypatch.setattr(windows.module, "time", clock)
+    drawn: list[bool] = []
+    original = windows.module.draw_base
+
+    def draw(*args: object, **options: object) -> Image.Image:
+        drawn.append(options["box"] is not None)
+        return original(*args, **options)
+
+    monkeypatch.setattr(windows.module, "draw_base", draw)
+    session = Session()
+    windows.root.winfo_pointerxy.return_value = 5, 5
+
+    def wait(seconds: float) -> bool:
+        """Whether the reply is on the screen then."""
+        clock.monotonic.return_value += seconds
+        windows.polls.pop()()
+        return windows.reply.is_shown if is_beside_pointer else drawn[-1]
+
+    def script() -> None:
+        actions = [click(300, 200)] if is_beside_pointer else []
+        windows.show(session.follow(TASK, *actions, done("报告好了。")))
+        assert wait(4.9)
+        windows.root.winfo_pointerxy.return_value = (
+            (330, 230) if is_beside_pointer else (640, 720)
+        )
+        assert wait(100)
+        windows.root.winfo_pointerxy.return_value = 5, 5
+        assert wait(4.9) and not wait(0.2) and not wait(100)
+        windows.show(session.follow(TASK, *actions, done("又好了。")))
+        assert wait(1)
+
+    windows.run(script)
+
+
 def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

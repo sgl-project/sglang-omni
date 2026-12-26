@@ -11,11 +11,14 @@ import signal
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
 LINE_CHARACTERS = 120
+# Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
+NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
 QUEUED_LINES = 256
@@ -84,6 +87,8 @@ class BarView:
     rows: tuple[str, ...] = ()
     # The status is the reply itself, which the box shows in full.
     is_status_reply: bool = False
+    # The task of what the box shows has ended.
+    is_box_over: bool = False
     interactive: bool = True
     connected: bool = False
     mic_active: bool = False
@@ -293,6 +298,40 @@ class BoxDrag:
         return left, start
 
 
+class ReplyTimer:
+    """Tells when a finished reply has been on the screen long enough. Without --reply-seconds it stays until the next one."""
+
+    def __init__(self, arguments: list[str]) -> None:
+        name = "--reply-seconds"
+        self.seconds = (
+            float(arguments[arguments.index(name) + 1]) if name in arguments else None
+        )
+        self.revision = -1
+        self.since_seconds = 0.0
+
+    def is_over(
+        self, view: BarView, now_seconds: float, is_reading: Callable[[], bool]
+    ) -> bool:
+        """The time starts again after the user was at the reply or had something to answer."""
+        if self.seconds is None:
+            return False
+        elif (
+            view.assistant_revision != self.revision
+            or not view.is_box_over
+            or view.confirming
+            or view.question_id is not None
+            or is_reading()
+        ):
+            self.revision, self.since_seconds = view.assistant_revision, now_seconds
+            return False
+        else:
+            return now_seconds - self.since_seconds >= self.seconds
+
+
+def is_inside(point: tuple[float, float], frame: Rectangle) -> bool:
+    return 0 <= point[0] - frame[0] < frame[2] and 0 <= point[1] - frame[1] < frame[3]
+
+
 def reply_hint(view: BarView) -> str:
     if view.mic_active:
         return (
@@ -358,15 +397,32 @@ def wave_heights(phase: Phase, seconds: float) -> list[float]:
     ]
 
 
+def cut_short(text: str, limit: int) -> str:
+    """The text in at most this many characters, with an ellipsis after its last whole word."""
+    start = text[: limit - 1]
+    boundary = start.rfind(" ")
+    # Chinese has no spaces, so a text of it ends anywhere, as does a long address.
+    if boundary > limit // 2 and max(start[boundary:]) < "\u2e80":
+        start = start[:boundary]
+    else:
+        pass
+    return start.rstrip(" ，、；：,;:·") + "…"
+
+
 def one_line(text: str) -> str:
     # Half of a character pair, which a recognizer can return, is nothing a window can draw.
     drawable = text.encode("utf-8", "ignore").decode()
-    return " ".join(drawable.split())[:LINE_CHARACTERS]
+    line = " ".join(drawable.split())
+    return line if len(line) <= LINE_CHARACTERS else cut_short(line, LINE_CHARACTERS)
 
 
 def describe(action: dict[str, object], chinese: bool = False) -> str:
     kind = action["action"]
     target = action.get("target") or action.get("element") or ""
+    if "target" in action and len(target) in NAME_LIMITS:
+        target = cut_short(target, len(target))
+    else:
+        pass
     if kind in ("click", "double_click", "drag", "draw", "long_press"):
         verb = (
             {
@@ -730,7 +786,7 @@ class Bar:
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
                 self.status = (
-                    f"{'执行失败：' if chinese else 'Failed to'} {description}"
+                    f"{'执行失败：' if chinese else 'Failed to '}{description}"
                 )
                 if event.get("message"):
                     self.status += f" · {event['message']}"
@@ -759,7 +815,7 @@ class Bar:
             self.tell_asked("已取消：" if chinese else "Cancelled: ")
             self.asked_row = ""
             self.is_looking, self.phase = False, Phase.IDLE
-            self.status = f"{'已取消：' if chinese else 'Cancelled:'} {describe(event['action'], chinese)}"
+            self.status = f"{'已取消：' if chinese else 'Cancelled: '}{describe(event['action'], chinese)}"
         elif kind == "done":
             completed_by_action = not self.is_looking and self.status.startswith("✓ ")
             self.is_looking, self.phase = False, Phase.IDLE
@@ -898,6 +954,7 @@ class Bar:
             task="" if self.is_hearing and self.is_task_over() else self.task,
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
+            is_box_over=self.is_box_over,
             box_task=self.box_task,
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,

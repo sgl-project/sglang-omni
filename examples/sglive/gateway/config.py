@@ -165,6 +165,13 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    reply_seconds: float | None = option(
+        None,
+        "screen",
+        "seconds a finished reply stays beside the pointer or over the status bar (default: until the next reply)",
+        gt=0,
+        allow_inf_nan=False,
+    )
     native_client: bool = option(
         False,
         "screen",

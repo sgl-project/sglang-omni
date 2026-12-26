@@ -73,6 +73,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+* `--reply-seconds` closes a finished reply of the floating bar after this many seconds. By default it stays until the next reply or until you close it. The time starts again while the pointer is at the reply, and does not run while a question or confirmation is open.
 * Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). So far it can type dictated text, and look at the screen and click the listed controls for a task. The other actions of a task fail, and single keys end with an error. It needs `--executor-style line`.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `FRONT_DELEGATE=1` (opt in when `--front-ws` points to a Realtime-Venus session with `delegate` function calls; declares `delegate` in `session.tools` without overriding the checkpoint's prompt, routes `response.function_call_arguments.done` directly to the executor without a duplicate idle ASR + router pass, and returns results via `conversation.item.create` `function_call_output`; while idle, starting dictation by voice requires typed text or leaving `FRONT_DELEGATE` off), `--start-url`, `--vocabulary` (names the recognizer tends to

@@ -297,7 +297,7 @@ def test_native_frame_rounding_does_not_drift_confirmation_anchor(
             )
             session.tick()
             assert session.origin() == original, cycle
-            assert session.frame.size.width == 227
+            assert session.frame.size.width == 347
         # A real subsequent drag still becomes the position restored after a card.
         session.move((original[0] + 12, original[1] - 8))
         session.tick()
@@ -518,7 +518,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
             f"输入不能超过 {MAX_TEXT_CHARACTERS} 字",
             "步骤 1 · ✓ 点击 Notes",
             "等待确认",
-            "已取消： 点击 Delete",
+            "已取消：点击 Delete",
             "轻点开始输入",
         ),
         (
@@ -650,7 +650,7 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
             {"type": "assistant_message", "kind": "progress", "text": "甲：检查中"}
         )
         assert session.box.show.call_args.args[0].text == "甲：检查中"
-        assert session.frame.size.width == 227 and session.frame.size.height == 51
+        assert session.frame.size.width == 347 and session.frame.size.height == 51
         session.box.hide.reset_mock()
         session.now += 1000
         session.tick()
@@ -685,7 +685,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         session.event(act(500))
         text, point, capsule, others = session.step.show.call_args.args
         assert (text, point) == ("步骤 1 · ✓ 点击 发送", (500, 9))
-        assert capsule == (*session.origin(), 220, 44) and others == ()
+        assert capsule == (*session.origin(), 340, 44) and others == ()
         session.reply.show.assert_not_called()
         session.event({"type": "done", "answer": "报告好了。"})
         assert session.step.show.call_args.args[0] == ""
@@ -747,7 +747,67 @@ def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
             {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
         )
         x, y = session.origin()
-        assert session.box.show.call_args.args[3] == (x, y, 220, 44)
+        assert session.box.show.call_args.args[3] == (x, y, 340, 44)
+
+    session.run(scenario)
+
+
+def test_a_long_native_status_is_cut_with_an_ellipsis_in_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title wrapped after the comma of the name, and its second line was not drawn."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    action = {"action": "click", "element": "林小满，关于海港花园项目的说明和时间表"}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "declined", "action": action})
+        button = next(
+            view
+            for view in session.content.subviews()[1].subviews()
+            if isinstance(view, bar_macos.StatusButton)
+        )
+        title = button.attributedTitle()
+        assert str(title.string()).startswith("已取消：点击 林小满，关于")
+        paragraph, _ = title.attribute_atIndex_effectiveRange_(
+            AppKit.NSParagraphStyleAttributeName, 0, None
+        )
+        truncating = AppKit.NSLineBreakByTruncatingTail
+        assert paragraph.lineBreakMode() == button.cell().lineBreakMode() == truncating
+        session.event({"type": "speech_started"})
+        room = button.cell().titleRectForBounds_(button.bounds()).size.width
+        assert button.attributedTitle().size().width <= room
+
+    session.run(scenario)
+
+
+def test_the_native_reply_goes_after_the_chosen_seconds_unless_it_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    monkeypatch.setattr(sys, "argv", ["bar", "--controls", "--reply-seconds", "5"])
+    pointer = Mock(return_value=AppKit.NSMakePoint(5, 5))
+    monkeypatch.setattr(bar_macos.AppKit, "NSEvent", Mock(mouseLocation=pointer))
+    session.box.drag = session.reply.drag = None
+    session.box.is_shown, session.reply.is_shown = True, False
+    session.box.placed = (540, 64), (340, 100)
+
+    def is_shown_after(seconds: float) -> bool:
+        session.box.show.reset_mock()
+        session.now += seconds
+        session.tick()
+        return session.box.show.called
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "done", "answer": "报告好了。"})
+        assert is_shown_after(3)
+        pointer.return_value = AppKit.NSMakePoint(600, 100)
+        assert is_shown_after(100)
+        pointer.return_value = AppKit.NSMakePoint(5, 5)
+        assert is_shown_after(3) and not is_shown_after(3)
+        session.event({"type": "done", "answer": "又好了。"})
+        assert is_shown_after(1)
 
     session.run(scenario)
 

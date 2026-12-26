@@ -27,9 +27,11 @@ from gateway.bar.state import (
     BarView,
     Phase,
     Rectangle,
+    ReplyTimer,
     box_content,
     capsule_lines,
     idle_status,
+    is_inside,
     overlap_area,
     panel_anchor,
     panel_origin,
@@ -55,9 +57,8 @@ STATUS_TINTS = {
 }
 CARD_HEIGHT = 54
 GAP = 8
-WIDTH = 220
-ENGLISH_WIDTH = 240
-EDITING_WIDTH = 340
+# As wide as the boxes, so that a status is not cut after a few words.
+WIDTH = BOX_WIDTH
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
 CLOSE_SIZE = 18
@@ -65,15 +66,6 @@ CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
-
-
-def capsule_width(view: BarView, editing: bool) -> int:
-    if editing or view.confirming:
-        return EDITING_WIDTH
-    elif view.chinese:
-        return WIDTH
-    else:
-        return ENGLISH_WIDTH
 
 
 def confirmation_panel_frame(
@@ -429,6 +421,8 @@ def button(
     control.setBordered_(False)
     control.setWantsLayer_(True)
     control.layer().setCornerRadius_(10)
+    # Note (Jiaxin Deng): a title that wraps loses all but its first line here, without an ellipsis.
+    control.cell().setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
     style_button(control, title, background)
     return control
 
@@ -657,11 +651,9 @@ def main() -> None:
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
     dismissed_revision = dismissed_reply = -1
+    reply_timer = ReplyTimer(sys.argv)
     step_text = ""
     editing_question_id: int | None = None
-
-    def current_width() -> int:
-        return capsule_width(current_view, panel.editing)
 
     def remember_position() -> None:
         nonlocal anchor, placed
@@ -695,14 +687,11 @@ def main() -> None:
         nonlocal dismissed_reply
         dismissed_reply = current_view.assistant_revision
 
-    def resize_capsule(
-        capsule_width: float, target_screen: AppKit.NSScreen | None = None
-    ) -> None:
-        nonlocal width, placed, last_layout
+    def resize_capsule(target_screen: AppKit.NSScreen | None = None) -> None:
+        nonlocal placed, last_layout
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
-        width = capsule_width
         place_status()
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
@@ -877,7 +866,7 @@ def main() -> None:
         command_field.setHidden_(True)
         status_button.setHidden_(False)
         panel.resignKeyWindow()
-        resize_capsule(current_width())
+        resize_capsule()
         refresh_action()
         if submit and text and len(text) <= MAX_TEXT_CHARACTERS:
             if limit_notice_until:
@@ -918,7 +907,7 @@ def main() -> None:
         command_field.setPlaceholderString_(placeholder)
         send_command("compose")
         panel.editing = True
-        resize_capsule(current_width())
+        resize_capsule()
         status_button.setHidden_(True)
         command_field.setHidden_(False)
         panel.makeKeyWindow()
@@ -999,6 +988,15 @@ def main() -> None:
     def shown_frames(*boxes: TaskBox) -> tuple[Rectangle, ...]:
         return tuple((*box.placed[0], *box.placed[1]) for box in boxes if box.is_shown)
 
+    def is_reading() -> bool:
+        """Whether the pointer is at a box."""
+        pointer = AppKit.NSEvent.mouseLocation()
+        return any(
+            box.drag is not None or is_inside((pointer.x, pointer.y), frame)
+            for box in (task_box, reply_box)
+            for frame in shown_frames(box)
+        )
+
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
         nonlocal checked_at, current_view, limit_notice_until
@@ -1028,7 +1026,7 @@ def main() -> None:
             if screen is not None and screen_key(screen) != tracked_screen:
                 tracked_screen = screen_key(screen)
                 if has_controls:
-                    resize_capsule(current_width(), screen)
+                    resize_capsule(screen)
                 else:
                     size = panel.frame().size
                     placed = panel_origin(
@@ -1071,7 +1069,7 @@ def main() -> None:
                 disconnected = True
 
         if has_controls and got_controls_view:
-            resize_capsule(current_width())
+            resize_capsule()
             panel.setIgnoresMouseEvents_(not current_view.interactive)
             should_show = current_view.connected and current_view.interactive
             if should_show != panel_visible:
@@ -1139,6 +1137,11 @@ def main() -> None:
                 frame.size.width - CLOSE_OVERHANG,
                 BAR_HEIGHT,
             )
+            if reply_timer.is_over(current_view, now, is_reading):
+                dismiss_box()
+                dismiss_reply()
+            else:
+                pass
             reply = reply_view(current_view) if current_view.interactive else None
             if reply is not None and reply.assistant_revision == dismissed_reply:
                 reply = None

@@ -3996,9 +3996,14 @@ def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not sent
 
 
-@pytest.mark.parametrize("native_enabled", [True, False])
+@pytest.mark.parametrize(
+    "native_enabled, reply_seconds", [(True, None), (True, 12.5), (False, None)]
+)
 def test_desktop_lifetime_stops_listener_and_releases_client(
-    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, native_enabled: bool
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    native_enabled: bool,
+    reply_seconds: float | None,
 ) -> None:
     async def run() -> None:
         gateway = Gateway()
@@ -4017,6 +4022,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         )
         patch_all(monkeypatch, "session", "FRONT_WS", "")
         monkeypatch.setattr(server, "STATUS_BAR", native_enabled)
+        monkeypatch.setattr(bar_control, "REPLY_SECONDS", reply_seconds)
         bar = MagicMock(pid=4242)
         bar.poll.return_value = None
         # Note (Jinyan): an empty mock stdout reports EOF, but this fixture represents a live bar.
@@ -4082,6 +4088,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                     bar_control.BAR_MODULE,
                     "--controls",
                     "--cursor",
+                    *(["--reply-seconds", "12.5"] if reply_seconds else []),
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

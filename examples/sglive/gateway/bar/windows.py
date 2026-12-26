@@ -39,12 +39,14 @@ from gateway.bar.state import (
     BoxDrag,
     Phase,
     Rectangle,
+    ReplyTimer,
     beside_pointer,
     box_content,
     box_edges,
     button_command,
     clear_height,
     inside_screen,
+    is_inside,
     reply_view,
     start_reading,
 )
@@ -553,6 +555,7 @@ def main() -> None:
     # The reply whose cross the last press was on.
     pressed_cross: int | None = None
     drawn_capsule = 0.0
+    reply_timer = ReplyTimer(sys.argv)
 
     def redraw() -> None:
         nonlocal base, width, drawn_capsule
@@ -869,6 +872,26 @@ def main() -> None:
         else:
             step_panel.set_visible(False)
 
+    def is_reading() -> bool:
+        """Whether the pointer is at a box."""
+        pointer = points(*root.winfo_pointerxy())
+        return bool(
+            box.drag is not None
+            or reply.drag is not None
+            or (box.layout is not None and is_inside(pointer, bar_frame()))
+            or (reply_panel.is_shown and is_inside(pointer, reply_frame()))
+        )
+
+    def close_old_reply() -> None:
+        if box.closed_revision != current.assistant_revision and reply_timer.is_over(
+            current, time.monotonic(), is_reading
+        ):
+            box.closed_revision = current.assistant_revision
+            reply_panel.set_visible(False)
+            redraw()
+        else:
+            pass
+
     def refresh() -> None:
         nonlocal phase, current, pressed_at
         hand_back()
@@ -918,6 +941,10 @@ def main() -> None:
                 pass
         elif base is not None and phase is not Phase.IDLE:
             show_wave()
+        else:
+            pass
+        if has_controls and current is not None:
+            close_old_reply()
         else:
             pass
         root.after(POLL_MILLISECONDS, refresh)

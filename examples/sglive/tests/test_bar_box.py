@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from gateway.bar.image import (
     BUTTON_LEFT,
+    STATUS_LEFT,
     BarFonts,
     Control,
     box_layout,
@@ -19,14 +20,18 @@ from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
     BOX_MIN_HEIGHT,
+    BOX_WIDTH,
     GAP,
+    LINE_CHARACTERS,
     WIDTH,
     Bar,
     BarView,
     BoxDrag,
+    ReplyTimer,
     box_content,
     box_edges,
     capsule_lines,
+    cut_short,
 )
 from PIL import ImageDraw, ImageFont
 from test_windows_bar import HEIGHT, LINE, FakeWindows
@@ -208,6 +213,91 @@ def test_the_last_line_says_what_the_user_has_to_do() -> None:
 def test_an_answered_status_question_is_no_line_of_the_task() -> None:
     _, view = follow(TASK, progress("甲：好了"), progress("第 2 步", requested=True))
     assert view.rows == ("甲：好了",) and view.assistant_text == "第 2 步"
+
+
+def test_a_long_status_and_line_end_with_an_ellipsis() -> None:
+    """The capsule ended in a comma with room left, as if nothing were missing."""
+    name = "林小满，" + "关于海港花园项目的说明" * 14
+    declined = {"type": "declined", "action": {"action": "click", "element": name}}
+    _, view = follow(declined)
+    assert view.status.startswith("已取消：点击 林小满，关于海港花园")
+    assert view.status.endswith("…") and len(view.status) == LINE_CHARACTERS
+    _, view = follow(TASK, progress("甲：" + "all " * 40))
+    assert view.rows[0].endswith("all…")
+
+
+@pytest.mark.parametrize(
+    "text, limit, shown",
+    [
+        ("Reply to the harbor team", 18, "Reply to the…"),
+        ("Reply to the harbor team", 14, "Reply to the…"),
+        ("点击 林小满，然后发送", 8, "点击 林小满…"),
+        ("open https://example.com/a/long/address", 20, "open https://exampl…"),
+    ],
+)
+def test_a_text_is_cut_after_a_whole_word_and_never_ends_in_a_comma(
+    text: str, limit: int, shown: str
+) -> None:
+    assert cut_short(text, limit) == shown and len(shown) <= limit
+
+
+def test_the_windows_capsule_fills_its_room_with_a_long_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs) -> None:
+        drawn.append(text)
+        original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    action = {"action": "click", "element": "林小满，" + "海港花园的说明" * 12}
+    room = BUTTON_LEFT - 8 - STATUS_LEFT
+    _, view = follow({"type": "declined", "action": action})
+    draw_base(replace(view, rows=()), 1.0, FONTS, controls=True)
+    assert drawn[-1].startswith("已取消：点击 林小满，海港") and drawn[-1].endswith("…")
+    assert room - 30 < FONTS.body.getlength(drawn[-1]) <= room
+    draw_base(replace(view, status="正在听取指令…"), 1.0, FONTS, controls=True)
+    assert drawn[-1] == "正在听取指令…"
+
+
+def test_a_reply_of_two_sentences_needs_no_scrolling() -> None:
+    answer = (
+        "两本快到期的书都续借好了，新的到期日分别是 1 月 18 日和 1 月 20 日。"
+        "其他四本都在一月底以后到期，现在不用续借，到时候我可以再提醒你一次。"
+    )
+    _, view = follow(TASK, {"type": "done", "answer": answer})
+    layout = box_layout(view, 1.0, FONTS, box_size=(BOX_WIDTH, BOX_HEIGHT))
+    assert layout.last_first_line == 0 and layout.height < BOX_HEIGHT
+
+
+def test_the_reply_goes_only_after_the_seconds_the_user_chose() -> None:
+    bar, view = follow(TASK, {"type": "done", "answer": "都好了。"})
+    is_reading = False
+
+    def is_over(seconds: float) -> bool:
+        return timer.is_over(view, seconds, lambda: is_reading)
+
+    timer = ReplyTimer(["bar", "--controls"])
+    assert not is_over(0) and not is_over(1e9)
+    timer = ReplyTimer(["bar", "--controls", "--reply-seconds", "5"])
+    assert not is_over(100) and not is_over(104.9) and is_over(105)
+    is_reading = True
+    assert not is_over(200)
+    is_reading = False
+    assert not is_over(204) and is_over(205)
+    # Neither a new reply, nor something to answer, nor a task that still runs is timed.
+    view = bar.apply({"type": "done", "answer": "又好了。"})
+    assert not is_over(300) and is_over(305)
+    for event in (
+        {"type": "confirm_request", "action": SEND},
+        {"type": "task", "text": "整理报告", "route": "look"},
+        progress("甲：检查中"),
+        {"type": "assistant_message", "kind": "question", "id": 1, "text": "哪份？"},
+    ):
+        view = bar.apply(event)
+        assert not is_over(1000) and not is_over(2000), event
 
 
 def long_reply() -> BarView:

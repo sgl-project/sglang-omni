@@ -297,6 +297,17 @@ def test_front_ws_off_is_case_insensitive(
     assert loaded.front_ws == ""
 
 
+def test_reply_seconds_is_unset_or_a_positive_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert config.from_command_line([]).reply_seconds is None
+    assert config.from_command_line(["--reply-seconds", "20"]).reply_seconds == 20
+    for value in ("0", "-1", "inf"):
+        with pytest.raises(SystemExit):
+            config.from_command_line([f"--reply-seconds={value}"])
+        assert "reply_seconds" in capsys.readouterr().err
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
