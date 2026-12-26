@@ -250,7 +250,8 @@ The warm pass sends the same audio as the timed repeats, but the numbers do not 
 
 ## Known Limitations
 
-These apply to the `sgl-omni` server on CUDA GPUs, Intel XPUs and Ascend NPUs. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
+These apply to the `sgl-omni` server on CUDA GPUs, Intel XPUs and Ascend NPUs. See [Ascend NPU](#ascend-npu) for Ascend-specific setup. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
+
 - Only verbatim transcripts are served. The checkpoint's clean transcript mode, word timestamps and forced alignment are not exposed, so `srt` and `vtt` are HTTP 400.
 - `/v1/audio/translations` is HTTP 400.
 - Live audio through `/v1/realtime` is not supported.
