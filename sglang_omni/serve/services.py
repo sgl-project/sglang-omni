@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.serve.model_prefetch import ModelPrefetcher
 from sglang_omni.utils import gpu_compat
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
 
@@ -58,6 +59,7 @@ class ServiceProcesses:
         self.ready_processes: set[subprocess.Popen[bytes]] = set()
         self.startup_timings: dict[str, ServiceStartupTiming] = {}
         self.startup_elapsed_seconds: float = 0.0
+        self.model_prefetcher = ModelPrefetcher(services=services)
 
     async def __aenter__(self) -> "ServiceProcesses":
         if not self.services:
@@ -68,6 +70,7 @@ class ServiceProcesses:
 
         startup_start_seconds = time.monotonic()
         dependencies = self.startup_dependencies()
+        self.model_prefetcher.start(dependencies)
         tasks: list[asyncio.Task[None]] = []
         for service_index, service in enumerate(self.services):
             predecessors = [tasks[index] for index in dependencies[service_index]]
@@ -114,6 +117,7 @@ class ServiceProcesses:
                 pass
             return self
         except BaseException:
+            self.model_prefetcher.cancel()
             for task in tasks:
                 task.cancel()
             watcher.cancel()
@@ -282,6 +286,7 @@ class ServiceProcesses:
             return
         else:
             pass
+        await self.model_prefetcher.wait_for(service)
         environment = self.service_environment(service)
         visibility_variable = (
             "ZE_AFFINITY_MASK"
