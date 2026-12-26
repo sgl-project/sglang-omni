@@ -621,6 +621,7 @@ struct CodexAccountDetailView: View {
 
                 if let statusMessage {
                     VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                        .accessibilityIdentifier("provider.detail.statusMessage")
                 }
             } footer: {
                 Text(L("ChatGPT sign-in powers text cleanup, translation, and summaries. Speech transcription uses on-device or a speech provider."))
@@ -922,6 +923,7 @@ struct ProviderAccountDetailView: View {
                         .autocorrectionDisabled()
                         .urlKeyboard()
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.llmBaseURL")
                     if supportsLanguage {
                         TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $defaultModelID)
                             .noAutoCap()
@@ -931,14 +933,17 @@ struct ProviderAccountDetailView: View {
                     }
                     Toggle(L("Language models"), isOn: $supportsLanguage)
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.supportsLanguage")
                     Toggle(L("Speech models"), isOn: $supportsSpeech)
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.supportsSpeech")
                     if supportsSpeech {
                         TextField(L("Speech endpoint (optional, defaults to Base URL)"), text: $speechEndpoint)
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .urlKeyboard()
                             .disabled(providersLocked)
+                            .accessibilityIdentifier("provider.detail.customSpeechEndpoint")
                     }
                 }
 
@@ -1034,6 +1039,7 @@ struct ProviderAccountDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
+                                .disablePasswordPrompt()
                                 .disabled(providersLocked)
                                 .accessibilityIdentifier("provider.detail.apiKey")
                         } else {
@@ -1042,6 +1048,7 @@ struct ProviderAccountDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
+                                .disablePasswordPrompt()
                                 .disabled(providersLocked)
                                 .accessibilityIdentifier("provider.detail.apiKey")
                         }
@@ -1078,24 +1085,29 @@ struct ProviderAccountDetailView: View {
                 }
 
                 if !isCustom {
-                    DisclosureGroup(L("Advanced"), isExpanded: $showAdvanced) {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
                         if entry?.llmPresetID != nil {
                             TextField(L("Custom LLM base URL (optional)"), text: $llmBaseURL)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("provider.detail.llmBaseURL")
                         }
                         if entry?.speechPresetID != nil {
                             TextField(L("Custom speech endpoint (optional)"), text: $speechEndpoint)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("provider.detail.speechEndpoint")
                         }
                         if entry?.speechPresetID == "doubao" {
                             TextField(L("App ID (optional)"), text: $appID)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                         }
+                    } label: {
+                        Text(L("Advanced"))
+                            .accessibilityIdentifier("provider.detail.advanced")
                     }
                 }
 
@@ -1122,6 +1134,7 @@ struct ProviderAccountDetailView: View {
                         }
                         .buttonStyle(.voxt(.secondary, size: .compact))
                         .disabled(testing || (supportsDualRegion && selectedRegion == nil))
+                        .accessibilityIdentifier("provider.detail.testConnection")
                     }
                 }
 
@@ -1143,6 +1156,7 @@ struct ProviderAccountDetailView: View {
 
                 if let statusMessage {
                     VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                        .accessibilityIdentifier("provider.detail.statusMessage")
                 }
 
                 if didSaveSuccessfully && !statusIsError, let account = liveAccount {
@@ -1288,6 +1302,7 @@ struct ProviderAccountDetailView: View {
                         confirmRemove = true
                     }
                     .disabled(providersLocked)
+                    .accessibilityIdentifier("provider.detail.remove")
                 } footer: {
                     if providersLocked, let notice = model.managedOrganizationNotice {
                         Text(notice)
@@ -1347,7 +1362,7 @@ struct ProviderAccountDetailView: View {
                 // Returning from Manage models: refresh model only if draft is empty or no longer enabled,
                 // without clobbering unsaved edits to URL, label, or API key.
                 let draftModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if draftModel.isEmpty || (!fresh.enabledModels.isEmpty && !fresh.enabledModels.contains(draftModel)) {
+                if draftModel.isEmpty || (fresh.usesExplicitEnabledModels && !fresh.enabledModels.contains(draftModel)) {
                     let resolvedModel = model.resolvedTestLanguageModelID(for: fresh)
                     defaultModelID = resolvedModel
                     initialSavedModelID = resolvedModel
@@ -1871,7 +1886,6 @@ private struct NeutralRegionSelector: View {
             regionCard(.china, title: L("China Mainland"))
             regionCard(.international, title: L("International"))
         }
-        .accessibilityIdentifier(accessibilityPrefix)
     }
 
     @ViewBuilder
@@ -2020,20 +2034,25 @@ struct AddProviderAccountSheet: View {
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("providers.add.baseURL")
                         }
                         if isCustom {
                             if supportsLanguage {
                                 TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $modelID)
                                     .noAutoCap()
                                     .autocorrectionDisabled()
+                                    .accessibilityIdentifier("providers.add.modelID")
                             }
                             Toggle(L("Language models"), isOn: $supportsLanguage)
+                                .accessibilityIdentifier("providers.add.supportsLanguage")
                             Toggle(L("Speech models"), isOn: $supportsSpeech)
+                                .accessibilityIdentifier("providers.add.supportsSpeech")
                             if supportsSpeech {
                                 TextField(L("Speech endpoint (optional)"), text: $speechEndpoint)
                                     .noAutoCap()
                                     .autocorrectionDisabled()
                                     .urlKeyboard()
+                                    .accessibilityIdentifier("providers.add.speechEndpoint")
                             }
                         }
                         if selectedEntry?.speechPresetID == "doubao" {
@@ -2131,6 +2150,7 @@ struct AddProviderAccountSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
+                                        .disablePasswordPrompt()
                                         .accessibilityIdentifier("providers.add.apiKey")
                                 } else {
                                     SecureField(addKeyPlaceholder, text: $apiKey)
@@ -2138,6 +2158,7 @@ struct AddProviderAccountSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
+                                        .disablePasswordPrompt()
                                         .accessibilityIdentifier("providers.add.apiKey")
                                 }
                                 if !apiKey.isEmpty {
@@ -2183,12 +2204,14 @@ struct AddProviderAccountSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Cancel")) { dismiss() }
                         .disabled(busy)
+                        .accessibilityIdentifier("providers.add.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isCodex ? L("Sign in") : L("Save")) {
                         submit()
                     }
                     .disabled(busy || !canSubmit)
+                    .accessibilityIdentifier("providers.add.save")
                 }
             }
             .onAppear {
@@ -2385,5 +2408,16 @@ struct AddProviderAccountSheet: View {
                 }
             }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func disablePasswordPrompt() -> some View {
+        #if os(iOS)
+        textContentType(.oneTimeCode)
+        #else
+        self
+        #endif
     }
 }

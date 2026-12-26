@@ -16,6 +16,28 @@ ANSWER = "Hello, this is a test of Voxt on iOS."
 SPEECH = "你好，这是 Voxt 在 iOS 上的测试。"
 
 
+MOSS_MODELS = [
+    "moss-image-prompt-enhancer-1.0",
+    "moss-speech",
+    "moss-speech-enhance",
+    "moss-transcribe-diarize-flash-2026-09-02",
+    "moss-transcribe-diarize-pro",
+    "moss-tts-1.5-flash",
+    "moss-tts-1.0-pro",
+    "moss-tts-2.0-flash-preview",
+    "moss-tts-2.0-pro-preview",
+    "moss-ttsd-1.0",
+    "moss-vl-1.0",
+    "moss-vl-realtime-1.0",
+    "moss-voice-design-2.0",
+    "moss-voice-generator-1.0",
+    "nex-n2.6",
+    "nex-n2.6-2026-11-05",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+]
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, body):
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -27,7 +49,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         print("GET", self.path, flush=True)
-        self._send({"object": "list", "data": [{"id": "fake", "object": "model"}]})
+        if self.path.startswith("/moss/"):
+            self._send({
+                "object": "list",
+                "data": [
+                    {
+                        "id": model_id,
+                        "object": "model",
+                        "created": 1767225600,
+                        "owned_by": "MOSS",
+                    }
+                    for model_id in MOSS_MODELS
+                ],
+            })
+            return
+        self._send({
+            "object": "list",
+            "data": [
+                {"id": "fake", "object": "model", "type": "chat"},
+                {"id": "whisper-fake", "object": "model", "type": "audio"},
+            ],
+        })
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))

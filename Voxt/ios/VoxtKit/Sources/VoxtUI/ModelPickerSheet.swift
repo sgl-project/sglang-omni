@@ -73,6 +73,7 @@ struct ProviderModelCatalogView: View {
         let search: String
         let filter: CatalogFilter
         let enabledModels: [String]
+        let hasCuratedEnabledModels: Bool
         let customModelIDs: [String]
         let llmBaseURL: String
         let speechEndpoint: String
@@ -99,6 +100,7 @@ struct ProviderModelCatalogView: View {
             search: search,
             filter: filter,
             enabledModels: account.enabledModels,
+            hasCuratedEnabledModels: account.hasCuratedEnabledModels,
             customModelIDs: account.customModelIDs,
             llmBaseURL: account.llmBaseURL,
             speechEndpoint: account.speechEndpoint,
@@ -489,6 +491,7 @@ struct ProviderModelCatalogView: View {
                             .background(Capsule().fill(active ? theme.colors.ink.color : theme.colors.control.color))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("providers.catalog.filter.\(item.rawValue)")
                 }
             }
         }
@@ -546,6 +549,7 @@ private struct ModelCatalogToggleRow: View, Equatable {
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
+        .accessibilityIdentifier("catalog.model.\(modelID)")
     }
 }
 
@@ -1206,6 +1210,7 @@ struct ActiveSpeechPickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("picker.speech.model.\(slotID).\(modelID)")
     }
 
     private func selectRemote(account: ProviderAccount, modelID: String) {
@@ -1816,6 +1821,7 @@ struct ActiveLanguagePickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("picker.language.model.\(slotID).\(modelID)")
     }
 
     private func selectRemote(account: ProviderAccount, modelID: String) {

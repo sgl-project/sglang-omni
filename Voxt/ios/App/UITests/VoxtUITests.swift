@@ -30,6 +30,7 @@ final class VoxtUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
         app.launchEnvironment["VOXT_TEST_ONBOARDING"] = "done"
+        app.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
         app.launch()
     }
 
@@ -49,6 +50,7 @@ final class VoxtUITests: XCTestCase {
             let onboardingApp = XCUIApplication()
             onboardingApp.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
             onboardingApp.launchEnvironment["VOXT_TEST_ONBOARDING"] = step
+            onboardingApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
             onboardingApp.launch()
             XCTAssertTrue(onboardingApp.staticTexts["onboarding.title"].waitForExistence(timeout: 5), "onboarding step \(step) should show title")
             snap("onboarding-\(step)", in: onboardingApp)
@@ -56,11 +58,60 @@ final class VoxtUITests: XCTestCase {
         }
     }
 
+    func test0CoreSettingsScreensAndNavigation() {
+        tab(2)
+        // Core settings screens: navigate in, confirm loaded, navigate back cleanly.
+        let rows: [(id: String, checkID: String, shot: String)] = [
+            ("settings.keyboard", "keyboard.ready", "settings-keyboard"),
+            ("settings.systemShortcuts", "", "settings-shortcuts"),
+            ("settings.writingStyle", "", "settings-writing-style"),
+            ("settings.languages", "", "settings-languages"),
+            ("settings.dictionary", "", "settings-dictionary"),
+            ("settings.connectedApps", "connectors.addCustom", "settings-connectors"),
+            ("settings.syncBackup", "", "settings-sync"),
+        ]
+        for row in rows {
+            let btn = app.buttons[row.id].firstMatch
+            swipeTo(btn, in: app, named: row.id)
+            btn.tap()
+            if !row.checkID.isEmpty {
+                let target = app.descendants(matching: .any)[row.checkID].firstMatch
+                swipeTo(target, in: app, named: row.checkID)
+            } else {
+                sleep(1)
+            }
+            snap(row.shot)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(app.buttons["settings.languageModels"].waitForExistence(timeout: 5), "returning from \(row.id) should show Settings")
+        }
+
+        // Providers Hub -> Apple Speech detail
+        openProvidersHub()
+        let appleSpeech = app.buttons["providers.appleSpeech"].firstMatch
+        swipeTo(appleSpeech, in: app, named: "providers.appleSpeech")
+        appleSpeech.tap()
+        snap("settings-apple-speech")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["providers.add"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Diagnostics & Performance screen
+        let diag = app.buttons["settings.diagnostics"].firstMatch
+        swipeTo(diag, in: app, named: "settings.diagnostics")
+        diag.tap()
+        let perfRow = app.buttons["diagnostics.telemetry"].firstMatch
+        swipeTo(perfRow, in: app, named: "diagnostics.telemetry")
+        perfRow.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'performance.window.'")).firstMatch.waitForExistence(timeout: 5),
+                      "Performance & diagnostics screen should show time window selector")
+        snap("settings-performance")
+    }
+
     /// Settings, Providers, On-device, in a build with the local models: each cleanup and memory choice can be made and is
     /// still there after a relaunch, Memory shows only with a cleanup model, and a Core AI model cannot be chosen in a
     /// simulator, which has no Core AI. Needs no model files.
     func test0LocalModelChoicesAreKept() throws {
-        openLocalModels()
+        try openLocalModels()
         guard app.descendants(matching: .any)["speech.localRecognition"].firstMatch.exists else { throw XCTSkip("built without VoxtLocal") }
         let only = t("Recognition only", "仅识别")
         choose(only, in: "speech.localCleanup")
@@ -80,7 +131,7 @@ final class VoxtUITests: XCTestCase {
             choose(memory, in: "speech.localMemory")
             app.terminate()
             app.launch()
-            openLocalModels()
+            try openLocalModels()
             snap("local-models-\(memory)")
             for (id, name) in [("speech.localRecognition", "Qwen3-ASR 0.6B"), ("speech.localCleanup", "Qwen3-4B"), ("speech.localMemory", memory)] {
                 XCTAssertTrue(shows(name, id), "\(id) should still be \(name)")
@@ -92,7 +143,7 @@ final class VoxtUITests: XCTestCase {
     /// Settings, Language models, once dictation is recognised by Voxt's own model: the on-device rows turn cleanup on again
     /// after Off, and the Settings row names the model dictation uses. Needs no model files.
     func test0LanguageModelsOfferTheOnDeviceCleanup() throws {
-        openLocalModels()
+        try openLocalModels()
         guard app.descendants(matching: .any)["speech.localRecognition"].firstMatch.exists else { throw XCTSkip("built without VoxtLocal") }
         app.terminate()
         app.launch()
@@ -114,39 +165,251 @@ final class VoxtUITests: XCTestCase {
         snap("picker-on-device-chosen")
     }
 
-    func test1LanguageModelConnectsToTheServer() {
-        tab(2)
-        app.buttons["settings.languageModels"].tap()
-        let service = app.buttons["lm.service"]
-        XCTAssertTrue(service.waitForExistence(timeout: 5))
-        service.tap()
-        let custom = app.buttons["Custom (OpenAI-compatible)"]
-        // The menu is taller than an iPhone SE screen.
-        if !custom.waitForExistence(timeout: 2) {
-            let ollama = app.buttons["Ollama"].firstMatch
-            let menuItem = ollama.exists ? ollama : app.buttons["OpenAI"].firstMatch
-            let f = menuItem.frame
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: f.midX, dy: f.midY + 120))
-            let end = origin.withOffset(CGVector(dx: f.midX, dy: max(40, f.midY - 120)))
-            for _ in 0..<6 {
-                if custom.exists { break }
-                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-            }
-            if !custom.exists {
-                print(app.debugDescription)
-            }
+    func test0DualRegionNeutralSelection() {
+        openProvidersHub()
+        let addButton = app.buttons["providers.add"]
+        swipeTo(addButton, in: app, named: "providers.add")
+        addButton.tap()
+
+        let aliyun = app.buttons["providers.available.aliyun"]
+        if !aliyun.waitForExistence(timeout: 3) {
+            // Already configured in this simulator; skip sheet creation path and verify detail view.
+            let cancelSheet = app.buttons[t("Cancel", "取消")].firstMatch
+            if cancelSheet.exists { cancelSheet.tap() }
+            let existing = app.buttons["providers.configured.aliyun"]
+            XCTAssertTrue(existing.waitForExistence(timeout: 5), "Aliyun should be available or configured")
+            return
         }
-        XCTAssertTrue(custom.waitForExistence(timeout: 5), "the presets come from the Go core")
-        custom.tap()
-        replace(app.textFields["lm.baseURL"], with: server)
-        replace(app.textFields["lm.model"], with: "fake")
+        swipeTo(aliyun, in: app, named: "providers.available.aliyun")
+        aliyun.tap()
+
+        let china = app.buttons["provider.add.region.china"]
+        let intl = app.buttons["provider.add.region.international"]
+        XCTAssertTrue(china.waitForExistence(timeout: 5), "China Mainland region card must exist")
+        XCTAssertTrue(intl.waitForExistence(timeout: 5), "International region card must exist")
+
+        let keyField = app.secureTextFields["providers.add.apiKey"].exists
+            ? app.secureTextFields["providers.add.apiKey"]
+            : app.textFields["providers.add.apiKey"]
+        replace(keyField, with: "test-key")
+
+        let save = app.buttons["providers.add.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled, "Save must stay disabled until user explicitly selects a region")
+        snap("dual-region-neutral")
+
+        intl.tap()
+        XCTAssertTrue(until(3) { save.isEnabled }, "Save must enable after selecting International region")
+        snap("dual-region-selected")
+        app.buttons["providers.add.cancel"].tap()
+    }
+
+    func test0ModelDiscoveryTransparencyAndDoubleConfirm() {
+        openProvidersHub()
+        let existingMoss = app.buttons["providers.configured.moss"]
+        if existingMoss.waitForExistence(timeout: 2) {
+            swipeTo(existingMoss, in: app, named: "providers.configured.moss")
+            existingMoss.tap()
+        } else {
+            let addButton = app.buttons["providers.add"]
+            swipeTo(addButton, in: app, named: "providers.add")
+            addButton.tap()
+            let moss = app.buttons["providers.available.moss"]
+            swipeTo(moss, in: app, named: "providers.available.moss")
+            moss.tap()
+            let addKey = app.secureTextFields["providers.add.apiKey"].exists
+                ? app.secureTextFields["providers.add.apiKey"]
+                : app.textFields["providers.add.apiKey"]
+            replace(addKey, with: "test")
+            app.buttons["providers.add.save"].tap()
+            XCTAssertTrue(existingMoss.waitForExistence(timeout: 8), "Saved MOSS account should appear in Providers list")
+            swipeTo(existingMoss, in: app, named: "providers.configured.moss")
+            existingMoss.tap()
+        }
+
+        let mossSpeechURL = server.replacingOccurrences(of: "/v1", with: "/moss/v1/audio/transcriptions")
+        let endpointField = app.textFields["provider.detail.speechEndpoint"]
+        if !endpointField.exists {
+            let advanced = app.buttons["provider.detail.advanced"].exists
+                ? app.buttons["provider.detail.advanced"]
+                : app.descendants(matching: .any)["provider.detail.advanced"].firstMatch
+            swipeTo(advanced, in: app, named: "provider.detail.advanced")
+            advanced.tap()
+        }
+        swipeTo(endpointField, in: app, named: "provider.detail.speechEndpoint")
+        replace(endpointField, with: mossSpeechURL)
+
+        let saveDetail = app.buttons["provider.detail.save"]
+        swipeTo(saveDetail, in: app, named: "provider.detail.save")
+        saveDetail.tap()
+
+        let discover = app.buttons["providers.discoverModels"]
+        swipeTo(discover, in: app, named: "providers.discoverModels")
+        discover.tap()
+
+        let statusFound = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "(label CONTAINS '18' AND label CONTAINS '16') OR identifier == 'provider.detail.statusMessage'"))
+            .firstMatch
+        XCTAssertTrue(until(15) {
+            let matches = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '18' AND label CONTAINS '2' AND label CONTAINS '16'"))
+            return matches.firstMatch.exists
+        }, "Discovery status must report 18 total, 2 verified, and 16 uncategorized (saw: \(statusFound.label))")
+
+        let manageRow = app.buttons["providers.manageModels"]
+        swipeTo(manageRow, in: app, named: "providers.manageModels")
+        XCTAssertTrue(manageRow.label.contains("2") && manageRow.label.contains("18"),
+                      "Manage models row must show 2 enabled and 18 total, got: \(manageRow.label)")
+        snap("moss-detail-after-discovery")
+
+        manageRow.tap()
+
+        let proRow = app.switches["catalog.model.moss-transcribe-diarize-pro"]
+        let flashRow = app.switches["catalog.model.moss-transcribe-diarize-flash-2026-09-02"]
+        XCTAssertTrue(proRow.waitForExistence(timeout: 5), "Verified pro model must appear")
+        XCTAssertTrue(flashRow.waitForExistence(timeout: 5), "Verified flash model must appear")
+        XCTAssertEqual(switchState(proRow), "1")
+        XCTAssertEqual(switchState(flashRow), "1")
+
+        let unclassifiedToggle = app.buttons["providers.catalog.unclassifiedToggle"]
+        XCTAssertTrue(unclassifiedToggle.waitForExistence(timeout: 5), "Collapsible unclassified header must exist")
+        XCTAssertTrue(unclassifiedToggle.label.contains("16"), "Unclassified header must show 16, got: \(unclassifiedToggle.label)")
+        let mossSpeechRow = app.switches["catalog.model.moss-speech"]
+        XCTAssertFalse(mossSpeechRow.exists, "Unclassified models must be collapsed by default")
+        snap("moss-catalog-collapsed")
+
+        unclassifiedToggle.tap()
+        swipeTo(mossSpeechRow, in: app, named: "catalog.model.moss-speech")
+        XCTAssertEqual(switchState(mossSpeechRow), "0", "Unclassified models must never be auto-enabled")
+        snap("moss-catalog-expanded")
+
+        // Double confirmation -> Cancel must keep switch strictly OFF (0).
+        tapSwitchControl(mossSpeechRow)
+        let alert = app.alerts[t("Enable uncategorized model?", "确认启用未分类模型？")]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Enabling an uncategorized model must show double-confirmation alert")
+        let alertBlob = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+        XCTAssertTrue(alertBlob.contains("moss-speech"), "Alert must name moss-speech: \(alertBlob)")
+        XCTAssertTrue(alertBlob.contains(t("discretion", "自行决定")), "Alert must include user/provider discretion warning: \(alertBlob)")
+        snap("moss-double-confirm-alert")
+
+        alert.buttons[t("Cancel", "取消")].tap()
+        XCTAssertTrue(until(3) { !alert.exists }, "Alert should dismiss after Cancel")
+        XCTAssertEqual(switchState(mossSpeechRow), "0", "Switch must remain OFF after cancelling confirmation")
+
+        // Double confirmation -> Enable anyway turns switch ON and bumps Enabled count to 3.
+        tapSwitchControl(mossSpeechRow)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Re-toggling unclassified model must prompt again")
+        alert.buttons[t("Enable anyway", "仍然启用")].tap()
+        XCTAssertTrue(until(5) { switchState(mossSpeechRow) == "1" }, "Switch must turn ON after Enable anyway")
+        scrollToTop(in: app)
+        let enabledPill = app.buttons["providers.catalog.filter.enabled"]
+        XCTAssertTrue(enabledPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(enabledPill.label.contains("(3)"), "Enabled filter pill must show (3), got: \(enabledPill.label)")
+        snap("moss-catalog-enabled-3")
+
+        // Disabling an unclassified model is immediate (no confirmation alert).
+        swipeTo(mossSpeechRow, in: app, named: "catalog.model.moss-speech")
+        tapSwitchControl(mossSpeechRow)
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 1), "Turning OFF an unclassified model must not show confirmation alert")
+        XCTAssertTrue(until(3) { switchState(mossSpeechRow) == "0" }, "Switch must turn OFF immediately")
+        scrollToTop(in: app)
+        XCTAssertTrue(enabledPill.label.contains("(2)"), "Enabled filter pill must return to (2), got: \(enabledPill.label)")
+
+        // Disable both verified models and verify honest Enabled (0) count everywhere.
+        swipeTo(proRow, in: app, named: "catalog.model.moss-transcribe-diarize-pro")
+        tapSwitchControl(proRow)
+        swipeTo(flashRow, in: app, named: "catalog.model.moss-transcribe-diarize-flash-2026-09-02")
+        tapSwitchControl(flashRow)
+        scrollToTop(in: app)
+        XCTAssertTrue(until(3) { enabledPill.label.contains("(0)") }, "Enabled filter pill must honestly show (0), got: \(enabledPill.label)")
+        snap("moss-catalog-enabled-0")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(manageRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(manageRow.label.contains("0") && manageRow.label.contains("18"),
+                      "Manage models row must show 0 enabled and 18 total, got: \(manageRow.label)")
+        snap("moss-detail-enabled-0")
+
+        // Cleanup test MOSS provider so later tests start cleanly.
+        let removeBtn = app.buttons["provider.detail.remove"]
+        swipeTo(removeBtn, in: app, named: "provider.detail.remove")
+        removeBtn.tap()
+        let confirmSheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
+        let confirmBtn = confirmSheet.buttons[t("Remove provider", "移除提供方")].firstMatch
+        if confirmBtn.waitForExistence(timeout: 3) {
+            confirmBtn.tap()
+        } else {
+            app.buttons[t("Remove provider", "移除提供方")].firstMatch.tap()
+        }
+    }
+
+    func test1LanguageModelConnectsToTheServer() {
+        openProvidersHub()
+        let customRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'providers.configured.custom'")).firstMatch
+        if customRow.waitForExistence(timeout: 2) {
+            swipeTo(customRow, in: app, named: "providers.configured.custom")
+            customRow.tap()
+            let removeBtn = app.buttons["provider.detail.remove"]
+            swipeTo(removeBtn, in: app, named: "provider.detail.remove")
+            removeBtn.tap()
+            let confirmSheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
+            let confirmBtn = confirmSheet.buttons[t("Remove provider", "移除提供方")].firstMatch
+            if confirmBtn.waitForExistence(timeout: 3) {
+                confirmBtn.tap()
+            } else {
+                app.buttons[t("Remove provider", "移除提供方")].firstMatch.tap()
+            }
+            XCTAssertTrue(until(5) { !customRow.exists }, "Old custom provider should be removed before clean setup")
+        }
+
+        let addButton = app.buttons["providers.add"]
+        swipeTo(addButton, in: app, named: "providers.add")
+        addButton.tap()
+        let addCustom = app.buttons["providers.addCustom"]
+        swipeTo(addCustom, in: app, named: "providers.addCustom")
+        addCustom.tap()
+        replace(app.textFields["providers.add.baseURL"], with: server)
+        flipSwitch(app.switches["providers.add.supportsLanguage"], to: true)
+        flipSwitch(app.switches["providers.add.supportsSpeech"], to: true)
+        let speechEP = app.textFields["providers.add.speechEndpoint"]
+        if speechEP.waitForExistence(timeout: 2) {
+            replace(speechEP, with: server + "/audio/transcriptions")
+        }
+        let keyField = app.secureTextFields["providers.add.apiKey"].exists
+            ? app.secureTextFields["providers.add.apiKey"]
+            : app.textFields["providers.add.apiKey"]
+        replace(keyField, with: "test")
+        app.buttons["providers.add.save"].tap()
+        dismissSystemPasswordPrompt()
+        XCTAssertTrue(until(8) { !app.buttons["providers.add.save"].exists }, "Add provider sheet should dismiss after Save")
+        dismissSystemPasswordPrompt()
+        sleep(1)
+        XCTAssertTrue(customRow.waitForExistence(timeout: 8), "Custom provider should appear after Save")
+        swipeTo(customRow, in: app, named: "providers.configured.custom")
+        customRow.tap()
+
+        let discover = app.buttons["providers.custom.discoverModels"]
+        swipeTo(discover, in: app, named: "providers.custom.discoverModels")
+        discover.tap()
+        XCTAssertTrue(until(15) {
+            let matches = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '2'"))
+            let manage = app.buttons["providers.manageModels"]
+            return matches.firstMatch.exists && manage.exists && manage.label.contains("2")
+        }, "Custom provider discovery should find and enable both fake (chat) and whisper-fake (audio)")
+
+        let testBtn = app.buttons["provider.detail.testConnection"]
+        swipeTo(testBtn, in: app, named: "provider.detail.testConnection")
         snap("language-model")
-        app.buttons["lm.test"].tap()
-        let result = app.staticTexts["lm.result"]
-        XCTAssertTrue(result.waitForExistence(timeout: 20))
+        testBtn.tap()
+        let result = app.descendants(matching: .any)["provider.detail.statusMessage"].firstMatch
+        XCTAssertTrue(until(20) {
+            let txt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'connected' OR label CONTAINS '已连接' OR label CONTAINS '连接成功'"))
+            return txt.firstMatch.exists
+        }, "Connection test should report Connected (status: \(result.label))")
         snap("language-model-tested")
-        XCTAssertTrue(result.label.contains(language == "en" ? "Connected in" : "已连接"), result.label)
+
+        // Select "fake" (LLM) and "whisper-fake" (Speech) via pickers.
+        selectFakeModelInPicker(role: .language)
+        selectFakeModelInPicker(role: .speech)
     }
 
     func test2TranslateTypedText() {
@@ -175,13 +438,7 @@ final class VoxtUITests: XCTestCase {
     /// records this Mac's microphone; the first run allows it in the
     /// system's prompt.
     func test3TranscribeWithTheRemoteSpeechService() {
-        tab(2)
-        app.buttons["settings.speechModels"].tap()
-        let remote = app.buttons["speech.remote"]
-        XCTAssertTrue(remote.waitForExistence(timeout: 5))
-        remote.tap()
-        replace(app.textFields["speech.endpoint"], with: server)
-        replace(app.secureTextFields["speech.key"], with: "test")
+        selectFakeModelInPicker(role: .speech)
         snap("speech-remote")
 
         tab(0)
@@ -288,10 +545,10 @@ final class VoxtUITests: XCTestCase {
         sleep(2)
         record.tap()
 
-        let status = app.staticTexts["voice.status"]
-        let failed = NSPredicate { _, _ in record.isEnabled && status.exists }
-        let failure = XCTNSPredicateExpectation(predicate: failed, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [failure], timeout: 30), .completed, "recognition ended with a problem")
+        let finished = until(30) {
+            record.exists && record.isEnabled && record.label == self.t("Start recording", "开始录音")
+        }
+        XCTAssertTrue(finished, "recognition ended with a problem")
         XCTAssertFalse(app.staticTexts["voice.result"].exists, "a rejected key cannot deliver text")
         snap("failed-take-status")
 
@@ -350,30 +607,61 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func configureSonioxSpeechForKeyboardTest() {
-        tab(2)
-        let models = app.buttons["settings.speechModels"]
-        swipeTo(models, in: app, named: "settings.speechModels")
-        models.tap()
-        let remote = app.buttons["speech.remote"]
-        for _ in 0..<4 where !remote.waitForExistence(timeout: 1) {
-            app.swipeDown()
+        openProvidersHub()
+        let existingSoniox = app.buttons["providers.configured.soniox"]
+        if existingSoniox.waitForExistence(timeout: 2) {
+            swipeTo(existingSoniox, in: app, named: "providers.configured.soniox")
+            existingSoniox.tap()
+            let keyField = app.secureTextFields["provider.detail.apiKey"].exists
+                ? app.secureTextFields["provider.detail.apiKey"]
+                : app.textFields["provider.detail.apiKey"]
+            replace(keyField, with: "test-soniox-key")
+            let save = app.buttons["provider.detail.save"]
+            swipeTo(save, in: app, named: "provider.detail.save")
+            save.tap()
+        } else {
+            let addButton = app.buttons["providers.add"]
+            swipeTo(addButton, in: app, named: "providers.add")
+            addButton.tap()
+            let soniox = app.buttons["providers.available.soniox"]
+            swipeTo(soniox, in: app, named: "providers.available.soniox")
+            soniox.tap()
+            let keyField = app.secureTextFields["providers.add.apiKey"].exists
+                ? app.secureTextFields["providers.add.apiKey"]
+                : app.textFields["providers.add.apiKey"]
+            replace(keyField, with: "test-soniox-key")
+            app.buttons["providers.add.save"].tap()
+            dismissSystemPasswordPrompt()
+            XCTAssertTrue(until(8) { !app.buttons["providers.add.save"].exists }, "Add Soniox sheet should dismiss after Save")
+            dismissSystemPasswordPrompt()
+            XCTAssertTrue(existingSoniox.waitForExistence(timeout: 8), "Soniox account should appear after Save")
         }
-        XCTAssertTrue(remote.waitForExistence(timeout: 5))
-        remote.tap()
-        let service = app.buttons["speech.service"]
-        XCTAssertTrue(service.waitForExistence(timeout: 5), "Speech settings should show service picker")
-        service.tap()
-        let soniox = app.buttons["Soniox"].firstMatch
-        XCTAssertTrue(soniox.waitForExistence(timeout: 5), "Speech service picker should list Soniox")
-        soniox.tap()
-        replace(app.secureTextFields["speech.key"], with: "test-soniox-key")
+        tab(2)
+        let row = app.buttons["settings.speechModels"]
+        swipeTo(row, in: app, named: "settings.speechModels")
+        row.tap()
+        let sonioxToggle = app.buttons["picker.provider.toggle.soniox"]
+        if sonioxToggle.waitForExistence(timeout: 3) {
+            let sonioxModel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'picker.speech.model.soniox.'")).firstMatch
+            if !sonioxModel.exists {
+                sonioxToggle.tap()
+            }
+            if sonioxModel.waitForExistence(timeout: 3) {
+                sonioxModel.tap()
+            }
+        }
     }
 
     private func setExperimentalInKeyboardMic(enabled: Bool) {
         tab(2)
         var dev = app.buttons["settings.developer"]
-        if !dev.waitForExistence(timeout: 2) {
-            let version = app.buttons["settings.version"]
+        let version = app.buttons["settings.version"]
+        for _ in 0..<8 {
+            if dev.exists && dev.isHittable { break }
+            if version.exists && version.isHittable { break }
+            app.swipeUp()
+        }
+        if !dev.exists {
             swipeTo(version, in: app, named: "settings.version")
             for _ in 0..<6 {
                 if dev.exists { break }
@@ -443,17 +731,85 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func setSpeechKey(_ key: String) {
+        openProvidersHub()
+        let customRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'providers.configured.custom'")).firstMatch
+        swipeTo(customRow, in: app, named: "providers.configured.custom")
+        customRow.tap()
+        let keyField = app.secureTextFields["provider.detail.apiKey"].exists
+            ? app.secureTextFields["provider.detail.apiKey"]
+            : app.textFields["provider.detail.apiKey"]
+        swipeTo(keyField, in: app, named: "provider.detail.apiKey")
+        replace(keyField, with: key)
+        let save = app.buttons["provider.detail.save"]
+        swipeTo(save, in: app, named: "provider.detail.save")
+        save.tap()
+    }
+
+    private enum ModelRole {
+        case speech
+        case language
+    }
+
+    private func openProvidersHub() {
         tab(2)
-        let models = app.buttons["settings.speechModels"]
-        if models.exists { models.tap() }
-        let remote = app.buttons["speech.remote"]
-        // A second visit finds the page scrolled down to the key; on a small screen the option is gone.
-        for _ in 0..<4 where !remote.waitForExistence(timeout: 1) {
-            app.swipeDown()
+        let providers = app.buttons["settings.providers"]
+        swipeTo(providers, in: app, named: "settings.providers")
+        providers.tap()
+        XCTAssertTrue(app.buttons["providers.add"].waitForExistence(timeout: 5) || app.buttons["providers.appleSpeech"].waitForExistence(timeout: 5),
+                      "Providers hub should open")
+    }
+
+    private func selectFakeModelInPicker(role: ModelRole) {
+        tab(2)
+        let rowID = role == .speech ? "settings.speechModels" : "settings.languageModels"
+        let row = app.buttons[rowID]
+        swipeTo(row, in: app, named: rowID)
+        row.tap()
+        let prefix = role == .speech ? "picker.speech.model.custom" : "picker.language.model.custom"
+        let suffix = role == .speech ? ".whisper-fake" : ".fake"
+        let target = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", prefix, suffix)).firstMatch
+        if !target.waitForExistence(timeout: 3) {
+            let toggle = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'picker.provider.toggle.custom'")).firstMatch
+            if toggle.waitForExistence(timeout: 3) {
+                toggle.tap()
+            }
         }
-        XCTAssertTrue(remote.waitForExistence(timeout: 5), "Settings shows the remote speech option")
-        remote.tap()
-        replace(app.secureTextFields["speech.key"], with: key)
+        swipeTo(target, in: app, named: "\(prefix)\(suffix)")
+        target.tap()
+        _ = app.buttons[rowID].waitForExistence(timeout: 5)
+    }
+
+    private func switchState(_ el: XCUIElement) -> String {
+        let inner = el.switches.firstMatch
+        if inner.exists, let v = inner.value as? String { return v }
+        return (el.value as? String) ?? ""
+    }
+
+    private func tapSwitchControl(_ el: XCUIElement) {
+        let inner = el.switches.firstMatch
+        if inner.exists {
+            inner.tap()
+        } else {
+            el.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+    }
+
+    private func flipSwitch(_ el: XCUIElement, to on: Bool) {
+        swipeTo(el, in: app, named: el.identifier)
+        let target = on ? "1" : "0"
+        if switchState(el) != target {
+            tapSwitchControl(el)
+        }
+        XCTAssertTrue(until(3) { switchState(el) == target }, "\(el.identifier) should be \(target)")
+    }
+
+    private func scrollToTop(in screen: XCUIApplication) {
+        for _ in 0..<6 {
+            if screen.buttons["providers.catalog.filter.all"].exists && screen.buttons["providers.catalog.filter.all"].isHittable {
+                return
+            }
+            screen.swipeDown()
+        }
     }
 
     private func focusTranslateSource() -> XCUIElement {
@@ -532,9 +888,28 @@ final class VoxtUITests: XCTestCase {
         snap("keyboard-full-access", in: settings)
     }
 
+    private func dismissSystemPasswordPrompt() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let candidates = ["Not Now", "以后再说", "以后", "暫不"]
+        for host in [springboard, app!] {
+            for title in candidates {
+                let alertBtn = host.alerts.buttons[title].firstMatch
+                if alertBtn.exists {
+                    alertBtn.tap()
+                    return
+                }
+                let btn = host.buttons[title].firstMatch
+                if btn.exists && btn.isHittable {
+                    btn.tap()
+                    return
+                }
+            }
+        }
+    }
+
     private func swipeTo(_ row: XCUIElement, in screen: XCUIApplication, named title: String) {
         _ = row.waitForExistence(timeout: 5)
-        for _ in 0..<8 {
+        for _ in 0..<12 {
             if row.exists {
                 let frame = row.frame
                 if !frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite && row.isHittable { return }
@@ -675,19 +1050,27 @@ final class VoxtUITests: XCTestCase {
             springboard.alerts.firstMatch.buttons.allElementsBoundByIndex.last?.tap() // Allow / OK
             prompted = true
         }
-        if prompted && !app.staticTexts["voice.status"].waitForExistence(timeout: 2) {
+        let stopLabel = t("Stop recording", "停止录音")
+        if prompted && !until(2, { record.exists && record.label == stopLabel }) {
             record.tap()
         }
-        XCTAssertTrue(app.staticTexts["voice.status"].waitForExistence(timeout: 5), "recording")
+        XCTAssertTrue(until(5) { record.exists && record.label == stopLabel }, "recording")
     }
 
-    private func openLocalModels() {
+    private func openLocalModels() throws {
         tab(2)
-        for id in ["settings.providers", "providers.localANE", "localANE.manageModels"] {
-            let row = app.buttons[id].firstMatch
-            swipeTo(row, in: app, named: id)
-            row.tap()
+        let providers = app.buttons["settings.providers"].firstMatch
+        swipeTo(providers, in: app, named: "settings.providers")
+        providers.tap()
+        let localANE = app.buttons["providers.localANE"].firstMatch
+        guard localANE.waitForExistence(timeout: 3) else {
+            throw XCTSkip("built without VoxtLocal")
         }
+        swipeTo(localANE, in: app, named: "providers.localANE")
+        localANE.tap()
+        let manage = app.buttons["localANE.manageModels"].firstMatch
+        swipeTo(manage, in: app, named: "localANE.manageModels")
+        manage.tap()
         _ = app.descendants(matching: .any)["speech.ane.download"].firstMatch.waitForExistence(timeout: 5)
     }
 
@@ -708,7 +1091,16 @@ final class VoxtUITests: XCTestCase {
 
     private func tab(_ index: Int) {
         let button = app.tabBars.buttons.element(boundBy: index)
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        if !button.waitForExistence(timeout: 2) {
+            for _ in 0..<4 {
+                let back = app.navigationBars.buttons.element(boundBy: 0)
+                if back.exists && back.isHittable {
+                    back.tap()
+                }
+                if button.waitForExistence(timeout: 2) { break }
+            }
+        }
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "tab bar button \(index) should be visible")
         button.tap()
     }
 

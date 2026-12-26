@@ -742,7 +742,7 @@ extension AppModel {
         let enabledSpeech: [String]
         let enabledLanguage: [String]
         let enabledIDSet: Set<String>
-        if account.enabledModels.isEmpty {
+        if !account.usesExplicitEnabledModels {
             enabledSpeech = Array(speechModels.prefix(4))
             enabledLanguage = Array(languageModels.prefix(4))
             var defaultsSet = Set<String>()
@@ -896,7 +896,7 @@ extension AppModel {
         if speechModels == nil && languageModels == nil {
             return resolvedAccountCatalog(for: account).enabledIDSet
         }
-        if !account.enabledModels.isEmpty {
+        if account.usesExplicitEnabledModels {
             return Set(account.enabledModels)
         }
         var defaultsSet = Set<String>()
@@ -920,12 +920,13 @@ extension AppModel {
         guard !cleanModel.isEmpty,
               let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else { return }
         var updated = account
-        if updated.enabledModels.isEmpty {
+        if !updated.usesExplicitEnabledModels {
             updated.enabledModels = Array(Set(
                 Array(suggestedSpeechModels(for: account).prefix(4))
                     + Array(suggestedLanguageModels(for: account).prefix(4))
             )).sorted()
         }
+        updated.hasCuratedEnabledModels = true
         var clearedActiveSpeech = false
         var clearedActiveLanguage = false
         if enabled {
@@ -976,7 +977,7 @@ extension AppModel {
         let savedModel = settings.savedLanguageModels
             .first(where: { $0.id == llmSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !savedModel.isEmpty, account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
+        if !savedModel.isEmpty, !account.usesExplicitEnabledModels || isModelEnabled(savedModel, on: account) {
             return savedModel
         }
         if let firstEnabled = enabledLanguageModels(for: account).first(where: {
@@ -1011,7 +1012,7 @@ extension AppModel {
             .first(where: { $0.id == speechSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !savedModel.isEmpty,
-           (account.enabledModels.isEmpty
+           (!account.usesExplicitEnabledModels
                ? Self.isSpeechModelCandidate(savedModel, for: account, canonical: canonical)
                : isModelEnabled(savedModel, on: account)) {
             return savedModel

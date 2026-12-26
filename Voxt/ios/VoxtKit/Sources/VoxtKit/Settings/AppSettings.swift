@@ -200,8 +200,10 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
     public var capabilities: [String]
     /// Non-secret credential reference (separates `synced_vault` vs `device_local`).
     public var credentialRef: ProviderCredentialRef?
-    /// Curated enabled model IDs for Layer 2 -> Layer 3 filtering (empty = smart starter defaults).
+    /// Curated enabled model IDs for Layer 2 -> Layer 3 filtering (empty = smart starter defaults unless `hasCuratedEnabledModels` is true).
     public var enabledModels: [String]
+    /// True once the user has explicitly curated `enabledModels` (including disabling every model).
+    public var hasCuratedEnabledModels: Bool
     /// User-added custom model IDs for this provider instance.
     public var customModelIDs: [String]
     /// Unknown string metadata preserved verbatim across cross-platform round-trips.
@@ -221,6 +223,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         capabilities: [String]? = nil,
         credentialRef: ProviderCredentialRef? = nil,
         enabledModels: [String] = [],
+        hasCuratedEnabledModels: Bool = false,
         customModelIDs: [String] = [],
         unknownFields: [String: String]? = nil
     ) {
@@ -245,6 +248,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         }
         self.credentialRef = credentialRef
         self.enabledModels = enabledModels
+        self.hasCuratedEnabledModels = hasCuratedEnabledModels
         self.customModelIDs = customModelIDs
         self.unknownFields = unknownFields
     }
@@ -255,10 +259,15 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         return providerID == "custom" ? llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
+    /// True once the user has explicitly curated `enabledModels` (including disabling every model).
+    public var usesExplicitEnabledModels: Bool {
+        hasCuratedEnabledModels || !enabledModels.isEmpty
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, providerID, label, llmBaseURL, speechEndpoint, appID, email, accountUID
         case supportsSpeech, supportsLanguage, capabilities, credentialRef
-        case enabledModels, customModelIDs, unknownFields
+        case enabledModels, hasCuratedEnabledModels, customModelIDs, unknownFields
     }
 
     public init(from decoder: Decoder) throws {
@@ -284,6 +293,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         }
         credentialRef = try c.decodeIfPresent(ProviderCredentialRef.self, forKey: .credentialRef)
         enabledModels = try c.decodeIfPresent([String].self, forKey: .enabledModels) ?? []
+        hasCuratedEnabledModels = try c.decodeIfPresent(Bool.self, forKey: .hasCuratedEnabledModels) ?? false
         customModelIDs = try c.decodeIfPresent([String].self, forKey: .customModelIDs) ?? []
         unknownFields = try c.decodeIfPresent([String: String].self, forKey: .unknownFields)
     }
@@ -1232,7 +1242,8 @@ public extension AppSettings {
                     if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
                         providerAccounts[idx].customModelIDs.append(savedModel)
                     }
-                    if !providerAccounts[idx].enabledModels.isEmpty,
+                    if !providerAccounts[idx].hasCuratedEnabledModels,
+                       !providerAccounts[idx].enabledModels.isEmpty,
                        !providerAccounts[idx].enabledModels.contains(savedModel) {
                         providerAccounts[idx].enabledModels.append(savedModel)
                     }
@@ -1248,7 +1259,8 @@ public extension AppSettings {
                     if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
                         providerAccounts[idx].customModelIDs.append(savedModel)
                     }
-                    if !providerAccounts[idx].enabledModels.isEmpty,
+                    if !providerAccounts[idx].hasCuratedEnabledModels,
+                       !providerAccounts[idx].enabledModels.isEmpty,
                        !providerAccounts[idx].enabledModels.contains(savedModel) {
                         providerAccounts[idx].enabledModels.append(savedModel)
                     }
