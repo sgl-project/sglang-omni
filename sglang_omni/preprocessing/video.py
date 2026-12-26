@@ -504,7 +504,8 @@ def is_invalid_video(path: Path, error: Exception) -> bool:
                 ),
                 None,
             )
-            if stream is None:
+            # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+            if stream is None or stream.codec_context is None:
                 return True
             else:
                 pass
