@@ -24,6 +24,7 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import build_default_cuda_graph_bs
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.stage_residency import require_offload_memory_saver
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
@@ -171,6 +172,14 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
         overrides["cuda_graph_bs"] = build_default_cuda_graph_bs(rows)
         overrides["disable_radix_cache"] = True
         overrides["chunked_prefill_size"] = 0
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = rows * self.context_length
+        else:
+            pass
         if not bool(overrides.get("disable_cuda_graph", False)):
             overrides["enable_return_hidden_states"] = True
         else:
