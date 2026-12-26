@@ -16,14 +16,19 @@ from PIL import Image
 from transformers import Qwen2VLImageProcessor
 
 from sglang_omni.models.llava_onevision2_5 import visual_inputs
+from sglang_omni.models.llava_onevision2_5.hf_config import IMAGE_TOKEN_ID
 from sglang_omni.models.llava_onevision2_5.prompt import expand_visuals
-from sglang_omni.models.llava_onevision2_5.rope_positions import prompt_rope_positions
+from sglang_omni.models.llava_onevision2_5.rope_positions import (
+    RopePositionBuffer,
+    prompt_rope_positions,
+)
 from sglang_omni.models.llava_onevision2_5.visual_inputs import (
     FrameGrid,
     PromptBudget,
     VideoSampling,
     VisualInput,
     prepare_image,
+    prepare_live_frame,
     prepare_video,
     select_frame_numbers,
 )
@@ -32,6 +37,7 @@ from tests.unit_test.fixtures.llava_onevision_model import StandInVideoReader
 DATA_DIRECTORY = Path(__file__).parent / "data"
 MEDIA_DIRECTORY = Path(__file__).parents[2] / "data"
 OFFLINE_CASES = json.loads((DATA_DIRECTORY / "offline_cases.json").read_text())
+LIVE_FRAMES = json.loads((DATA_DIRECTORY / "live_frames.json").read_text())
 RECORDED_FRAME = re.compile(
     r"(<[\d.]+ seconds>)?<\|vision_start\|><pads:\d+><\|vision_end\|>"
 )
@@ -97,18 +103,45 @@ def test_prompts_and_positions_match_the_recording(case_name: str) -> None:
     assert positions.delta == case["rope_position_delta"]
 
 
+def test_positions_of_a_session_go_on_from_its_history() -> None:
+    """Pictures of one time share a rank, and a frame starts right after the text before it, however far the last frame reached."""
+
+    def segment(*frame_numbers: int) -> tuple[list[int], list[FrameGrid]]:
+        frame_grids = [
+            FrameGrid(frame_number=number, patch_rows=6, patch_columns=3)
+            for number in frame_numbers
+        ]
+        return [1, *[IMAGE_TOKEN_ID] * 2 * len(frame_numbers), 2], frame_grids
+
+    buffer = RopePositionBuffer(context_length=32)
+    history = buffer.append(buffer.empty_history, *segment(0, 1000, 1000))
+    first_axes = history.axes.clone()
+    following = buffer.append(history, *segment(2000))
+
+    assert first_axes.tolist() == [
+        [0, 1, 1, 2, 2, 2, 2, 1],
+        [0, 1, 2, 1, 2, 1, 2, 1],
+        [0, 1, 1, 1, 1, 1, 1, 1],
+    ]
+    assert following.axes[:, 8:].tolist() == [[2, 3, 3, 3], [2, 3, 4, 3], [2, 3, 3, 3]]
+    assert following.delta == 4 - 12
+    # note (Yanchuan): an answer still reads the positions it started on.
+    assert torch.equal(history.axes, first_axes)
+
+
 @pytest.mark.parametrize(
     ("case_name", "visual_names"),
     [
         ("under_10s", ["video"]),
         ("two_images", ["cars", "tile"]),
         ("image_video_image", ["cars", "video", "cars"]),
+        ("cars_live", ["frame"]),
     ],
 )
 def test_pixels_match_the_recorded_processor(
     case_name: str, visual_names: list[str], image_processor: Qwen2VLImageProcessor
 ) -> None:
-    """Still pictures and videos, each with its own limits on the size."""
+    """Still pictures, videos, and the frames of a session, each with its own limits on the size."""
     if "video" in visual_names:
         pytest.importorskip("decord")
     else:
@@ -122,11 +155,14 @@ def test_pixels_match_the_recorded_processor(
         "video": lambda: prepare_video(
             drawing, VideoSampling(), image_processor, budget=budget
         ),
+        "frame": lambda: prepare_live_frame(
+            (MEDIA_DIRECTORY / "cars.jpg").read_bytes(), 2500, image_processor
+        ),
     }
 
     visuals = [prepare[name]() for name in visual_names]
 
-    case = OFFLINE_CASES[case_name]
+    case = (OFFLINE_CASES | LIVE_FRAMES)[case_name]
     grids = [grid for visual in visuals for grid in visual.frame_grids]
     assert [grid.frame_number for grid in grids] == case["frame_numbers"]
     sizes = [[1, grid.patch_rows, grid.patch_columns] for grid in grids]
@@ -136,7 +172,10 @@ def test_pixels_match_the_recorded_processor(
     patch_positions = torch.cat([visual.patch_positions for visual in visuals])
     assert sha256(patch_positions) == case["patch_positions_sha256"]
     # note (Yanchuan): the budget is charged before any frame is resized, from the size the frame will get.
-    assert budget.token_count == sum(grid.pad_count for grid in grids)
+    if case_name in OFFLINE_CASES:
+        assert budget.token_count == sum(grid.pad_count for grid in grids)
+    else:
+        pass
 
 
 def test_a_long_video_does_not_stay_in_memory_at_the_size_of_its_source(

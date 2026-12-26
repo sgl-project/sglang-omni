@@ -69,7 +69,7 @@ def prompt_rope_positions(
             largest_offset = 0
         else:
             pass
-        # note (Yanchuan): frames that share a number share a rank.
+        # note (Yanchuan): frames that share a number share a rank, as when one live step carries several pictures.
         frame_rank = frame_ranks.setdefault(frame_grid.frame_number, len(frame_ranks))
         rows = frame_grid.patch_rows // SPATIAL_MERGE_SIZE
         columns = frame_grid.patch_columns // SPATIAL_MERGE_SIZE
@@ -85,3 +85,26 @@ def prompt_rope_positions(
     axes[:, token_start:] = torch.arange(cursor, cursor + token_count - token_start)
     cursor += token_count - token_start
     return RopePositions(axes=axes, delta=cursor - token_count)
+
+
+class RopePositionBuffer:
+    """The positions of a history that grows at its end, in memory for a whole context."""
+
+    def __init__(self, context_length: int) -> None:
+        self.axes = torch.empty((3, context_length), dtype=torch.int64)
+        self.empty_history = RopePositions(axes=self.axes[:, :0], delta=0)
+
+    def append(
+        self,
+        history: RopePositions,
+        input_ids: list[int],
+        frame_grids: list[FrameGrid],
+    ) -> RopePositions:
+        """Positions after new tokens join a history of this buffer; the new tokens are placed on their own, then shifted. Nothing of the history is copied or changed, so whoever holds it can go on reading it."""
+        segment = prompt_rope_positions(input_ids, frame_grids)
+        start = history.axes.shape[1]
+        end = start + len(input_ids)
+        self.axes[:, start:end] = segment.axes + start + history.delta
+        return RopePositions(
+            axes=self.axes[:, :end], delta=history.delta + segment.delta
+        )
