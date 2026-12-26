@@ -45,6 +45,38 @@ def test_channels_last_conv1d_matches_the_causal_conv1d(
     torch.testing.assert_close(actual, expected)
 
 
+@pytest.mark.skipif(
+    current_platform.is_musa(), reason="MUSA intentionally materializes BLC output"
+)
+def test_channels_last_conv1d_does_not_materialize_non_musa_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch.manual_seed(0)
+    conv = torch.nn.Conv1d(4, 6, 7)
+    inputs = torch.randn(2, 5, 4)
+    left_context = 7 - 1
+    expected = F.conv1d(
+        F.pad(inputs.transpose(1, 2), (left_context, 0)),
+        conv.weight,
+        conv.bias,
+    ).transpose(1, 2)
+
+    padded = F.pad(inputs, (0, 0, left_context, 0))
+    weight = channels_last_weight(conv)
+    contiguous_calls = []
+    original_contiguous = torch.Tensor.contiguous
+
+    def tracked_contiguous(tensor: torch.Tensor, *args, **kwargs):
+        contiguous_calls.append(tensor.device.type)
+        return original_contiguous(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "contiguous", tracked_contiguous)
+    actual = channels_last_conv1d(padded, conv, weight, conv.bias, inputs.shape[1])
+
+    assert contiguous_calls == []
+    torch.testing.assert_close(actual, expected)
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(
     not current_platform.is_cuda(), reason="channels-last convs run on NVIDIA CUDA only"

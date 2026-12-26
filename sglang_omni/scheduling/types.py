@@ -6,17 +6,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import (
-    TYPE_CHECKING,
-    Generic,
-    Literal,
-    NotRequired,
-    Protocol,
-    SupportsIndex,
-    SupportsInt,
-)
+from typing import TYPE_CHECKING, Generic, Literal, Protocol, SupportsIndex, SupportsInt
 
-from typing_extensions import TypedDict, TypeVar
+from typing_extensions import NotRequired, TypedDict, TypeVar
 
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage

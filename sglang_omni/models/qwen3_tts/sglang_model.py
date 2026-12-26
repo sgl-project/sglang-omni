@@ -1392,7 +1392,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             pass
         return torch.cumsum(extend_seq_lens.to(device=device), dim=0) - 1
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def code_predictor_forward(
         self,
         layer0_codes: torch.Tensor,
@@ -1638,7 +1638,10 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         )
         return captured
 
-    @torch.no_grad()
+    # SGLang registers the decoding generator from inference mode. Capture and
+    # replay in that same mode; a no_grad capture_begin is rejected as an
+    # in-place update to inference tensors on MUSA/ROCm.
+    @torch.inference_mode()
     def capture_predictor_graph(
         self,
         bucket_size: int,

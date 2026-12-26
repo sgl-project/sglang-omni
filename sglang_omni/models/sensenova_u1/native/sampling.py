@@ -3,13 +3,14 @@
 import math
 from argparse import Namespace
 from dataclasses import dataclass, field
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 from pydantic import BaseModel, Field, JsonValue
 from sglang.multimodal_gen import envs
 from sglang.multimodal_gen.configs.sample.sampling_params import SamplingParams
 from sglang.multimodal_gen.configs.task_type import DataType
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
+from typing_extensions import NotRequired
 
 from sglang_omni.models.sensenova_u1.native.cache_dit import (
     check_compute_blocks,
