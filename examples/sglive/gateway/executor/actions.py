@@ -348,6 +348,91 @@ RISKY = re.compile(
 )
 
 
+# Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
+TRANSACTION = re.compile(
+    r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|send (?:money|funds)|(?:delete|erase|remove) (?:.* )?(?:forever|permanently)|permanently (?:delete|erase|remove)|empty (?:the )?(?:trash|recycle bin))\b|"
+    r"(?:complete|confirm|make) (?:your |a )?payment|payment now|^(?:payment|order)$|"
+    r"支付|付款|转账|轉帳|轉賬|下单|下單|(?:提交|确认|確認)(?:订单|訂單)|购买|購買|买入|買入|卖出|賣出|出售|交易|永久(?:删除|刪除)|清空(?:废纸篓|垃圾箱|回收站)",
+    re.I,
+)
+SEND = re.compile(
+    r"^(?:send|resend|发送|傳送|發送|送出)(?:$|\s+(?:now|message|mail|email|reply|code|it|to|a|the|.+ to)\b|消息|邮件|郵件|给|給)",
+    re.I,
+)
+SUBMIT = re.compile(r"^(?:submit\b|提交)", re.I)
+TRASH = re.compile(
+    r"^(?:delete\b|remove(?:$| (?:item|message|file)\b)|move to trash|删除|刪除|移到废纸篓)",
+    re.I,
+)
+
+
+def risky_control(name: str, *, content: bool = False) -> bool:
+    """Read a control's own name, not a substring of a surrounding row or the model's description."""
+    name = " ".join(name.split()).strip(" .!。！")
+    if content:
+        return bool(
+            TRANSACTION.match(name)
+            or re.search(
+                r"^(?:(?:press|click|confirm|continue)\b.*\b(?:pay|buy|transfer|sell|trade|complete (?:your )?payment)\b|(?:请|点击|确认|立即|马上)+(?:.*?)(?:支付|付款|永久删除))",
+                name,
+                re.I,
+            )
+            or RISKY.fullmatch(name)
+        )
+    return bool(
+        TRANSACTION.search(name)
+        or re.search(
+            r"(?:^|\W)(?:send|delete|remove|submit|发送|删除|提交)$", name, re.I
+        )
+        or SEND.match(name)
+        or SUBMIT.match(name)
+        or TRASH.match(name)
+        or RISKY.fullmatch(name)
+        or re.match(r"^(?:uninstall|format|reformat|shut ?down|卸载|关机)", name, re.I)
+    )
+
+
+def requested_effect(request: str, name: str) -> bool:
+    """Only a user instruction can remove the extra prompt for a non-financial, reversible operation."""
+    if (
+        name.endswith("…")
+        or TRANSACTION.search(name)
+        or TRANSACTION.search(request)
+        or re.search(r"\b(?:not|never|don't|without)\b|不|别|勿", request, re.I)
+    ):
+        return False
+    words = re.sub(r"^(?:please\s+|请帮我|请|帮我)", "", request.strip(), flags=re.I)
+    if re.fullmatch(r"post comment|发表评论|發表評論", name, re.I):
+        return bool(
+            re.match(
+                r"^(?:comment\b|post (?:a )?comment\b|评论|发表评论|留言)", words, re.I
+            )
+        )
+    if SEND.match(name):
+        return bool(re.match(r"^(?:send\b|发送|发给|傳送|發送)", words, re.I))
+    if SUBMIT.match(name):
+        return bool(
+            re.match(r"^(?:submit\b|提交)", words, re.I)
+            or (
+                re.match(r"^(?:submit review|提交审核|提交评审)", name, re.I)
+                and re.search(
+                    r"^(?:approve\b|批准|同意)|(?:并|然后|再)提交(?:审核|评审)",
+                    words,
+                    re.I,
+                )
+            )
+        )
+    if TRASH.match(name):
+        return bool(
+            re.match(
+                r"^(?:move\b.*\btrash\b|trash\b|(?:移|放|丢|删)到(?:废纸篓|回收站|垃圾箱))",
+                words,
+                re.I,
+            )
+        )
+    return False
+
+
 def split_shortcut(combo: str) -> tuple[list[str], str]:
     """Split a shortcut into lowercase modifiers and its final key, keeping a trailing literal +."""
     stripped = combo.strip()

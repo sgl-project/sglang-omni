@@ -1368,3 +1368,164 @@ def test_no_question_opens_while_the_user_speaks() -> None:
         assert not await asking and confirm.await_count == 0
 
     run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Payment history",
+        "Sender profile",
+        "Submitter",
+        "Buyer guide",
+        "Remove filter",
+        "Send settings",
+    ],
+)
+def test_read_only_navigation_is_not_a_transaction(name: str) -> None:
+    async def check(page):
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed(
+            {"action": "click", "x": 40, "y": 40, "element": name}, None
+        )
+
+    run_on_page(f'<button type=button style="{PLACE}">{name}</button>', check)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<a href="https://inbox.test/mail/42">Inbox: Your payment was received</a>',
+        '<a href="https://code.test/acme/site/pull/77">Remove an old option</a>',
+        '<a href="https://code.test/acme/site/pull/78">Fix Send in the composer</a>',
+        '<div role="row">Inbox: 付款记录与发送状态</div>',
+        "<li>Inbox: How to delete or remove an old draft</li>",
+        '<div role="row">A sample invoice that says Pay now</div>',
+        '<div role="row">The notice says Delete forever</div>',
+        '<a href="#note">回收站不等于永久删除</a>',
+        '<a href="#note">旧样张上印有立即付款</a>',
+        '<div role="listitem">Re: submit an idea and buy tickets</div>',
+        '<a href="https://news.test/articles/4">How to pay online</a>',
+    ],
+)
+def test_reading_a_title_does_not_act_on_its_words(markup: str) -> None:
+    """Opening a message or code review asked to carry out an action mentioned in its title."""
+
+    async def check(page):
+        label = await page.locator("body").inner_text()
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40, "element": label}
+        assert await runner.allowed(dict(action), None)
+        assert not await runner.allowed({**action, "ask": True}, None)
+
+    run_on_page(f"<style>a,li,div{{{PLACE}}}</style>" + markup, check)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        *(
+            f"<button>{label}</button>"
+            for label in [
+                "Send",
+                "Delete",
+                "Pay",
+                "Pay now",
+                "Transfer",
+                "Send money",
+                "Place order",
+                "Submit order",
+                "Buy now",
+                "Sell",
+                "Delete forever",
+                "Permanently delete",
+                "Empty trash",
+                "立即付款",
+                "转账",
+                "提交订单",
+                "永久删除",
+                "清空废纸篓",
+                "出售",
+                "确认交易",
+                "Remove item",
+                "付款",
+                "发送",
+                "删除",
+                "Send settings to support",
+            ]
+        ),
+        '<button aria-label="Pay now"><span>→</span></button>',
+        "<button><span>Pay now</span></button>",
+        "<button>Open the next page and pay now for all selected items in the cart</button>",
+        '<a href="https://example.test/pay">Pay now</a>',
+        '<a href="https://example.test/mail/42">Pay now</a>',
+        '<a href="https://example.test/mail/42" role="button">Inbox: pay now from your wallet</a>',
+        '<a href="https://example.test/mail/42" aria-label="Pay now">Open invoice</a>',
+        '<a href="https://example.test/mail/42" aria-label="Pay">Invoice</a>',
+        '<a href="https://example.test/mail/42">Continue here to complete your payment now</a>',
+        '<a href="https://example.test/mail/42">请点击这里立即付款并完成订单</a>',
+        '<a href="https://example.test/mail/42"><img alt="Pay" src="data:,">Invoice</a>',
+        '<a href="https://example.test/mail/42" onclick="return false">Press here to pay this invoice</a>',
+        '<a href="https://example.test/checkout" aria-label="Pay now">Go</a>',
+        '<button title="Transfer"><span>→</span></button>',
+        '<button aria-label="Delete forever">Review</button>',
+        '<button aria-label="Details">Place order</button>',
+        '<button><img alt="Sell" src="data:,"></button>',
+        '<div role="row"><button>Delete</button></div>',
+    ],
+)
+def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
+    async def check(page):
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed(
+            {"action": "click", "x": 40, "y": 40, "element": "Details"}, None
+        )
+
+    run_on_page(f"<style>button,a,span{{{PLACE}}}</style>" + markup, check)
+
+
+def test_a_confirmation_ends_at_a_whole_word() -> None:
+    async def check(page):
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+        assert (
+            confirm.await_args.args[0]["target"]
+            == "Send a detailed receipt for the monthly membership to…"
+        )
+
+    run_on_page(
+        f'<button style="{PLACE}">Send a detailed receipt for the monthly membership to Christopher in accounting</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "label, count", [("Details", 1), ("Pay now", 2), ("Delete forever", 2), ("Send", 2)]
+)
+def test_unchanged_retry_reuses_only_an_ordinary_model_question(
+    monkeypatch, label, count
+):
+    replies = [f"ask click 500 500 {label}\n"] * 2 + ["done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("show me the page")
+        assert await page.evaluate("window.clicks") == 2
+        assert confirm.await_count == count
+
+    run_on_page(
+        f'<style>button,button:focus,button:hover{{position:fixed;inset:0;outline:none;background:white;border:none}}</style><button onclick="window.clicks++">{label}</button><script>window.clicks=0</script>',
+        check,
+    )

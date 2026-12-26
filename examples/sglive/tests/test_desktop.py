@@ -5986,6 +5986,11 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
         ("icon in Delete", True),
         ("Delete", True),
         ("text in Save", False),
+        ("inside transfer", True),
+        ("payment icon", True),
+        ("message", False),
+        ("subject", False),
+        ("permanent", True),
         ("text in the row", False),  # the row is named by its Delete button
         ("text in the page", False),
     ],
@@ -5998,6 +6003,13 @@ def test_a_click_on_the_text_in_a_risky_button_asks_first(
     page, target, _ = quartz_page
     page.pointer_bar = None
     tree = {
+        "inside transfer": ("AXStaticText", "Continue", "transfer"),
+        "transfer": ("AXButton", "Transfer", "row"),
+        "payment icon": ("AXImage", "", "payment"),
+        "payment": ("AXButton", "立即付款", "row"),
+        "message": ("AXStaticText", "The memo says pay now", "row"),
+        "subject": ("AXLink", "Re: your latest payment", "row"),
+        "permanent": ("AXButton", "永久删除", "row"),
         "text in Delete": ("AXStaticText", "", "span"),
         "icon in Delete": ("AXImage", "Bin", "Delete"),
         "span": ("AXGroup", "", "Delete"),

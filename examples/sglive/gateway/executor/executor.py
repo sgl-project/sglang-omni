@@ -202,6 +202,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    retry_candidate: dict | None = None
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -323,6 +324,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_fence = None
         action_id = 0
         last_screen_action_id = None
+        last_context = None
         last_screen_history_index: int | None = None
         last_screen_tool_id: str | None = None
         if self.http is not None:
@@ -708,6 +710,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 else:
                     pass
+                context = (self.page, fence if DESKTOP or CLIENT else planned_url)
+                retry = (
+                    self.metrics[-1].action
+                    if last_screen_action_id is not None
+                    and self.metrics
+                    and self.metrics[-1].step == step - 1
+                    and previous_shot is not None
+                    and previous_shot.data == shot
+                    and context == last_context
+                    and not change
+                    else None
+                )
+                last_context = context
                 previous_shot = sample
                 # Note (Wilson Zheng): text that ticks out of view made every line differ, so a dead button was clicked ten times instead of three.
                 repeats = [
@@ -1350,6 +1365,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
+                            self.retry_candidate, retry = retry, None
                             if not await self.allowed(action, fence, focus, entry):
                                 return None
                         except PlaywrightError:

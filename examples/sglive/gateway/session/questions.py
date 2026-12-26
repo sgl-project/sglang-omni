@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from gateway.executor.actions import TRANSACTION, requested_effect
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.front import REQUEST_ID, valid_request_id
@@ -38,6 +39,14 @@ class Questions:
             raise RuntimeError("A clarification reply is already pending")
         if not DESKTOP and not self.clients:
             return False
+        if (
+            not action.get("ask")
+            and not action.get("checkout")
+            and not TRANSACTION.search(str(action.get("element", "")))
+            and action.get("action") in ("click", "enter", "key", "press_key")
+            and requested_effect(self.task_text or "", str(action.get("target") or ""))
+        ):
+            return True
         pending = self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
         monitor = self.input_monitor()
