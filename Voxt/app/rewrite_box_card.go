@@ -394,12 +394,12 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 // card's recording can still switch it is the mode chip, Tab.
 func boxModeIcon(c *ui.Context, canSwitch bool, switchMode func()) {
 	if !canSwitch {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
 		return
 	}
 	button := ui.ButtonBase(c.Key("box-mode")).Radius(vRadiusControl).Shrink(0).Label(i18n.T("Switch mode"))
 	if tooltip(c, button, withKeys(i18n.T("Switch mode"), "Tab")).Children(func() {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
 	}).Clicked() {
 		switchMode()
 	}

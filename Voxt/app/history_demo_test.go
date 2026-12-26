@@ -42,7 +42,7 @@ func TestHistoryDemoActionControls(t *testing.T) {
 		{name: "privacy", fixture: "en/history-page-off", steps: historySteps("Open settings"), want: []string{"openHistoryPrivacy"}},
 		{name: "empty transcribe", fixture: "en/history-page-empty-transcribe", steps: historySteps("Set up Transcribe"), want: []string{"openHistoryFeature transcribe"}},
 		{name: "empty translate", fixture: "en/history-page-empty-translate", steps: historySteps("Set up Translate"), want: []string{"openHistoryFeature translate"}},
-		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Ask"), want: []string{"openHistoryFeature rewrite"}},
+		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Rewrite"), want: []string{"openHistoryFeature rewrite"}},
 		{name: "open detail", fixture: "en/history-page-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
 		{name: "selected row", fixture: "en/history-detail-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
 		{name: "copy result", fixture: "en/history-detail-normal", steps: historySteps("Copy result"), want: []string{`copyHistoryText ` + quoted(copyResult)}},

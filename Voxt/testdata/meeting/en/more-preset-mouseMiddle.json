@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Ask",
+      "Rewrite",
       "More"
     ],
     "passed": [
@@ -45,7 +45,7 @@
         }
       ],
       "preset_selected": "Middle mouse + fn ⇧",
-      "preset_about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to ask. Mouse shortcuts need Accessibility.",
+      "preset_about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to rewrite. Mouse shortcuts need Accessibility.",
       "preset_warnings": null,
       "shortcuts": [
         {
@@ -59,7 +59,7 @@
           "problems": null
         },
         {
-          "title": "Ask",
+          "title": "Rewrite",
           "keys": "fn ⌃",
           "problems": null
         },
