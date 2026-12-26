@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -255,7 +256,7 @@ func TestKeyParity(t *testing.T) {
 var catalogAreas = []string{
 	"appenhance", "dictionary", "feature", "history", "home", "legacy",
 	"meeting", "models", "notes", "onboarding", "overlay", "remote",
-	"session", "settings", "share", "shell", "snippets", "tasks", "updates",
+	"session", "settings", "share", "shell", "snippets", "sglive", "tasks", "updates",
 }
 
 // catalogAliases name a root file's area when its name prefix does not:
@@ -374,6 +375,43 @@ func TestPlainChinese(t *testing.T) {
 		for _, stiff := range []string{"及其", "以便", "无权", "将被", "：请"} {
 			if strings.Contains(v, stiff) {
 				t.Errorf("%q: %q has %q", k, v, stiff)
+			}
+		}
+	}
+}
+
+// chineseElsewhere are the tables of the overlays, the voice sessions and
+// the setup guide, which have not had the wording pass yet.
+var chineseElsewhere = []string{"overlay.json", "session.json", "onboarding.json"}
+
+// TestChineseStyle: a text of one sentence has no full stop, as in most
+// Mac apps; two or more sentences keep theirs. One word for one thing:
+// 无法, 转录, 应用规则 and “”.
+func TestChineseStyle(t *testing.T) {
+	files, err := fs.Glob(localeFS, "locales/zh-Hans/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if slices.Contains(chineseElsewhere, path.Base(file)) {
+			continue
+		}
+		data, err := localeFS.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]string
+		if err := json.Unmarshal(data, &keys); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range keys {
+			if body, ok := strings.CutSuffix(v, "。"); ok && !strings.ContainsAny(body, "。！？\n") {
+				t.Errorf("%s: %q: one sentence ends in a full stop: %q", file, k, v)
+			}
+			for old, now := range map[string]string{"没能": "无法", "转写": "转录", "应用增强": "应用规则", "「": "“"} {
+				if strings.Contains(v, old) {
+					t.Errorf("%s: %q: %q says %s, not %s", file, k, v, old, now)
+				}
 			}
 		}
 	}

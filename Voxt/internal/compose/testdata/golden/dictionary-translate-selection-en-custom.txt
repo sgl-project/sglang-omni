@@ -1,5 +1,5 @@
-# profile: custom:dictionary+scene+glossary
-# layers: custom dictionary scene glossary
+# profile: custom:dictionary+glossary+scene
+# layers: custom dictionary glossary scene
 
 My own prompt for English.
 
@@ -9,14 +9,14 @@ My own prompt for English.
 | 401(k); Roth | `401 K` / `四零一 K` → 401(k); `罗斯` → Roth | retirement accounts |
 | AAPL; NVDA; TSLA | — | tickers, all caps, only when the ticker itself is said |
 
-Scene: the text goes into Slack. The user's rules for it:
-Casual.
-Use the scene to choose wording and form only; do not add facts that were not said.
-
 Glossary: write these terms exactly as below, also when the recognizer heard them differently.
 - Kubernetes
 - VoxtNew (heard as: aura link, 奥拉链接)
 - DeepSeek (heard as: deep seek)
+
+Scene: the text goes into Slack. The user's rules for it:
+Casual.
+Use the scene to choose wording and form only; do not add facts that were not said.
 
 ---- user ----
 <input>

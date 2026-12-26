@@ -29,7 +29,10 @@ func TestCaptionsTurnOnAndOffMidMeeting(t *testing.T) {
 	if m.currentCaptionLimit() != 0 || m.Current().Presenting {
 		t.Fatal("a meeting started as captions")
 	}
-	if err := m.SetPresenting(id, "zh-Hans", ""); err != nil {
+	if err := m.SetTranslate(id, "zh-Hans", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetMode(ctx, id, ModeCaptions); err != nil {
 		t.Fatal(err)
 	}
 	if s := m.Current(); !s.Presenting || s.Translate != "zh-Hans" || m.currentCaptionLimit() != 3*time.Second {
@@ -52,13 +55,13 @@ func TestCaptionsTurnOnAndOffMidMeeting(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no caption after turning captions on")
 	}
-	if err := m.SetPresenting(id, "", ""); err != nil {
+	if err := m.SetMode(ctx, id, ModeMeeting); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
 	captions, translator := m.captions, m.translator
 	m.mu.Unlock()
-	if s := m.Current(); s.Presenting || s.Translate != "" || captions != nil || translator == nil || m.currentCaptionLimit() != 0 {
+	if s := m.Current(); s.Presenting || s.Translate != "zh-Hans" || captions != nil || translator == nil || m.currentCaptionLimit() != 0 {
 		t.Fatalf("captions off: %+v, limit %v, translator %v", s, m.currentCaptionLimit(), translator != nil)
 	}
 }
@@ -80,8 +83,8 @@ func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
 		if err := live.Push(ctx, speechPCM(100*time.Millisecond, 16000)); err != nil {
 			t.Fatal(err)
 		}
-		if live.committer.captionLimit != want || live.ReopenEnded != (want > 0) {
-			t.Fatalf("limit %v: committer %v, reopen ended %v", want, live.committer.captionLimit, live.ReopenEnded)
+		if live.committer.captionLimit != want {
+			t.Fatalf("limit %v: committer %v", want, live.committer.captionLimit)
 		}
 	}
 }
@@ -99,7 +102,7 @@ func (c lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error)
 		<-c.gate
 	}
 	// The lines are the last message: a dictionary's glossary comes before it.
-	_, body, _ := strings.Cut(req.Messages[len(req.Messages)-1].Content, "\n\n")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		out = append(out, "译:"+line)
@@ -206,9 +209,9 @@ func captionsManager(t *testing.T) *Manager {
 	}
 	t.Cleanup(func() { db.Close() })
 	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
-		return llm.Response{Text: `{"text":"Hello","translation":"你好"}`}, nil
+		return llm.Response{Text: "你好"}, nil
 	})
-	return NewManager(Config{Mic: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
+	return NewManager(Config{Mic: &idleMic{}, System: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
 		LLM:       func(context.Context, string) (SummaryChat, error) { return chat, nil },
 		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
 		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
@@ -228,7 +231,7 @@ func TestLeavingCaptionsForgetsTheLastMeetingsLanguage(t *testing.T) {
 	if err := m.SetTranslate(a, "ja", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetPresenting(a, "zh-Hans", ""); err != nil {
+	if err := m.SetMode(ctx, a, ModeCaptions); err != nil {
 		t.Fatal(err)
 	}
 	m.Finish(ctx, a)
@@ -237,10 +240,93 @@ func TestLeavingCaptionsForgetsTheLastMeetingsLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Finish(ctx, b)
-	if err := m.SetPresenting(b, "", ""); err != nil {
+	if err := m.SetMode(ctx, b, ModeRecording); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.Current().Translate; got != "" {
 		t.Fatalf("meeting B left Subtitles translating to %q", got)
+	}
+}
+
+func TestTranslationOffDuringSegmentInsert(t *testing.T) {
+	m, repo, _ := correctFixture(t)
+	mt, _, err := repo.Meeting(t.Context(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &heldSpeakerInsert{Meetings: repo, started: make(chan struct{}), resume: make(chan struct{})}
+	m.cfg.Store = held
+	m.id, m.seq = "m", mt.Seq
+	gate := make(chan struct{})
+	defer close(gate)
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return lineChat{gate: gate}, nil }
+	m.initTranslator()
+	if err := m.SetTranslate("m", "ja", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.commitSegment(Segment{Source: SourceSystem, Text: "Test the delayed insert."}, nil)
+	<-held.started
+	err = m.SetTranslate("m", "", "")
+	close(held.resume)
+	m.segWrites.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := m.translator
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.busy {
+		t.Fatal("late insert started a translation after switch-off")
+	}
+}
+
+// Subtitles open with the last line said: translated at once when the
+// transcript already is, in that language; else as heard, until it is.
+func TestCaptionsOpenWithTheLastLine(t *testing.T) {
+	for _, before := range []string{"zh-Hans", "ja"} {
+		ctx := t.Context()
+		m := captionsManager(t)
+		id, err := m.Start(ctx, StartRequest{Mode: ModeRecording})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Finish(ctx, id)
+		m.mu.Lock()
+		m.snap.Translate = before
+		m.snap.Segments = []Segment{{ID: "a", Text: "First."}, {ID: "b", Text: "Hello.", Translation: "x"}, {ID: "c", Text: " "}}
+		m.mu.Unlock()
+		snaps := make(chan Snapshot, 8)
+		m.Subscribe(func(s Snapshot) {
+			if len(s.Captions) > 0 {
+				snaps <- s
+			}
+		})
+		if err := m.SetTranslate(id, "zh-Hans", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetMode(ctx, id, ModeCaptions); err != nil {
+			t.Fatal(err)
+		}
+		for want := "x"; ; {
+			if before == "ja" {
+				want = "你好"
+			}
+			select {
+			case s := <-snaps:
+				c := s.Captions[0]
+				if len(s.Captions) != 1 || c.ID != "b" || c.Translation == "" && c.Text != "Hello." {
+					t.Fatalf("%s: %+v", before, s.Captions)
+				}
+				if c.Translation == "" {
+					continue
+				}
+				if c.Translation != want {
+					t.Fatalf("%s: %+v", before, c)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s: no translation", before)
+			}
+			break
+		}
 	}
 }

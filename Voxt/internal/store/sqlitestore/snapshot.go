@@ -5,11 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+// backupLibrary is the SQLite that copies a database. iOS has no bundled one:
+// the app links the system's.
+func backupLibrary(goos string) (string, error) {
+	if goos == "ios" {
+		return "/usr/lib/libsqlite3.dylib", nil
+	}
+	return sqlite.LibraryPath()
+}
 
 // BackupFile takes a consistent snapshot, including committed WAL pages, at a new path.
 // The plugin does not expose its handle. Use two private connections to its SQLite library.
@@ -28,7 +38,7 @@ func BackupFile(ctx context.Context, src, dst string) (err error) {
 	if err = sqlite.Load(); err != nil {
 		return err
 	}
-	path, err := sqlite.LibraryPath()
+	path, err := backupLibrary(runtime.GOOS)
 	if err != nil {
 		return err
 	}

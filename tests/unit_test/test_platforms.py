@@ -404,6 +404,12 @@ def test_a_non_reclaiming_capture_leaves_both_caches_alone(
         assert waited == [ambient_stream] * 3, (module_name, waited)
 
 
+def test_only_xpu_declines_graph_replay_after_offload_remaps_its_pages() -> None:
+    """The Level Zero driver faults appending a graph whose pages were remapped."""
+    assert CUDAOmniPlatform().supports_graph_replay_after_memory_remap() is True
+    assert XPUOmniPlatform().supports_graph_replay_after_memory_remap() is False
+
+
 def test_npu_platform_opts_only_mimi_into_decode_graphs() -> None:
     platform = NPUOmniPlatform()
     assert platform.enable_mimi_decode_graph() is True
@@ -469,6 +475,23 @@ def test_only_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
 ) -> None:
     """Capturing the GDN extend lost the device on XPU at Drama 3's 512-token prefill bucket; every other platform keeps capturing it."""
     assert platform.supports_graph_captured_gdn_extend() is captures_gdn_extend
+
+
+@pytest.mark.parametrize(
+    ("platform", "requested_priority", "stream_priority"),
+    [
+        (XPUOmniPlatform(), -1, 0),
+        (XPUOmniPlatform(), 1, 0),
+        (CUDAOmniPlatform(), -1, -1),
+        (ROCMOmniPlatform(), -1, -1),
+        (NPUOmniPlatform(), -1, -1),
+        (CPUOmniPlatform(), -1, -1),
+    ],
+)
+def test_only_xpu_creates_a_requested_priority_stream_at_the_default_priority(
+    platform: OmniPlatform, requested_priority: int, stream_priority: int
+) -> None:
+    assert platform.get_stream_priority(requested_priority) == stream_priority
 
 
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:

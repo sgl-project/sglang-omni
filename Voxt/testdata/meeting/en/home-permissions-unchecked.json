@@ -6,31 +6,10 @@
     "slogan": {
       "before": "Press ",
       "keys": "Right ⌥",
-      "after": " to start",
-      "model": "fixture-speech"
+      "after": " to start"
     },
     "missing": null,
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "Speech recognition",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "Language model",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-keys",
         "title": "Shortcut",
@@ -43,32 +22,20 @@
       }
     ],
     "activity": {
+      "any": true,
       "stats": [
         {
-          "value": "120",
-          "label": "Today"
+          "value": "100",
+          "label": "characters spoken"
         },
         {
-          "value": "150",
-          "label": "30 days"
+          "value": "2 min",
+          "label": "saved compared with typing"
         },
         {
           "value": "200",
-          "label": "Per minute"
-        },
-        {
-          "value": "2.0 s",
-          "label": "Latency"
+          "label": "characters a minute"
         }
-      ],
-      "weekdays": [
-        "S",
-        "M",
-        "T",
-        "W",
-        "T",
-        "F",
-        "S"
       ],
       "weeks": [
         [
@@ -888,236 +855,57 @@
             "future": true
           }
         ]
-      ],
-      "months": [
-        {
-          "week": 4,
-          "label": "Sep"
-        },
-        {
-          "week": 8,
-          "label": "Oct"
-        },
-        {
-          "week": 12,
-          "label": "Nov"
-        },
-        {
-          "week": 17,
-          "label": "Dec"
-        },
-        {
-          "week": 21,
-          "label": "Jan"
-        }
-      ],
-      "levels": 4,
-      "can_back": true,
-      "can_forward": false
-    },
-    "insights": {
-      "stats": [
-        {
-          "parts": [
-            {
-              "value": "151",
-              "unit": "characters"
-            }
-          ],
-          "label": "Characters dictated"
-        },
-        {
-          "parts": [
-            {
-              "value": "2",
-              "unit": "minutes"
-            }
-          ],
-          "label": "Time saved"
-        },
-        {
-          "parts": [
-            {
-              "value": "200",
-              "unit": "characters a minute"
-            }
-          ],
-          "label": "Average speed"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "minute"
-            }
-          ],
-          "label": "Time spoken"
-        }
-      ],
-      "days": [
-        {
-          "parts": [
-            {
-              "value": "3",
-              "unit": "days"
-            }
-          ],
-          "label": "Active days"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "day"
-            }
-          ],
-          "label": "Current streak"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "day"
-            }
-          ],
-          "label": "Longest streak"
-        }
-      ],
-      "weeks": [
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          -1
-        ]
-      ],
-      "months": [
-        "",
-        "",
-        "",
-        "",
-        "Nov",
-        "",
-        "",
-        "",
-        "",
-        "Dec",
-        "",
-        "",
-        ""
       ]
     },
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "Hears your voice",
+        "name": "Fixture speech model",
+        "state": "Ready",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "Polishes, translates and writes",
+        "name": "Fixture language model",
+        "state": "Ready",
+        "status": "success"
+      }
+    ],
+    "steps": [
+      {
+        "id": "ai",
+        "title": "Set up AI polish",
+        "text": "Removes ums and repeats. Translate and Ask need it too",
+        "action": "Set up…",
+        "done": true
+      },
+      {
+        "id": "translate",
+        "title": "Try Translate",
+        "text": "Speak, or select text, and get it in another language",
+        "action": "Try"
+      },
+      {
+        "id": "dictionary",
+        "title": "Add names you use",
+        "text": "So people, products and terms are typed right",
+        "action": "Open Dictionary"
+      },
+      {
+        "id": "meetings",
+        "title": "Record your next call",
+        "text": "A live transcript of both sides, then the summary",
+        "action": "Open Meetings"
+      },
+      {
+        "id": "login",
+        "title": "Open Voxt at login",
+        "text": "So the shortcut always works",
+        "action": "Turn on"
+      }
+    ],
+    "steps_done": "1 of 5 done"
   }
 }

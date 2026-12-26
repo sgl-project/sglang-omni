@@ -120,6 +120,8 @@ class Capabilities:
     input_modalities: tuple[str, ...] = ("audio",)
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
+    # note (BKtensor): The names of session.sglang.engine the deployment's own engine takes per session.
+    engine_options: tuple[str, ...] = ()
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
@@ -146,6 +148,9 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
+    # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
+    separate_audio_eos: bool = False
+    ordered_tool_inputs: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -158,6 +163,12 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
+        elif (self.separate_audio_eos or self.ordered_tool_inputs) and (
+            self.interaction != "native" or self.native_input_frame_samples is not None
+        ):
+            raise ValueError(
+                "separate_audio_eos and ordered_tool_inputs require whole native units"
+            )
         elif self.native_input_frame_samples is not None and (
             self.interaction != "native"
             or self.input_modalities != ("audio",)
@@ -351,6 +362,9 @@ class InteractionAdapter:
 
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
+
+    async def say(self, text: str) -> None:
+        raise ProtocolError("not_supported", "this session does not speak given text")
 
     async def commit(self) -> None:
         raise ProtocolError(

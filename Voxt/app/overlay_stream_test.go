@@ -6,14 +6,15 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // TestStreamedAnswerCalm (#3836): a fast model streams a long Rewrite
 // answer, 8 runes every 20 ms as the fake model does. The card shows it
-// at a steady pace, the text a part of the draft, and its height changes
-// at most twice in any second; when the model ends, the rest streams on
+// at a steady pace, the text a part of the draft, and its height grows by
+// a line at a time and never goes back; when the model ends, the rest streams on
 // and shows in full within about two seconds.
 func TestStreamedAnswerCalm(t *testing.T) {
 	a, _, _ := newTestApp(t)
@@ -31,16 +32,14 @@ func TestStreamedAnswerCalm(t *testing.T) {
 			t.Fatalf("at %d runes the card shows %q (writing %v)", n, cardTextForTest(v), v.Writing)
 		}
 		if _, h, _ := a.cardSize(); h != lastH {
+			if h < lastH || lastH > 0 && h > lastH+3*layout.CardLongLine { // the third line comes with the long form
+				t.Fatalf("at %d runes the card went from %d to %d pt", n, lastH, h)
+			}
 			changes, lastH = append(changes, clock.now), h
 		}
 	}
 	if v := a.cachedCard(); len(cardTextForTest(v)) >= len(long)-8 {
 		t.Errorf("the card kept up with the model (%d of %d): no pace", len(cardTextForTest(v)), len(long))
-	}
-	for i := range changes {
-		if i >= 2 && changes[i]-changes[i-2] < time.Second {
-			t.Fatalf("the card changed height 3 times within a second: %v", changes)
-		}
 	}
 	if len(changes) < 3 {
 		t.Errorf("the card grew %d times over %v: it should grow with the answer", len(changes), clock.now)

@@ -49,23 +49,23 @@ func (a *app) fixTask(id, action string) {
 		if a.tasks.setup.cancel != nil {
 			a.tasks.setup.cancel()
 		}
-	case taskFixKey:
+	case taskFixModel:
+		a.panelOpenMain()
+		a.navigate(tasksSettingsPath)
+	case taskFixService:
 		a.panelOpenMain()
 		a.navigate(remotePath)
+	case taskFixKey:
+		a.panelOpenMain()
 		a.openProviderDialog(local.LLM, taskKeyProvider)
-		a.provDlg.onKeySaved = func() {
-			a.tasks.checkID++
-			a.tasks.noKey = false
-			a.tasksUI.focusDraft = true
-			a.navigate(tasksPath)
-		}
+		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
-		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold, s.Features.TaskToldSGLive = true, a.tasks.sglive })
 	case taskFixFolder:
 		a.tasks.problem = nil
 		a.chooseTasksFolder()
 	case taskFixStorage:
-		openExternal(storageSettingsURL)
+		openExternal(systemSettingsURL(storageSettingsURL))
 	case taskFixTopUp:
 		openExternal(deepseekTopUpURL)
 	case taskFixContinue:
@@ -173,6 +173,7 @@ func (a *app) collapseTaskDraft() {
 // words the user most likely changes are selected, so typing replaces them.
 func (a *app) chooseTaskExample(text string) {
 	a.tasksUI.draft = text
+	a.syncTaskComposing()
 	a.tasksUI.focusDraft = true
 	start, end := taskExampleSelection(i18n.CurrentTranslator(), text)
 	a.tasksUI.draftSel = &[2]int{start, end}

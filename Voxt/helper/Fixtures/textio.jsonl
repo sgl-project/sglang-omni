@@ -40,3 +40,7 @@
 {"to":"app","msg":{"id":"c38","result":{"range":{"location":0,"length":0},"length":0,"element":0,"error":"not front"}}}
 {"to":"helper","msg":{"id":"c39","method":"textio.waitForRestore"}}
 {"to":"app","msg":{"id":"c39","result":{}}}
+{"to":"helper","msg":{"id":"c40","method":"textio.focus"}}
+{"to":"app","msg":{"id":"c40","result":{"pid":640,"app":{"pid":640,"bundleId":"com.apple.SecurityAgent","name":"SecurityAgent"},"role":"AXTextField","subrole":"AXSecureTextField","editable":true,"valueLength":0,"systemPrompt":true}}}
+{"to":"helper","msg":{"id":"c41","method":"textio.paste","params":{"text":"Hi","targetPid":812,"targetOnly":true,"taskField":"812-1","yieldToPrompt":true}}}
+{"to":"app","msg":{"id":"c41","result":{"posted":false,"restored":false,"clipboardTaken":false,"ms":2.1,"front":{"pid":812,"bundleId":"com.tinyspeck.slackmacgap","name":"Slack"},"systemPrompt":true}}}

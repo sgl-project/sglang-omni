@@ -16,7 +16,8 @@ tests/
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -30,7 +31,8 @@ tests/
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
-    │   └── test_run_accelerator_unit_tests.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -63,6 +65,7 @@ tests/
     ├── scripts/
     │   ├── test_asr_ci_labels.py
     │   ├── test_check_comment_backticks.py
+    │   ├── test_check_diff_style.py
     │   ├── test_check_doc_style.py
     │   ├── test_check_doc_style_navigation.py
     │   ├── test_check_if_else.py
