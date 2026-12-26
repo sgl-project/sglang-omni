@@ -21,6 +21,8 @@ namespace {
 
 constexpr const char *kTalkerPrefix = "talker.model";
 constexpr const char *kCodePredictorPrefix = "talker.code_predictor.model";
+constexpr const char *kCodePredictorProjection =
+    "talker.code_predictor.small_to_mtp_projection";
 // Note (Jiaxin Deng): the codec vocabulary's last 1024 ids are control codes,
 // which the talker never samples except the end of speech.
 constexpr int kControlCodeCount = 1024;
@@ -127,9 +129,13 @@ Qwen3TtsModel::Qwen3TtsModel(const std::filesystem::path &model_directory,
   }
   const nlohmann::json &talker = config.at("talker_config");
   const nlohmann::json &code_predictor = talker.at("code_predictor_config");
-  if (code_predictor.at("hidden_size") != talker.at("hidden_size")) {
-    throw std::runtime_error("the code predictor must share the talker's "
-                             "hidden size");
+  const int talker_width = talker_.config().hidden_size;
+  const int predictor_width = code_predictor_.config().hidden_size;
+  if (talker_width != predictor_width) {
+    const std::string prefix = kCodePredictorProjection;
+    checkpoint_.RequireShape(prefix + ".weight",
+                             {predictor_width, talker_width});
+    checkpoint_.RequireShape(prefix + ".bias", {predictor_width});
   } else {
   }
   talker_norm_eps_ = talker.at("rms_norm_eps").get<float>();
@@ -287,6 +293,10 @@ mx::array Qwen3TtsModel::PredictCodes(const mx::array &hidden,
       input = checkpoint_.Embed(
           codes.back(), std::string(kCodePredictorPrefix) +
                             ".codec_embedding." + std::to_string(codebook - 2));
+    } else {
+    }
+    if (talker_.config().hidden_size != code_predictor_.config().hidden_size) {
+      input = checkpoint_.Linear(input, kCodePredictorProjection);
     } else {
     }
     const mx::array normed = checkpoint_.RmsNorm(
