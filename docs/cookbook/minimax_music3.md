@@ -67,12 +67,7 @@ Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md
 uv pip install addict==2.4.0 cache-dit==1.3.0 imageio==2.36.0
 ```
 
-A manual install must also preload Intel OpenMP and tcmalloc, as SGLang's Xeon image does. Without tcmalloc, a 200-frame acoustic window at three solver steps took over 55 s instead of 3.5 s. On Ubuntu 24.04 and later, install `libtcmalloc-minimal4t64` and `libtbbmalloc2`; `libiomp5.so` comes with SGLang's CPU install. The Docker image already sets this variable.
-
-```bash
-LIB=/usr/lib/x86_64-linux-gnu
-export LD_PRELOAD=$LIB/libtcmalloc_minimal.so.4:$LIB/libtbbmalloc.so.2:$VIRTUAL_ENV/lib/libiomp5.so
-```
+A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload). Without tcmalloc, a 200-frame acoustic window at three solver steps took over 55 s instead of 3.5 s.
 
 Give each stage its own 64 physical cores of one socket:
 
