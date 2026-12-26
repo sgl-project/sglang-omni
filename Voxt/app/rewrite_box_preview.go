@@ -77,6 +77,10 @@ func (a *app) boxPasteTextAt(index int, text string, start, end int) bool {
 		}
 		return false
 	}
+	if index == -1 {
+		a.beginNextBoxInput()
+		editor = a.box.text
+	}
 	runes := []rune(editor)
 	start, end = max(0, min(start, len(runes))), max(0, min(end, len(runes)))
 	if start > end {
@@ -166,13 +170,18 @@ func boxImageCaption(bitmap *boxBitmap, source string) boxImageInfo {
 	return info
 }
 
-// insertBoxDictation inserts into the Ask editor that currently has focus.
-func (a *app) insertBoxDictation(text string) {
+// The first edit during a streamed answer belongs to the next turn.
+// Do not mix in hidden segments of the message already sent.
+func (a *app) beginNextBoxInput() {
 	if a.boxSent() && !a.box.typedFollowUp {
-		// The field still holds what was sent, hidden until the answer ends
-		// and clears it: what is said now is the next instruction, and stays.
+		a.box.textSegmentsDirty = true
 		a.box.text, a.box.textSegments, a.box.typedFollowUp = "", nil, true
 	}
+}
+
+// insertBoxDictation inserts into the Ask editor that currently has focus.
+func (a *app) insertBoxDictation(text string) {
+	a.beginNextBoxInput()
 	index, start, end := boxClipboardEditor(rewriteBoxViewState{TextSegments: a.box.textSegments}, &a.box.ui)
 	editor := &a.box.text
 	editorID := -1

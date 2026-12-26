@@ -203,7 +203,11 @@ func (a *app) panelFace() (int, int) {
 			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
+			w = a.sessionWidth(pw.area)
+		}
+		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:

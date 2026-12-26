@@ -132,6 +132,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	editing := local.renameTaskID != ""
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
+		if len(state.Sessions) != 0 {
+			cardTitle(c, "Voxt").SingleLine().Shrink(0)
+		}
 		panelTabs(c, state, actions, local, k, recording, handle)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
