@@ -117,7 +117,7 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 		return translator.T("macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
 	}
 	if errors.Is(err, asr.ErrNoGPU) {
-		return translator.T("This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver."), more
+		return translator.T("This computer has no graphics card this speech model can run on. On Windows, Qwen3-ASR and MOSS need an NVIDIA GeForce RTX 30 series or newer and the other local models an RTX 20 series or newer, with a current driver."), more
 	}
 	var speechError *asr.Error
 	if errors.As(err, &speechError) {

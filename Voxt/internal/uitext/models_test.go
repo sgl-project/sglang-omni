@@ -42,7 +42,7 @@ func TestPlanErrorTexts(t *testing.T) {
 // "try again".
 func TestNoGPUText(t *testing.T) {
 	err := &asr.Error{Kind: asr.KindServer, Detail: "the local speech model did not start", Err: fmt.Errorf("%w: no usable NVIDIA GPU", asr.ErrNoGPU)}
-	for _, tc := range []struct{ locale, want string }{{"en", "NVIDIA GeForce RTX 20"}, {"zh-Hans", "RTX 20 系列"}} {
+	for _, tc := range []struct{ locale, want string }{{"en", "NVIDIA GeForce RTX 30"}, {"zh-Hans", "RTX 30 系列"}} {
 		if msg, _ := ModelErrorTextFor(i18n.NewTranslator(tc.locale), err); !strings.Contains(msg, tc.want) {
 			t.Errorf("%s: %q", tc.locale, msg)
 		}

@@ -39,6 +39,8 @@ func FamilyName(family string) string {
 		return "Qwen3-ASR"
 	case "whisper":
 		return "Whisper"
+	case "moss-transcribe-diarize":
+		return "MOSS-Transcribe-Diarize"
 	}
 	return family
 }

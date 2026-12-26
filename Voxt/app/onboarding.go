@@ -247,7 +247,7 @@ func (a *app) obGo(step int) {
 }
 
 // obSpeech is the pack's speech model: the catalogue's recommended one,
-// Qwen3-ASR 1.7B (8bit), which runs well with 8 GB of memory too.
+// Qwen3-ASR 1.7B, which runs well with 8 GB of memory too.
 func (a *app) obSpeech() string { return models.ASRAccurate }
 
 // obPack is the recommended pack: what the guide downloads. The speech

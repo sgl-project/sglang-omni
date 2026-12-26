@@ -225,7 +225,7 @@
   "Switched the microphone to %s. Recording continues.": "已切换到 %s，录音照常继续",
   "This term is in the dictionary already.": "词典里已经有这个词条了",
   "This version of Voxt cannot run the model yet.": "这个版本的 Voxt 还不能运行这个模型",
-  "This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver.": "这台电脑没有能运行本地语音识别模型的显卡。Windows 上需要 NVIDIA GeForce RTX 20 系列或更新的显卡，并装好最新的驱动。",
+  "This computer has no graphics card this speech model can run on. On Windows, Qwen3-ASR and MOSS need an NVIDIA GeForce RTX 30 series or newer and the other local models an RTX 20 series or newer, with a current driver.": "这台电脑没有能运行这个语音识别模型的显卡。Windows 上，Qwen3-ASR 和 MOSS 需要 NVIDIA GeForce RTX 30 系列或更新的显卡，其他本地模型需要 RTX 20 系列或更新的显卡，并装好最新的驱动。",
   "Transcribe": "转录",
   "Translate": "翻译",
   "Translate into": "翻译成",
