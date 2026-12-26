@@ -419,26 +419,32 @@ def test_a_window_that_is_not_known_does_not_continue_a_dictation() -> None:
 
 
 @pytest.mark.parametrize(
-    ("log", "called", "expected"),
+    ("log", "called", "arguments", "expected"),
     [
-        ([], "look", {"action": "look", "alone": True}),
-        ([], "look_back", {"action": "look"}),
-        (['User: "第一条"', "  you: type_text 第一条"], "look", {"action": "look"}),
+        ([], "look", {}, {"action": "look", "alone": True}),
+        ([], "look_back", {}, {"action": "look"}),
+        ([], "look", {"look_back": True}, {"action": "look"}),
+        ([], "look", {"back": True}, {"action": "look"}),
+        (['User: "第一条"', "  you: type_text 第一条"], "look", {}, {"action": "look"}),
     ],
-    ids=["alone", "points back", "dictating"],
+    ids=["alone", "points back", "look_back argument", "back argument", "dictating"],
 )
+@pytest.mark.parametrize("is_xml", [False, True], ids=["tool call", "written"])
 def test_the_router_tells_whether_the_words_need_earlier_requests(
-    log: list[str], called: str, expected: dict
+    log: list[str], called: str, arguments: dict, expected: dict, is_xml: bool
 ) -> None:
     def reply(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         # The prompt of a running dictation stays without it, and there the session always goes along.
         assert ("look_back" in tool_parameters(body["tools"])) == (not log)
         assert ("\nlook_back:" in body["messages"][0]["content"]) == (not log)
-        call = {"function": {"name": called, "arguments": "{}"}}
-        return httpx.Response(
-            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
-        )
+        if is_xml:
+            written = "".join(f"<parameter={key}>true</parameter>" for key in arguments)
+            message = {"content": f"<function={called}>{written}</function>"}
+        else:
+            call = {"function": {"name": called, "arguments": json.dumps(arguments)}}
+            message = {"tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
 
     async def run() -> dict:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:

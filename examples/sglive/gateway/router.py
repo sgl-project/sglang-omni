@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import string
@@ -765,6 +766,7 @@ async def route_request(
             return {"action": "look"}
         else:
             call_name, call_body = xml_calls[0]
+            has_arguments = bool(call_body.strip())
             xml_call = f"<function={call_name}>{call_body}</function>"
             if EXPLICIT_CLICK_COUNT and call_name in CLICK_COUNT_PARAMETERS:
                 try:
@@ -786,6 +788,7 @@ async def route_request(
                 return {"action": "look"}
         else:
             route = call.action(active_parameters)
+        has_arguments = bool(json.loads(call.function.arguments))
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
@@ -886,7 +889,8 @@ async def route_request(
         }
     elif route["action"] == "look_back":
         return {"action": "look"}
-    elif route["action"] == "look" and LOOK_BACK_TOOL in tools:
+    elif route["action"] == "look" and LOOK_BACK_TOOL in tools and not has_arguments:
+        # Qwen4-35B also asks for the session with an argument of look, such as {"look_back": true}.
         return {"action": "look", "alone": True}
     else:
         return route
