@@ -186,9 +186,8 @@ class SessionPools:
         request.refresh_fill_ids()
         request.finished_reason = FINISH_LENGTH(finished_tokens)
         request.finished_len = finished_tokens
-        self.bridge.complete(request.rid)
         self.release_request_kv_cache(request)
-        self.bridge.edit_committed_units()
+        self.bridge.complete(request.rid)
 
 
 @pytest.mark.parametrize("cancel_append", [False, True])

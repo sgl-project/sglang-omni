@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native relay of unit images and audio from perception into the thinker session."""
 
-from collections import deque
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -339,7 +338,6 @@ def test_image_audio_commit_atomically(
     bridge.drain = Mock()
     bridge.sessions = {IDENTITY.id: session}
     bridge.units_by_request_id = {"unit": unit}
-    bridge.uncommitted_units = deque()
     bridge.speculative_reserve_tokens = 0
     bridge.draft_kv = None
     bridge.bridge_scheduler = Mock(max_req_len=8191)

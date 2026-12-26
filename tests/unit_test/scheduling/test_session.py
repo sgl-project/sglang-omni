@@ -1472,7 +1472,7 @@ DRAFT_OUTCOMES = (
     ],
 )
 def test_draft_cleanup_keeps_the_next_real_unit_runnable_and_reuses_its_history(
-    monkeypatch: pytest.MonkeyPatch, outcome: str, kept_token_count: int | None
+    outcome: str, kept_token_count: int | None
 ) -> None:
     """However a draft ends, the next real unit extends the real history, with a pending user cut applied; a draft that ran to its end, was preempted or was retracted leaves its cached history reusable, a retracted draft hands its output to the adapter and leaves its session closable, and a draft whose forward failed leaves none of its unwritten KV behind."""
     bridge, draft_unit, streaming, freed = running_draft_bridge(kept_token_count)
@@ -1485,27 +1485,14 @@ def test_draft_cleanup_keeps_the_next_real_unit_runnable_and_reuses_its_history(
         assert session_identity == draft_unit.session_identity
         kept_token_ids.extend(output_ids)
 
-    def send_then_release(
-        scheduler: OmniScheduler, batch: SimpleNamespace, result: None
-    ) -> None:
+    def complete_draft() -> None:
         draft.finished_len = len(draft.output_ids)
         draft.finish_outside_step(FINISH_LENGTH(draft.finished_len))
+        assert streaming.try_cache_finished_req(draft)
         draft_data = SGLangARRequestData(req=draft)
         assert bridge.result(draft_unit, draft_data) is None
         bridge.complete(draft_unit.request_id, draft_data)
-        assert streaming.try_cache_finished_req(draft)
 
-    def complete_draft() -> None:
-        scheduler.process_batch_result(SimpleNamespace(reqs=[draft]), None)
-
-    monkeypatch.setattr(
-        omni_scheduler_module._Upstream,  # noqa: leading-underscore  # production name
-        "process_batch_result",
-        send_then_release,
-    )
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.enable_overlap = False
-    scheduler.session_bridge = bridge
     bridge.adapter.keep_draft = save_draft
     if outcome == "completed":
         complete_draft()
