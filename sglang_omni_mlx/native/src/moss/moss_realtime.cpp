@@ -21,9 +21,8 @@ namespace {
 // preview a second of the last 2.5 s pending, once 1.25 s has arrived.
 constexpr size_t kWindowSamples = 4 * kSampleRate;
 constexpr size_t kPreviewSamples = kSampleRate * 5 / 2;
-// 0.75 s, not Swift's 1.25 s: first text 0.55 s sooner, same finals (MacBook
-// Air A/B, 3 runs per arm).
-constexpr size_t kMinPreviewSamples = kSampleRate * 3 / 4;
+// Start after half a second of pending audio, without changing final windows.
+constexpr size_t kMinPreviewSamples = kSampleRate / 2;
 constexpr auto kPreviewInterval = std::chrono::seconds(1);
 // Note (Dayuxiaoshui): Voxt's intermediate budget, scaled by window length; a
 // preview gets half a final window's, since it is decoded again.

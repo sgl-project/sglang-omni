@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// MossRealtimeSession scheduling without a checkpoint: the 0.75 s
+// MossRealtimeSession scheduling without a checkpoint: the 0.5 s
 // first-preview gate; a stop or a full window preempting the preview in
 // flight; a full window's final scheduled by the cancelled preview's
 // completion, without a stop; and each decode's timing line. Every scenario
@@ -34,7 +34,9 @@ constexpr auto kDecodeTime = 400ms;
 // Stop-to-final on the virtual clock: one 400 ms final plus up to 50 ms of
 // cancel scheduling; waiting the preview out costs 300-580 ms more.
 constexpr auto kStopToFinalLimit = kDecodeTime + 50ms;
-constexpr int kGateSamples = omni_common::kSampleRate * 3 / 4;
+// Must match kMinPreviewSamples in moss_realtime.cpp; the gate-boundary
+// regressions drive appends exactly at this threshold.
+constexpr int kGateSamples = omni_common::kSampleRate / 2;
 constexpr int kWindowSamples = 4 * omni_common::kSampleRate;
 constexpr std::chrono::steady_clock::time_point kT0{};
 
