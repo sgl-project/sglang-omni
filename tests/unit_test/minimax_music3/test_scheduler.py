@@ -27,7 +27,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
-    order_queue_by_priority,
+    order_queue,
     paired_requests,
 )
 
@@ -106,7 +106,7 @@ def test_serial_offload_owns_the_pair_selected_after_sorting(
         lambda: coordinator,
     )
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    order_queue_by_priority(scheduler)
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     requests = paired_requests([128, 128], 10)
     for index, request in enumerate(requests):
         request.priority = index // 2
@@ -126,7 +126,7 @@ def test_sorted_pairs_wait_for_running_kv_then_resume(
 ) -> None:
     """Sorting must preserve full decode reservations and the deferred queue."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    order_queue_by_priority(scheduler)
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     running_requests = paired_requests([697], 9001)
     allocated_pages = []
     for request, request_id in zip(running_requests, ("running", "running-cfg")):

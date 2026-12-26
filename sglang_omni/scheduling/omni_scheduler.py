@@ -525,6 +525,7 @@ class OmniScheduler(Generic[RequestDataT]):
         one; the KV is still retained and the row still reused.
     """
 
+    schedule_planner_class: type[SchedulePlanner] = SchedulePlanner
     model_runner: ModelRunner[RequestDataT] | None = None
     session_bridge: ARSessionBridge | None = None
     scheduler_thread_id: int | None = None
@@ -882,7 +883,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
         # Schedule policy
         self.schedule_policy = server_args.schedule_policy
-        self.schedule_planner = SchedulePlanner(
+        self.schedule_planner = self.schedule_planner_class(
             self.schedule_policy,
             self.tree_cache,
             get_memory().enable_hierarchical_cache,

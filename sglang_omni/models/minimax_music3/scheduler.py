@@ -17,7 +17,7 @@ from sglang.srt.managers.scheduler_components.prefill_admission import (
     PrefillAdder,
 )
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
-from sglang.srt.runtime_context import get_memory, get_schedule
+from sglang.srt.runtime_context import get_schedule
 from typing_extensions import Unpack
 
 from sglang_omni.models.minimax_music3.serial_offload import get_coordinator
@@ -86,15 +86,7 @@ class MiniMaxMusic3PrefillAdder(PrefillAdder):
 class MiniMaxMusic3SchedulePlanner(SchedulePlanner):
     """Keep the order of primary rows chosen by the configured policy."""
 
-    def __init__(self, scheduler: MiniMaxMusic3Scheduler) -> None:
-        super().__init__(
-            scheduler.schedule_policy,
-            scheduler.tree_cache,
-            get_memory().enable_hierarchical_cache,
-            scheduler.enable_priority_scheduling,
-            scheduler.schedule_low_priority_values_first,
-        )
-        self.scheduler: MiniMaxMusic3Scheduler = scheduler
+    scheduler: MiniMaxMusic3Scheduler
 
     def calc_priority(
         self,
@@ -123,11 +115,13 @@ class MiniMaxMusic3SchedulePlanner(SchedulePlanner):
 
 
 class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
+    schedule_planner_class = MiniMaxMusic3SchedulePlanner
+
     def __init__(
         self, **kwargs: Unpack[OmniSchedulerArguments[MiniMaxMusic3SGLangRequestData]]
     ) -> None:
         super().__init__(**kwargs)
-        self.schedule_planner = MiniMaxMusic3SchedulePlanner(self)
+        self.schedule_planner.scheduler = self
         self.enable_priority_preemption = False
 
     def built_request_rows(

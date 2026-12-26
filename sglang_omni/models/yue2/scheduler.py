@@ -17,7 +17,7 @@ from sglang.srt.managers.scheduler_components.prefill_admission import (
     PrefillAdder,
 )
 from sglang.srt.managers.scheduler_components.request_list import move
-from sglang.srt.runtime_context import get_memory, get_schedule
+from sglang.srt.runtime_context import get_schedule
 from typing_extensions import Unpack
 
 from sglang_omni.models.yue2.model_runner import rewind_sampling
@@ -141,15 +141,7 @@ class Yue2PrefillAdder(PrefillAdder):
 class Yue2SchedulePlanner(SchedulePlanner):
     """Order the waiting queue by the configured policy, keeping each CFG pair together."""
 
-    def __init__(self, scheduler: Yue2Scheduler) -> None:
-        super().__init__(
-            scheduler.schedule_policy,
-            scheduler.tree_cache,
-            get_memory().enable_hierarchical_cache,
-            scheduler.enable_priority_scheduling,
-            scheduler.schedule_low_priority_values_first,
-        )
-        self.scheduler: Yue2Scheduler = scheduler
+    scheduler: Yue2Scheduler
 
     def calc_priority(
         self,
@@ -172,6 +164,7 @@ class Yue2SchedulePlanner(SchedulePlanner):
 
 
 class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
+    schedule_planner_class = Yue2SchedulePlanner
     request_builder: Yue2RequestBuilder
     decoding_batch: ScheduleBatch | None = None
 
@@ -179,7 +172,7 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
         self, **kwargs: Unpack[OmniSchedulerArguments[Yue2ARRequestData]]
     ) -> None:
         super().__init__(**kwargs)
-        self.schedule_planner = Yue2SchedulePlanner(self)
+        self.schedule_planner.scheduler = self
 
     def enqueue_built_request(
         self,

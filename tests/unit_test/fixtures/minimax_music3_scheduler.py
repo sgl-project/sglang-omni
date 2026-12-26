@@ -86,9 +86,8 @@ def scheduler(
                 page_size=page_size,
             )
         )
-        model_scheduler.schedule_policy = "fcfs"
-        model_scheduler.enable_priority_scheduling = False
         model_scheduler.schedule_low_priority_values_first = False
+        order_queue(model_scheduler, policy="fcfs", by_priority=False)
         monkeypatch.setattr(OmniScheduler, "__init__", lambda self, **kwargs: None)
         MiniMaxMusic3Scheduler.__init__(model_scheduler)
         model_scheduler.session_bridge = None
@@ -140,9 +139,15 @@ def scheduler(
         yield model_scheduler
 
 
-def order_queue_by_priority(scheduler: MiniMaxMusic3Scheduler) -> None:
-    scheduler.enable_priority_scheduling = True
-    scheduler.schedule_planner = MiniMaxMusic3SchedulePlanner(scheduler)
+def order_queue(
+    scheduler: MiniMaxMusic3Scheduler, *, policy: str, by_priority: bool
+) -> None:
+    scheduler.schedule_policy = policy
+    scheduler.enable_priority_scheduling = by_priority
+    scheduler.schedule_planner = MiniMaxMusic3SchedulePlanner(
+        policy, scheduler.tree_cache, False, by_priority, False
+    )
+    scheduler.schedule_planner.scheduler = scheduler
 
 
 def paired_requests(prompt_lengths: list[int], max_new_tokens: int) -> list[Req]:

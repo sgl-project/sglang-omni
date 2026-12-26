@@ -18,7 +18,6 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.minimax_music3.scheduler import (
     PREFILL_SELECTION,
-    MiniMaxMusic3SchedulePlanner,
     MiniMaxMusic3Scheduler,
 )
 from sglang_omni.models.minimax_music3.sglang_request_builder import (
@@ -29,7 +28,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, UpstreamAbortSender
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
-    order_queue_by_priority,
+    order_queue,
     paired_requests,
 )
 
@@ -86,7 +85,7 @@ def test_priority_orders_all_waiting_pairs_before_capacity_admission(
 ) -> None:
     """Clipping before sorting hid a higher-priority pair behind the queue head."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    order_queue_by_priority(scheduler)
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     requests = paired_requests([128, 128], 10)
     for index, request in enumerate(requests):
         request.priority = index // 2
@@ -109,8 +108,7 @@ def test_random_order_and_request_cap_preserve_pairs_until_queue_drains(
 ) -> None:
     """Random sorting must see every waiting pair once before row-cap admission."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.schedule_policy = "random"
-    scheduler.schedule_planner = MiniMaxMusic3SchedulePlanner(scheduler)
+    order_queue(scheduler, policy="random", by_priority=False)
     shuffled_queues: list[list[Req]] = []
 
     def separate_pairs(waiting_queue: list[Req]) -> None:
@@ -254,7 +252,7 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
         105.0,
     ]
     assert all(request.priority == requests[0].priority for request in requests)
-    order_queue_by_priority(scheduler)
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     scheduler.waiting_queue.reorder(list(scheduler.waiting_queue)[::-1])
     scheduler.waiting_queue.reorder(
         scheduler.schedule_planner.calc_priority(scheduler.waiting_queue)
