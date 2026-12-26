@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -19,6 +20,9 @@ import (
 // one at a time and with a spinner on the row meanwhile. Without the helper
 // it asks nothing else.
 func TestPermissionsMeetingSystemAudio(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows needs no permission: windows_words_test.go")
+	}
 	a, fs, tt := newTestApp(t)
 	// Everything else allowed, so the row's Ask is the only one.
 	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted, ScreenRecording: true}

@@ -10,6 +10,13 @@ import httpx
 import pytest
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
+from gateway.executor.screen import (
+    ScreenSample,
+    VisualChange,
+    classify_wait_change,
+    spatial_visual_change,
+)
+from gateway.executor.targets import changed_under
 from PIL import Image
 from playwright.async_api import async_playwright
 
@@ -107,7 +114,8 @@ def test_click_batch_only_cuts_for_changed_target(monkeypatch, enabled):
 
 
 @pytest.mark.parametrize(
-    ("enabled", "mixed_reply"), [(False, False), (True, False), (True, True)]
+    ("enabled", "mixed_reply"),
+    [(False, False), (True, False), (False, True), (True, True)],
 )
 def test_ambient_navigation_and_delayed_result(monkeypatch, enabled, mixed_reply):
     monkeypatch.setattr(executor, "EVENT_DRIVEN", enabled)
@@ -115,16 +123,25 @@ def test_ambient_navigation_and_delayed_result(monkeypatch, enabled, mixed_reply
     async def run():
         html = """<body style="margin:0;background:black">
         <input type="checkbox" aria-label="Go" style="position:absolute;left:590px;top:380px;width:100px;height:40px"
-        onclick="setTimeout(()=>{document.body.style.background='white';window.ready=true},250)">
+        onclick="window.clicks=(window.clicks||0)+1;setTimeout(()=>{document.body.style.background='white';window.ready=true},250)">
         </body>"""
         async with browser_page(html) as page:
             runner = runner_for(page)
-            decisions, legacy_waits = [], []
+            decisions, legacy_waits, samples = [], [], []
             legacy_wait = Executor.wait_still
+            capture = browser.WaitCapture.capture
 
             async def wait_still(self):
                 legacy_waits.append(True)
                 await legacy_wait(self)
+
+            async def capture_wait(self, deadline):
+                assert await page.locator("input").is_checked()
+                sample = await capture(self, deadline)
+                assert sample is not None
+                with Image.open(io.BytesIO(sample.data)) as image:
+                    samples.append(image.getpixel((20, 700))[0])
+                return sample
 
             async def deltas(self, client, image, text):
                 decisions.append(image_from_request(image).getpixel((20, 700))[0])
@@ -136,10 +153,16 @@ def test_ambient_navigation_and_delayed_result(monkeypatch, enabled, mixed_reply
 
             monkeypatch.setattr(Executor, "deltas", deltas)
             monkeypatch.setattr(Executor, "wait_still", wait_still)
+            monkeypatch.setattr(browser.WaitCapture, "capture", capture_wait)
             assert await runner.run("Apply the change") == "finished"
             assert await page.locator("input").is_checked()
-            assert len(legacy_waits) == int(mixed_reply)
+            assert await page.evaluate("window.clicks") == 1
+            assert len(legacy_waits) == int(mixed_reply and not enabled)
             assert len(decisions) == 2 and decisions[0] < 30 and decisions[1] > 220
+            if enabled and mixed_reply:
+                assert len(samples) >= 2 and samples[0] < 30 and samples[-1] > 220
+            else:
+                assert samples == []
 
     asyncio.run(run())
 
@@ -205,13 +228,13 @@ def test_delayed_change_wakes_and_model_gets_fresh_jpeg(monkeypatch, mode):
 def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypatch):
     async def run():
         html = """<body style="background:black">
-        <style>button {appearance:none;outline:none;background:#eee;color:black;border:0}</style>
+        <style>button {appearance:none;outline:none;background:#151515;color:white;border:0}</style>
         <span id="ticker" style="color:white">0</span>
         <button style="position:absolute;left:590px;top:380px;width:100px;height:40px"
-        onclick="window.clicks=(window.clicks||0)+1;if(window.clicks===2)document.body.style.background='white'">Go</button>"""
+        onclick="window.clicks=(window.clicks||0)+1;if(window.clicks===2){this.style.background='white';this.style.color='black'}">Go</button>"""
         async with browser_page(html) as page:
             runner = runner_for(page)
-            pressures, frames = [], []
+            observations, frames = [], []
             adaptive = wait.WaitPace.wait
             replies = [
                 "wait",
@@ -220,17 +243,34 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
                 "wait",
                 "click 500 500 Go",
                 "wait",
+                "wait",
+                "wait",
                 "done finished",
             ]
 
             async def observe(self, capture):
-                pressures.append(self.pressure)
-                return await adaptive(self, capture)
+                pressure = self.pressure
+                had_evidence = self.action_effect_sample is not None
+                started = time.monotonic()
+                result = await adaptive(self, capture)
+                observations.append(
+                    (
+                        pressure,
+                        had_evidence,
+                        self.pressure,
+                        self.last_wake_change,
+                        self.episode_saved_wait_s,
+                        time.monotonic() - started,
+                    )
+                )
+                return result
 
             async def deltas(self, client, image, text):
                 turn = len(frames)
-                frames.append(image_from_request(image).getpixel((20, 700))[0])
-                if replies[turn] == "wait":
+                frames.append(image_from_request(image).getpixel((600, 388))[0])
+                if turn == 6:
+                    await page.evaluate("document.body.style.background='navy'")
+                elif replies[turn] == "wait":
                     await page.locator("#ticker").evaluate(
                         "(e,n)=>e.textContent=n", turn + 1
                     )
@@ -240,9 +280,343 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert await runner.run("Wait and click Go twice") == "finished"
             assert await page.evaluate("window.clicks") == 2
-            assert pressures == [0, 1, 2, 0]
+            assert [item[0] for item in observations[:3]] == [0, 1, 2]
+            assert not observations[2][1]
+            assert observations[2][2] >= 2
+            assert observations[3][0] == 0
+            assert observations[3][1] and observations[3][3] is VisualChange.WEAK
+            assert observations[3][4] > 0
+            assert observations[4][1] and observations[4][3] is VisualChange.STRONG
+            assert observations[4][2:5] == (1, VisualChange.STRONG, 0)
+            assert observations[5][0] == 1 and observations[5][5] < 1.0
             assert all(value < 30 for value in frames[:5])
             assert all(value > 220 for value in frames[5:])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "weak-ready",
+        "weak-ticker",
+        "strong-animation",
+        "weak-structured-periodic",
+        "weak-structured-random",
+        "weak-structured-ready",
+    ],
+)
+def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scenario):
+    monkeypatch.setattr(executor, "MAX_STEPS", 25)
+
+    async def run():
+        html = """<style>
+        body{background:#222;color:white;margin:0}
+        #ticker{font:32px Arial;position:absolute;left:10px;top:10px}
+        #refresh{position:absolute;left:150px;top:380px;width:100px;height:40px;outline:none}
+        #panel{position:absolute;left:760px;right:0;top:0;bottom:0}
+        #panel.ready{background:white;color:black}
+        #finish{position:absolute;left:190px;top:380px;width:100px;height:40px}
+        </style>
+        <script>window.refreshes=window.finishes=0</script>
+        <span id="ticker">0</span><button id="refresh" onclick="window.refreshes++">Refresh</button>
+        <section id="panel"><button id="finish" hidden onclick="window.finishes++">Finish</button></section>"""
+        structured = scenario.startswith("weak-structured-")
+        if structured:
+            html += """<style>
+            canvas{position:absolute;left:0;top:0;pointer-events:none}
+            #target-bg{position:absolute;left:100px;top:340px;width:200px;height:120px;background:#222;z-index:1}
+            #refresh,#panel{z-index:2} #ticker{z-index:3}
+            button,button:hover,button:active,button:focus{
+                appearance:none;background:#eee;color:#000;border:1px solid #767676;outline:none;box-shadow:none
+            }
+            </style>
+            <canvas id="background" width="1280" height="800"></canvas><div id="target-bg"></div>
+            <script>
+            window.paint=(phase,random)=>{const ctx=document.querySelector('#background').getContext('2d');
+                let seed=phase;for(let x=0;x<8;x++)for(let y=0;y<5;y++){
+                    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+                    const k=random?seed>>>30:(x+y+phase)%4,v=25+40*k;
+                    ctx.fillStyle=`rgb(${v},${v},${v})`;ctx.fillRect(x*160,y*160,160,160);
+                }};
+            </script>"""
+            html += f"<script>paint(0,{str(scenario != 'weak-structured-periodic').lower()})</script>"
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captured, frames, capture_counts, releases, feedback = [], [], [], [], []
+            wait_capture_end = None
+            real_screenshot = page.screenshot
+            adaptive = wait.WaitPace.wait
+            stale = scenario in ("weak-ready", "weak-structured-ready")
+            strong_wake = scenario == "strong-animation"
+            moved_on, place = runner.moved_on, runner.place
+            context_checks, context_results = [], []
+
+            async def screenshot(**options):
+                sample = await real_screenshot(**options)
+                captured.append(sample)
+                return sample
+
+            async def checked_place(*args, **options):
+                result = await place(*args, **options)
+                if options.get("check_context"):
+                    assert result[0] is True
+                    context_results.append(result[1])
+                return result
+
+            async def checked_move(*args, **options):
+                result = await moved_on(*args, **options)
+                context_checks.append(options["check_context"])
+                if structured and options["check_context"]:
+                    before, after = ScreenSample(args[0]), ScreenSample(captured[-1])
+                    assert classify_wait_change(before, after) is VisualChange.STRONG
+                    assert not spatial_visual_change(before, after)
+                    assert not changed_under(
+                        before.data, after.data, runner.pixel(args[1]), 96
+                    )
+                return result
+
+            async def observe(self, capture, **options):
+                nonlocal wait_capture_end
+                assert not releases
+                # Initial observation and first dispatch check.
+                assert len(captured) == 2
+                anchor_seen = False
+
+                async def change_after_anchor(deadline):
+                    nonlocal anchor_seen
+                    sample = await capture(deadline)
+                    if not anchor_seen:
+                        assert sample is not None
+                        anchor_seen = True
+                        if strong_wake:
+                            await page.evaluate(
+                                "document.querySelector('#panel').style.background='navy'"
+                            )
+                        else:
+                            await page.locator("#ticker").evaluate(
+                                "e => e.textContent='1'"
+                            )
+                    return sample
+
+                sample = await adaptive(self, change_after_anchor, **options)
+                assert sample is not None
+                assert self.last_wake_change is (
+                    VisualChange.STRONG if strong_wake else VisualChange.WEAK
+                )
+                wait_capture_end = len(captured)
+                releases.append(sample.data)
+                return sample
+
+            async def emit(event):
+                if event["type"] == "action_feedback" and event["status"] == "skipped":
+                    feedback.append(event)
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                capture_counts.append(len(captured))
+                if len(frames) == 1:
+                    yield "click 156 500 Refresh\nwait\n"
+                elif len(frames) == 2:
+                    assert frames[-1] == releases[0]
+                    if structured:
+                        await page.evaluate(
+                            "([random,ready])=>{paint(1,random);document.querySelector('#finish').hidden=!ready}",
+                            [scenario != "weak-structured-periodic", stale],
+                        )
+                    elif stale:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
+                        await page.evaluate(
+                            """() => {
+                            document.querySelector('#panel').classList.add('ready');
+                            document.querySelector('#finish').hidden = false;
+                        }"""
+                        )
+                    elif strong_wake:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
+                        await page.evaluate(
+                            "document.querySelector('#panel').style.background='purple'"
+                        )
+                    else:
+                        assert image_from_request(image).getpixel((1200, 600))[0] < 100
+                        await page.locator("#ticker").evaluate("e => e.textContent='2'")
+                    yield "click 156 500 Refresh\n" + ("wait\n" if stale else "")
+                elif len(frames) == 3 and stale:
+                    assert "SKIPPED" in text
+                    if structured:
+                        assert frames[-1] == captured[-1] and frames[-1] != releases[0]
+                    else:
+                        assert image_from_request(image).getpixel((1200, 600))[0] > 220
+                    assert await page.evaluate("window.refreshes") == 1
+                    yield "click 781 500 Finish\n"
+                else:
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", screenshot)
+            monkeypatch.setattr(runner, "emit", emit)
+            if structured:
+                monkeypatch.setattr(runner, "place", checked_place)
+                monkeypatch.setattr(runner, "moved_on", checked_move)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Use the available control") == "finished"
+            assert await page.evaluate("[window.refreshes,window.finishes]") == (
+                [1, 1] if stale else [2, 0]
+            )
+            assert len(feedback) == int(stale)
+            if structured:
+                assert context_checks.count(True) == 1
+                assert context_results == [stale]
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "click",
+                "wait",
+                "click",
+            ]
+            assert wait_capture_end is not None
+            if strong_wake:
+                assert wait_capture_end == 4  # Anchor and one probe.
+            else:
+                assert wait_capture_end >= 4  # Weak wakes may need follow-up probes.
+            expected_counts = [1, wait_capture_end, wait_capture_end + 2]
+            if stale:
+                expected_counts.append(wait_capture_end + 4)
+            assert capture_counts == expected_counts
+            assert len(captured) == capture_counts[-1]
+            assert classify_wait_change(
+                ScreenSample(frames[1]), ScreenSample(captured[wait_capture_end])
+            ) is (
+                VisualChange.WEAK if scenario == "weak-ticker" else VisualChange.STRONG
+            )
+
+    asyncio.run(run())
+
+
+def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    timestamp = 0.0
+
+    def now():
+        return timestamp
+
+    async def advance(seconds):
+        nonlocal timestamp
+        timestamp += seconds
+
+    monkeypatch.setattr(wait, "monotonic", now)
+    monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
+
+    async def run():
+        html = """<body style="margin:0;background:#222;color:white">
+        <style>
+        button{position:absolute;left:150px;top:380px;width:100px;height:40px;
+               border:0;outline:none;background:#444;color:white}
+        #ticker{position:absolute;left:10px;top:10px;width:36px;height:36px;background:#222}
+        #panel{position:absolute;left:760px;right:0;top:0;bottom:0}
+        #finish{left:190px}
+        </style>
+        <div id="ticker"></div>
+        <button id="start" onclick="this.style.background='#eee';this.style.color='#222';window.starts++">Start</button>
+        <section id="panel"><button id="finish" hidden onclick="window.finishes++">Finish</button></section>
+        <script>window.starts = window.finishes = 0</script>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            adaptive = wait.WaitPace.wait
+            expected_times = (0.0, 0.12, 0.32, 0.52)
+            capture_times, samples, releases, frames = [], [], [], []
+
+            async def observe(
+                pacing, capture, *, post_action_surface, release_not_before
+            ):
+                assert post_action_surface is not None and not releases
+                assert pacing.remaining_steps == 24
+                entered = now()
+
+                async def capture_state(deadline):
+                    probe = len(samples)
+                    elapsed_s = now() - entered
+                    assert elapsed_s == pytest.approx(expected_times[probe])
+                    capture_times.append(elapsed_s)
+                    if probe in (1, 2):
+                        anchor = samples[0]
+                        assert pacing.action_effect_sample is anchor
+                        assert pacing.baseline is anchor
+                        weak_limit_s = max(
+                            0.0, pacing.episode_credit_limit_s - wait.WAIT_TIMEOUT_S
+                        )
+                        assert (
+                            pacing.episode_saved_wait_s
+                            + wait.WAIT_TIMEOUT_S
+                            - elapsed_s
+                            <= weak_limit_s
+                        )
+                        await page.locator("#ticker").evaluate(
+                            "(ticker, color) => ticker.style.background = color",
+                            "#777" if probe == 1 else "#bbb",
+                        )
+                    elif probe == 3:
+                        await page.evaluate(
+                            """() => {
+                            document.querySelector('#panel').style.background = 'white';
+                            document.querySelector('#finish').hidden = false;
+                        }"""
+                        )
+                    sample = await capture(time.monotonic() + (deadline - now()))
+                    assert sample is not None
+                    if probe in (1, 2):
+                        assert (
+                            classify_wait_change(samples[0], sample)
+                            is VisualChange.WEAK
+                        )
+                    elif probe == 3:
+                        assert (
+                            classify_wait_change(samples[0], sample)
+                            is VisualChange.STRONG
+                        )
+                    samples.append(sample)
+                    return sample
+
+                released = await adaptive(
+                    pacing,
+                    capture_state,
+                    post_action_surface=post_action_surface,
+                    release_not_before=release_not_before,
+                )
+                assert (
+                    pacing.last_wake_change is VisualChange.STRONG
+                ), f"Expected a STRONG wake, got {pacing.last_wake_change} at {now() - entered:.2f}s"
+                assert capture_times == pytest.approx(expected_times)
+                assert released is samples[3]
+                releases.append(released.data)
+                return released
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    yield "click 156 500 Start\nwait\n"
+                elif len(frames) == 2:
+                    assert frames[-1] == releases[0]
+                    assert image_from_request(image).getpixel((1200, 600))[0] > 220
+                    assert await page.evaluate("[window.starts, window.finishes]") == [
+                        1,
+                        0,
+                    ]
+                    yield "click 781 500 Finish\n"
+                else:
+                    yield "done finished\n"
+
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Start, then finish when available") == "finished"
+            assert await page.evaluate("[window.starts, window.finishes]") == [1, 1]
+            assert len(frames) == 3 and len(releases) == 1
+            assert all(sample.data not in frames for sample in samples[1:3])
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "click",
+                "wait",
+                "click",
+            ]
 
     asyncio.run(run())
 
@@ -278,7 +652,198 @@ def test_observed_wait_feedback_does_not_claim_it_is_your_move(monkeypatch, mode
     asyncio.run(run())
 
 
-def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch):
+@pytest.mark.parametrize("ready_at_anchor", [False, True])
+def test_mixed_wait_uses_last_dispatch_and_overlaps_settle(
+    monkeypatch, ready_at_anchor
+):
+    timestamp = 0.0
+
+    def now():
+        return timestamp
+
+    async def advance(seconds):
+        nonlocal timestamp
+        timestamp += seconds
+
+    monkeypatch.setattr(wait, "monotonic", now)
+    monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
+    monkeypatch.setattr(browser, "SETTLE_S", 0.4)
+
+    async def run():
+        html = """<body style="margin:0;background:black">
+        <style>
+        button{position:absolute;top:380px;width:100px;height:40px;
+               appearance:none;outline:none;border:0;background:#444;color:white}
+        #open{left:100px} #submit{left:400px}
+        #panel,#dialog{position:absolute;left:760px;right:0;top:0;bottom:0}
+        #panel{background:#3344aa} #dialog{background:red}
+        </style>
+        <button id="open" onclick="document.querySelector('#panel').hidden=false">Open</button>
+        <button id="submit" onclick="document.querySelector('#dialog').hidden=false">Submit</button>
+        <div id="panel" hidden></div><div id="dialog" hidden></div>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captured, origins, probes, releases, frames = [], [], [], [], []
+            screenshot = page.screenshot
+            succeeded = wait.WaitPace.action_succeeded
+            adaptive = wait.WaitPace.wait
+
+            async def record_screenshot(**options):
+                data = await screenshot(**options)
+                captured.append(data)
+                return data
+
+            def record_origin(pacing, region=None, *, origin, surface):
+                assert origin is not None and origin.data is captured[-1]
+                origins.append(origin)
+                succeeded(pacing, region, origin=origin, surface=surface)
+
+            async def observe(pacing, capture, **options):
+                assert options["release_not_before"] == pytest.approx(0.4)
+                assert pacing.action_origin is origins[1]
+
+                async def capture_state(deadline):
+                    probes.append(now())
+                    if ready_at_anchor or now() >= 0.3:
+                        await page.evaluate(
+                            "document.querySelector('#dialog').style.background='white'"
+                        )
+                    sample = await capture(time.monotonic() + deadline - now())
+                    assert sample is not None
+                    return sample
+
+                released = await adaptive(pacing, capture_state, **options)
+                assert released is not None
+                releases.append(released)
+                return released
+
+            async def unexpected_settle(*args, **kwargs):
+                pytest.fail("Mixed WAIT must not repeat the settle")
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    yield "click 117 500 Open\nclick 352 500 Submit\nwait\n"
+                else:
+                    assert frames[-1] == releases[0].data
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", record_screenshot)
+            monkeypatch.setattr(wait.WaitPace, "action_succeeded", record_origin)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "settle", unexpected_settle)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Open the panel, submit, and wait") == "finished"
+            assert probes == pytest.approx([0, 0.4])
+            assert len(origins) == 2 and len(captured) == 6
+            with Image.open(io.BytesIO(origins[0].data)) as first:
+                assert max(first.getpixel((1000, 400))) < 30
+            with Image.open(io.BytesIO(origins[1].data)) as last:
+                red, _, blue = last.getpixel((1000, 400))
+                assert blue > 140 and red < 100
+            with Image.open(io.BytesIO(releases[0].data)) as ready:
+                assert min(ready.getpixel((1000, 400))) > 220
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "click",
+                "click",
+                "wait",
+            ]
+
+    asyncio.run(run())
+
+
+def test_mixed_wait_without_dispatch_origin_ignores_stale_decision(monkeypatch):
+    timestamp = 0.0
+
+    def now():
+        return timestamp
+
+    async def advance(seconds):
+        nonlocal timestamp
+        timestamp += seconds
+
+    monkeypatch.setattr(wait, "monotonic", now)
+    monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
+
+    async def run():
+        html = """<body style="margin:0;background:black">
+        <script>window.keys=[];addEventListener('keydown',e=>keys.push(e.key))</script>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captured, origins, probes, releases, frames = [], [], [], [], []
+            screenshot = page.screenshot
+            succeeded = wait.WaitPace.action_succeeded
+            adaptive = wait.WaitPace.wait
+
+            async def record_screenshot(**options):
+                data = await screenshot(**options)
+                captured.append(data)
+                return data
+
+            def record_origin(pacing, region=None, *, origin, surface):
+                assert origin is None
+                origins.append(origin)
+                succeeded(pacing, region, origin=origin, surface=surface)
+
+            async def observe(pacing, capture, **options):
+                assert pacing.action_origin is None
+                assert "release_not_before" not in options
+
+                async def capture_state(deadline):
+                    probes.append(now())
+                    if now() >= 1.0:
+                        await page.evaluate("document.body.style.background='white'")
+                    sample = await capture(time.monotonic() + deadline - now())
+                    assert sample is not None
+                    return sample
+
+                released = await adaptive(pacing, capture_state, **options)
+                assert released is not None
+                releases.append(released)
+                return released
+
+            async def unexpected_settle(*args, **kwargs):
+                pytest.fail("A non-Enter key must not settle")
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    await page.evaluate("document.body.style.background='#0044aa'")
+                    yield "key ArrowRight\nwait\n"
+                else:
+                    assert frames[-1] == releases[0].data
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", record_screenshot)
+            monkeypatch.setattr(wait.WaitPace, "action_succeeded", record_origin)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "settle", unexpected_settle)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Press the right arrow and wait") == "finished"
+            assert await page.evaluate("window.keys") == ["ArrowRight"]
+            assert origins == [None]
+            assert probes == pytest.approx([0, 0.12, 0.32, 0.52, 0.72, 0.92, 1.12])
+            assert len(captured) == 1 + len(probes)
+            assert frames == [captured[0], captured[-1]]
+            with Image.open(io.BytesIO(captured[1])) as anchor:
+                red, _, blue = anchor.getpixel((1000, 400))
+                assert red < 30 and blue > 140
+            with Image.open(io.BytesIO(releases[0].data)) as ready:
+                assert min(ready.getpixel((1000, 400))) > 220
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "key",
+                "wait",
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mixed_reply", [False, True], ids=["pure", "mixed"])
+def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_reply):
     async def run():
         headers_sent = asyncio.Event()
         body_sent = asyncio.Event()
@@ -310,22 +875,38 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch):
             runner = runner_for(page)
             frames, releases = [], []
             adaptive = wait.WaitPace.wait
+            await page.set_content(
+                f'<body style="background:black"><button style="position:absolute;'
+                f'left:590px;top:380px;width:100px;height:40px" '
+                f"onclick=\"location.href='{url}'\">Go</button>"
+            )
 
-            async def observe(self, capture):
-                await page.evaluate(
-                    "url => setTimeout(() => location.href = url, 20)", url
-                )
-                result = await adaptive(self, capture)
+            async def observe(self, capture, **options):
+                if mixed_reply:
+                    assert options["post_action_surface"][0] is page
+                    await page.wait_for_url(url, wait_until="commit")
+                else:
+                    await page.evaluate(
+                        "url => setTimeout(() => location.href = url, 20)", url
+                    )
+                result = await adaptive(self, capture, **options)
                 assert headers_sent.is_set() and not body_sent.is_set()
                 releases.append(result)
                 return result
 
+            async def legacy_wait(self):
+                pytest.fail("an adaptive navigation WAIT must not wait again")
+
             async def deltas(self, client, image, text):
                 frames.append(image_from_request(image).getpixel((20, 700)))
-                yield "wait\n" if len(frames) == 1 else "done finished\n"
+                if len(frames) == 1:
+                    yield ("click 500 500 Go\n" if mixed_reply else "") + "wait\n"
+                else:
+                    yield "done finished\n"
 
             monkeypatch.setattr(wait.WaitPace, "wait", observe)
             monkeypatch.setattr(Executor, "deltas", deltas)
+            monkeypatch.setattr(Executor, "wait_still", legacy_wait)
             assert await runner.run("Wait for the destination") == "finished"
             assert releases == [None]
             assert len(frames) == 2 and body_sent.is_set()
@@ -336,27 +917,93 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("invalidation", [None, "age", "surface", "navigation", "hold"])
-def test_releasing_frame_is_handed_to_next_decision_once(monkeypatch, invalidation):
+@pytest.mark.parametrize(
+    ("mixed_reply", "invalidation"),
+    [(False, mode) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
+    + [(True, None), (True, "surface"), (True, "quiet")],
+)
+def test_releasing_frame_is_handed_to_next_decision_once(
+    monkeypatch, mixed_reply, invalidation
+):
     async def run():
-        async with browser_page('<body style="background:black">') as page:
+        html = '<body style="background:black">'
+        if mixed_reply:
+            html += """<style>
+            button,button:hover,button:active,button:focus{
+                width:45vw;height:780px;box-sizing:border-box;appearance:none;
+                background:#eee;color:#000;border:1px solid #767676;outline:none;box-shadow:none
+            }
+            </style>
+            <script>window.clicks=[]</script>
+            <button onclick="window.clicks.push(1);this.textContent='Added'">First</button>
+            <button onclick="window.clicks.push(2);this.textContent='Added'">Second</button>"""
+        async with browser_page(html) as page:
             form = await page.context.new_page()
             await form.set_content('<body style="background:blue">')
             runner = runner_for(page)
             runner.tabs.pages.append(form)
-            captured, frames, released = [], [], []
+            captured, frames, released, anchors, quiet_capture_counts = (
+                [],
+                [],
+                [],
+                [],
+                [],
+            )
             adaptive = wait.WaitPace.wait
             physical_capture = page.screenshot
+            capture_starts, release_starts, accelerated_delays, wait_capture_counts = (
+                [],
+                [],
+                [],
+                [],
+            )
 
             async def screenshot(**options):
+                capture_starts.append(time.monotonic())
                 jpeg = await physical_capture(**options)
                 captured.append(jpeg)
                 return jpeg
 
-            async def observe(self, capture):
-                outcome = await adaptive(self, capture)
+            async def observe(self, capture, **options):
+                started_count = len(captured)
+                if invalidation == "aged":
+                    if release_starts:
+                        assert self.observed_at == release_starts[0]
+                        assert time.monotonic() - self.observed_at >= 0.15
+                    else:
+                        assert self.observed_at <= capture_starts[0]
+
+                async def capture_after_batch(deadline):
+                    sample = await capture(deadline)
+                    if not anchors:
+                        assert sample is not None
+                        assert captured[4:] == [sample.data]
+                        anchors.append(sample.data)
+                        if invalidation != "quiet":
+                            await page.evaluate(
+                                "document.body.style.background='white'"
+                            )
+                    return sample
+
+                if mixed_reply:
+                    assert await page.evaluate("window.clicks") == [1, 2]
+                    # Initial look, first click check, second click refresh and check.
+                    assert len(captured) == 4
+                outcome = await adaptive(
+                    self, capture_after_batch if mixed_reply else capture, **options
+                )
+                if invalidation == "quiet":
+                    assert outcome is None
+                    quiet_capture_counts.append(len(captured))
+                    return outcome
                 assert outcome is not None
                 released.append(outcome.data)
+                if invalidation == "aged":
+                    assert self.last_wake_change is (
+                        VisualChange.WEAK if not release_starts else VisualChange.STRONG
+                    )
+                    release_starts.append(capture.__self__.started_at)
+                    wait_capture_counts.append(len(captured) - started_count)
                 if invalidation == "age":
                     capture.__self__.started_at -= 1
                 if invalidation == "surface":
@@ -371,27 +1018,65 @@ def test_releasing_frame_is_handed_to_next_decision_once(monkeypatch, invalidati
             async def deltas(self, client, image, text):
                 frames.append(base64.b64decode(image.split(",", 1)[1]))
                 if len(frames) == 1:
-                    await page.evaluate("document.body.style.background='white'")
-                    yield "wait\n"
+                    if mixed_reply:
+                        yield "click 225 500 First\nclick 675 500 Second\nwait\n"
+                    else:
+                        if invalidation == "aged":
+                            await page.evaluate(
+                                "document.body.innerHTML='<div style=\"width:8px;height:8px;background:white\"></div>'"
+                            )
+                        else:
+                            await page.evaluate(
+                                "document.body.style.background='white'"
+                            )
+                        yield "wait\n"
                 elif len(frames) == 2:
-                    yield "progress Observed the update\n"
+                    if invalidation == "aged":
+                        await page.evaluate("document.body.style.background='white'")
+                        await asyncio.sleep(
+                            0.16
+                        )  # Time spent on the model's next decision.
+                        yield "wait\n"
+                    else:
+                        yield "progress Observed the update\n"
                 else:
                     yield "done finished\n"
+
+            async def sleep(seconds):
+                if invalidation == "aged" and release_starts:
+                    accelerated_delays.append(seconds)
+                await asyncio.sleep(seconds)
 
             monkeypatch.setattr(page, "screenshot", screenshot)
             monkeypatch.setattr(wait.WaitPace, "wait", observe)
             monkeypatch.setattr(Executor, "deltas", deltas)
+            if invalidation == "aged":
+                monkeypatch.setattr(wait, "sleep", sleep)
             assert await runner.run("Observe the update") == "finished"
-            assert len(frames) == 3 and len(released) == 1
-            if invalidation is None:
+            assert len(frames) == 3
+            prefix = captured[:4] + anchors if mixed_reply else [frames[0]]
+            if invalidation == "aged":
+                assert len(released) == 2 and frames[1:] == released
+                first_count, second_count = wait_capture_counts
+                assert first_count in (1, 2) and second_count == 1
+                assert captured[0] == frames[0]
+                assert captured[first_count:] == released
+                assert accelerated_delays == [0]
+            elif invalidation == "quiet":
+                assert released == []
+                assert len(anchors) == 1 and frames[1] == anchors[0]
+                assert quiet_capture_counts[0] > len(prefix)
+                assert captured[quiet_capture_counts[0] :] == frames[1:]
+            elif invalidation is None:
                 assert frames[1] == released[0]
-                assert captured == [frames[0], released[0], frames[2]]
+                assert captured == prefix + [released[0], frames[2]]
             elif invalidation in ("surface", "navigation"):
+                assert len(released) == 1 and frames[1] != released[0]
                 with Image.open(io.BytesIO(frames[1])) as new_surface:
                     red, _, blue = new_surface.getpixel((20, 700))
                     assert blue > 220 and red < 30
             else:
-                assert captured == [frames[0], released[0], frames[1], frames[2]]
+                assert captured == prefix + [released[0], frames[1], frames[2]]
 
     asyncio.run(run())
 

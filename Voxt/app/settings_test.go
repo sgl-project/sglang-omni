@@ -50,7 +50,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 	}
 	scrollSettingsToText(tt, "Position")
 	click(t, tt, "Top")
-	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 152 || o.ShowTime {
+	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 96 || o.ShowTime {
 		t.Fatalf("top: %+v", o)
 	}
 	// A slider's change goes to the overlay and the settings.

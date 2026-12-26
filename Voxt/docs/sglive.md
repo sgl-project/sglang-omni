@@ -14,7 +14,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 
 ## Try it in the app
 
-Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. Quit a Voxt that is already open first.
+Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. The gateway takes one client on the desktop, and on a Mac that is its own floating controls, so start it with `python -m gateway --desktop --no-native-client`. Quit a Voxt that is already open first.
 
 ```sh
 open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws build/darwin-arm64/Voxt.app

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Request
+
+# A request that takes longer than this is no answer to the last click, such as one that waits for news.
+ANSWER_S = 1.0
 
 
 @dataclass
@@ -23,6 +27,10 @@ class Tabs:
     opening: set[Page | Request] = field(default_factory=set, init=False)
     # The page each of the windows came from, which is in front again once the window closes.
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
+    # The pages that show the answer to a form they sent, which a reload sends again.
+    posted: set[Page] = field(default_factory=set, init=False)
+    # When each request that has no answer yet was sent.
+    requests: dict[Request, float] = field(default_factory=dict, init=False)
 
     @property
     def page(self) -> Page:
@@ -42,15 +50,34 @@ class Tabs:
 
     def finish_request(self, request: Request) -> None:
         self.opening.discard(request)
+        self.requests.pop(request, None)
+
+    def is_loading(self) -> bool:
+        """Whether a page still waits for something it has just asked for."""
+        oldest = time.monotonic() - ANSWER_S
+        self.requests = {
+            request: sent_at
+            for request, sent_at in self.requests.items()
+            if sent_at >= oldest
+        }
+        return bool(self.requests or self.opening)
 
     def expect(self, request: Request) -> None:
         """Remembers a window from its first request on: Playwright reports the page only once the site answers."""
+        self.requests[request] = time.monotonic()
         if not request.is_navigation_request():
             return
         try:
-            request.frame
+            frame = request.frame
         except PlaywrightError:
             self.opening.add(request)
+            return
+        if frame.parent_frame is not None:
+            pass
+        elif request.method == "POST":
+            self.posted.add(frame.page)
+        else:
+            self.posted.discard(frame.page)
 
     async def add(self, page: Page) -> None:
         # A window whose link downloaded a file has no address and never loads.

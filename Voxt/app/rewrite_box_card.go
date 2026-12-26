@@ -223,7 +223,7 @@ func boxLastSlot(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 			actions.send()
 		}
 	default:
-		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, "⌘↵", true) {
+		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, i18n.Keys("⌘↵"), true) {
 			actions.textChanged(local.text)
 			actions.send()
 		}
