@@ -27,7 +27,7 @@ ACCEPT_LENGTH_PATTERN = re.compile(r"(?<!block )accept len: ([0-9.]+)")
 PREFILL_TOKENS_PATTERN = re.compile(r"#new-token: (\d+), #cached-token: (\d+)")
 ROADMAP_CONCURRENCIES = (1, 4, 8, 16, 32, 64)
 DECODE_BATCH_PATTERN = re.compile(
-    r"Decode batch, #running-req: (\d+),.*cuda graph: (True|False), gen throughput \(token/s\): ([0-9.]+)"
+    r"Decode batch(?: \[\d+\])?, #running-req: (\d+),.*cuda graph: (True|False), gen throughput \(token/s\): ([0-9.]+)"
 )
 # Inclusive (lowest, highest) numbers of requests running in one decode batch; no highest means no upper limit.
 RUNNING_REQUEST_RANGES: tuple[tuple[int, int | None], ...] = (
