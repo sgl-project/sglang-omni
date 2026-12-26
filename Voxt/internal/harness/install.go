@@ -23,7 +23,7 @@ type desktopRelease struct {
 
 // Pinned from https://download.deepseek.com/dsh-desk/feeds/mac-arm64/stable-mac.yml.
 const (
-	DownloadSize = 376552652
+	DownloadSize = 376698978
 	InstallSpace = 1536 << 20
 )
 
@@ -41,7 +41,7 @@ func Install(ctx context.Context, applications, previous string, progress func(d
 	}
 	release := desktopRelease{
 		URL:    "https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-" + DesktopVersion + "-mac-arm64.zip",
-		SHA512: "PxrlZ99uOaPXKTlGDt2Hb0xnGXb79ZYFcna4rgK8+K00Lgj3Hxj3INFmLFMTvbR3wFNM4P3bX2vMWYhGWEPJSQ==",
+		SHA512: "TDHKJloGrzcI5F077Bzbcp1N50ZXA1s+DHUCzfb8DTtmIm2At5ORwKCeViov3fSEPI0h8eNE0UaldEowmaivkA==",
 		Size:   DownloadSize,
 	}
 	dir, err := installLocation(applications, previous)
