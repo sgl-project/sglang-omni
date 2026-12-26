@@ -130,4 +130,27 @@ struct UIContractEvalTests {
         #expect(source.contains("VoxtSectionHeader(L(\"Language cleanup (LLM)\"))"))
         #expect(source.contains("memoryStrategySection"))
     }
+
+    @Test func backgroundStandbyTimeoutAndLocalANEExperimentalFraming() throws {
+        let kbSettings = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("KeyboardViews.swift"), encoding: .utf8)
+        let activeBlock = kbSettings.range(of: "if !inKeyboardMicActive")
+        let pickerIdx = kbSettings.range(of: "keyboard.idleTimeout")
+        #expect(activeBlock != nil && pickerIdx != nil && activeBlock!.lowerBound < pickerIdx!.lowerBound, "idle timeout picker must be scoped inside !inKeyboardMicActive")
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.afterEachUse"))
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.fiveMinutes"))
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.thirtyMinutes"))
+        #expect(!kbSettings.contains("L(\"Never\")"), "must never expose an infinite mic hold option")
+
+        let settings = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(settings.contains("VoxtBadge(L(\"Experimental\"))"))
+        #expect(settings.contains("Offline privacy and local testing"))
+
+        let kbViewURL = Self.uiSourcesURL()
+            .deletingLastPathComponent()
+            .appendingPathComponent("VoxtKeyboard/KeyboardView.swift")
+        let kbView = try String(contentsOf: kbViewURL, encoding: .utf8)
+        #expect(kbView.contains("model.idleTimeoutMinutes"))
+        #expect(kbView.contains("Mic closes after each take. Tap to open Voxt"))
+        #expect(kbView.contains("Mic closes after %d min idle. Tap to open Voxt"))
+    }
 }

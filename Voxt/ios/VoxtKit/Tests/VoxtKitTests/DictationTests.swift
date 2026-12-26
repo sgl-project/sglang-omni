@@ -993,4 +993,16 @@ final class FakeInput: TextInput {
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.input.typed == ["Typed."])
     }
+
+    @Test func keyboardModelSurfacesIdleTimeoutMinutesFromHostState() {
+        let s = Setup(state: DictationState(phase: .off, idleTimeoutMinutes: 0))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 0)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 30))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 30)
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(30), idleTimeoutMinutes: 5))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 5)
+    }
 }

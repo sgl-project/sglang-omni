@@ -1243,6 +1243,25 @@ struct LocalANEModelsView: View {
                     .listRowBackground(Color.clear)
             }
 
+            if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            Text(L("Offline privacy and local testing"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            VoxtBadge(L("Experimental"))
+                            Spacer(minLength: 0)
+                        }
+                        Text(L("iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             if items.isEmpty {
                 Section {
                     Text(L("No matching models."))

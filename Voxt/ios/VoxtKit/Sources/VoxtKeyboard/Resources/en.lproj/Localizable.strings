@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "Hold to speak, or tap to keep going";
 "Insert" = "Insert";
 "Keep recording" = "Keep recording";
+"Mic closes after %d min idle. Tap to open Voxt" = "Mic closes after %d min idle. Tap to open Voxt";
+"Mic closes after each take. Tap to open Voxt" = "Mic closes after each take. Tap to open Voxt";
 "Next" = "Next";
 "Next keyboard" = "Next keyboard";
 "Open Voxt" = "Open Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "Open Voxt once so iOS keeps the mic ready";
 "Paused while closed" = "Paused while closed";
 "Recording stopped when keyboard closed — saved in History." = "Recording stopped when keyboard closed — saved in History.";
 "Recording stopped when keyboard closed." = "Recording stopped when keyboard closed.";

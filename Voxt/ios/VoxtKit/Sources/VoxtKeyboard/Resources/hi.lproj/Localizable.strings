@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "बोलने के लिए दबाए रखें, या जारी रखने के लिए टैप करें";
 "Insert" = "डालें";
 "Keep recording" = "रिकॉर्डिंग जारी रखें";
+"Mic closes after %d min idle. Tap to open Voxt" = "%d मिनट निष्क्रिय रहने पर माइक बंद हो गया। Voxt खोलने के लिए टैप करें";
+"Mic closes after each take. Tap to open Voxt" = "हर रिकॉर्डिंग के बाद माइक बंद हो जाता है। Voxt खोलने के लिए टैप करें";
 "Next" = "अगला";
 "Next keyboard" = "अगला कीबोर्ड";
 "Open Voxt" = "Voxt खोलें";
-"Open Voxt once so iOS keeps the mic ready" = "एक बार Voxt खोलें ताकि iOS माइक तैयार रखे";
 "Paused while closed" = "बंद रहने पर रुका";
 "Recording stopped when keyboard closed — saved in History." = "कीबोर्ड बंद होने पर रिकॉर्डिंग रुक गई — इतिहास में सहेजा गया।";
 "Recording stopped when keyboard closed." = "कीबोर्ड बंद होने पर रिकॉर्डिंग रुक गई।";

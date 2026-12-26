@@ -863,7 +863,7 @@ public final class AppModel: ObservableObject {
                 if had17B {
                     LocalEngines.recordModelUnload(reason: "background", provider: "Qwen3-ASR 1.7B (ANE)")
                 }
-                if LocalEngines.readiness.loadedASR != nil || LocalEngines.readiness.loadedCleanup != nil {
+                if LocalEngines.readiness.asr == .ready || LocalEngines.readiness.cleanup == .ready {
                     LocalEngines.makeRoom()
                     LocalEngines.recordModelUnload(reason: "background")
                 }

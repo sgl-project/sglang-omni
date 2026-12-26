@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "按住说话，轻点持续录音";
 "Insert" = "插入";
 "Keep recording" = "收起时也继续录";
+"Mic closes after %d min idle. Tap to open Voxt" = "空闲 %d 分钟已自动关麦，点此打开 Voxt 继续";
+"Mic closes after each take. Tap to open Voxt" = "说完后已自动关麦，点此打开 Voxt 继续";
 "Next" = "下一项";
 "Next keyboard" = "下一个键盘";
 "Open Voxt" = "打开 Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "打开一次 Voxt，让 iOS 保持后台收音";
 "Paused while closed" = "收起期间未录音";
 "Recording stopped when keyboard closed — saved in History." = "收起键盘已停止录音，音频已存入历史。";
 "Recording stopped when keyboard closed." = "收起键盘已停止录音，点麦克风可接着说";

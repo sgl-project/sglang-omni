@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f s";
 "%.1f%% errors" = "%.1f%% errors";
 "%.1fx faster than mobile typing" = "%.1fx faster than mobile typing";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@, account sign-in";
 "%@, runs locally" = "%@, runs locally";
 "%@, sign-in or API key" = "%@, sign-in or API key";
+"%d / %d enabled" = "%d / %d enabled";
 "%d chunks" = "%d chunks";
 "%d connected" = "%d connected";
 "%d h" = "%d h";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d m %d s";
 "%d min" = "%d min";
 "%d models" = "%d models";
-"%d / %d enabled" = "%d / %d enabled";
 "%d new API key(s) ready to save" = "%d new API key(s) ready to save";
 "%d of %d selected have saved audio" = "%d of %d selected have saved audio";
 "%d providers" = "%d providers";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. Define allowed scopes";
 "24h" = "24h";
 "3. Keep work isolated" = "3. Keep work isolated";
+"30 min" = "30 min";
 "3d" = "3d";
+"5 min" = "5 min";
 "7d" = "7d";
 "About" = "About";
 "Access token" = "Access token";
@@ -92,6 +92,8 @@
 "Advanced" = "Advanced";
 "Advanced & diagnostics" = "Advanced & diagnostics";
 "Advanced settings" = "Advanced settings";
+"After each take" = "After each take";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume.";
 "AI model ready" = "AI model ready";
 "Alarm stopped or AirPods Siri trigger" = "Alarm stopped or AirPods Siri trigger";
 "All" = "All";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API key (optional)";
 "API key was rejected. Check your key in Settings → Providers." = "API key was rejected. Check your key in Settings → Providers.";
 "API key was rejected: %@" = "API key was rejected: %@";
-"Show API key" = "Show API key";
-"Hide API key" = "Hide API key";
 "API keys already saved on this iPhone" = "API keys already saved on this iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "API keys and auth tokens are always stripped even when sensitive capture is enabled.";
 "App directory" = "App directory";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model.";
 "Auth method" = "Auth method";
 "Authentication" = "Authentication";
+"Auto-close mic when idle" = "Auto-close mic when idle";
 "Auto-save" = "Auto-save";
 "Auto-save new summaries" = "Auto-save new summaries";
 "Auto-space English & numbers" = "Auto-space English & numbers";
@@ -155,6 +156,7 @@
 "Background mic" = "Background mic";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Background mic ready — switch back to speak";
+"Background standby" = "Background standby";
 "Base URL, https://…/v1" = "Base URL, https://…/v1";
 "Battery" = "Battery";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json.";
@@ -231,6 +233,7 @@
 "Connect your AI model" = "Connect your AI model";
 "Connected" = "Connected";
 "Connected (%d ms)" = "Connected (%d ms)";
+"Connected (Language %d ms, Speech %d ms)" = "Connected (Language %d ms, Speech %d ms)";
 "Connected apps" = "Connected apps";
 "Connected apps and auto-save" = "Connected apps and auto-save";
 "Connected in %d ms." = "Connected in %d ms.";
@@ -420,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "Heard as (comma-separated, optional)";
 "HF Mirror (hf-mirror)" = "HF Mirror (hf-mirror)";
 "Hi Karen," = "Hi Karen,";
+"Hide API key" = "Hide API key";
 "High memory warning" = "High memory warning";
 "History" = "History";
 "Hold the globe key and choose Voxt." = "Hold the globe key and choose Voxt.";
@@ -460,6 +464,7 @@
 "Interrupted" = "Interrupted";
 "Invalid authorization URL." = "Invalid authorization URL.";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text.";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard.";
 "iOS shows this warning for every keyboard with Full Access." = "iOS shows this warning for every keyboard with Full Access.";
 "Jot a quick note…" = "Jot a quick note…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — structured data for scripts and tools.";
@@ -497,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "Language model request failed (HTTP %d).";
 "Language model request failed (HTTP %d): %@" = "Language model request failed (HTTP %d): %@";
 "Language models" = "Language models";
+"Language OK (%d ms), Speech failed: %@" = "Language OK (%d ms), Speech failed: %@";
 "Language only" = "Language only";
 "Languages" = "Languages";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "Languages, prompts, dictionary and snippets will merge in; your history stays.";
@@ -560,6 +566,10 @@
 "missing" = "missing";
 "Model" = "Model";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Model \"%@\" is not available for this account. Choose another model in Settings → Providers.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Language models.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Speech models.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models.";
 "Model \"%@\" is unavailable: %@" = "Model \"%@\" is unavailable: %@";
 "Model download failed. Check your network and try again." = "Model download failed. Check your network and try again.";
 "Model download was incomplete. Please retry." = "Model download was incomplete. Please retry.";
@@ -640,6 +650,7 @@
 "Off (raw transcript)" = "Off (raw transcript)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Off: Voxt only starts background mic the first time you tap the keyboard mic.";
 "Offline multilingual" = "Offline multilingual";
+"Offline privacy and local testing" = "Offline privacy and local testing";
 "OK" = "OK";
 "Omit trailing period" = "Omit trailing period";
 "On" = "On";
@@ -662,7 +673,7 @@
 "Open source libraries" = "Open source libraries";
 "Open source licenses" = "Open source licenses";
 "Open TestFlight to update" = "Open TestFlight to update";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout.";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, custom gateway";
 "OpenAI-compatible" = "OpenAI-compatible";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one.";
@@ -879,6 +890,7 @@
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default.";
 "Shortcut examples" = "Shortcut examples";
 "Show all (%d)" = "Show all (%d)";
+"Show API key" = "Show API key";
 "Show speech context and cleanup rules." = "Show speech context and cleanup rules.";
 "Show timings in History" = "Show timings in History";
 "Sign in" = "Sign in";
@@ -916,11 +928,13 @@
 "Speech" = "Speech";
 "Speech & Language" = "Speech & Language";
 "Speech & Language, on-device" = "Speech & Language, on-device";
+"Speech and Language both failed: %@" = "Speech and Language both failed: %@";
 "Speech context" = "Speech context";
 "Speech endpoint (optional)" = "Speech endpoint (optional)";
 "Speech endpoint (optional, defaults to Base URL)" = "Speech endpoint (optional, defaults to Base URL)";
 "Speech model" = "Speech model";
 "Speech models" = "Speech models";
+"Speech OK (%d ms), Language failed: %@" = "Speech OK (%d ms), Language failed: %@";
 "Speech only" = "Speech only";
 "Speech only, built-in" = "Speech only, built-in";
 "Speech only, on-device" = "Speech only, on-device";
@@ -931,6 +945,7 @@
 "Spotlight search" = "Spotlight search";
 "Standard" = "Standard";
 "Standby" = "Standby";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes.";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app.";
 "Start recording" = "Start recording";
 "Start recording with Voxt" = "Start recording with Voxt";
@@ -1051,7 +1066,6 @@
 "Try it" = "Try it";
 "TTFT / Total" = "TTFT / Total";
 "Turn off" = "Turn off";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Turn on" = "Turn on";
 "Turn summaries and action items into tasks" = "Turn summaries and action items into tasks";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "Turn this voice note into a concise task spec with clear acceptance criteria.";
@@ -1069,10 +1083,10 @@
 "Unsupported language model API: %@" = "Unsupported language model API: %@";
 "Up to date" = "Up to date";
 "Update available" = "Update available";
-"Update required" = "Update required";
 "Update cloud doc" = "Update cloud doc";
 "Update in TestFlight" = "Update in TestFlight";
 "Update now" = "Update now";
+"Update required" = "Update required";
 "Updated %d (%d skipped without audio)" = "Updated %d (%d skipped without audio)";
 "Updated %d items" = "Updated %d items";
 "Updated %d items (%d skipped)" = "Updated %d items (%d skipped)";
@@ -1139,11 +1153,3 @@
 "Your transcripts appear here." = "Your transcripts appear here.";
 "Your voice snapshot" = "Your voice snapshot";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”";
-"Connected (Language %d ms, Speech %d ms)" = "Connected (Language %d ms, Speech %d ms)";
-"Language OK (%d ms), Speech failed: %@" = "Language OK (%d ms), Speech failed: %@";
-"Speech OK (%d ms), Language failed: %@" = "Speech OK (%d ms), Language failed: %@";
-"Speech and Language both failed: %@" = "Speech and Language both failed: %@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models.";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Speech models.";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models.";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Language models.";
