@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import weakref
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,6 +15,10 @@ from sglang_omni.audio.vad import Emit, VADEvent
 from sglang_omni.client.types import CompletionStreamChunk
 from sglang_omni.serve.realtime import session as session_module
 from sglang_omni.serve.realtime.session import RealtimeSession
+
+
+class AudioText(str):
+    """A weakly referenceable audio frame or WAV data URI."""
 
 
 class FakeVAD:
@@ -225,6 +230,63 @@ async def test_response_cancel_during_transcription_is_a_noop(
     assert client.aborted == []
     release_transcription.set()
     await turn
+
+
+@pytest.mark.asyncio
+async def test_idle_connection_releases_dispatched_audio_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open socket kept its previous input frame until the next receive."""
+    session, websocket, _ = make_session(monkeypatch, [])
+    frame = AudioText('{"type":"input_audio_buffer.append","audio":"AQI="}')
+    previous_frame = weakref.ref(frame)
+    frames = [frame]
+    del frame
+
+    async def receive() -> dict[str, str]:
+        if frames:
+            return {"type": "websocket.receive", "text": frames.pop()}
+        else:
+            assert session.audio_buffer.num_samples == 1
+            assert previous_frame() is None
+            return {"type": "websocket.disconnect"}
+
+    monkeypatch.setattr(websocket, "receive", receive, raising=False)
+    monkeypatch.setattr(session.vad, "process", lambda samples: [], raising=False)
+    try:
+        await session.run()
+    finally:
+        await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_idle_conversation_releases_transcribed_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The completed utterance stayed alive until another turn arrived."""
+
+    async def response() -> AsyncIterator[CompletionStreamChunk]:
+        yield make_chunk(text="answer", finish_reason="stop")
+
+    async def transcription() -> AsyncIterator[CompletionStreamChunk]:
+        yield make_chunk(text="question", finish_reason="stop")
+
+    session, _, _ = make_session(monkeypatch, [response, transcription])
+    session.session_object.modalities = ["text"]
+    audio = AudioText("data:audio/wav;base64,AQI=")
+    previous_audio = weakref.ref(audio)
+    session.response_queue.put_nowait(("user", audio))
+    del audio
+    session.queue_drainer = asyncio.create_task(session.drain_queue())
+    try:
+        await asyncio.sleep(0)
+        assert session.active_task is not None
+        await session.active_task
+        await asyncio.sleep(0)
+        assert [turn.text for turn in session.conversation] == ["question", "answer"]
+        assert previous_audio() is None
+    finally:
+        await session.teardown()
 
 
 @pytest.mark.asyncio

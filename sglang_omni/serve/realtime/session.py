@@ -185,10 +185,11 @@ class RealtimeSession:
                 continue
             else:
                 pass
-            raw = message["text"]
-            payload = json.loads(raw)
+            payload = json.loads(message["text"])
             assert isinstance(payload, dict), "Top-level payload must be a JSON object"
             await self.dispatch(payload)
+            # note (shichangs): An idle connection can otherwise keep both copies of the last base64 audio frame.
+            del message, payload
 
     async def dispatch(self, payload: Mapping[str, object]) -> None:
         event = parse_conversation_client_event(payload)
@@ -657,6 +658,7 @@ class RealtimeSession:
             self.response_start_pending = True
             try:
                 self.active_task = asyncio.create_task(self.run_turn(item_id, payload))
+                del payload
                 await asyncio.gather(self.active_task, return_exceptions=True)
             finally:
                 self.active_task = None
