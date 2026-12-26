@@ -289,6 +289,21 @@ void HaruRealtimeSession::EmitPendingUnits() {
   pending_units_.clear();
 }
 
+nlohmann::json HaruRealtimeSession::FrameMediaTime(const Frame &frame) const {
+  // Frame 0 is generated before any input, so it opens unit 0.
+  const int64_t unit_index =
+      frame.index == 0 ? 0 : (frame.index - 1) / kNativeUnitFrames;
+  double duration_ms = static_cast<double>(kNativeUnitMs);
+  const int64_t offset = unit_index - unit_count_;
+  if (offset >= 0 && offset < static_cast<int64_t>(pending_units_.size())) {
+    duration_ms = pending_units_[offset];
+  } else {
+  }
+  return {{"media_time",
+           {{"t_start_ms", static_cast<double>(unit_index) * kNativeUnitMs},
+            {"duration_ms", duration_ms}}}};
+}
+
 void HaruRealtimeSession::EmitFrame(const Frame &frame) {
   if (!response_open_) {
     response_open_ = true;
@@ -297,7 +312,8 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
                 {{"id", "resp_" + std::to_string(response_index_)},
                  {"object", "realtime.response"},
                  {"status", "in_progress"},
-                 {"output", nlohmann::json::array()}}}});
+                 {"output", nlohmann::json::array()}}},
+               {"sglang", FrameMediaTime(frame)}});
   } else {
   }
   const nlohmann::json position = {
@@ -308,11 +324,13 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
   nlohmann::json audio_event = position;
   audio_event["delta"] =
       omni_server::EncodeBase64(omni_common::Pcm16Bytes(frame.audio));
+  audio_event["sglang"] = FrameMediaTime(frame);
   SendEvent("response.output_audio.delta", audio_event);
   if (!frame.text.empty()) {
     transcript_ += frame.text;
     nlohmann::json text_event = position;
     text_event["delta"] = frame.text;
+    text_event["sglang"] = FrameMediaTime(frame);
     SendEvent("response.output_audio_transcript.delta", text_event);
   } else {
   }

@@ -74,6 +74,7 @@ private:
   double AcceptedEndMs() const;
   double PaddingMs() const;
   void EmitFrame(const Frame &frame);
+  nlohmann::json FrameMediaTime(const Frame &frame) const;
   void FinishResponse(const std::string &status, const std::string &reason);
   void SendEvent(const char *type,
                  const nlohmann::json &fields = nlohmann::json::object());
