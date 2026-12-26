@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from multiprocessing import shared_memory
 
 import pytest
@@ -94,6 +95,31 @@ def test_shm_put_chunks_that_fail_to_copy_unlink_block_and_release_credit(
         )
         with pytest.raises(TimeoutError):
             await put_operation.wait_for_completion(timeout=0.0)
+
+    asyncio.run(scenario())
+
+
+def test_unserializable_payload_leaves_shm_credit_available() -> None:
+    """A bad payload header must not block the next transfer on a single-credit relay."""
+
+    async def scenario() -> None:
+        relay = ShmRelay(engine_id="sender", credits=1)
+        invalid = make_stage_payload(data={"lock": threading.Lock()}, request_id="bad")
+        with pytest.raises(TypeError, match="pickle"):
+            await stage_io.write_payload(
+                relay, "bad", invalid, transport=TransportKind.SHM
+            )
+
+        tensor = torch.arange(4)
+        payload = make_stage_payload(data={"ids": tensor}, request_id="next")
+        reference, operation = await asyncio.wait_for(
+            stage_io.write_payload(relay, "next", payload, transport=TransportKind.SHM),
+            timeout=2.0,
+        )
+        restored = await stage_io.read_payload(relay, "next", reference)
+        operation.mark_receiver_done()
+        await operation.wait_for_completion()
+        assert torch.equal(restored.data["ids"], tensor)
 
     asyncio.run(scenario())
 

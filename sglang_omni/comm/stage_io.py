@@ -543,6 +543,8 @@ async def write_payload(
         request=payload.request,
         data=data_without_tensors,
     )
+    # note (shichangs): a serialization failure after put would strand the relay credit without a receiver.
+    header_bytes = pickle.dumps(header)
     # note (ratish): the SHM relay concatenates the chunks straight into its block, so the payload is copied once instead of packed and then copied again.
     if isinstance(relay, ShmRelay):
         op = await relay.put_chunks_async(chunks, request_id=request_id)
@@ -562,7 +564,7 @@ async def write_payload(
             transport=transport,
             relay_info=op.metadata,
         ),
-        header=pickle.dumps(header),
+        header=header_bytes,
         tensors=tuple(entries),
     )
     return data_ref, op
