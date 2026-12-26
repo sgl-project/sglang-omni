@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
@@ -20,6 +21,16 @@ LAYER_NORM_EPSILON = 1e-5
 RELATIVE_WINDOW_SIZE = 4
 MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS = 512
 MULTI_REFERENCE_TIMBRE_HEADS = 4
+
+
+@dataclass(kw_only=True)
+class ContentBatch:
+    """Padded ids and unpadded lengths in 50 Hz frames and phones."""
+
+    semantic_ids: torch.Tensor
+    phone_ids: torch.Tensor
+    content_lengths: list[int]
+    phone_lengths: list[int]
 
 
 def speed_adjusted_lengths(content_lengths: list[int], speed: float) -> list[int]:

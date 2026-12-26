@@ -132,6 +132,19 @@ def clear_words(address: cutlass.Pointer) -> None:
     store_words(address, (cutlass.Uint32(0),) * 4)
 
 
+def copy_words_async(target: cutlass.Pointer, source: cutlass.Int64) -> None:
+    """Start a copy of 16 bytes from a global address to shared memory."""
+    cute.arch.inline_ptx(
+        "cp.async.ca.shared.global [{$r0}], [{$r1}], 16;",
+        read_only_args=[target.toint(), source],
+    )
+
+
+def await_copies() -> None:
+    """Wait for all copies that this thread started."""
+    cute.arch.inline_ptx("cp.async.wait_all;")
+
+
 @dsl_user_op
 def multiply_add(
     total: Total,

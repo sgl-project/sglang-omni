@@ -15,6 +15,7 @@ from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
 )
 
 if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.attention import fit_attention
     from sglang_omni.models.gpt_sovits.cutedsl.convolution import Shape
     from sglang_omni.models.gpt_sovits.cutedsl.decode import (
         WARPS,
@@ -134,6 +135,18 @@ def test_decode_blocks_on_geforce_gpus_are_the_measured_ones() -> None:
         (4, 0, 2, 64, 1),
         *[(8, 0, 2, 64, 2)] * 3,
     ]
+
+
+def test_attention_holds_whole_memories_where_they_fit() -> None:
+    # note (XXXXRT666): the heads and longest memories of the text encoders of V2 Pro and V5.
+    shapes = [(96, 544, True), (96, 640, True), (96, 320, True), (96, 128, True)]
+    shapes += [(128, 128, False), (128, 320, False)]
+    for channels, keys, relative in shapes:
+        assert not fit_attention(channels, keys, relative, H200).windowed
+        limits = BlockLimits(processors=28, shared_memory=SMALL)
+        shape = fit_attention(channels, keys, relative, limits)
+        assert shape.shared_bytes <= SMALL
+        assert shape.windowed or shape.keys == keys
 
 
 @pytest.mark.parametrize("major", [8, 12])

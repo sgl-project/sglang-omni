@@ -33,13 +33,13 @@ from sglang_omni.models.gpt_sovits.sovits.decoder import (
 from sglang_omni.models.gpt_sovits.sovits.style_encoder import MelStyleEncoder
 from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
     STYLE_FREQUENCY_BINS,
-    ContentBatch,
     SemanticCodec,
     VoiceReference,
     batch_content,
     shared_voice,
 )
 from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
+    ContentBatch,
     TextEncoder,
     speed_adjusted_lengths,
 )
