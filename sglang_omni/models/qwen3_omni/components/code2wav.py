@@ -7,8 +7,6 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.activation import silu_and_mul
-from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
-from sglang.kernels.ops.attention.rope import apply_rope_inplace_with_kvcache
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeCode2WavConfig,
@@ -39,7 +37,7 @@ from sglang_omni.models.qwen3_omni.components.incremental_codec import (
     slot_conv_stack,
 )
 from sglang_omni.platforms import current_platform
-from sglang_omni.platforms.interface import JointRopeInplaceKernel
+from sglang_omni.platforms.interface import JointRopeInplaceKernel, reference_rmsnorm
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,
@@ -48,7 +46,10 @@ from sglang_omni.utils.channels_last_conv import (
 from sglang_omni.utils.merged_projections import merge_projection_weights
 from sglang_omni.utils.snake_beta import FusedSnakeBeta
 
-rmsnorm = current_platform.get_rmsnorm()
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
+else:
+    pass
 
 
 def causal_conv(
@@ -112,7 +113,7 @@ class FusedCode2WavTransformer(torch.nn.Module):
     def __init__(
         self,
         transformer: Qwen3OmniMoeCode2WavTransformerModel,
-        rope: JointRopeInplaceKernel,
+        rope: JointRopeInplaceKernel | None,
         max_positions: int,
     ) -> None:
         super().__init__()
@@ -121,10 +122,18 @@ class FusedCode2WavTransformer(torch.nn.Module):
         assert transformer.config.hidden_act == "silu", "code2wav's MLP is SwiGLU"
         assert rotary.rope_type == "default", "the cos/sin table is built once"
         self.transformer = transformer
-        self.rope = rope
+        device = rotary.inv_freq.device
+        self.rope, self.rope_with_kvcache = current_platform.resolve_joint_rope_kernels(
+            device, rope
+        )
+        self.rmsnorm = (
+            current_platform.get_rmsnorm()
+            if device.type == current_platform.device_type
+            else reference_rmsnorm
+        )
         positions = torch.arange(
             max_positions,
-            device=rotary.inv_freq.device,
+            device=device,
             dtype=torch.float32,
         )
         angles = torch.outer(positions, rotary.inv_freq.float())
@@ -158,7 +167,7 @@ class FusedCode2WavTransformer(torch.nn.Module):
                 window_mask,
             )
             hidden_states = self.layer_output(layer, hidden_states, attended)
-        hidden_states = rmsnorm(
+        hidden_states = self.rmsnorm(
             hidden_states,
             self.transformer.norm.weight,
             self.transformer.norm.variance_epsilon,
@@ -203,7 +212,7 @@ class FusedCode2WavTransformer(torch.nn.Module):
         hidden_states = inputs_embeds.reshape(batch_size * length, hidden_size)
         for layer_index, layer in enumerate(self.transformer.layers):
             query, key, value = self.projected_qkv(layer, hidden_states)
-            apply_rope_inplace_with_kvcache(
+            self.rope_with_kvcache(
                 query,
                 key,
                 value.view(batch_size * length, -1, head_dim),
@@ -244,7 +253,7 @@ class FusedCode2WavTransformer(torch.nn.Module):
                     window_size=(pool.retained_frames, 0),
                 ).reshape(batch_size * length, -1)
             hidden_states = self.layer_output(layer, hidden_states, attended)
-        hidden_states = rmsnorm(
+        hidden_states = self.rmsnorm(
             hidden_states,
             self.transformer.norm.weight,
             self.transformer.norm.variance_epsilon,
@@ -259,7 +268,7 @@ class FusedCode2WavTransformer(torch.nn.Module):
         """The layer's (tokens, heads, head_dim) query and key before rotary, and its
         (tokens, kv_heads * head_dim) value, from one qkv GEMM."""
         attention = layer.self_attn
-        normed = rmsnorm(
+        normed = self.rmsnorm(
             hidden_states,
             layer.input_layernorm.weight,
             layer.input_layernorm.variance_epsilon,
@@ -311,12 +320,17 @@ class FusedCode2WavTransformer(torch.nn.Module):
             layer.self_attn_layer_scale.scale,
             F.linear(attended, layer.self_attn.o_proj.weight),
         )
-        normed = rmsnorm(
+        normed = self.rmsnorm(
             hidden_states,
             layer.post_attention_layernorm.weight,
             layer.post_attention_layernorm.variance_epsilon,
         )
-        activated = silu_and_mul(F.linear(normed, layer.mlp.gate_up_weight))
+        gate_up = F.linear(normed, layer.mlp.gate_up_weight)
+        if gate_up.device.type == "cpu":
+            gate, up = gate_up.chunk(2, dim=-1)
+            activated = F.silu(gate) * up
+        else:
+            activated = silu_and_mul(gate_up)
         return torch.addcmul(
             hidden_states,
             layer.mlp_layer_scale.scale,
@@ -341,7 +355,7 @@ class Qwen3OmniCode2Wav(Qwen3OmniMoeCode2Wav):
         self.is_channels_last = True
 
     def use_fused_transformer(
-        self, rope: JointRopeInplaceKernel, max_positions: int
+        self, rope: JointRopeInplaceKernel | None, max_positions: int
     ) -> None:
         """Run the pre-transformer on fused kernels, with rope as its rotary kernel for
         frames at positions below max_positions."""
