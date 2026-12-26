@@ -11,6 +11,7 @@ import wave
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from gateway.config import settings
@@ -68,10 +69,27 @@ def trace(line: str) -> None:
 
 
 @dataclass(kw_only=True)
-class HeldChange:
+class TaskChange:
     planning: asyncio.Task[None]
     executor: Executor
+    words: list[str]
     typed_text: str | None
+    request_id: str | None
+    previous: TaskChange | None
+
+    def cancel(self) -> list[asyncio.Task[None]]:
+        # Note (rickymao-apple): stop the whole chain now, even when a planner is still waiting for its model.
+        interrupted = []
+        change: TaskChange | None = self
+        while change is not None:
+            change.executor.stopped.set()
+            if change.planning is not asyncio.current_task():
+                change.planning.cancel()
+                interrupted.append(change.planning)
+            else:
+                pass
+            change.previous, change = None, change.previous
+        return interrupted
 
 
 class Speech:
@@ -95,9 +113,13 @@ class Speech:
         self.speech.clear()
         self.notify_speech_change()
 
+    @property
+    def pending_executor(self) -> Executor | None:
+        return self.pending_change.executor if self.pending_change else None
+
     def cancel_held_change(self) -> None:
         if self.held_change is not None:
-            self.held_change.planning.cancel()
+            self.held_change.cancel()
             self.held_change = None
         else:
             pass
@@ -110,7 +132,12 @@ class Speech:
             pass
         await self.broadcast(event)
 
-    def hold(self, *, keep_transcript: bool = False, for_speech: bool = False) -> None:
+    def hold(
+        self,
+        *,
+        keep_transcript: bool = False,
+        source: Literal["text", "speech"] | None = None,
+    ) -> None:
         self.input_generation += 1
         self.track_progress = (
             settings.task_progress
@@ -119,17 +146,13 @@ class Speech:
         )
         # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
         self.held_progress = self.current_progress()
-        if not for_speech:
+        if source is None:
             self.cancel_held_change()
-        elif self.pending_executor and self.pending:
-            # Note (rickymao-apple): a sound can be a stop or just a cough. Keep planning, but do not let either task act until recognition finishes.
-            self.pending_executor.may_act.clear()
-            self.held_change = HeldChange(
-                planning=self.pending,
-                executor=self.pending_executor,
-                typed_text=self.pending_text,
-            )
-            self.pending = self.pending_text = self.pending_executor = None
+        elif self.pending_change is not None:
+            # Note (rickymao-apple): neither executor can act while the judge decides whether the next words matter.
+            self.pending_change.executor.may_act.clear()
+            self.held_change, self.pending_change = self.pending_change, None
+            self.pending = self.pending_text = None
             self.pending_audio = b""
         else:
             pass
@@ -150,10 +173,25 @@ class Speech:
                 self.carried = self.pending_audio
             else:
                 self.carried = self.pending_audio[: self.carried_bytes]
+            # Note (rickymao-apple): a cough carries the same words into the next verdict. Typing discards them.
+            if (
+                self.judging is self.pending
+                and (
+                    self.pending_text is not None
+                    or (self.utterance_final and self.utterance_final.is_set())
+                )
+                and not (
+                    source == "speech" and self.carried and self.pending_text is None
+                )
+            ):
+                self.cancel_held_change()
+                self.paused_change = self.locked_task() is not None
+            else:
+                pass
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
-            self.pending_executor = None
+            self.pending_change = None
         else:
             pass
         self.held_confirmation_id = self.confirmation_id
@@ -178,8 +216,8 @@ class Speech:
         if self.held_change is not None and self.hooks.may_release():
             self.pending = self.held_change.planning
             self.pending_text = self.held_change.typed_text
-            self.pending_executor = self.held_change.executor
-            self.held_change = None
+            self.pending_request = self.held_change.request_id
+            self.pending_change, self.held_change = self.held_change, None
             self.pending_audio = b""
             if not self.composing:
                 self.pending_executor.may_act.set()
@@ -382,7 +420,7 @@ class Speech:
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
-                self.hold(for_speech=not self.hooks.hears_user)
+                self.hold(source=None if self.hooks.hears_user else "speech")
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:

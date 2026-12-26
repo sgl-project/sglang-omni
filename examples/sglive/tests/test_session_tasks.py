@@ -2273,6 +2273,40 @@ def test_a_new_task_starts_without_the_steps_of_the_last_one(
     asyncio.run(run())
 
 
+def test_second_correction_keeps_the_destination_still_being_planned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the passenger count before the new destination was entered silently restored the old city."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+
+    async def run() -> None:
+        async with session(BOOKING_PAGE) as (gateway, client, page):
+            planning = asyncio.Event()
+
+            async def reply(prompt: str, step: int) -> str:
+                if "and for two people" not in prompt:
+                    planning.set()
+                    return await asyncio.Future()
+                elif step == 1:
+                    city = "Tokyo" if "Tokyo" in prompt else "Osaka"
+                    return f"click 700 300 city\ntype {city}"
+                elif step == 2:
+                    return "click 700 600 guests\ntype 2"
+                else:
+                    return "done"
+
+            script_models(monkeypatch, reply)
+            for words in ("Book a flight to Osaka", "make it Tokyo"):
+                planning.clear()
+                gateway.start_text(words, 0)
+                await asyncio.wait_for(planning.wait(), timeout=10)
+            await ask(gateway, "and for two people")
+            assert await page.evaluate("[city.value, guests.value]") == ["Tokyo", "2"]
+            assert len(client.of("done")) == 1
+
+    asyncio.run(run())
+
+
 def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a second change the prompt named the first change only."""
     prompts: list[str] = []

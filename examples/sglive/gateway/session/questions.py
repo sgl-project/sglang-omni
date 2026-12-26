@@ -208,6 +208,7 @@ class Questions:
         *,
         publish_text: bool = True,
         request_id: object = None,
+        resume_decision: bool | None = None,
     ) -> None:
         pending = self.pending_question
         if (
@@ -226,15 +227,16 @@ class Questions:
         if self.question_replying is pending:
             return
         if self.resume_question:
-            answer = resume_answer(text)
-            if answer is None:
-                # Note (rickymao-apple): a retry is judged against the paused task, not fed to its suspended executor.
-                if valid_request_id(request_id) or self.question_request is None:
-                    self.start_text(
-                        text, time.perf_counter(), valid_request_id(request_id)
-                    )
-                else:
-                    pass
+            answer = resume_answer(text) if resume_decision is None else resume_decision
+            if answer is None or (publish_text and self.pending_change is not None):
+                # Note (rickymao-apple): an unnamed reply may answer a named task's question, but cannot start a replacement.
+                request = valid_request_id(request_id)
+                self.start_text(
+                    text,
+                    time.perf_counter(),
+                    request,
+                    answer_only=request is None and self.question_request is not None,
+                )
                 return
             else:
                 pass
@@ -261,6 +263,7 @@ class Questions:
                     return
                 else:
                     pass
+                self.cancel_held_change()
                 self.cancel_question()
                 if answer:
                     self.resume_unheard()

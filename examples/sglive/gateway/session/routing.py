@@ -62,7 +62,7 @@ from gateway.session.phrases import (
 )
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
-from gateway.session.speech import VAD_EARLY_S
+from gateway.session.speech import VAD_EARLY_S, TaskChange
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
@@ -102,17 +102,25 @@ class Routing:
     current_progress: CurrentProgress
     track_progress: bool
 
-    def start_text(self, text: str, received: float, request_id: object = None) -> None:
+    def start_text(
+        self,
+        text: str,
+        received: float,
+        request_id: object = None,
+        *,
+        answer_only: bool = False,
+    ) -> None:
         request_id = valid_request_id(request_id)
         keep_transcript = (
-            request_id is None
+            not answer_only
+            and request_id is None
             and self.checking_stop
             and self.pending is not None
             and self.current_progress() is not None
             and not is_stop(text)
         )
         self.cancel_pending = False
-        self.hold(keep_transcript=keep_transcript)
+        self.hold(keep_transcript=keep_transcript, source="text")
         self.speech_offer = self.offer
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
@@ -148,6 +156,7 @@ class Routing:
                 final,
                 question_id=self.current_question_id(),
                 request_id=request_id,
+                answer_only=answer_only,
             )
         )
         if request_id is not None:
@@ -529,6 +538,7 @@ class Routing:
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
+        self.cancel_held_change()
         self.cancel_question()
         if self.task and not self.task.done():
             await self.stop("superseded", since)
@@ -574,6 +584,7 @@ class Routing:
         *,
         question_id: int | None = None,
         request_id: str | None = None,
+        answer_only: bool = False,
     ) -> None:
         REQUEST_ID.set(request_id)
         is_recognizing = isinstance(utterance, bytes)
@@ -630,33 +641,13 @@ class Routing:
                 text = utterance
             is_recognizing = False
             if text and self.pending is asyncio.current_task():
-                if self.held_change is not None:
-                    if not is_stop(text):
-                        await final.wait()
-                    else:
-                        pass
-                    if self.pending is not asyncio.current_task():
-                        return
-                    else:
-                        pass
-                    interrupted_text = self.held_change.typed_text
-                    self.cancel_held_change()
-                    if interrupted_text is not None:
-                        await self.report_interrupted_text(interrupted_text)
-                        if self.pending is not asyncio.current_task():
-                            return
-                        else:
-                            pass
-                    else:
-                        pass
-                else:
-                    pass
                 await self.route_utterance(
                     text,
                     since,
                     final,
                     question_id=question_id,
                     from_text=from_text,
+                    answer_only=answer_only,
                 )
                 if self.pending is asyncio.current_task() and not self.paused_change:
                     self.is_unheard = False
@@ -726,6 +717,10 @@ class Routing:
                 }
             )
         finally:
+            if self.judging is asyncio.current_task():
+                self.judging = None
+            else:
+                pass
             if self.pending_asr is asyncio.current_task():
                 self.pending_asr = None
             else:
@@ -797,7 +792,12 @@ class Routing:
             return None
 
     async def route_during_task(
-        self, text: str, locked: asyncio.Task, final: asyncio.Event
+        self,
+        text: str,
+        locked: asyncio.Task,
+        final: asyncio.Event,
+        *,
+        resume_question: bool = False,
     ) -> dict:
         """Only a change or a stop may touch the task that is running."""
         screen = await self.tabs.describe()
@@ -806,13 +806,18 @@ class Routing:
             EXECUTOR_URL,
             EXECUTOR_MODEL,
             text,
-            self.task_words,
+            (
+                self.task_words + self.held_change.words
+                if self.held_change
+                else self.task_words
+            ),
             self.task_actions,
             screen,
             VOCABULARY,
             EXECUTOR_REASONING,
+            **({"resume_question": True} if resume_question else {}),
         )
-        if verdict in ("change", "other"):
+        if verdict in ("change", "other") and not resume_question:
             await final.wait()
             if locked.done() and self.pending is asyncio.current_task():
                 # The task ended while the user spoke, so the words are a request of their own.
@@ -845,7 +850,9 @@ class Routing:
         *,
         question_id: int | None = None,
         from_text: bool = False,
+        answer_only: bool = False,
     ) -> None:
+        recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
         partial = not final.is_set() and not stopping
         progress = (
@@ -1016,7 +1023,7 @@ class Routing:
             text = self.accepted_offer(text) or text
         else:
             pass
-        if not await self.dictate(
+        if answer_only or not await self.dictate(
             text, since, final, partial=partial, from_text=from_text
         ):
             if not from_text and self.front_delegate_ready and self.front is not None:
@@ -1032,7 +1039,16 @@ class Routing:
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
             is_busy = self.task is not None and not self.task.done()
+            if recovery is not None and not self.owns_question(question_id, recovery):
+                return
+            else:
+                pass
             locked, state = self.locked_task(), self.task_progress
+            if self.held_change is not None:
+                locked = self.held_change.planning
+                is_busy = True
+            else:
+                pass
             executor = run = None
             speculation = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -1065,7 +1081,10 @@ class Routing:
                 run.add_done_callback(speculation.task_done)
             try:
                 if locked is not None:
-                    routing = self.route_during_task(text, locked, final)
+                    self.judging = asyncio.current_task()
+                    routing = self.route_during_task(
+                        text, locked, final, resume_question=recovery is not None
+                    )
                 else:
                     routing = route_request(
                         self.http,
@@ -1090,6 +1109,13 @@ class Routing:
                     # A reply that cannot be read is a reply too.
                     await self.model_answered("router")
                     raise
+                if (
+                    route["action"] not in ("look", "stop")
+                    and self.judging is asyncio.current_task()
+                ):
+                    self.judging = None
+                else:
+                    pass
                 # Note (Zihao Wang): sending models_ready or a transcript may block until the next utterance starts.
                 if (
                     route["action"] == "progress"
@@ -1120,6 +1146,28 @@ class Routing:
                 await self.commit_transcript(text, partial)
                 if self.pending is not asyncio.current_task():
                     return
+                if recovery is not None and not self.owns_question(
+                    question_id, recovery
+                ):
+                    return
+                elif recovery is not None and route["action"] in ("resume", "stop"):
+                    if not from_text:
+                        self.mark_speech_consumed(
+                            "Recovery reply was already handled by voice."
+                        )
+                    else:
+                        pass
+                    await self.answer_question(
+                        question_id,
+                        text,
+                        publish_text=False,
+                        resume_decision=route["action"] == "resume",
+                    )
+                    return
+                elif answer_only or route["action"] == "resume":
+                    return
+                else:
+                    pass
                 if route["action"] == "progress":
                     if self.paused_change and self.locked_task() is not None:
                         await self.broadcast(
@@ -1224,8 +1272,9 @@ class Routing:
                 else:
                     pass
                 look = route["action"] == "look"
+                corrections = self.held_change.words if self.held_change else []
                 if locked is not None and not locked.done():
-                    earlier = self.task_words
+                    earlier = self.task_words + corrections
                 else:
                     earlier = []
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead.
@@ -1250,7 +1299,12 @@ class Routing:
                         ):
                             raise asyncio.CancelledError
                         else:
-                            self.pending_executor = None
+                            self.pending_change = None
+                        if change.previous is not None:
+                            change.previous.cancel()
+                            change.previous = None
+                        else:
+                            pass
                     else:
                         pass
                     await self.begin_task(
@@ -1270,7 +1324,9 @@ class Routing:
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
-                    self.memory.record(EventKind.INSTRUCTION, text)
+                    self.memory.record(
+                        EventKind.INSTRUCTION, "\n".join([*corrections, text])
+                    )
                     request_number = self.memory.request_number
                     if look:
                         self.task_progress = TaskProgress(desktop=DESKTOP)
@@ -1291,9 +1347,6 @@ class Routing:
 
                 if staged:
                     failure = None
-                    was_paused = self.paused_change
-                    # Note (rickymao-apple): a lost change may have been important, so even cancellation by newer speech must not silently release the old executor.
-                    self.paused_change = True
 
                     async def emit_candidate(event: dict) -> None:
                         nonlocal failure
@@ -1308,8 +1361,19 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    self.pending_executor = executor
                     task = self.look_task(text, earlier, superseding=True)
+                    # Note (rickymao-apple): the executor can still reject the new words as a remark.
+                    self.judging = None
+                    change = self.pending_change = TaskChange(
+                        previous=self.held_change,
+                        planning=asyncio.current_task(),
+                        executor=executor,
+                        words=[*corrections, text],
+                        typed_text=self.pending_text,
+                        request_id=REQUEST_ID.get(),
+                    )
+                    self.held_change = None
+                    outcome = None
                     if not self.composing:
                         executor.may_act.set()
                     else:
@@ -1318,26 +1382,41 @@ class Routing:
                         try:
                             outcome = await executor.run(task)
                         finally:
-                            # Ignore and failure also have to wait for the pending speech to resolve.
+                            # Ignore and failure also wait while newer words are being judged or planned.
                             while (
-                                self.held_change is not None
-                                and self.held_change.planning is asyncio.current_task()
+                                not task_adopted
+                                and self.pending is not asyncio.current_task()
                             ):
-                                await executor.may_act.wait()
+                                if (
+                                    executor.may_act.is_set()
+                                    or executor.stopped.is_set()
+                                    or asyncio.current_task().cancelling()
+                                ):
+                                    raise asyncio.CancelledError
+                                else:
+                                    await executor.may_act.wait()
                     finally:
                         if not task_adopted:
                             executor.stopped.set()
+                            if change.previous is None:
+                                pass
+                            elif (
+                                outcome is IGNORED
+                                and self.pending is asyncio.current_task()
+                            ):
+                                self.held_change = change.previous
+                            else:
+                                change.previous.cancel()
                         else:
                             pass
                         if self.pending_executor is executor:
-                            self.pending_executor = None
+                            self.pending_change = None
                         else:
                             pass
                     if not task_adopted:
                         if self.pending is not asyncio.current_task():
                             raise asyncio.CancelledError
                         elif outcome is IGNORED:
-                            self.paused_change = was_paused
                             await self.broadcast({"type": "ignored", "text": text})
                         else:
                             raise ValueError(failure or "The change was not confirmed")
@@ -1400,18 +1479,6 @@ class Routing:
                         await self.ask_about_waiting()
                     else:
                         pass
-            except asyncio.CancelledError:
-                if (
-                    final.is_set()
-                    and locked is not None
-                    and self.task is locked
-                    and not locked.done()
-                ):
-                    # A newer remark cannot prove the discarded instruction was harmless.
-                    self.paused_change = True
-                else:
-                    pass
-                raise
             finally:
                 if speculation is not None:
                     speculation.decide("discarded")
