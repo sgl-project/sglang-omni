@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass
+from functools import partial
 from itertools import product
+from typing import Protocol
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -20,13 +22,20 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    MAX_DECODE_ROWS,
+    supports_cute_dsl,
+)
 from sglang_omni.models.gpt_sovits.decode_kernels import (
+    CUTE_BURSTS,
     DECODE_BURST_STEPS,
     HAS_TRITON_GDC,
     MAX_GDC_ROWS,
     MAX_GEMV_ROWS,
     SPLITK_DOWN_SPLITS,
     SPLITK_OUT_SPLITS,
+    TRITON_BURSTS,
     advance_burst_decode,
     batched_decode_projection,
     decode_attention,
@@ -45,6 +54,14 @@ from sglang_omni.models.gpt_sovits.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
+
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import (
+        DecodeSteps,
+        SamplerState,
+    )
+else:
+    pass
 
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides
 MIN_TEMPERATURE = 1e-5
@@ -82,6 +99,12 @@ class TextToSemanticState:
     seed: int | None
     semantic_ids: torch.Tensor | None = None
     finish_reason: str | None = None
+
+
+class CapturedPass(Protocol):
+    """A pass over the first batch_size rows of the runner's fixed buffers."""
+
+    def __call__(self, batch_size: int) -> None: ...
 
 
 @dataclass
@@ -345,7 +368,14 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.sampler_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.top_k_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self.burst_graphs: dict[tuple[int, int], torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
+        self.uses_cute_steps = (
+            compile_sampler
+            and bool(self.sampler_graph_batch_sizes)
+            and config.vocab_size == SEMANTIC_VOCAB_SIZE
+            and supports_cute_dsl(device)
+        )
         self.prefill_pool: MHATokenToKVPool | None = None
         kv_pool = model_worker.model_runner.token_to_kv_pool
         # note (XXXXRT666): decode_norm is installed only for NVIDIA FP16 with model graphs enabled. The prefix writer requires the standard NHD pool.
@@ -407,6 +437,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             largest * DECODE_BURST_STEPS, dtype=torch.int64, device=device
         )
         self.burst_last_tokens = torch.zeros(largest, dtype=torch.int64, device=device)
+        self.burst_slots = torch.zeros_like(self.burst_tokens)
         self.burst_host_buffers = [
             torch.empty(
                 largest * DECODE_BURST_STEPS,
@@ -417,6 +448,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             for _ in range(2)
         ]
         self.burst_host_slot = 0
+        self.decode_steps: DecodeSteps | None = None
+        self.burst_plan = TRITON_BURSTS
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
         # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
@@ -424,29 +457,49 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             draws = [(self.top_k_graphs, self.draw_top_k_rows)]
             if self.prefill_graphs:
                 draws.append((self.decode_graphs, self.decode_top_k_rows))
+                if self.uses_cute_steps:
+                    sampler = SamplerState(
+                        seen=self.seen_semantic_ids,
+                        knobs=self.sampling_knobs,
+                        top_ks=self.top_ks,
+                        seeds=self.seeds,
+                        seeded=self.seeded_rows,
+                        counts=self.generated_counts,
+                        rng_counter=self.unseeded_rng_counter,
+                    )
+                    self.decode_steps = DecodeSteps(
+                        self.text_to_semantic_model, sampler
+                    )
+                    self.burst_plan = CUTE_BURSTS
+                else:
+                    pass
             else:
                 pass
         else:
             draws = [(self.sampler_graphs, self.draw_graph_rows)]
+
+        def capture(run: CapturedPass, batch_size: int) -> torch.cuda.CUDAGraph:
+            capture_stream.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(capture_stream):
+                for _ in range(SAMPLER_GRAPH_WARMUP_RUNS):
+                    run(batch_size)
+            torch.cuda.current_stream(device).wait_stream(capture_stream)
+            graph = torch.cuda.CUDAGraph()
+            # note (XXXXRT666): the other stages share the process, so only this thread's capture is checked
+            with torch.cuda.graph(
+                graph,
+                pool=memory_pool,
+                stream=capture_stream,
+                capture_error_mode="thread_local",
+            ):
+                run(batch_size)
+            return graph
+
         with torch.no_grad():
             for batch_size, (graphs, draw) in product(
                 reversed(self.sampler_graph_batch_sizes), draws
             ):
-                capture_stream.wait_stream(torch.cuda.current_stream(device))
-                with torch.cuda.stream(capture_stream):
-                    for _ in range(SAMPLER_GRAPH_WARMUP_RUNS):
-                        draw(batch_size)
-                torch.cuda.current_stream(device).wait_stream(capture_stream)
-                graph = torch.cuda.CUDAGraph()
-                # note (XXXXRT666): the other stages share the process, so only this thread's capture is checked
-                with torch.cuda.graph(
-                    graph,
-                    pool=memory_pool,
-                    stream=capture_stream,
-                    capture_error_mode="thread_local",
-                ):
-                    draw(batch_size)
-                graphs[batch_size] = graph
+                graphs[batch_size] = capture(draw, batch_size)
         if self.decode_graphs:
             warm_burst_decode_kernels(
                 self.tp_worker.model_runner.req_to_token_pool.req_to_token,
@@ -461,14 +514,53 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 scratch_pool_row=self.scratch_pool_row,
                 eos_token_id=self.eos_token_id,
             )
+            with torch.no_grad():
+                for batch_size, steps in product(
+                    reversed(self.sampler_graph_batch_sizes),
+                    reversed(self.burst_plan.lengths),
+                ):
+                    self.burst_graphs[batch_size, steps] = capture(
+                        partial(self.decode_burst_rows, steps=steps), batch_size
+                    )
         else:
             pass
+
+    def decode_burst_rows(self, batch_size: int, *, steps: int) -> None:
+        """Every step of a burst, whose rows prepare_burst_decode has written to decode_inputs and whose KV slots are in burst_slots [batch_size, steps]."""
+        for step in range(steps):
+            self.decode_top_k_rows(batch_size)
+            advance_burst_decode(
+                self.decode_inputs,
+                self.graph_next_token_ids,
+                self.burst_slots,
+                self.burst_tokens,
+                self.burst_last_tokens,
+                self.row_finished,
+                self.generated_counts,
+                self.max_new_tokens,
+                batch_size,
+                step,
+                steps,
+                self.scratch_pool_row,
+                self.eos_token_id,
+            )
 
     def decode_top_k_rows(self, batch_size: int) -> None:
         """Capture one full step over SGLang's live request table, without repacking KV indices."""
         runner = self.tp_worker.model_runner
         pool = runner.token_to_kv_pool
         indices = runner.req_to_token_pool.req_to_token
+        if self.decode_steps is not None and batch_size <= MAX_DECODE_ROWS:
+            self.decode_steps.launch(
+                self.decode_inputs[:, :batch_size],
+                pool,
+                indices,
+                self.graph_logits[:batch_size],
+                self.graph_next_token_ids[:batch_size],
+            )
+            return
+        else:
+            pass
         model = self.text_to_semantic_model
         tokens, lengths, slots = self.decode_inputs[1:, :batch_size].unbind()
         use_pdl = self.use_pdl
@@ -854,24 +946,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 self.scratch_pool_row,
                 self.eos_token_id,
             )
-            graph = self.decode_graphs[capacity]
-            for step in range(burst_steps):
-                graph.replay()
-                advance_burst_decode(
-                    self.decode_inputs,
-                    self.graph_next_token_ids,
-                    burst_slots,
-                    self.burst_tokens,
-                    self.burst_last_tokens,
-                    self.row_finished,
-                    self.generated_counts,
-                    self.max_new_tokens,
-                    count,
-                    step,
-                    burst_steps,
-                    self.scratch_pool_row,
-                    self.eos_token_id,
-                )
+            self.burst_slots[: count * burst_steps].copy_(burst_slots.view(-1))
+            self.burst_graphs[capacity, burst_steps].replay()
             return GenerationBatchResult(
                 logits_output=LogitsProcessorOutput(
                     next_token_logits=self.graph_logits[:count]

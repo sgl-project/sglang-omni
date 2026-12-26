@@ -14,10 +14,7 @@ from sglang.srt.runtime_context import get_observability
 from typing_extensions import Unpack
 
 from sglang_omni.admission import AdminDroppedRequestError
-from sglang_omni.models.gpt_sovits.decode_kernels import (
-    DECODE_BURST_STEPS,
-    write_burst_slots,
-)
+from sglang_omni.models.gpt_sovits.decode_kernels import write_burst_slots
 from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSModelRunner,
     GPTSoVITSRequestData,
@@ -39,9 +36,6 @@ DOCUMENT_REFILL_ROWS = 8
 MIN_REFILL_BATCH_SIZE = 32
 # note (XXXXRT666): Coalesce queued WAV requests into the six-row prefill graph without holding streaming or sparse traffic.
 WAV_REFILL_ROWS = 6
-# note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
-LARGE_BURST_MIN_ROWS = 12
-SMALL_BATCH_BURST_STEPS = 3
 # note (XXXXRT666): the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
 BACKLOG_BATCHES = 3
 
@@ -227,12 +221,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         max_remaining -= pending_steps
         free_tokens = self.token_to_kv_pool_allocator.available_size()
         kv_room = (free_tokens - count) // count
-        steps = (
-            DECODE_BURST_STEPS
-            if count >= LARGE_BURST_MIN_ROWS
-            else SMALL_BATCH_BURST_STEPS
-        )
-        return max(1, min(steps, context_room, kv_room, max_remaining))
+        return runner.burst_plan.steps(count, min(context_room, kv_room, max_remaining))
 
     def update_running_batch(self, batch: ScheduleBatch) -> ScheduleBatch | None:
         initial_bs = batch.batch_size()
