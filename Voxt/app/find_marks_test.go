@@ -304,7 +304,7 @@ func TestDictionaryNotesFind(t *testing.T) {
 	a.navigate("/dictionary")
 	frames(tt)
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = longNotes(200) })
-	chooseDictionaryMenuItem(t, tt, "Personal dictionary…")
+	clickControl(t, tt, "Personal dictionary")
 	click(t, tt, "Search personal dictionary")
 	tt.Type("term15")
 	frames(tt)
