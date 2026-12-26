@@ -47,14 +47,14 @@ def isolate_server_environment() -> Iterator[None]:
         ({}, {}),
         (
             {"stages.thinker.engine.enable_metrics": True},
-            {"thinker": {"stage": "thinker"}},
+            {"thinker": {"omni_stage": "thinker"}},
         ),
         (
             {
                 "stages.thinker.engine.enable_metrics": True,
                 "stages.talker.engine.enable_metrics": True,
             },
-            {"thinker": {"stage": "thinker"}, "talker": {"stage": "talker"}},
+            {"thinker": {"omni_stage": "thinker"}, "talker": {"omni_stage": "talker"}},
         ),
         (
             {
@@ -66,8 +66,8 @@ def isolate_server_environment() -> Iterator[None]:
                 )
             },
             {
-                "thinker": {"stage": "thinker", "team": "a"},
-                "talker": {"stage": "talker", "team": "a"},
+                "thinker": {"omni_stage": "thinker", "team": "a"},
+                "talker": {"omni_stage": "talker", "team": "a"},
             },
         ),
     ],
@@ -120,7 +120,7 @@ def test_config_resolve_and_explain_show_the_stage_label(tmp_path: Path) -> None
     resolved = CliRunner().invoke(config_app, ["resolve", *source_args])
     assert resolved.exit_code == 0, resolved.output
     thinker = yaml.safe_load(resolved.stdout)["stages"]["thinker"]
-    assert thinker["engine"]["extra_metric_labels"] == {"stage": "thinker"}
+    assert thinker["engine"]["extra_metric_labels"] == {"omni_stage": "thinker"}
     explained = CliRunner().invoke(
         config_app,
         ["explain", "stages.thinker.engine.extra_metric_labels", *source_args],
@@ -211,8 +211,8 @@ stages:
                     sys.executable,
                     "-c",
                     "import sys\nfrom sglang.srt.observability.metrics_collector import RadixCacheMetricsCollector\n"
-                    "RadixCacheMetricsCollector({'stage': sys.argv[1]}).increment_eviction_num_tokens(1)",
-                    engine_args["extra_metric_labels"]["stage"],
+                    "RadixCacheMetricsCollector({'omni_stage': sys.argv[1]}).increment_eviction_num_tokens(1)",
+                    engine_args["extra_metric_labels"]["omni_stage"],
                 ],
                 check=True,
                 timeout=timeout,
@@ -256,7 +256,7 @@ stages:
         ]
 
     assert samples_named("sglang:evicted_tokens_total") == (
-        [({"stage": "reasoner"}, 1)] if engine_metrics else []
+        [({"omni_stage": "reasoner"}, 1)] if engine_metrics else []
     )
     diffusion_counter = "sglang:diffusion_requests_total"
     assert samples_named(diffusion_counter) == (
