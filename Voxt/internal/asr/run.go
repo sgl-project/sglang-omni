@@ -13,6 +13,10 @@ type Feed struct {
 	// spoken; 0: as fast as the stream takes it). Pace 1 makes a live
 	// stream see the timing of a real recording.
 	Pace float64
+	// RealTimeTail is the recording's end that is sent at most at real time
+	// whatever Pace says, so that a faster replay leaves the stream at
+	// Finish the work a real recording leaves it.
+	RealTimeTail time.Duration
 	// OnPartial, if set, gets each Partial's text.
 	OnPartial func(text string)
 }
@@ -34,12 +38,19 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 	sendErr := make(chan error, 1)
 	go func() {
 		var next time.Time
+		left := Duration(pcm, req.SampleRate)
 		for _, fr := range Frames(pcm, frame, req.SampleRate) {
 			if f.Pace > 0 {
 				if next.IsZero() {
 					next = time.Now()
 				}
-				next = next.Add(time.Duration(float64(Duration(fr, req.SampleRate)) / f.Pace))
+				pace := f.Pace
+				if left <= f.RealTimeTail {
+					pace = min(pace, 1)
+				}
+				length := Duration(fr, req.SampleRate)
+				next = next.Add(time.Duration(float64(length) / pace))
+				left -= length
 				if d := time.Until(next); d > 0 {
 					select {
 					case <-time.After(d):

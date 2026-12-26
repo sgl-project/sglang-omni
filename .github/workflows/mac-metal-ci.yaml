@@ -8,6 +8,12 @@ run-name: >-
 # Silicon runner with Metal GPU access, then runs the real-model API suites and
 # golden accuracy checks in sglang_omni_mlx/native/ci.
 #
+# Every night, and by hand with the voxt-asr suite, it instead measures Voxt's
+# speech recognition on that runtime: the wait for the Final text after Stop, and
+# the word and character error rates, of Qwen3-ASR and MOSS-Transcribe-Diarize
+# (Voxt/app/eval_final_test.go). The numbers are in the run's summary; only a
+# failed recognition fails the run.
+#
 # Pull requests must opt in via the `run-mac-metal-ci` label (resolved through
 # .github/scripts/resolve_ci_labels.py) and pass lint + mergeability before any
 # code executes on the self-hosted runner. Model checkpoints, the frozen 392-clip
@@ -20,6 +26,8 @@ on:
     paths:
       - "sglang_omni_mlx/**"
       - ".github/workflows/mac-metal-ci.yaml"
+  schedule:
+    - cron: "23 20 * * *"
   workflow_dispatch:
     inputs:
       suite:
@@ -31,6 +39,7 @@ on:
           - core
           - api
           - golden
+          - voxt-asr
 
 permissions:
   actions: read
@@ -58,17 +67,19 @@ jobs:
   preflight:
     name: mac-metal-ci-gate
     needs: [secbot-gate]
-    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
+    if: >-
+      always() && !cancelled() && needs.secbot-gate.result != 'cancelled' &&
+      (github.event_name != 'schedule' || github.repository == 'sgl-project/sglang-omni')
     concurrency:
       group: mac-metal-ci-preflight-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      approved: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.approval.outputs.approved }}
-      exact_sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') }}
-      run_mac_metal: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.plan.outputs.run_mac_metal }}
-      has_mlx_changes: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.pr.outputs.has_mlx_changes }}
+      approved: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'true' || steps.approval.outputs.approved }}
+      exact_sha: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.sha || (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') }}
+      run_mac_metal: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'true' || steps.plan.outputs.run_mac_metal }}
+      has_mlx_changes: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'true' || steps.pr.outputs.has_mlx_changes }}
     steps:
       - name: Fetch latest PR gate state
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
@@ -167,7 +178,7 @@ jobs:
     name: native MLX Metal (API + golden)
     needs: [preflight]
     if: >-
-      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_mac_metal == 'true' &&
@@ -181,7 +192,7 @@ jobs:
     permissions:
       contents: read
     env:
-      TEST_SUITE: ${{ github.event.inputs.suite || 'all' }}
+      TEST_SUITE: ${{ github.event_name == 'schedule' && 'voxt-asr' || github.event.inputs.suite || 'all' }}
     steps:
       - name: Checkout exact SHA
         uses: actions/checkout@v4
@@ -285,7 +296,11 @@ jobs:
           set -euo pipefail
           export PYTHONPATH="${PWD}:${PWD}/sglang_omni_mlx/native/ci"
           "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}"
-          if [ "${TEST_SUITE}" != "core" ]; then
+          if [ "${TEST_SUITE}" = "voxt-asr" ]; then
+            "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}" \
+              --model OpenMOSS-Team/MOSS-Transcribe-Diarize \
+              --model wilsonzheng0327/MOSS-Transcribe-Diarize-dflash
+          elif [ "${TEST_SUITE}" != "core" ]; then
             "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}"
             "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/fishaudio_drama3_voice.py "${CI_DATA_ROOT}"
           fi
@@ -378,6 +393,32 @@ jobs:
             fi
           done 2>&1 | tee "${MAC_METAL_REPORT_DIR}/extended-golden.log"
 
+      - name: Set up Go
+        if: ${{ env.TEST_SUITE == 'voxt-asr' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: Voxt/go.mod
+          # The runner keeps Go's module and build caches itself.
+          cache: false
+
+      - name: Measure Voxt's speech recognition
+        if: ${{ env.TEST_SUITE == 'voxt-asr' }}
+        shell: bash
+        working-directory: Voxt
+        env:
+          VOXTNEW_EVAL: "1"
+        run: |
+          set -euo pipefail
+          export VOXTNEW_EVAL_DATA="${CI_DATA_ROOT}"
+          export VOXTNEW_EVAL_OUT="${MAC_METAL_REPORT_DIR}"
+          export VOXTNEW_OMNI_RUNTIME="${RUNNER_TEMP}/runtime"
+          status=0
+          go test -count=1 -timeout 1h -run '^TestEvalFinal$' -v ./app || status=$?
+          if [ -f "${MAC_METAL_REPORT_DIR}/asr-final.md" ]; then
+            cat "${MAC_METAL_REPORT_DIR}/asr-final.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${status}"
+
       - name: Upload Mac Metal CI reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -385,4 +426,4 @@ jobs:
           name: mac-metal-ci-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mac-metal-reports
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ env.TEST_SUITE == 'voxt-asr' && 90 || 7 }}
