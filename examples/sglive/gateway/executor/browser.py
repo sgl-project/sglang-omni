@@ -501,16 +501,28 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
-    async def check_text_length(self, text: str, *, append: bool) -> None:
-        """Check the native limit before selecting or typing, including for each new part."""
+    async def check_text_length(
+        self, text: str, *, append: bool, continuation: bool = False
+    ) -> None:
+        """Check the field limit, allowing the page to advance through a complete date."""
         generation = self.may_act.generation
         page = self.page
         # note (Songyi Li): A one-character box can pass focus to the next box while the browser types a code.
         limits = await self.answered(
             self.read_pressed(
-                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&field.maxLength!==1&&"
-                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
-                "?[field.localName,field.maxLength,field.value.length]:[]"
+                """field => {
+                    if (!field?.matches('input,textarea') || field.maxLength < 0 || field.maxLength === 1 ||
+                        !['text','search','url','tel','email','password','textarea'].includes(field.type)) return [];
+                    const middle = field.nextElementSibling, last = middle?.nextElementSibling;
+                    const dateFields = middle?.maxLength === 2 &&
+                        ((field.maxLength === 2 && last?.maxLength === 4) ||
+                         (field.maxLength === 4 && last?.maxLength === 2)) &&
+                        [field, middle, last].every(part => part.matches('input:enabled') &&
+                            ['text','tel'].includes(part.type) && part.form === field.form &&
+                            !part.readOnly && !part.value &&
+                            part.checkVisibility({visibilityProperty:true, opacityProperty:true}));
+                    return [field.localName, field.maxLength, field.value.length, dateFields];
+                }"""
             )
         )
         if (
@@ -523,9 +535,12 @@ class BrowserActions:
             pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
-            case ["input", maximum, used]:
-                text = text.rstrip("\r\n")
-            case ["textarea", maximum, used]:
+            case ["input", maximum, used, date_fields]:
+                if date_fields and not continuation and re.fullmatch(r"[0-9]{8}", text):
+                    return
+                else:
+                    text = text.rstrip("\r\n")
+            case ["textarea", maximum, used, _]:
                 pass
             case _:
                 return
@@ -553,7 +568,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], append=True)
+            await self.check_text_length(action["text"], append=True, continuation=True)
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
