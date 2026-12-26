@@ -101,6 +101,28 @@ python -m benchmarks run tts/seedtts-en \
 The CUDA rows are official reference results and are directional comparisons;
 the accelerator and software stacks differ from the NPU run.
 
+## AMD ROCm Support
+
+S2-Pro can run on AMD ROCm GPUs through the `sglang-omni` platform abstraction:
+
+- Slow-AR selects the platform ROCm attention default (`aiter` on CDNA GPUs such as MI300X/MI350X, `triton` on consumer RDNA GPUs) via `current_platform.get_attention_defaults(gpu_id)`.
+- Fast-AR KV-cache attention routes HIP tensors to `sdpa_kvcache_attention` instead of checking NVIDIA SM compute capabilities.
+- Decode runs with HIP graph capture (`disable_cuda_graph=False`, `max_running_requests=64`, `mem_fraction_static=0.85`) and `enable_torch_compile=False` by default.
+- The standard `sgl-omni serve --model-path fishaudio/s2-pro --config examples/configs/s2pro_tts.yaml` command works unchanged once the Descript DAC dependencies are installed.
+
+### ROCm Validation
+
+Validated on a single AMD Instinct MI350X (`lmsysorg/sglang:v1.0.0-rocm724-mi35x`, `fishaudio/s2-pro`):
+
+- Pure TTS, voice cloning, and streaming requests through `/v1/audio/speech` returned HTTP 200 with valid 44.1 kHz WAV output (`3.58 s`, `5.15 s`, and `4.18 s`).
+- SeedTTS-EN runs against the live server (`--allowed-local-media-path /tmp`, Whisper `base.en` WER):
+
+| Workload | Requests | Throughput (req/s) | Mean latency (s) | WER (%) | Success |
+|---|---:|---:|---:|---:|---:|
+| SeedTTS-EN C16 (cold MIOpen DAC shapes) | 100 | 0.142 | 107.81 | 1.77 | 100/100 |
+| SeedTTS-EN C1 | 20 | 0.095 | 10.55 | 1.80 | 20/20 |
+| SeedTTS-EN Streaming C8 | 20 | 0.194 | 38.36 | 3.60 | 20/20 |
+
 ## Optimizations with SGLang Omni
 
 By integrating S2's Dual-AR backbone into SGLang's paged-attention engine, we inherit LLM-native optimizations:
