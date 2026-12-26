@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
@@ -32,7 +34,12 @@ from sglang_omni.models.sophon_realtime.thinker import (
     DuplexJevProjector,
     audio_encoder_config,
 )
-from sglang_omni.models.sophon_realtime_v2.config import SophonRealtimeV2PipelineConfig
+from sglang_omni.models.sophon_realtime_v2 import deployment
+from sglang_omni.models.sophon_realtime_v2.backend import Piece
+from sglang_omni.models.sophon_realtime_v2.config import (
+    SophonRealtimeV2PipelineConfig,
+    SophonV2Options,
+)
 from sglang_omni.scheduling.types import SchedulerOutput
 
 PAUSE_SECONDS = 0.04
@@ -226,6 +233,42 @@ def test_packed_audio_chunks_embed_on_xpu_as_each_chunk_alone() -> None:
     torch.testing.assert_close(
         packed_embeddings, torch.cat(chunk_embeddings), rtol=0, atol=1e-3
     )
+
+
+@pytest.mark.parametrize("is_xpu", [True, False])
+def test_v2_deployment_warms_up_only_on_xpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, is_xpu: bool
+) -> None:
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(deployment, "session_capabilities", lambda *args: None)
+    monkeypatch.setattr(deployment.SophonV2Prompts, "load", lambda path: None)
+    monkeypatch.setattr(deployment, "resolve_checkpoint", lambda path: path)
+    config = SophonRealtimeV2PipelineConfig(model_path=str(tmp_path))
+    built = deployment.build_realtime_deployment(None, config)
+    assert (built.warmup is not None) is is_xpu
+
+
+def test_v2_warm_up_asks_writes_and_speaks() -> None:
+    calls: list[str] = []
+
+    class Brain:
+        async def turn_probabilities(self, samples, language, assistant_said, version):
+            calls.append(f"ask {language} {version}")
+            return [1.0, 0.0, 0.0, 0.0]
+
+        async def write(self, conversation, reasoning, said, max_tokens):
+            calls.append("write")
+            yield Piece(text="Hello.", is_end=True)
+
+        async def say(self, text, voice, language):
+            for index in range(2):
+                calls.append(f"say {voice} {index}")
+                yield np.zeros(1920, np.float32)
+
+    asyncio.run(
+        deployment.warm_up(Brain(), SophonV2Options(turn_question_language="zh"), 10.0)
+    )
+    assert calls == ["ask zh 1", "write", "say chelsie 0", "say chelsie 1"]
 
 
 @pytest.mark.parametrize(
