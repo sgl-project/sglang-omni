@@ -38,15 +38,23 @@ def format_table(report: dict[str, JsonValue]) -> str:
         (
             "| N | mean open | sessions failed | 503 / in-session | rejected "
             "| affected | denial events | pacing violations "
-            "| unit miss | unit lag p50 / p90 / p99 (ms) | first audio p50 / p90 (ms) "
+            "| unit miss | unit lag p50 / p90 / p99 (ms) "
+            "| join lag p50 / p90 / p99 (ms) | join miss "
+            "| first audio p50 / p90 (ms) "
             "| buffer needed p50 / p90 (ms) | underrun replies | RTF p90 "
             "| meets targets |"
         ),
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for level in report["levels"]:
         real_time_factor = level["real_time_factor"]
         unit_lag = level["unit_lag_s"]
+        join_lag = level["unit_lag_during_join_s"]
+        join_miss = (
+            "-"
+            if level["units_during_join"] is None
+            else f"{level['units_missed_during_join']}/{level['units_during_join']}"
+        )
         first_audio = level["first_audio_latency_s"]
         buffer_needed = level["startup_buffer_needed_s"]
         rows.append(
@@ -59,6 +67,8 @@ def format_table(report: dict[str, JsonValue]) -> str:
             f"| {ratio(level['unit_miss_rate'], '.1%')} "
             f"| {milliseconds(unit_lag['p50'])} / {milliseconds(unit_lag['p90'])} / "
             f"{milliseconds(unit_lag['p99'])} "
+            f"| {milliseconds(join_lag['p50'])} / {milliseconds(join_lag['p90'])} / "
+            f"{milliseconds(join_lag['p99'])} | {join_miss} "
             f"| {milliseconds(first_audio['p50'])} / {milliseconds(first_audio['p90'])} "
             f"| {milliseconds(buffer_needed['p50'])} / "
             f"{milliseconds(buffer_needed['p90'])} "
