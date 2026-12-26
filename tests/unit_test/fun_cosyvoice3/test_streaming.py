@@ -265,6 +265,23 @@ def test_streaming_vocoder_emits_causal_chunk_then_finalizes_remainder(
     assert "req-stream" not in scheduler.stream_states
 
 
+def test_streamed_dubbing_returns_generated_transcript_after_audio() -> None:
+    _, scheduler = make_scheduler()
+    payload = stream_payload()
+    payload.request.metadata["audio_transcript"] = "Translated speech"
+    scheduler.handle_streaming_new_request("req-stream", payload)
+    scheduler.handle_stream_chunk("req-stream", item(list(range(28))))
+    serve(scheduler)
+    scheduler.handle_stream_done("req-stream")
+    serve(scheduler)
+    messages = drain(scheduler)
+    assert [message.type for message in messages] == ["stream", "stream", "result"]
+    final = messages[-1].data.data
+    assert final["modality"] == "text"
+    assert final["text"] == "Translated speech"
+    assert final["finish_reason"] == "length"
+
+
 @pytest.mark.parametrize("token_mel_ratio", [TOKEN_MEL_RATIO, 3])
 def test_streaming_vocoder_pads_prompt_and_decodes_first_hop_at_28(
     token_mel_ratio: int,
@@ -587,6 +604,9 @@ class PendingCopy:
         self.log = log
         self.label = label
 
+    def query(self) -> bool:
+        return True
+
     def synchronize(self) -> None:
         self.log.append(f"read {self.label}")
 
@@ -629,6 +649,37 @@ def test_next_step_launches_before_the_previous_step_is_read(
         assert scheduler.pump_one_step() is None
     assert stream_ids(drain(scheduler)) == ["req-b"]
     assert log == ["launch 1", "launch 2", "read 1", "read 2"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "ready", "middle"),
+    [
+        (False, True, ["launch 3", "read 2"]),
+        (True, False, ["launch 3", "read 2"]),
+        (True, True, ["read 2", "launch 3"]),
+    ],
+)
+def test_only_a_ready_continuation_can_overtake_the_next_launch(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, ready: bool, middle: list[str]
+) -> None:
+    _, scheduler = make_scheduler(
+        max_batch_size=1, prioritize_ready_continuations=enabled
+    )
+    log = pending_copies(scheduler, monkeypatch)
+    monkeypatch.setattr(PendingCopy, "query", lambda self: ready)
+    for request_id in ("req-a", "req-b"):
+        scheduler.handle_streaming_new_request(request_id, stream_payload(request_id))
+    scheduler.ingest_stream_item("req-a", item([i % 31 for i in range(78)]))
+    with scheduler.state_lock:
+        assert scheduler.pump_one_step() == []
+        assert scheduler.pump_one_step() == []
+    scheduler.ingest_stream_item("req-b", item(list(range(28))))
+    with scheduler.state_lock:
+        assert scheduler.pump_one_step() == []
+        assert scheduler.pump_one_step() == []
+        assert scheduler.pump_one_step() is None
+    assert log == ["launch 1", "launch 2", "read 1", *middle, "read 3"]
+    assert stream_ids(drain(scheduler)) == ["req-a", "req-a", "req-b"]
 
 
 def test_a_final_launched_behind_its_hop_leaves_after_it_with_its_result_last(

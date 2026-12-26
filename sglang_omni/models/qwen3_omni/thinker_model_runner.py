@@ -49,8 +49,6 @@ class Qwen3OmniThinkerModelRunner(ThinkerModelRunner):
     eager multimodal path.
     """
 
-    supports_speculative_async_decode: bool = True
-
     @staticmethod
     def origin_num_tokens(value: object) -> int | None:
         if isinstance(value, torch.Tensor):
@@ -276,13 +274,7 @@ class Qwen3OmniThinkerModelRunner(ThinkerModelRunner):
             return False
         else:
             pass
-
-        middle_chunks = getattr(req, "inflight_middle_chunks", None)
-        return (
-            isinstance(middle_chunks, Integral)
-            and not isinstance(middle_chunks, bool)
-            and middle_chunks >= 0
-        )
+        return True
 
     def classify_prefill(
         self,

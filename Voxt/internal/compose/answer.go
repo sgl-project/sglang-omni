@@ -489,20 +489,6 @@ func ParseAnswerWithRequest(text, request string, input ...string) (Answer, bool
 	return a, true
 }
 
-// tagName reports whether tail has a tag name's shape: a letter, then
-// letters, digits and _.
-func tagName(tail string) bool {
-	for i, r := range tail {
-		switch {
-		case 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z':
-		case i > 0 && (r == '_' || '0' <= r && r <= '9'):
-		default:
-			return false
-		}
-	}
-	return tail != ""
-}
-
 // extractObject is the first balanced JSON object in text ("" for none).
 func extractObject(text string) string {
 	for i := strings.IndexByte(text, '{'); i >= 0; {
@@ -581,7 +567,7 @@ func PartialAnswerWithRequest(text, request string, input ...string) Answer {
 			return Answer{Content: strings.TrimSpace(strings.TrimSuffix(t, "```"))}
 		}
 	}
-	title := strings.TrimSpace(stripPartialInputTags(stripPartialControlMarkup(partialField(t, "title"), input...), false, request, input...))
-	content := strings.TrimLeft(stripPartialInputTags(stripPartialControlMarkup(partialField(t, "content"), input...), true, request, input...), " \n")
+	title := strings.TrimSpace(stripPartialInputTags(stripPartialControlMarkup(PartialField(t, "title"), input...), false, request, input...))
+	content := strings.TrimLeft(stripPartialInputTags(stripPartialControlMarkup(PartialField(t, "content"), input...), true, request, input...), " \n")
 	return Answer{Title: title, Content: content}
 }

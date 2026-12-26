@@ -1,0 +1,146 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+// TestPillWorksAsACapsule: when the recording ends, the bar becomes the
+// capsule, layout.WorkH high, with only the glowing word: no
+// mode name, time, live text or thinking level, whatever the bar showed
+// (lines or one line, the time or not). "Use transcript" and × show only
+// once the work is slow (pillSlowAfter), inside the capsule.
+func TestPillWorksAsACapsule(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lines, time bool
+		text        string
+	}{
+		{"lines", true, false, "Meet at three tomorrow, no, on Thursday"},
+		{"one line with the time", false, true, "Meet at three tomorrow"},
+		{"no live text", false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.prefs.Overlay.LiveLines, a.prefs.Overlay.ShowTime = tc.lines, tc.time
+			now := time.Now()
+			composing := session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Composing, StartedAt: now.Add(-9 * time.Second),
+				HeardAt: now.Add(-8 * time.Second), StoppedAt: now.Add(-2 * time.Second), CanSkip: true, Partial: tc.text, Spoken: tc.text + "."}
+			draw := func(s session.Snapshot) *ui.Tester {
+				t.Helper()
+				snap(a, session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Recording, StartedAt: s.StartedAt})
+				snap(a, s)
+				a.refreshSessionOverlay(now)
+				tt := hudTester(func(c *ui.Context) {
+					sessionOverlayView(c, &a.ov.projection.view, a.currentSessionOverlayLayout(), a,
+						sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, sessionOverlayAnimation{},
+						a.postSessionOverlayMeasurements, func() { a.ov.reveal = false })
+				}, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+				tt.Frame()
+				tt.Frame()
+				return tt
+			}
+			tt := draw(composing)
+			if a.ov.h != layout.WorkH {
+				t.Errorf("the capsule is %d high, want %d", a.ov.h, layout.WorkH)
+			}
+			if !tt.HasText(i18n.T("Transcribing")) {
+				t.Errorf("no glowing word: %q", firstTexts(tt))
+			}
+			for _, gone := range []string{i18n.T("Transcribe"), "0:09", "0:07", i18n.T("Use transcript")} {
+				if tt.HasText(gone) {
+					t.Errorf("the capsule shows %q: %q", gone, firstTexts(tt))
+				}
+			}
+			if tc.text != "" && tt.HasText(tc.text) {
+				t.Errorf("the capsule shows what was said")
+			}
+			if _, ok := tt.Find(i18n.T("Cancel")); ok {
+				t.Errorf("× shows while the work is not slow: %q", firstTexts(tt))
+			}
+			slow := composing
+			slow.StoppedAt = now.Add(-pillSlowAfter - time.Second)
+			tt = draw(slow)
+			if tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("slow: time brought Use transcript: %q", firstTexts(tt))
+			}
+			r, ok := tt.Find(i18n.T("Cancel"))
+			if !ok {
+				t.Fatalf("slow: no ×: %q", firstTexts(tt))
+			}
+			if right := float32(layout.Pad + a.ov.w); r.X+r.W > right || a.ov.h != layout.WorkH {
+				t.Errorf("slow: × ends at %v, the capsule (%d high) at %v", r.X+r.W, a.ov.h, right)
+			}
+		})
+	}
+}
+
+// TestPillAlignment: the capture bar's row starts at the left, as its
+// text does, on both faces, whatever Overlay.Align says (one axis,
+// no row centred; wall 181: the dark face centred the row over text at
+// the left, the light face did not).
+func TestPillAlignment(t *testing.T) {
+	title := i18n.T("Transcribe")
+	at := func(dark bool, align string) float32 {
+		t.Helper()
+		a, _, _ := newTestApp(t)
+		a.prefs.Overlay.LiveLines, a.prefs.Overlay.Dark, a.prefs.Overlay.Align = true, dark, align
+		now := time.Now()
+		snap(a, session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Recording, StartedAt: now, HeardAt: now,
+			Levels: wave(), Partial: "Meet at three tomorrow, no, on Thursday"})
+		a.refreshSessionOverlay(now)
+		w, h := a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad
+		tt := hudTester(func(c *ui.Context) {
+			sessionOverlayView(c, &a.ov.projection.view, a.currentSessionOverlayLayout(), a,
+				sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, sessionOverlayAnimation{},
+				a.postSessionOverlayMeasurements, func() { a.ov.reveal = false })
+		}, w, h)
+		tt.Frame()
+		tt.Frame()
+		r, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("dark=%v align=%q: no %q in the pill", dark, align, title)
+		}
+		return r.X
+	}
+	near := func(a, b float32) bool { return a-b <= 0.75 && b-a <= 0.75 }
+	left := at(false, settings.AlignLeft)
+	for _, look := range []struct {
+		dark  bool
+		align string
+	}{{false, ""}, {true, ""}, {true, settings.AlignLeft}} {
+		if x := at(look.dark, look.align); !near(x, left) {
+			t.Errorf("dark=%v align=%q: the row's words start at %.1f, not %.1f", look.dark, look.align, x, left)
+		}
+	}
+	if left > float32(layout.Pad+layout.PillPadX+layout.IconSlot+layout.Gap)+1 {
+		t.Errorf("the row's words start at %.1f: not after the icon at the left", left)
+	}
+}
+
+// TestPillHasNoRecordingTime: the bar never shows how long it has recorded,
+// not even with overlay.showTime on from an earlier Voxt.
+func TestPillHasNoRecordingTime(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Overlay.ShowTime = true
+	now := time.Now()
+	heard := now.Add(-75 * time.Second)
+	snap(a, session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Recording, StartedAt: heard, HeardAt: heard, Levels: wave()})
+	a.refreshSessionOverlay(now)
+	tt := hudTester(func(c *ui.Context) {
+		sessionOverlayView(c, &a.ov.projection.view, a.currentSessionOverlayLayout(), a,
+			sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, sessionOverlayAnimation{},
+			a.postSessionOverlayMeasurements, func() { a.ov.reveal = false })
+	}, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+	tt.Frame()
+	if !has(tt, "Transcribe") || has(tt, "1:15") {
+		t.Errorf("the bar shows %q", tt.Texts())
+	}
+}

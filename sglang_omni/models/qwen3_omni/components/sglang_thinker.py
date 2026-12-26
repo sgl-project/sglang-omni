@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang text-only thinker wrapper for Qwen3-Omni.
 
-The upstream SGLang Qwen3-Omni class builds ``thinker.audio_tower`` and
-``thinker.visual`` inside the thinker process. Our pipeline already owns those
+The upstream SGLang Qwen3-Omni class builds thinker.audio_tower and
+thinker.visual inside the thinker process. Our pipeline already owns those
 encoders as standalone stages and injects their embeddings before thinker
 prefill, so this wrapper keeps only the text model and LM head.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -34,7 +35,6 @@ from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeSparseMoeBlock
 from sglang.srt.models.qwen3_vl_moe import Qwen3MoeLLMModel, load_fused_expert_weights
 from sglang.srt.runtime_context import get_exec, max_prefill_buffer_tokens
-from sglang.srt.utils import add_prefix, logger
 from transformers import PretrainedConfig
 
 from sglang_omni.models.qwen3_omni.components.thinker_fused_rope import (
@@ -45,6 +45,9 @@ from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
     compile_sampler_functions,
 )
+from sglang_omni.utils.misc import add_prefix
+
+logger = logging.getLogger(__name__)
 
 
 def config_uses_mrope(config: PretrainedConfig) -> bool:
@@ -103,11 +106,15 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
 
     # Set by a speculative draft that reads the target's intermediate hidden states.
     capture_aux_hidden_states: bool = False
+    # The layer inputs each reader captures; the model captures their union, in layer order.
+    talker_capture_layer_ids: tuple[int, ...] = ()
+    draft_capture_layer_ids: tuple[int, ...] = ()
+    is_talker_reading_final_layer: bool = False
 
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -134,7 +141,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 prefix=add_prefix("lm_head", prefix),
             )
         self.logits_processor = LogitsProcessor(self.config)
-        self.fused_rope_gate = install_thinker_fused_rope(self.model)
+        install_thinker_fused_rope(self.model)
         # note (ratish): a quantized MoE can share one activation scale across rows,
         # so a padded row's experts could change the live rows' rounding.
         self.decode_live_rows: DecodeLiveRows | None = None
@@ -168,11 +175,48 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         else:
             pass
         # Note (wenyao): the final layer uses normalized output; auxiliary states hold layer inputs.
-        self.model.layers_to_capture = (
-            [accept_hidden_layer]
-            if accept_hidden_layer < self.config.num_hidden_layers
-            else []
+        self.is_talker_reading_final_layer = (
+            accept_hidden_layer == self.config.num_hidden_layers
         )
+        self.talker_capture_layer_ids = (
+            () if self.is_talker_reading_final_layer else (accept_hidden_layer,)
+        )
+        self.capture_layers()
+
+    def capture_layers(self) -> None:
+        """Capture the layers the talker and the draft read, each once."""
+        if self.is_talker_reading_final_layer and self.draft_capture_layer_ids:
+            # note (wenchen76): a draft's captures replace the normalized output in the
+            # captured hidden states, so the talker could not read its final layer.
+            raise ValueError(
+                "a speculative draft cannot serve a talker that accepts the "
+                "thinker's final layer"
+            )
+        else:
+            pass
+        self.model.layers_to_capture = sorted(
+            {*self.talker_capture_layer_ids, *self.draft_capture_layer_ids}
+        )
+
+    def select_captured_hidden_states(
+        self, hidden_states: torch.Tensor, layer_ids: tuple[int, ...]
+    ) -> torch.Tensor:
+        """The columns of a capture that hold layer_ids, in layer order."""
+        captured_layer_ids = self.model.layers_to_capture
+        if list(layer_ids) == captured_layer_ids:
+            return hidden_states
+        else:
+            hidden_size = self.config.hidden_size
+            columns = [captured_layer_ids.index(layer_id) for layer_id in layer_ids]
+            return torch.cat(
+                [
+                    hidden_states[
+                        ..., column * hidden_size : (column + 1) * hidden_size
+                    ]
+                    for column in columns
+                ],
+                dim=-1,
+            )
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.model.embed_tokens
@@ -186,20 +230,22 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         if layer_ids is None:
             # A draft that names no layers reads the early, middle and late stream.
             num_layers = self.config.num_hidden_layers
-            self.model.set_eagle3_layers_to_capture(
-                [2, num_layers // 2, num_layers - 3]
+            self.draft_capture_layer_ids = tuple(
+                sorted({2, num_layers // 2, num_layers - 3})
             )
         else:
-            self.model.set_eagle3_layers_to_capture(
-                [layer_id + 1 for layer_id in layer_ids]
+            self.draft_capture_layer_ids = tuple(
+                sorted({layer_id + 1 for layer_id in layer_ids})
             )
+        self.capture_layers()
 
     def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
         """Capture the residual stream after each named layer for a DFlash draft."""
         self.capture_aux_hidden_states = True
-        self.model.set_dflash_layers_to_capture(
-            [layer_id + 1 for layer_id in layer_ids]
+        self.draft_capture_layer_ids = tuple(
+            sorted({layer_id + 1 for layer_id in layer_ids})
         )
+        self.capture_layers()
 
     def forward(
         self,
@@ -215,10 +261,6 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         del get_embedding, omni_prefill_rids
         if forward_batch.mrope_positions is not None:
             positions = forward_batch.mrope_positions
-        else:
-            pass
-        if self.fused_rope_gate is not None:
-            self.fused_rope_gate.evaluate(positions, forward_batch)
         else:
             pass
         # note (ratish): padded decode-graph rows write KV slot 0, which the allocator
@@ -335,7 +377,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             f"counts in {time.perf_counter() - start:.1f} s"
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load only thinker text/LM-head weights from the Omni checkpoint."""
         stacked_params_mapping = [
             (".qkv_proj", ".q_proj", "q"),
@@ -344,7 +386,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             ("gate_up_proj", "up_proj", 1),
             ("gate_up_proj", "gate_proj", 0),
         ]
-        base_expert_params_mapping = FusedMoE.make_expert_params_mapping(
+        split_expert_params_mapping = FusedMoE.make_expert_params_mapping(
             ckpt_gate_proj_name="gate_proj",
             ckpt_down_proj_name="down_proj",
             ckpt_up_proj_name="up_proj",
@@ -388,16 +430,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             else:
                 pass
 
-            is_fused_expert = False
-            expert_params_mapping = base_expert_params_mapping
-
             for param_name, weight_name, shard_id in stacked_params_mapping:
-                if "experts.gate_up_proj" in name or "experts.down_proj" in name:
-                    is_fused_expert = True
-                    expert_params_mapping = fused_expert_params_mapping
-                else:
-                    pass
-
                 if weight_name not in name:
                     continue
                 else:
@@ -408,20 +441,32 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                     pass
 
                 mapped = name.replace(weight_name, param_name)
-                if mapped.endswith(ignore_suffixes) and mapped not in params_dict:
-                    continue
-                else:
-                    pass
                 param = params_dict.get(mapped)
                 if param is None:
                     continue
                 else:
                     pass
                 loaded_weight = preprocess_weight(mapped, loaded_weight)
-                weight_loader = getattr(param, "weight_loader", default_weight_loader)
-                weight_loader(param, loaded_weight, shard_id)
+                weight_loader = getattr(param, "weight_loader", None)
+                if (
+                    not callable(weight_loader)
+                    or weight_loader is default_weight_loader
+                ):
+                    raise ValueError(
+                        f"Thinker tensor {name} needs a shard-aware loader for {mapped}"
+                    )
+                else:
+                    weight_loader(param, loaded_weight, shard_id)
                 break
             else:
+                is_fused_expert = (
+                    "experts.gate_up_proj" in name or "experts.down_proj" in name
+                )
+                expert_params_mapping = (
+                    fused_expert_params_mapping
+                    if is_fused_expert
+                    else split_expert_params_mapping
+                )
                 is_expert_weight = False
                 for mapping in expert_params_mapping:
                     param_name, weight_name, expert_id, shard_id = mapping
@@ -450,33 +495,95 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                                 num_experts,
                             )
                     else:
-                        if (
-                            mapped.endswith(ignore_suffixes)
-                            and mapped not in params_dict
-                        ):
-                            continue
+                        param = params_dict.get(mapped)
+                        if param is None and mapped.endswith("_weight_packed"):
+                            fused_name = mapped[: -len("_packed")]
+                            fused_param = params_dict.get(fused_name)
+                            if fused_param is None:
+                                pass
+                            elif fused_param.dtype != torch.uint8:
+                                raise ValueError(
+                                    f"Packed thinker expert tensor {name} needs a uint8 "
+                                    f"parameter, but {fused_name} is {fused_param.dtype}"
+                                )
+                            else:
+                                mapped = fused_name
+                                param = fused_param
                         else:
                             pass
-                        param = params_dict.get(mapped)
-                        if param is None:
+                        is_byte_scale = (
+                            name.endswith(".weight_scale")
+                            and loaded_weight.dtype == torch.uint8
+                        )
+                        if param is None and (
+                            name.endswith(".weight_packed") or is_byte_scale
+                        ):
+                            raise ValueError(
+                                f"Packed thinker expert tensor {name} has no parameter "
+                                f"{mapped}; check the checkpoint's quantization scheme"
+                            )
+                        elif param is None:
                             continue
+                        elif name.endswith(".weight_packed") and (
+                            loaded_weight.is_floating_point()
+                            or (loaded_weight.dtype == torch.uint8)
+                            != (param.dtype == torch.uint8)
+                        ):
+                            raise ValueError(
+                                f"Packed thinker expert tensor {name} ({loaded_weight.dtype}) "
+                                f"does not match parameter {mapped} ({param.dtype}); "
+                                "MXFP4 packs FP4 into uint8 on both sides"
+                            )
+                        elif is_byte_scale and param.dtype != torch.uint8:
+                            raise ValueError(
+                                f"Thinker expert scale {name} needs a uint8 parameter, "
+                                f"but {mapped} is {param.dtype}"
+                            )
+                        elif (
+                            name.endswith(".weight_scale")
+                            and param.dtype == torch.uint8
+                            and not is_byte_scale
+                        ):
+                            raise ValueError(
+                                f"Thinker expert scale {name} must be uint8 E8M0 bytes "
+                                f"for {mapped}, got {loaded_weight.dtype}"
+                            )
                         else:
                             pass
                         loaded_weight = preprocess_weight(mapped, loaded_weight)
-                        weight_loader = getattr(
-                            param, "weight_loader", default_weight_loader
-                        )
-                        weight_loader(
-                            param,
-                            loaded_weight,
-                            mapped,
-                            shard_id=shard_id,
-                            expert_id=expert_id,
-                        )
+                        weight_loader = getattr(param, "weight_loader", None)
+                        if (
+                            not callable(weight_loader)
+                            or weight_loader is default_weight_loader
+                        ):
+                            raise ValueError(
+                                f"Thinker expert tensor {name} needs a shard-aware loader for {mapped}"
+                            )
+                        else:
+                            weight_loader(
+                                param,
+                                loaded_weight,
+                                mapped,
+                                shard_id=shard_id,
+                                expert_id=expert_id,
+                            )
                     break
                 else:
                     if is_expert_weight:
                         continue
+                    else:
+                        pass
+                    if "mlp.experts." in name and (
+                        name.endswith(".weight_packed")
+                        or (
+                            name.endswith(".weight_scale")
+                            and loaded_weight.dtype == torch.uint8
+                        )
+                    ):
+                        raise ValueError(
+                            f"Packed thinker expert tensor {name} does not match any "
+                            f"configured expert (num_experts={num_experts})"
+                        )
                     else:
                         pass
                     if name.endswith(ignore_suffixes) and name not in params_dict:
@@ -492,8 +599,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                         weight_loader(param, loaded_weight)
                     elif name.startswith(("model.", "lm_head.")):
                         logger.warning(
-                            "Loaded thinker weight %s not found in text-only params",
-                            name,
+                            f"Loaded thinker weight {name} not found in text-only params"
                         )
                     else:
                         pass

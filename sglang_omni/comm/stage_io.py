@@ -27,6 +27,7 @@ from sglang_omni.proto.messages import (
     StageDataRef,
     StreamChunkBatchMessage,
 )
+from sglang_omni.proto.session import SessionIdentityDict
 from sglang_omni.relay.base import Relay, RelayOperation
 from sglang_omni.relay.shm import ShmRelay
 
@@ -375,6 +376,8 @@ class BatchedStreamChunk:
     chunk_id: int
     data: torch.Tensor
     metadata: dict[str, object] | None
+    generation: int = 0
+    session_sampling_identity: SessionIdentityDict | None = None
 
 
 def pack_stream_chunk_batch(
@@ -393,6 +396,7 @@ def pack_stream_chunk_batch(
         else:
             pass
         tensor_bytes.append(flat.view(torch.uint8).numpy().tobytes())
+    generations = [chunk.generation for chunk in chunks]
     return StreamChunkBatchMessage(
         from_stage=from_stage,
         to_stage=to_stage,
@@ -403,6 +407,12 @@ def pack_stream_chunk_batch(
         tensor_bytes=tensor_bytes,
         pickled_metadata=pickle.dumps([chunk.metadata for chunk in chunks]),
         replica_bindings=replica_bindings,
+        generations=generations if any(g > 0 for g in generations) else None,
+        session_sampling_identities=(
+            [chunk.session_sampling_identity for chunk in chunks]
+            if any(chunk.session_sampling_identity is not None for chunk in chunks)
+            else None
+        ),
     )
 
 
@@ -410,13 +420,32 @@ def unpack_stream_chunk_batch(
     message: StreamChunkBatchMessage,
 ) -> list[BatchedStreamChunk]:
     chunks: list[BatchedStreamChunk] = []
-    for request_id, chunk_id, dtype_name, shape, chunk_bytes, metadata in zip(
+    generations = (
+        message.generations
+        if message.generations is not None
+        else [0] * len(message.request_ids)
+    )
+    sampling_identities = message.session_sampling_identities or [None] * len(
+        message.request_ids
+    )
+    for (
+        request_id,
+        chunk_id,
+        dtype_name,
+        shape,
+        chunk_bytes,
+        metadata,
+        generation,
+        sampling_identity,
+    ) in zip(
         message.request_ids,
         message.chunk_ids,
         message.dtypes,
         message.shapes,
         message.tensor_bytes,
         pickle.loads(message.pickled_metadata),
+        generations,
+        sampling_identities,
         strict=True,
     ):
         if type(chunk_bytes) is not bytes:
@@ -436,7 +465,12 @@ def unpack_stream_chunk_batch(
             data = torch.empty(shape, dtype=dtype)
         chunks.append(
             BatchedStreamChunk(
-                request_id=request_id, chunk_id=chunk_id, data=data, metadata=metadata
+                request_id=request_id,
+                chunk_id=chunk_id,
+                data=data,
+                metadata=metadata,
+                generation=generation,
+                session_sampling_identity=sampling_identity,
             )
         )
     return chunks
@@ -726,6 +760,7 @@ async def send_stream_signal(
     is_done: bool = False,
     error: str | None = None,
     replica_bindings: dict[str, int] | None = None,
+    generation: int = 0,
 ) -> None:
     await control_plane.send_to_stage(
         target_stage,
@@ -738,6 +773,7 @@ async def send_stream_signal(
             is_done=is_done,
             error=error,
             replica_bindings=replica_bindings,
+            generation=generation,
         ),
     )
 

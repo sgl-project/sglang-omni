@@ -26,6 +26,8 @@ sgl-omni serve \
 
 On a fresh install, the first launch also builds FlashInfer kernels, which can take longer than the default 600 second startup timeout. Set `SGLANG_OMNI_STARTUP_TIMEOUT=1800` for that launch.
 
+The [NVFP4 checkpoint](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4) loads through SGLang's ModelOpt mixed-precision path: its Mamba projections and 128 speech encoder linears are FP8, and its experts, shared experts, and attention projections are NVFP4. Native NVFP4 kernels require a Blackwell GPU. On SM100 Blackwell GPUs, launch automatically selects `flashinfer_cutlass` for MoE (avoiding unpadded static-activation TRT-LLM NVFP4 MoE at hidden size 2688) and `flashinfer_trtllm` for dense FP4 GEMMs (avoiding post-readiness CuTe-DSL JIT compilation on variable audio prefill lengths). Alternatively, set `SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1` with `--asr.engine.moe_runner_backend flashinfer_trtllm` to run 512-aligned TRT-LLM NVFP4 MoE with per-token activation scaling. On Hopper GPUs, both dense NVFP4 linears and MoE layers automatically select Marlin to run NVFP4 weights with BF16 activations. To override the dense FP4 GEMM backend explicitly, pass `--asr.engine.fp4_gemm_runner_backend` (for example `marlin`, `flashinfer_cutedsl`, `flashinfer_cutlass`, or `flashinfer_trtllm`).
+
 The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to mono 16 kHz, and keeps each upload as one decoder request. Measured transcripts are the short clips in [Short-clip validation](#short-clip-validation): 4.352 s and 5.855 s. A one-hour recording can repeat sentences until the 16384-token response budget. The HTTP status stays 200. `json` and `verbose_json` then include `"finish_reason": "length"`. `text` sets `X-Finish-Reason: length`. A stream puts the same reason on `transcript.text.done`. The encoder processes the recording in checkpoint-defined windows with left and right context; the default checkpoint uses 40-second core windows.
 
 | Setting | Default | Purpose |
@@ -65,21 +67,20 @@ Set `stream=true` to receive text deltas as Server-Sent Events. The server encod
 
 ## MTP decoding
 
-The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. MTP is off by default, and the launch above does not load it. Enable it with:
+The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. On CUDA, the launch above serves it by default on a GPU with at least 128 GiB of memory, such as an H200, at the revision `sglang_omni/speculative/draft_registry.py` pins. On a smaller GPU it serves without the draft, because the draft's verify state does not fit beside the weights at the default 64 slots (see below). To serve without it on any GPU:
 
 ```bash
 sgl-omni serve \
   --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
   --model-name nemotron-transcribe \
   --mem-fraction-static 0.85 \
-  --asr.engine.revision c17667641642c4265ff2b7037dd101b7d4567634 \
-  --asr.engine.speculative_algorithm NEXTN \
+  --asr.engine.disable_speculative_decoding true \
   --port 8000
 ```
 
-The revision pins the checkpoint whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave `speculative_draft_model_path` and `speculative_draft_model_revision` unset. The draft proposes 3 tokens per step by default (`speculative_num_steps 3`, `speculative_num_draft_tokens 4`).
+The registry pins the checkpoint revision whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave `speculative_draft_model_path` and `speculative_draft_model_revision` unset. The draft proposes 3 tokens per step by default (`speculative_num_steps 3`, `speculative_num_draft_tokens 4`).
 
-On one H100 80 GB, the launch above runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot. Limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):
+On one H100 80 GB, MTP at the default 64 slots runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot, 11.7 GB at 64 slots. To use MTP there, limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):
 
 ```bash
 sgl-omni serve \
@@ -97,12 +98,12 @@ Usage notes:
 - Keep `speculative_eagle_topk 1` and set `speculative_num_draft_tokens` to `speculative_num_steps` plus one. The MTP layer drafts a single chain, and the launch fails with the setting to change otherwise.
 - `EAGLE` is accepted as another name for `NEXTN`. Separate draft models, EAGLE3, multi-layer EAGLE, and mixed chunking are rejected at launch.
 - The launch fails if the checkpoint is missing any `llm.mtp.*` tensor the draft needs, or has one the draft cannot place.
-- To disable MTP in a config that enables it, add `--asr.engine.disable_speculative_decoding true`.
+- To disable MTP where it is on, add `--asr.engine.disable_speculative_decoding true`.
 - Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` with the acceptance statistics on `json` and `verbose_json` responses.
 
 - `--asr.engine.speculative_num_steps 7` raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.
 
-Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--unique-audio`:
+Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--inputs unique`:
 
 | Client concurrency | No draft RTFx | MTP RTFx | Speedup |
 | --- | ---: | ---: | ---: |
@@ -113,6 +114,8 @@ Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5
 Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% of drafts are accepted. Averaged over the three concurrencies, corpus WER is 0.977% without the draft and 0.952% with it. Verify and plain decode run different kernels, so a near-tie token can flip and a few transcripts differ. The mean absolute WER change between the two modes is at most 0.043 percentage points, close to the 0.023 to 0.030 points between two runs without the draft.
 
 On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.
+
+On Intel XPU the draft is opt-in and needs tensor parallelism: four Arc Pro B60 cards serve it at 16 slots, 1.29-1.40x the requests per second of the 64-slot server without a draft at 1 concurrent request and 1.16-1.20x at 64. The [XPU guide](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) has the launch and the oneCCL version it needs. The draft verifies greedily there, so a request that samples more than one token returns HTTP 400.
 
 ## Compile the encoder
 
@@ -157,10 +160,10 @@ Use the shared ASR benchmark against the server name from the launch command:
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset seedtts
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path nemotron-transcribe \
-  --concurrencies 1,16 --repeats 3 --warmup \
-  --disable-resource-monitor
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model nemotron-transcribe \
+  --concurrency 1,16 --repeats 3 --cache warm \
+  --no-monitor
 ```
 
 This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.

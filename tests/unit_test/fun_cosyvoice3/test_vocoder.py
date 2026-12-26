@@ -1046,7 +1046,7 @@ def prepare_vocoder_startup(
     monkeypatch.setattr(
         stages,
         "load_cosyvoice3_flow_hift",
-        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False: (
+        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False, load_vocoder_only=False: (
             loaded_flow,
             FakeHiFT(),
         ),
@@ -1581,17 +1581,26 @@ def test_a_pool_of_the_prefix_warmup_blocks_runs_both_warmup_hops(
         "engine_headroom_bytes",
         "expected_share_ceiling_bytes",
         "expected_headroom_bytes",
+        "step_options",
     ),
     [
-        (None, None, 3 * 2**29, None, 3 * 2**29),
-        (2.0, None, 3 * 2**29, None, 3 * 2**29),
-        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29),
+        (None, None, 3 * 2**29, None, 3 * 2**29, {}),
+        (
+            2.0,
+            None,
+            3 * 2**29,
+            None,
+            3 * 2**29,
+            {"generated_tokens_per_row": 1500},
+        ),
+        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29, {}),
         (
             None,
             None,
             0,
             None,
             int(2**33 * (1 - FunCosyVoice3EngineBuilder.mem_fraction_static)),
+            {},
         ),
     ],
 )
@@ -1602,6 +1611,7 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
     engine_headroom_bytes: int,
     expected_share_ceiling_bytes: int | None,
     expected_headroom_bytes: int,
+    step_options: dict[str, int],
 ) -> None:
     """A declared share's baseline counted memory an earlier stage had freed but the
     allocator still cached, so the pool took that memory beyond the share."""
@@ -1683,10 +1693,14 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
         flow_batch_admission_frames=3,
         enable_dit_torch_compile=False,
         total_gpu_memory_fraction=vocoder_fraction,
+        **step_options,
     )
 
+    expected_tokens = step_options.get(
+        "generated_tokens_per_row", FunCosyVoice3EngineBuilder.context_length
+    )
     assert events == [
-        ("measure", (4, FunCosyVoice3EngineBuilder.context_length)),
+        ("measure", (4, expected_tokens)),
         (
             "pool",
             (
@@ -1727,7 +1741,9 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         fp16: bool,
         autocast_dtype: torch.dtype | None,
         enable_flow_estimator_trt: bool,
+        load_vocoder_only: bool,
     ) -> tuple[stages.FunCosyVoice3Flow, FakeHiFT]:
+        assert not load_vocoder_only
         loaded_bytes.append(load_bytes)
         return flow, FakeHiFT()
 

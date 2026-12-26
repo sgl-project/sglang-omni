@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -37,11 +37,11 @@
         },
         {
           "id": "command",
-          "label": "⌘ combination"
+          "label": "Right ⌘ combination"
         },
         {
           "id": "mouseMiddle",
-          "label": "Middle mouse + fn⇧"
+          "label": "Middle mouse + fn ⇧"
         }
       ],
       "preset_selected": "fn (Auralink's keys)",
@@ -62,7 +62,7 @@
           "problems": null
         },
         {
-          "title": "Rewrite",
+          "title": "Ask",
           "keys": "fn ⌃",
           "problems": null
         },

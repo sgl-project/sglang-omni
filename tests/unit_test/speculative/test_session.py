@@ -25,6 +25,7 @@ from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
@@ -84,7 +85,7 @@ class SessionPools:
                 page_size=1,
                 enable_kv_cache_events=False,
                 eviction_policy="lru",
-                tree_components=(ComponentType.FULL,),
+                tree_slots=tree_slots_of((ComponentType.FULL,)),
             )
         )
         self.session_controller = SessionController(self.tree_cache)
@@ -92,7 +93,6 @@ class SessionPools:
         self.max_req_len = CONTEXT_TOKENS
         self.max_running_requests = 4
         self.waiting_queue: list[Req] = []
-        self.chunked_req = None
         self.adapter = TinyTextAdapter(
             DraftSessionKV(self.target, rotary_table(10000.0))
         )
@@ -315,7 +315,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
     pools.append("b", "b1", [4, 5, 6], 4)
     expected_refusal = "session KV capacity exhausted" if reserve_tokens else None
     assert pools.bridge.check_session_capacity("b1") == expected_refusal
-    assert pools.adapter.history_capacities == [56 - reserve_tokens] * 2
+    assert pools.adapter.history_capacities == [58 - reserve_tokens] * 2
 
 
 @pytest.mark.parametrize(

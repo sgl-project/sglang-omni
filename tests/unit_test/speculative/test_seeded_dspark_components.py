@@ -17,11 +17,7 @@ from sglang.srt.speculative.dspark_components.dspark_draft import (
 )
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 
-from sglang_omni.sampling.speculative_noise import (
-    ACCEPTANCE_NOISE_SEED_SALT,
-    DRAFT_NOISE_SEED_SALT,
-    RESIDUAL_NOISE_SEED_SALT,
-)
+from sglang_omni.sampling.speculative_noise import DRAFT_NOISE_SEED_SALT
 from sglang_omni.speculative import seeded_dspark
 from sglang_omni.speculative.seeded_dspark import (
     SeededDraftProposer,
@@ -58,8 +54,21 @@ def device(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> s
             assert positions.tolist() == [17, 29]
             return torch.full((seeds.numel(), column_count), 0.5)
 
-        monkeypatch.setattr(seeded_dspark, "seeded_uniform_noise", fixed_draws)
+        def fixed_verify_draws(
+            seeds: torch.Tensor,
+            positions: torch.Tensor,
+            *,
+            draft_count: int,
+            vocab_size: int,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            assert seeds.tolist() == [0, 42]
+            assert positions.tolist() == [17, 29]
+            return torch.full((seeds.numel(), draft_count), 0.5), torch.full(
+                (seeds.numel(), vocab_size), 0.5
+            )
+
         monkeypatch.setattr(seeded_dspark, "seeded_exponential_noise", fixed_draws)
+        monkeypatch.setattr(seeded_dspark, "seeded_verify_noise", fixed_verify_draws)
     else:
         pass
     return request.param
@@ -158,9 +167,9 @@ def test_seeded_proposal_and_verification_keep_committed_token_prefix(
     monkeypatch.setattr(proposer, "_run_forward", Mock(return_value=forward))
     monkeypatch.setattr(proposer, "_base_logits_context", nullcontext)
     exponential_draws = Mock(wraps=seeded_dspark.seeded_exponential_noise)
-    acceptance_draws = Mock(wraps=seeded_dspark.seeded_uniform_noise)
+    verify_draws = Mock(wraps=seeded_dspark.seeded_verify_noise)
     monkeypatch.setattr(seeded_dspark, "seeded_exponential_noise", exponential_draws)
-    monkeypatch.setattr(seeded_dspark, "seeded_uniform_noise", acceptance_draws)
+    monkeypatch.setattr(seeded_dspark, "seeded_verify_noise", verify_draws)
     proposal = proposer.propose(
         batch=None,
         draft_input=None,
@@ -212,9 +221,11 @@ def test_seeded_proposal_and_verification_keep_committed_token_prefix(
     assert [call.kwargs["salt"] for call in exponential_draws.call_args_list] == [
         DRAFT_NOISE_SEED_SALT,
         DRAFT_NOISE_SEED_SALT,
-        RESIDUAL_NOISE_SEED_SALT,
     ]
-    assert acceptance_draws.call_args.kwargs["salt"] == ACCEPTANCE_NOISE_SEED_SALT
+    assert verify_draws.call_args.kwargs == {
+        "draft_count": gamma,
+        "vocab_size": vocab_size,
+    }
     assert accepted.correct_len.tolist() == [2, 0]
     assert accepted.new_seq_lens.tolist() == [20, 30]
     assert accepted.bonus.tolist() == [3, rejected_bonus.item()]
