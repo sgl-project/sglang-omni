@@ -557,12 +557,56 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             {"type": "response.output_audio.delta", "delta": "b"}
         )
         await self.hooks.on_front_event(
+            {"type": "response.output_audio.delta", "response_id": None, "delta": "b"}
+        )
+        await self.hooks.on_front_event(
             {"type": "response.created", "response": {"id": "r2"}}
         )
         await self.hooks.on_front_event(
             {"type": "response.output_audio.delta", "delta": "c"}
         )
         self.assertEqual(played, ["a", "cleared", "c"])
+
+    async def test_a_stopped_response_cannot_start_a_task_or_speak_again(self) -> None:
+        """A late call from a stopped response used to run during the next reply."""
+        played: list[str] = []
+        self.hooks.audio.put = played.append
+        self.hooks.audio.clear = played.clear
+        await self.hooks.on_front_event(
+            {"type": "response.created", "response": {"id": "old"}}
+        )
+        await self.gateway.stop("button")
+        await self.hooks.on_front_event(
+            {"type": "response.created", "response": {"id": "new"}}
+        )
+        for response in ("old", "new"):
+            await self.hooks.on_front_event(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": response,
+                    "delta": response,
+                }
+            )
+            await self.hooks.on_front_event(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": response,
+                    "call_id": response,
+                    "name": "computer_task",
+                    "arguments": {"instruction": f"open {response}"},
+                }
+            )
+            await asyncio.sleep(0)
+        await self.hooks.on_front_event(
+            {"type": "response.done", "response": {"id": "old", "status": "cancelled"}}
+        )
+        self.assertEqual(list(self.results()), ["new"])
+        self.assertEqual(played, ["new"])
+        await self.hooks.on_front_event({"type": "response.created", "response": {}})
+        await self.hooks.on_front_event(
+            {"type": "response.output_audio.delta", "response_id": None, "delta": "ok"}
+        )
+        self.assertEqual(played, ["new", "ok"])
 
     async def test_a_typed_task_is_announced(self) -> None:
         # The gateway started this task itself (typed in the page): no run_task speaks for it.

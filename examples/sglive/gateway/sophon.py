@@ -455,9 +455,7 @@ class SophonFront(FrontHooks):
         self.task_failed = (
             False  # the executor ended the running task as failed or stuck
         )
-        # The voice's response being received, and the one a stop cut off: its remaining audio is not played.
         self.response_id: str | None = None
-        self.muted_response: str | None = None
         # What Sophon said, as (time, text) pieces: an outcome that only repeats it (or the request) is not said again.
         self.voice_log: collections.deque[tuple[float, str]] = collections.deque(
             maxlen=400
@@ -500,11 +498,13 @@ class SophonFront(FrontHooks):
             return True
         if kind == "response.created":
             self.response_id = (event.get("response") or {}).get("id")
+        elif kind.startswith("response.output") and (
+            (event.get("response_id") or self.response_id)
+            in self.gateway.cancelled_response_ids
+        ):
+            return True
         elif kind == "response.output_audio.delta":
-            if self.muted_response is None or self.response_id != self.muted_response:
-                self.audio.put(event["delta"])
-            else:
-                pass
+            self.audio.put(event["delta"])
             return True
         else:
             pass
@@ -512,8 +512,15 @@ class SophonFront(FrontHooks):
             kind == "response.done"
             and (event.get("response") or {}).get("status") == "cancelled"
         ):
-            # The user spoke over the voice: what is not yet passed to the page is dropped.
-            self.audio.clear()
+            response_id = event["response"].get("id") or self.response_id
+            if response_id is not None:
+                self.gateway.remember_cancelled_response(response_id)
+            else:
+                pass
+            if response_id == self.response_id:
+                self.audio.clear()
+            else:
+                pass
         elif kind in (
             "response.output_audio_transcript.delta",
             "response.output_text.delta",
@@ -545,7 +552,7 @@ class SophonFront(FrontHooks):
         self.ready_for = None
         # What the lost session had queued is not played on: the new session would only queue behind it.
         self.audio.clear()
-        self.response_id = self.muted_response = None
+        self.response_id = None
         if self.brain and gateway.executor and self.running():
             # Only the voice hears "stop" in this mode: the task waits until it is back. Words not yet decided on were
             # heard by the lost session only.
@@ -655,7 +662,10 @@ class SophonFront(FrontHooks):
                 pass
             # What the voice was saying when the task was stopped is not played on, and its reply ends here, so that
             # what is said about the stop is heard at once.
-            self.muted_response = self.response_id
+            if self.response_id is not None:
+                self.gateway.remember_cancelled_response(self.response_id)
+            else:
+                pass
             self.audio.clear()
             if self.brain:
                 await self.send({"type": "response.cancel"})
@@ -711,6 +721,11 @@ class SophonFront(FrontHooks):
         """Sophon decided what the user wants; every call gets exactly one result."""
         gateway = self.gateway
         call_id, name = event.get("call_id", ""), event.get("name", "")
+        response_id = event.get("response_id")
+        if response_id in gateway.cancelled_response_ids:
+            return
+        else:
+            pass
         args = event.get("arguments") or {}
         if isinstance(args, str):
             try:
@@ -720,6 +735,10 @@ class SophonFront(FrontHooks):
         await gateway.broadcast(
             {"type": "sophon_call", "name": name, "arguments": args}
         )
+        if response_id in gateway.cancelled_response_ids:
+            return
+        else:
+            pass
         # A call made while the user is still talking answers what was said before; one made in the silence after the
         # words (Sophon often answers before the end of the utterance) is the decision on them.
         self.called_at = time.perf_counter()
