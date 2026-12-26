@@ -104,7 +104,7 @@ export class MotionView {
       })
       .then((renderer) => (this.renderer = renderer))
       .catch((error) => {
-        console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
+        console.info(`The motion is drawn as a stick figure: ${error.message}`);
         this.renderer = null;
       });
   }
