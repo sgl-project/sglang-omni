@@ -13,6 +13,7 @@ from sglang.srt.managers.io_struct import (
     CloseSessionReqInput,
     OpenSessionReqInput,
 )
+from sglang.srt.managers.utils import validate_input_length
 from sglang.srt.session.session_controller import SessionController
 
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
@@ -35,8 +36,15 @@ from sglang_omni.models.minicpm_o.session_adapters import (
     build_realtime_deployment,
 )
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
+from sglang_omni.pipeline.sessions import CoordinatorSessions, Session
+from sglang_omni.pipeline.types import SessionControlRejectedError
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
+from sglang_omni.proto.session import (
+    SessionIdentity,
+    SessionLimits,
+    SessionOperation,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     CONFIGURE,
@@ -147,12 +155,21 @@ def make_thinker_adapter(
     )
 
 
-def open_request(instructions: str = "Speak English.") -> OmniRequest:
+def open_request(
+    instructions: str = "Speak English.",
+    *,
+    max_new_tokens_per_unit: int | None = None,
+) -> OmniRequest:
+    sampling_kwargs: dict[str, object] = {"force_listen_count": 0}
+    if max_new_tokens_per_unit is not None:
+        sampling_kwargs["max_new_tokens_per_unit"] = max_new_tokens_per_unit
+    else:
+        pass
     return OmniRequest(
         None,
         params={
             "instructions": instructions,
-            **MiniCPMODuplexSampling(force_listen_count=0).model_dump(),
+            **MiniCPMODuplexSampling(**sampling_kwargs).model_dump(),
         },
     )
 
@@ -264,7 +281,9 @@ class FakeTreeCache:
 class FakeBridgeScheduler:
     """Minimal BridgeScheduler backed by a real SGLang SessionController."""
 
-    def __init__(self, *, max_req_len: int = 4096) -> None:
+    def __init__(
+        self, *, max_req_len: int = 4096, max_req_input_len: int | None = None
+    ) -> None:
         self.tree_cache = FakeTreeCache()
         self.session_controller = SessionController(self.tree_cache)
         self.req_to_token_pool = SimpleNamespace(free_slots=[0, 1, 2, 3])
@@ -276,6 +295,9 @@ class FakeBridgeScheduler:
         )
         self.model_config = SimpleNamespace(vocab_size=VOCAB_SIZE)
         self.max_req_len = max_req_len
+        self.max_req_input_len = (
+            max_req_len - 1 if max_req_input_len is None else max_req_input_len
+        )
         self.dirty_deferred_request_ids: set[str] = set()
         self.closed_sessions: list[str] = []
         self.opened_sessions: list[str] = []
@@ -1085,3 +1107,364 @@ def test_oversized_pre_unit0_instruction_update_is_rejected_cleanly() -> None:
 
     assert list(data.req.origin_input_ids[: len(old_prompt_ids)]) == old_prompt_ids
     assert adapter.states[SESSION].committed_prompt_ids == old_prompt_ids
+
+
+def test_mid_session_feasibility_matches_scheduler_max_req_input_len_boundary() -> None:
+    scheduler = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    adapter = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, adapter)
+    req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    adapter.open(SESSION, req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    tokenizer = adapter.tokenizer
+
+    run_bridge_unit(
+        bridge,
+        adapter,
+        0,
+        unit0_plan(tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    old_prompt_ids = encode_system_prompt(tokenizer, "Speak English.")
+    native_session = scheduler.session_controller.get(SESSION.id)
+    [last_req] = native_session.turns.values()
+    non_prompt_history_len = (
+        native_session.committed_origin_len
+        + len(last_req.output_ids)
+        - len(old_prompt_ids)
+    )
+    # Next unit carries unit_end (1) + unit marker (1) + 4 audio tokens = 6 tokens.
+    next_unit_len = 1 + len(later_unit_plan(tokenizer, audio_len=4)["token_ids"])
+    wrapper_len = len(encode_system_prompt(tokenizer, ""))
+    # Construct prompts whose total rebuilt input lengths hit 8190 (rejected) and 8189 (accepted).
+    chars_for_8190 = 8190 - non_prompt_history_len - next_unit_len - wrapper_len
+    chars_for_8189 = chars_for_8190 - 1
+    instr_8190 = "a" * chars_for_8190
+    instr_8189 = "b" * chars_for_8189
+
+    # 1) Control validation rejects 8190 synchronously without queuing or releasing KV.
+    control_payload = StagePayload("ctrl-8190", req, None)
+    control_op = SessionOperation(
+        operation="control",
+        session_identity=SESSION,
+        stages=(THINKER_STAGE,),
+        chunk=configure_chunk(instr_8190, apply_from_ms=1000),
+    )
+    [reply_8190] = bridge.apply_operation(control_payload, control_op)
+    assert reply_8190.data["controlled"] is False
+    assert "8189" in reply_8190.data["error"]
+    assert adapter.states[SESSION].pending_prompt_updates == []
+    assert len(scheduler.closed_sessions) == 0
+
+    # 2) Even if staged directly, create_session_request also rejects 8190 without releasing KV.
+    adapter.control(SESSION, configure_chunk(instr_8190, apply_from_ms=1000))
+    unit1_rejected, _ = run_bridge_unit(
+        bridge,
+        adapter,
+        1,
+        later_unit_plan(tokenizer, audio_len=4, fill=6.0),
+        [LISTEN_ID],
+        req,
+    )
+    assert len(scheduler.closed_sessions) == 0
+    assert (
+        list(unit1_rejected.session_request.origin_input_ids[: len(old_prompt_ids)])
+        == old_prompt_ids
+    )
+    assert adapter.states[SESSION].committed_prompt_ids == old_prompt_ids
+
+    # 3) On a fresh session, 8189 is accepted by both control validation and SGLang validate_input_length.
+    scheduler_ok = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    adapter_ok = make_thinker_adapter()
+    bridge_ok = ARSessionBridge(scheduler_ok, adapter_ok)
+    adapter_ok.open(SESSION, req)
+    bridge_ok.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge_ok.open_streaming_session(SESSION.id)
+    run_bridge_unit(
+        bridge_ok,
+        adapter_ok,
+        0,
+        unit0_plan(adapter_ok.tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    control_ok_payload = StagePayload("ctrl-8189", req, None)
+    control_ok_op = SessionOperation(
+        operation="control",
+        session_identity=SESSION,
+        stages=(THINKER_STAGE,),
+        chunk=configure_chunk(instr_8189, apply_from_ms=1000),
+    )
+    [reply_8189] = bridge_ok.apply_operation(control_ok_payload, control_ok_op)
+    assert reply_8189.data == {"controlled": True}
+    unit1_ok, _ = run_bridge_unit(
+        bridge_ok,
+        adapter_ok,
+        1,
+        later_unit_plan(adapter_ok.tokenizer, audio_len=4, fill=7.0),
+        [LISTEN_ID],
+        req,
+    )
+    assert len(scheduler_ok.closed_sessions) == 1
+    assert len(unit1_ok.session_request.origin_input_ids) == 8189
+    assert (
+        validate_input_length(
+            unit1_ok.session_request,
+            scheduler_ok.max_req_input_len,
+            allow_auto_truncate=False,
+        )
+        is None
+    )
+
+
+def test_pre_unit0_feasibility_matches_scheduler_max_req_input_len_boundary() -> None:
+    req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    adapter_reject = make_thinker_adapter()
+    adapter_reject.open(SESSION, req)
+    tokenizer = adapter_reject.tokenizer
+    old_prompt_ids = encode_system_prompt(tokenizer, "Speak English.")
+    plan = unit0_plan(tokenizer, "Speak English.", ref_len=3, audio_len=4)
+    tail_len = len(plan["token_ids"]) - len(old_prompt_ids)
+    wrapper_len = len(encode_system_prompt(tokenizer, ""))
+    chars_for_8190 = 8190 - tail_len - wrapper_len
+    chars_for_8189 = chars_for_8190 - 1
+
+    # 8190 tokens must be rejected on the pre-unit-0 path.
+    adapter_reject.control(
+        SESSION, configure_chunk("a" * chars_for_8190, apply_from_ms=0.0)
+    )
+    data_reject = adapter_reject.build(
+        SESSION, audio_chunk(0), StagePayload("req-0", req, plan)
+    )
+    assert (
+        list(data_reject.req.origin_input_ids[: len(old_prompt_ids)]) == old_prompt_ids
+    )
+    assert adapter_reject.states[SESSION].committed_prompt_ids == old_prompt_ids
+
+    # 8189 tokens must be accepted and pass SGLang validate_input_length(max_req_input_len=8190).
+    adapter_ok = make_thinker_adapter()
+    adapter_ok.open(SESSION, req)
+    instr_8189 = "b" * chars_for_8189
+    adapter_ok.control(SESSION, configure_chunk(instr_8189, apply_from_ms=0.0))
+    data_ok = adapter_ok.build(
+        SESSION, audio_chunk(0), StagePayload("req-0", req, plan)
+    )
+    expected_ids = encode_system_prompt(adapter_ok.tokenizer, instr_8189)
+    assert len(data_ok.req.origin_input_ids) == 8189
+    assert list(data_ok.req.origin_input_ids[: len(expected_ids)]) == expected_ids
+    assert validate_input_length(data_ok.req, 8190, allow_auto_truncate=False) is None
+
+
+@pytest.mark.asyncio
+async def test_rejected_instruction_update_propagates_to_client_and_keeps_config_synced() -> (
+    None
+):
+    scheduler = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    thinker = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, thinker)
+    bridge_req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    thinker.open(SESSION, bridge_req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    run_bridge_unit(
+        bridge,
+        thinker,
+        0,
+        unit0_plan(thinker.tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        bridge_req,
+    )
+    old_prompt_ids = encode_system_prompt(thinker.tokenizer, "Speak English.")
+
+    class BridgeControlClient(FakeSessionClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.identity = SESSION
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            del ready_timestamp_ns, ready_run_id
+            return await super().append_session(session_identity, chunk)
+
+        async def control_session(
+            self,
+            session_identity: SessionIdentity,
+            event: TimedChunk,
+            *,
+            stages: list[str] | None = None,
+            should_preempt: bool = False,
+            is_ordered: bool = True,
+        ) -> None:
+            del is_ordered
+            await super().control_session(
+                session_identity, event, stages=stages, should_preempt=should_preempt
+            )
+            payload = StagePayload(f"ctrl-{len(self.controlled)}", bridge_req, None)
+            op = SessionOperation(
+                operation="control",
+                session_identity=session_identity,
+                stages=(THINKER_STAGE,),
+                chunk=event,
+                should_preempt=should_preempt,
+            )
+            [reply] = bridge.apply_operation(payload, op)
+            if isinstance(reply.data, dict) and reply.data.get("controlled") is False:
+                raise SessionControlRejectedError(
+                    str(reply.data.get("error") or "session control rejected")
+                )
+            else:
+                pass
+
+    client = BridgeControlClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    updated_events: list[Updated] = []
+
+    async def collect() -> None:
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Updated):
+                updated_events.append(envelope.event)
+
+    collector = asyncio.create_task(collect())
+    runtime.start()
+    await runtime.update(
+        {**SESSION_CONFIG, "instructions": "Speak English."}, "ev-open"
+    )
+    await asyncio.sleep(0)
+    assert len(updated_events) == 1
+
+    # Oversized update must raise ProtocolError, emit no session.updated, and leave config/adapter untouched.
+    oversized = "x" * 8500
+    with pytest.raises(ProtocolError) as first_exc:
+        await runtime.update({"instructions": oversized}, "ev-reject-1")
+    await asyncio.sleep(0)
+    assert first_exc.value.code == "invalid_request"
+    assert first_exc.value.param == "session.instructions"
+    assert runtime.state == "OPEN"
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter is not None
+    assert runtime.adapter.current_instructions == "Speak English."
+    assert len(client.controlled) == 1
+    assert len(updated_events) == 1
+
+    # Retrying identical oversized instructions must send CONFIGURE again and fail again.
+    with pytest.raises(ProtocolError) as retry_exc:
+        await runtime.update({"instructions": oversized}, "ev-reject-2")
+    await asyncio.sleep(0)
+    assert retry_exc.value.code == "invalid_request"
+    assert len(client.controlled) == 2
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter.current_instructions == "Speak English."
+    assert len(updated_events) == 1
+    assert len(scheduler.closed_sessions) == 0
+
+    # A valid follow-up update on the same live session succeeds and applies on the next unit.
+    await runtime.update({"instructions": "Speak French."}, "ev-valid")
+    await asyncio.sleep(0)
+    assert runtime.config["instructions"] == "Speak French."
+    assert runtime.adapter.current_instructions == "Speak French."
+    assert len(client.controlled) == 3
+
+    unit1, _ = run_bridge_unit(
+        bridge,
+        thinker,
+        1,
+        later_unit_plan(thinker.tokenizer, audio_len=4, fill=8.0),
+        [LISTEN_ID],
+        bridge_req,
+    )
+    french_ids = encode_system_prompt(thinker.tokenizer, "Speak French.")
+    assert list(unit1.session_request.origin_input_ids[: len(french_ids)]) == french_ids
+    assert thinker.states[SESSION].committed_prompt_ids == french_ids
+    assert thinker.states[SESSION].committed_prompt_ids != old_prompt_ids
+
+    await runtime.close("client_close")
+    await collector
+    assert len(updated_events) == 2
+    assert updated_events[1].config is not None
+    assert updated_events[1].config["instructions"] == "Speak French."
+
+
+@pytest.mark.asyncio
+async def test_coordinator_sessions_control_session_raises_rejection_without_failing_session() -> (
+    None
+):
+    class StubRunner(CoordinatorSessions):
+        def __init__(self) -> None:
+            self.graphs = {}
+            self.sessions = {}
+            self.completion_futures = {}
+            self.replica_topology = SimpleNamespace(logical_name=lambda name: name)
+            self.results = [
+                {"controlled": False, "error": "instructions exceed context"},
+                {"controlled": True},
+            ]
+            self.failed = False
+
+        def fail_session(self, session: Session, error: Exception) -> None:
+            del session, error
+            self.failed = True
+
+        async def session_operation(
+            self,
+            session: Session,
+            operation: str,
+            *,
+            owner: str | None = None,
+            chunk: TimedChunk | None = None,
+            request_id: str | None = None,
+            should_preempt: bool = False,
+            preempted_request_ids: tuple[str, ...] = (),
+        ) -> object:
+            del (
+                session,
+                operation,
+                owner,
+                chunk,
+                request_id,
+                should_preempt,
+                preempted_request_ids,
+            )
+            return self.results.pop(0)
+
+    runner = StubRunner()
+    session = Session(
+        session_identity=SESSION,
+        request=OmniRequest(None),
+        stages=(THINKER_STAGE,),
+        bindings={},
+        limits=SessionLimits(),
+    )
+    runner.sessions[SESSION.id] = session
+
+    with pytest.raises(
+        SessionControlRejectedError, match="instructions exceed context"
+    ):
+        await runner.control_session(
+            SESSION, configure_chunk("x" * 8500), stages=[THINKER_STAGE]
+        )
+    assert runner.failed is False
+    assert session.is_closing is False
+    assert session.is_closed is False
+    assert session.error is None
+
+    # Subsequent accepted control on the same session succeeds cleanly.
+    await runner.control_session(
+        SESSION, configure_chunk("Speak French."), stages=[THINKER_STAGE]
+    )
+    assert runner.failed is False

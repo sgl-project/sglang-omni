@@ -18,7 +18,11 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
-from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
+from sglang_omni.pipeline.types import (
+    SessionControlRejectedError,
+    SessionIdleTimeoutError,
+    SessionOutputBudgetError,
+)
 from sglang_omni.profiler.duplex_events import (
     emit_session_output_event,
     emit_session_unit_event,
@@ -894,7 +898,7 @@ class CoordinatorSessions:
                     raise RuntimeError("session is closing")
                 else:
                     pass
-                await self.session_operation(
+                result = await self.session_operation(
                     session,
                     "control",
                     owner=owner,
@@ -902,6 +906,12 @@ class CoordinatorSessions:
                     should_preempt=should_preempt,
                     preempted_request_ids=preempted_request_ids,
                 )
+                if isinstance(result, dict) and result.get("controlled") is False:
+                    raise SessionControlRejectedError(
+                        str(result.get("error") or "session control rejected")
+                    )
+                else:
+                    pass
             # Note (Junnan Li): Every owner aborted these appends as the control arrived, so none sends their completion.
             for request_id in preempted_request_ids:
                 future = self.completion_futures.get(request_id)
@@ -923,7 +933,7 @@ class CoordinatorSessions:
         request_id: str | None = None,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
-    ) -> None:
+    ) -> object:
         request_id = await self.submit_session_operation(
             session,
             operation,
@@ -933,7 +943,7 @@ class CoordinatorSessions:
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
-        await self.finish_session_operation(session, operation, request_id)
+        return await self.finish_session_operation(session, operation, request_id)
 
     async def submit_session_operation(
         self,
@@ -1015,22 +1025,22 @@ class CoordinatorSessions:
         request_id: str,
         *,
         deadline: float | None = None,
-    ) -> None:
+    ) -> object:
         """Await completion within the operation timeout or its shared deadline."""
 
-        async def run() -> None:
-            await self.completion_futures[request_id]
+        async def run() -> object:
+            return await self.completion_futures[request_id]
 
         try:
             if operation in ("close", "read"):
-                await run()
+                return await run()
             else:
                 timeout_s = session.limits.operation_timeout_s
                 if deadline is not None:
                     timeout_s = max(0, deadline - asyncio.get_running_loop().time())
                 else:
                     pass
-                await asyncio.wait_for(run(), timeout_s)
+                return await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)

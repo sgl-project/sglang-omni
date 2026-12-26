@@ -45,6 +45,7 @@ from sglang_omni.models.minicpm_o.thinker_state import (
     MiniCPMOThinkerSessionState,
     ReplyUnit,
 )
+from sglang_omni.pipeline.types import SessionControlRejectedError
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     OutputChunk,
@@ -195,6 +196,149 @@ class ThinkerAdapter(ARSessionAdapter):
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
+
+    def max_unit_input_tokens(
+        self,
+        max_new_tokens: int,
+        *,
+        max_req_len: int | None = None,
+        max_req_input_len: int | None = None,
+        speculative_reserve_tokens: int = 0,
+    ) -> int:
+        """Return the largest origin_input_ids length accepted by OmniScheduler for a unit."""
+        effective_max_req_len = (
+            self.max_context_tokens - 1 if max_req_len is None else max_req_len
+        )
+        effective_max_req_input_len = (
+            effective_max_req_len - 1
+            if max_req_input_len is None
+            else max_req_input_len
+        )
+        max_input_tokens = max(
+            0, effective_max_req_input_len - speculative_reserve_tokens
+        )
+        # validate_input_length rejects len(origin_input_ids) >= max_input_tokens.
+        max_prompt_tokens = max(0, max_input_tokens - 1)
+        max_decode_input_tokens = (
+            effective_max_req_len + 1 - max_new_tokens - speculative_reserve_tokens
+        )
+        return min(max_prompt_tokens, max_decode_input_tokens)
+
+    def validate_control(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        retained_history_length: int,
+        max_req_len: int,
+        max_req_input_len: int,
+        speculative_reserve_tokens: int,
+    ) -> str | None:
+        if control_type(event) != CONFIGURE:
+            return None
+        else:
+            pass
+        instructions = event.payload.get("instructions")
+        if not isinstance(instructions, str):
+            return None
+        else:
+            pass
+        state = self.states[session_identity]
+        state.scheduler_max_req_len = max_req_len
+        state.scheduler_max_req_input_len = max_req_input_len
+        state.speculative_reserve_tokens = speculative_reserve_tokens
+        prompt_ids = encode_system_prompt(
+            self.tokenizer, instructions or DEFAULT_INSTRUCTIONS
+        )
+        if (
+            state.committed_prompt_ids is not None
+            and prompt_ids == state.committed_prompt_ids
+        ):
+            return None
+        else:
+            pass
+        max_total_input = self.max_unit_input_tokens(
+            state.sampling.max_new_tokens_per_unit,
+            max_req_len=max_req_len,
+            max_req_input_len=max_req_input_len,
+            speculative_reserve_tokens=speculative_reserve_tokens,
+        )
+        if state.is_prefix_pending or retained_history_length == 0:
+            im_end_len = len(
+                self.tokenizer.encode("<|im_end|>", add_special_tokens=False)
+            )
+            # Minimum unit-0 tokens after the system prompt: audio_start, audio_end, im_end, unit, and at least one audio token.
+            min_unit0_tail = 4 + im_end_len
+            min_required = (
+                len(prompt_ids) + min_unit0_tail + len(state.backend_token_ids)
+            )
+            if min_required > max_total_input:
+                return (
+                    f"instructions require at least {min_required} tokens, "
+                    f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                )
+            else:
+                return None
+        else:
+            committed_prompt_ids = (
+                state.committed_prompt_ids
+                if state.committed_prompt_ids is not None
+                else encode_system_prompt(self.tokenizer, DEFAULT_INSTRUCTIONS)
+            )
+            old_length = len(committed_prompt_ids)
+            if state.kept_token_count is not None:
+                effective_retained = state.kept_token_count
+                effective_unit_starts = [
+                    start
+                    for start in state.unit_starts
+                    if start < state.kept_token_count
+                ]
+                extra_prefix_tokens = len(state.refill_token_ids)
+            else:
+                effective_retained = retained_history_length
+                effective_unit_starts = state.unit_starts
+                extra_prefix_tokens = 0
+            if self.silence_unit_plan is not None:
+                unit_plan_tokens = len(self.silence_unit_plan["token_ids"])
+            elif state.unit_audio_token_count > 0:
+                unit_plan_tokens = state.unit_audio_token_count
+            else:
+                unit_plan_tokens = 2
+            interrupt_suffix_tokens = (
+                1 if state.is_interrupt_pending and not state.is_turn_ended else 0
+            )
+            next_unit_tokens = (
+                extra_prefix_tokens
+                + 1
+                + unit_plan_tokens
+                + len(state.backend_token_ids)
+                + interrupt_suffix_tokens
+            )
+            rebuilt_history_length = effective_retained + len(prompt_ids) - old_length
+            history_capacity = max_total_input - next_unit_tokens
+            if rebuilt_history_length <= history_capacity:
+                return None
+            elif self.window.sliding_window_mode == "off":
+                return (
+                    f"instructions require {rebuilt_history_length + next_unit_tokens} tokens, "
+                    f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                )
+            else:
+                droppable_tokens = (
+                    effective_unit_starts[-1] - effective_unit_starts[0]
+                    if len(effective_unit_starts) >= 2
+                    else 0
+                )
+                if rebuilt_history_length - droppable_tokens <= history_capacity:
+                    return None
+                else:
+                    min_total = (
+                        rebuilt_history_length - droppable_tokens + next_unit_tokens
+                    )
+                    return (
+                        f"instructions require at least {min_total} tokens after history trimming, "
+                        f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                    )
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         if control_type(event) == INTERRUPT:
@@ -429,6 +573,17 @@ class ThinkerAdapter(ARSessionAdapter):
             self.silence_unit_plan = silence_unit_plan
         else:
             pass
+        audio_spans = [
+            span for span in plan["embedding_spans"] if span["modality"] == "audio"
+        ]
+        if audio_spans:
+            last_audio_span = audio_spans[-1]
+            # One standard audio-only unit carries the unit marker plus its audio placeholder tokens.
+            state.unit_audio_token_count = (
+                1 + last_audio_span["token_end"] - last_audio_span["token_start"]
+            )
+        else:
+            pass
         is_interrupted = state.is_interrupt_pending
         state.is_interrupt_pending = False
         is_reply_draining = state.drain_units_left > 0
@@ -489,18 +644,23 @@ class ThinkerAdapter(ARSessionAdapter):
         if new_prompt_ids is not None:
             assert state.committed_prompt_ids is not None
             old_length = len(state.committed_prompt_ids)
-            rebuilt_unit0_tokens = (
+            rebuilt_input_tokens = (
                 len(new_prompt_ids)
                 + (len(plan["token_ids"]) - old_length)
                 + len(backend_token_ids)
-                + sampling.max_new_tokens_per_unit
             )
-            if rebuilt_unit0_tokens > self.max_context_tokens + 1:
+            max_unit0_input_tokens = self.max_unit_input_tokens(
+                sampling.max_new_tokens_per_unit,
+                max_req_len=state.scheduler_max_req_len,
+                max_req_input_len=state.scheduler_max_req_input_len,
+                speculative_reserve_tokens=state.speculative_reserve_tokens,
+            )
+            if rebuilt_input_tokens > max_unit0_input_tokens:
                 logger.warning(
-                    "Session %s: rejecting pre-unit-0 instruction update (%d tokens exceeds context %d); keeping existing instructions",
+                    "Session %s: rejecting pre-unit-0 instruction update (%d input tokens exceeds limit %d); keeping existing instructions",
                     session_identity.id,
-                    rebuilt_unit0_tokens,
-                    self.max_context_tokens,
+                    rebuilt_input_tokens,
+                    max_unit0_input_tokens,
                 )
                 plan_token_ids = plan["token_ids"]
                 plan_spans_at_zero = plan_embedding_spans(plan, 0)
@@ -1091,24 +1251,29 @@ class RealtimeAdapter(CoordinatorAdapter):
         assert self.session_identity is not None
         instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
         if instructions != self.current_instructions:
-            self.current_instructions = instructions
             apply_from_ms = samples_to_ms(accepted_samples, SAMPLE_RATE)
-            await self.client.control_session(
-                self.session_identity,
-                TimedChunk(
-                    CONTROL,
-                    0,
-                    0,
-                    0,
-                    {
-                        "type": CONFIGURE,
-                        "instructions": instructions,
-                        APPLY_FROM_MS: apply_from_ms,
-                    },
-                    format=SESSION_CONTROL,
-                ),
-                stages=[THINKER_STAGE],
-            )
+            try:
+                await self.client.control_session(
+                    self.session_identity,
+                    TimedChunk(
+                        CONTROL,
+                        0,
+                        0,
+                        0,
+                        {
+                            "type": CONFIGURE,
+                            "instructions": instructions,
+                            APPLY_FROM_MS: apply_from_ms,
+                        },
+                        format=SESSION_CONTROL,
+                    ),
+                    stages=[THINKER_STAGE],
+                )
+            except SessionControlRejectedError as exc:
+                raise ProtocolError(
+                    "invalid_request", str(exc), "session.instructions"
+                ) from exc
+            self.current_instructions = instructions
         else:
             pass
 

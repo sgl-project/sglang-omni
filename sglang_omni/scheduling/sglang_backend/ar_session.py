@@ -197,6 +197,27 @@ class ARSessionAdapter:
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         """Handle a control event; an adapter without control semantics lets it pass."""
 
+    def validate_control(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        retained_history_length: int,
+        max_req_len: int,
+        max_req_input_len: int,
+        speculative_reserve_tokens: int,
+    ) -> str | None:
+        """Return an error reason to reject a control event without failing the session, or None to accept."""
+        del (
+            session_identity,
+            event,
+            retained_history_length,
+            max_req_len,
+            max_req_input_len,
+            speculative_reserve_tokens,
+        )
+        return None
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
@@ -392,6 +413,35 @@ class ARSessionBridge:
         self.bridge_scheduler.synchronize_launched_decode()
         self.bridge_scheduler.resolve_pending_async()
 
+    def scheduler_max_req_input_len(self) -> int:
+        """Return the scheduler's max_req_input_len, falling back to max_req_len - 1."""
+        raw_max_req_input_len = getattr(
+            self.bridge_scheduler, "max_req_input_len", None
+        )
+        if isinstance(raw_max_req_input_len, int) and not isinstance(
+            raw_max_req_input_len, bool
+        ):
+            return raw_max_req_input_len
+        else:
+            return self.bridge_scheduler.max_req_len - 1
+
+    def max_input_tokens_for_request(self, max_new_tokens: int) -> int:
+        """Return the largest origin_input_ids length accepted by OmniScheduler for a request."""
+        max_input_tokens = max(
+            0,
+            self.scheduler_max_req_input_len() - self.speculative_reserve_tokens,
+        )
+        # validate_input_length rejects len(origin_input_ids) >= max_input_tokens.
+        max_prompt_tokens = max(0, max_input_tokens - 1)
+        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
+        max_decode_input_tokens = (
+            self.bridge_scheduler.max_req_len
+            + 1
+            - max_new_tokens
+            - self.speculative_reserve_tokens
+        )
+        return min(max_prompt_tokens, max_decode_input_tokens)
+
     def apply_operation(
         self, payload: StagePayload, operation: SessionOperation
     ) -> list[StagePayload]:
@@ -449,6 +499,34 @@ class ARSessionBridge:
                 return []
         elif operation_kind == "control":
             assert operation.chunk is not None, "control operation carries no event"
+            has_control_validator = (
+                isinstance(self.adapter, ARSessionAdapter)
+                and type(self.adapter).validate_control
+                is not ARSessionAdapter.validate_control
+            )
+            if has_control_validator:
+                native_session = self.bridge_scheduler.session_controller.get(
+                    session_identity.id
+                )
+                rejection = self.adapter.validate_control(
+                    session_identity,
+                    operation.chunk,
+                    retained_history_length=(
+                        retained_history_length(native_session)
+                        if native_session is not None
+                        else 0
+                    ),
+                    max_req_len=self.bridge_scheduler.max_req_len,
+                    max_req_input_len=self.scheduler_max_req_input_len(),
+                    speculative_reserve_tokens=self.speculative_reserve_tokens,
+                )
+            else:
+                rejection = None
+            if rejection is not None:
+                payload.data = {"controlled": False, "error": rejection}
+                return [payload]
+            else:
+                pass
             if operation.should_preempt and session.unit is not None:
                 self.cancel(session.unit.request_id)
             else:
@@ -710,14 +788,9 @@ class ARSessionBridge:
         session_id = unit.session_identity.id
         native_session = self.bridge_scheduler.session_controller.get(session_id)
         session = self.sessions[session_id]
-        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
-        history_capacity = (
-            self.bridge_scheduler.max_req_len
-            + 1
-            - len(adapter_request.origin_input_ids)
-            - int(adapter_request.sampling_params.max_new_tokens or 0)
-            - self.speculative_reserve_tokens
-        )
+        history_capacity = self.max_input_tokens_for_request(
+            int(adapter_request.sampling_params.max_new_tokens or 0)
+        ) - len(adapter_request.origin_input_ids)
         pending_replacement = (
             None
             if unit.is_draft

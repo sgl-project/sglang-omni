@@ -18,3 +18,7 @@ class SessionOutputBudgetError(RuntimeError):
 
     def __init__(self, message: str = MESSAGE) -> None:
         super().__init__(message)
+
+
+class SessionControlRejectedError(ValueError):
+    """A session control event was rejected by a stage without failing the session."""
