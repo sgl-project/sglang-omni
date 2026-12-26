@@ -14,8 +14,8 @@ toolchain. Installing the host changes Chrome's configuration for the current
 Mac user. Run the following from the Voxt folder without elevated privileges.
 
 1. In Chrome, open `chrome://extensions`, enable developer mode, choose **Load
-   unpacked**, and select the `chrome-extension` folder. Copy the ID Chrome
-   displays for Voxt. Keep the folder in place because its path affects the ID.
+   unpacked**, and select the `chrome-extension` folder. Pin Voxt and copy the extension ID
+   from its popup while disconnected. Keep the folder in place because its path affects the ID.
 2. Inspect [the installer](../cmd/voxt-chrome-host/install.sh) and
    [host manifest template](../cmd/voxt-chrome-host/manifest.json.in). Replace
    EXTENSION_ID below with that exact ID. The first command checks a temporary
@@ -27,7 +27,7 @@ Mac user. Run the following from the Voxt folder without elevated privileges.
    ```
 
 3. In the Voxt extension popup choose **Connect**. Connect only one profile at
-   a time. In Voxt, enable **Lab → Tasks → Control Mac apps and browsers →
+   a time. In Voxt, enable **Settings → Tasks → Control Mac apps and browsers →
    Read pages in my Chrome (extension)**.
 4. Ask Voxt to open and summarize `https://example.org/`. Check the extension
    badge and the requested hostname. Choose **Allow this task** in the popup
@@ -36,11 +36,21 @@ Mac user. Run the following from the Voxt folder without elevated privileges.
    stop and existing tabs remain intact. A missing bridge must not silently
    switch to the isolated browser.
 
-One popup decision covers opening the displayed URL and reading text from that document for this task. Voxt does not ask again for each read. Chrome may separately request website access. Review
-or remove site access in the extension's details in Chrome. If an unexpected
-request appears, decline it and disconnect. When a login is needed, sign in
-yourself in an ordinary tab before starting a new task. Never supply passwords
-or verification codes in the task.
+## Sign in and verify access
+
+1. Sign in yourself in an ordinary tab in the connected profile. Keep passwords
+   and verification codes out of the task. A task that reaches a sign-in page
+   stops. Start a fresh task after signing in.
+2. Check the full URL in the popup. For a new site, Chrome also asks for
+   website access. If the popup closes, reopen Voxt and check the pending
+   request. Choose **Stop** for any unexpected request.
+3. Start a second task for the same URL. While the site session is valid,
+   Chrome supplies its existing sign-in. The second task still needs your
+   approval. One approval covers opening and reading that document for that
+   task. The extension cannot type or send email.
+4. Choose **Revoke** beside the site in the popup. Check that active reads
+   stop and the next task requests site access again. Disconnecting the
+   extension leaves website sign-ins alone. To sign out, use the website.
 
 ## Disconnect or uninstall
 

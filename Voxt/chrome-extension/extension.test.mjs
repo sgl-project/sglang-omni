@@ -171,3 +171,61 @@ test('only the extension popup can connect or approve; a tab cannot impersonate 
     port.onDisconnect.fire();
     assert.equal((await send('status')).connected, false);
 });
+
+test('popup asks Chrome once for a new site and still requires consent for each task', async () => {
+    const origin = 'https://mail.example.test';
+    const elements = {};
+    const element = id => elements[id] ??= { classList: { toggle() {} }, replaceChildren() {}, append() {} };
+    const document = { getElementById: element, querySelectorAll: () => [], documentElement: {}, createElement: () => element('site') };
+    let refresh, answer, requests = 0, approval = 'first', origins = [];
+    const messages = [];
+    const chrome = {
+        runtime: {
+            id: 'voxt-extension',
+            async sendMessage(m) {
+                if (m.action !== 'status') messages.push([m.action, m.approval]);
+                return { phase: 'pending', connected: true, approval, origin, url: origin + '/' };
+            },
+        },
+        i18n: { getMessage: key => key, getUILanguage: () => 'en' },
+        permissions: {
+            getAll: async () => ({ origins }),
+            request: ({ origins: sites }) => {
+                assert.equal(sites.join(','), origin + '/*');
+                requests++;
+                return new Promise(resolve => { answer = resolve; });
+            },
+        },
+    };
+    runInNewContext(readFileSync(new URL('./popup.mjs', import.meta.url), 'utf8'), {
+        chrome, document, setInterval(fn) { refresh = fn; },
+    });
+    await refresh();
+    assert.equal(element('sitePrompt').hidden, false);
+    const first = element('approve').onclick();
+    await element('approve').onclick();
+    assert.equal(requests, 1);
+    assert.equal(element('approve').disabled, true);
+    approval = 'second';
+    await refresh();
+    answer(false);
+    await first;
+    assert.deepEqual(messages, [['stop', 'first']]);
+    const second = element('approve').onclick();
+    origins = [origin + '/*'];
+    answer(true);
+    await second;
+    approval = 'third';
+    await refresh();
+    assert.equal(element('sitePrompt').hidden, true);
+    assert.deepEqual(messages, [['stop', 'first'], ['approve', 'second']]);
+    await element('approve').onclick();
+    assert.deepEqual(messages.at(-1), ['approve', 'third']);
+    assert.equal(requests, 2);
+    chrome.permissions.request = async () => { throw Error('unavailable'); };
+    origins = [];
+    await refresh();
+    await element('approve').onclick();
+    assert.deepEqual(messages.at(-1), ['stop', 'third']);
+    assert.equal(element('error').hidden, false);
+});

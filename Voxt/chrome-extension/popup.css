@@ -14,3 +14,5 @@ button:hover { background: #8884; }
 .controls button { flex: 1; }
 #approve, #connect.primary { background: #2056c0; color: white; }
 #error { color: light-dark(#ab2906, #ffa887); }
+#extensionId { display: block; user-select: all; }
+button:disabled { opacity: 0.55; cursor: wait; }

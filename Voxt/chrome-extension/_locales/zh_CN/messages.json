@@ -3,6 +3,8 @@
   "reading": {"message": "Voxt · 读取中"},
   "connect": {"message": "连接"},
   "disconnect": {"message": "断开连接"},
+  "extensionId": {"message": "安装本地桥接程序所需的扩展 ID"},
+  "sitePrompt": {"message": "Chrome 还会询问是否允许访问该网站。如果弹窗关闭，请重新打开 Voxt 扩展查看请求。"},
   "setup": {"message": "设置 Voxt 本地桥接程序后连接。固定 Voxt 扩展，便于查看任务请求。"},
   "failure": {"message": "请检查 Voxt 本地桥接程序和扩展 ID，然后重新连接。"},
   "idle": {"message": "已连接。Voxt 图标出现问号时，请在此批准任务。"},

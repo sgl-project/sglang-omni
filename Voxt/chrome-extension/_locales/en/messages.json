@@ -3,6 +3,8 @@
   "reading": {"message": "Voxt · Reading"},
   "connect": {"message": "Connect"},
   "disconnect": {"message": "Disconnect"},
+  "extensionId": {"message": "Extension ID for the native host installer"},
+  "sitePrompt": {"message": "Chrome will also ask for access to this site. If the popup closes, reopen Voxt to check the request."},
   "setup": {"message": "Set up the Voxt native host, then connect. Pin Voxt to see task requests."},
   "failure": {"message": "Check the Voxt native host installation and extension ID, then reconnect."},
   "idle": {"message": "Connected. A question mark on Voxt means a task needs your approval."},
