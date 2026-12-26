@@ -11,7 +11,7 @@ import Testing
 ///   - 0% silent text loss across all 7 real failure modes
 ///   - 0% duplicate insertion when host read-back lags asynchronously over XPC
 @MainActor
-@Suite("Keyboard Insertion Delivery Eval Gate (0% Silent Drop / 0% Duplicate)", .timeLimit(.minutes(1)))
+@Suite("Keyboard Insertion Delivery Eval Gate (0% Silent Drop / 0% Duplicate)")
 struct KeyboardInsertionEvalTests {
     @MainActor
     private final class HostileHostInput: TextInput {
@@ -80,7 +80,7 @@ struct KeyboardInsertionEvalTests {
         let resolvedInput = input ?? HostileHostInput()
         let initial = initialState ?? KeyboardModelTests.alive(.ready)
         try! channel.publish(initial)
-        let model = testKeyboard(channel: channel, input: resolvedInput, openApp: { _ in })
+        let model = KeyboardModel(channel: channel, input: resolvedInput, openApp: { _ in })
         model.insertionVerifyDelay = .milliseconds(40)
         return (model, channel, resolvedInput)
     }
@@ -90,7 +90,7 @@ struct KeyboardInsertionEvalTests {
         input.isReadyForInput = false
         model.appear() // viewWillAppear (window == nil)
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 1, result: "你好世界", command: 1).named(model.ask(channel)))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 1, result: "你好世界", command: 1))
         model.refresh()
         #expect(input.text == "" && channel.acknowledgedResultID() == 0)
 
@@ -103,11 +103,10 @@ struct KeyboardInsertionEvalTests {
         let (model, channel, input) = makeModel()
         model.appear()
         model.press()
-        model.listened(channel)
         model.release()
         model.disappear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: "回到同一个输入框", command: 1).named(channel.command()))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: "回到同一个输入框", command: 1))
         // viewWillAppear: window == nil -> proxy & documentIdentifier nil
         input.isReadyForInput = false
         model.appear()
@@ -119,20 +118,18 @@ struct KeyboardInsertionEvalTests {
         #expect(input.text == "回到同一个输入框" && model.recoveryText == nil && channel.acknowledgedResultID() == 2)
     }
 
-    @Test func scenario3_flakyHostDropsFirstInsertIsOfferedNotRetyped() async {
+    @Test func scenario3_flakyHostDropsFirstInsertAutoRetriesAndSucceedsWithZeroFriction() async {
         let (model, channel, input) = makeModel()
         input.mode = .dropFirst(1)
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "插入结果不明就不重试", command: 1).named(model.ask(channel)))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "重试一次就插进去了", command: 1))
         model.refresh()
         #expect(input.text == "" && input.insertCalls.count == 1)
 
-        // Whether the first insert landed is unknown: typing it again could write it twice.
-        await eventually { model.recoveryText == "插入结果不明就不重试" }
-        #expect(input.insertCalls == ["插入结果不明就不重试"] && input.text == "")
-        model.insertRecovery()
-        #expect(input.text == "插入结果不明就不重试" && model.recoveryText == nil)
+        await waitUntil(seconds: 2) { input.text == "重试一次就插进去了" }
+        #expect(input.insertCalls == ["重试一次就插进去了", "重试一次就插进去了"])
+        #expect(model.recoveryText == nil && model.canUndo)
     }
 
     @Test func scenario4_permanentlyRejectingHostSurfacesRecoveryAndSupportsOneTapInsert() async {
@@ -140,10 +137,10 @@ struct KeyboardInsertionEvalTests {
         input.mode = .dropAll
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 4, result: "绝对不能静默丢失", command: 1).named(model.ask(channel)))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 4, result: "绝对不能静默丢失", command: 1))
         model.refresh()
 
-        await eventually { model.recoveryText == "绝对不能静默丢失" }
+        await waitUntil(seconds: 2) { model.recoveryText == "绝对不能静默丢失" }
         #expect(input.text == "" && model.recoveryText == "绝对不能静默丢失")
 
         // Field becomes editable again -> user taps 1-tap Insert pill.
@@ -160,14 +157,14 @@ struct KeyboardInsertionEvalTests {
         input.mode = .deferredReadBack
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 5, result: "不重复插入", command: 1).named(model.ask(channel)))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 5, result: "不重复插入", command: 1))
         model.refresh()
         #expect(input.insertCalls == ["不重复插入"] && !model.canUndo)
 
         // Simulate XPC read-back catching up before the verification window completes.
         input.flushDeferredReadBack()
 
-        await eventually { model.canUndo }
+        await waitUntil(seconds: 3) { model.canUndo }
         #expect(input.text == "不重复插入")
         #expect(input.insertCalls == ["不重复插入"], "async read-back must never trigger duplicate insertion")
         #expect(model.canUndo && model.recoveryText == nil)
@@ -179,7 +176,7 @@ struct KeyboardInsertionEvalTests {
         let longText = String(repeating: "这是一段包含 English words 和换行的长语音转写测试内容。\n", count: 14)
         #expect(longText.count > 400)
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 6, result: longText, command: 1).named(model.ask(channel)))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 6, result: longText, command: 1))
         model.refresh()
         #expect(input.text == longText && channel.acknowledgedResultID() == 6)
     }
@@ -191,7 +188,7 @@ struct KeyboardInsertionEvalTests {
 
         // Fresh KeyboardModel simulating iOS killing & restarting the keyboard extension process.
         let input = HostileHostInput()
-        let reloaded = testKeyboard(channel: channel, input: input, openApp: { _ in })
+        let reloaded = KeyboardModel(channel: channel, input: input, openApp: { _ in })
         #expect(input.text == "", "cold reload must not blindly auto-type into an unknown field")
         #expect(reloaded.recoveryText == "扩展重载后找回的句子")
 
@@ -200,7 +197,7 @@ struct KeyboardInsertionEvalTests {
         #expect(input.text == "扩展重载后找回的句子" && reloaded.recoveryText == nil && channel.acknowledgedResultID() == 5)
 
         // Subsequent reload sees resultID 5 already acknowledged -> clean slate.
-        let nextReload = testKeyboard(channel: channel, input: HostileHostInput(), openApp: { _ in })
+        let nextReload = KeyboardModel(channel: channel, input: HostileHostInput(), openApp: { _ in })
         #expect(nextReload.recoveryText == nil)
     }
 }

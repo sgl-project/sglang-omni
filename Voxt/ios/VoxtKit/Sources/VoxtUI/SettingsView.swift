@@ -1,356 +1,1216 @@
 import SwiftUI
 import VoxtBridge
+import VoxtDesign
 import VoxtKit
 
-/// Settings: the models first (what the features need), then the
-/// features, the languages and the dictionary.
+/// Settings: concise ASR -> LLM -> Keyboard hierarchy with collapsible personalisation,
+/// native search, and a desktop sync extension slot.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @State private var search = ""
+    @State private var copiedVersion = false
+    @State private var versionTapCount = 0
+    @State private var lastVersionTap = Date.distantPast
+    @State private var developerUnlockedNotice = false
+    @State private var showingSpeechPicker = false
+    @State private var showingLanguagePicker = false
+    @Environment(\.voxtTheme) private var theme
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matches(_ terms: String...) -> Bool {
+        guard !query.isEmpty else { return true }
+        return terms.contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var showCaptureSection: Bool {
+        matches(L("Voxt keyboard"), L("Speak in any app"), L("Keyboard"))
+            || matches(L("Siri & Shortcuts"), "siri", "shortcuts", "action button", "control center", "spotlight", "intents", "onboarding", "guide", "快捷指令", "操作按钮", "控制中心", "引导", "系统")
+            || matches(L("Writing"), L("Transcribe"), L("Translate"), L("Rewrite"), transcribeSummary)
+            || matches(L("Languages"), L("App language"), L("Main language"), L("Other languages I speak"))
+            || matches(L("Vocabulary"), L("Dictionary"), L("Snippets"), L("Terms"), L("Speech context"), L("Cleanup rules"))
+    }
+
+    private var showAISection: Bool {
+        matches(L("Providers"), L("On-device"), "openai", "chatgpt", "provider", "api", "key", "提供方", "本机", "登录")
+            || matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音")
+            || matches(L("Language models"), llmShortValue, "llm", "cleanup", "语言", "润色")
+    }
+
+    private var showIntegrationsSection: Bool {
+        matches(L("Connected apps"), L("Notion"), L("Feishu"), "lark", "linear", "mcp", "connector", "连接", "应用", "飞书")
+            || matches(L("Sync"), L("iCloud sync"), L("Import settings…"), L("Export settings…"), L("Reset all data…"), "icloud", "sync", "backup", "mac", "library", "reset", "同步", "备份", "重置")
+    }
+
+    private var showDeveloperSection: Bool {
+        (model.settings.developer.enabled || model.settings.diagnostics.enabled)
+            && matches(L("Developer options"), L("Diagnostics"), "developer", "debug", "log", "开发者", "诊断")
+    }
+
+    private var showAboutSection: Bool {
+        matches(
+            L("Check for updates"), L("Open source licenses"), L("Version"),
+            "update", "testflight", "license", "open source", "version",
+            "acknowledgements", "trademark", "brand", "logo",
+            "更新", "检查更新", "开源", "协议", "致谢", "商标", "品牌", "版权", "版本"
+        )
+    }
+
+    private var hasAnyMatch: Bool {
+        showCaptureSection || showAISection || showIntegrationsSection || showDeveloperSection || showAboutSection
+    }
 
     var body: some View {
         Form {
-            Section(L("Models")) {
-                NavigationLink(L("Language models")) { LanguageModelSettings(model: model) }
-                    .accessibilityIdentifier("settings.languageModels")
-                NavigationLink(L("Speech models")) { SpeechSettings(model: model) }
-                    .accessibilityIdentifier("settings.speechModels")
-            }
-            Section(L("Features")) {
-                NavigationLink(L("Transcribe")) {
-                    FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
-                }
-                NavigationLink(L("Translate")) { TranslateSettings(model: model) }
-                NavigationLink(L("Rewrite")) {
-                    FeatureSettingsView(title: L("Rewrite"), feature: $model.settings.rewrite, structure: false)
+            if !hasAnyMatch {
+                Section {
+                    VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching settings."))
+                        .listRowBackground(Color.clear)
                 }
             }
-            Section(L("Languages")) {
-                Picker(L("App language"), selection: $model.settings.general.language) {
-                    Text(L("Same as this iPhone")).tag("")
-                    ForEach(AppLocalization.supported, id: \.self) { tag in
-                        Text(AppLocalization.displayName(tag)).tag(tag)
+
+            // Group 1: Capture & Writing (4 rows)
+            if showCaptureSection {
+                Section {
+                    if matches(L("Voxt keyboard"), L("Speak in any app"), L("Keyboard")) {
+                        NavigationLink {
+                            KeyboardSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Voxt keyboard"),
+                                value: model.keyboardSettingsStatusLabel,
+                                statusActive: model.keyboardSettingsStatusActive
+                            )
+                        }
+                        .accessibilityIdentifier("settings.keyboard")
+                    }
+
+                    if matches(L("Siri & Shortcuts"), "siri", "shortcuts", "action button", "control center", "spotlight", "intents", "onboarding", "guide", "快捷指令", "操作按钮", "控制中心", "引导", "系统") {
+                        NavigationLink {
+                            SystemShortcutsGuideView(model: model)
+                        } label: {
+                            VoxtSettingRow(title: L("Siri & Shortcuts"))
+                        }
+                        .accessibilityIdentifier("settings.systemShortcuts")
+                    }
+
+                    if matches(L("Writing"), L("Transcribe"), L("Translate"), L("Rewrite"), transcribeSummary) {
+                        NavigationLink {
+                            WritingStyleSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Writing"),
+                                value: transcribeSummary
+                            )
+                        }
+                        .accessibilityIdentifier("settings.writingStyle")
+                    }
+
+                    if matches(L("Languages"), L("App language"), L("Main language"), L("Other languages I speak")) {
+                        NavigationLink {
+                            LanguagesSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Languages"),
+                                value: model.languageName(model.settings.mainLanguage())
+                            )
+                        }
+                        .accessibilityIdentifier("settings.languages")
+                    }
+
+                    if matches(L("Vocabulary"), L("Dictionary"), L("Snippets"), L("Terms"), L("Speech context"), L("Cleanup rules")) {
+                        NavigationLink {
+                            DictionaryAndSnippetsSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Vocabulary"),
+                                value: dictionarySummary
+                            )
+                        }
+                        .accessibilityIdentifier("settings.dictionary")
+                    }
+                } header: {
+                    VoxtSectionHeader(L("General"))
+                        .textCase(nil)
+                }
+            }
+
+            // Group 2: Models (Provider-first: configure Providers, then pick Speech & Language models directly)
+            if showAISection {
+                Section {
+                    if matches(L("Providers"), L("On-device"), "openai", "chatgpt", "provider", "api", "key", "提供方", "本机", "登录") {
+                        NavigationLink {
+                            ProvidersHubView(model: model)
+                        } label: {
+                            let count = model.configuredProviderAccountsCount
+                            VoxtSettingRow(
+                                title: L("Providers"),
+                                value: count > 0 ? L("On-device + %d", count) : L("On-device")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.providers")
+                    }
+
+                    if matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音") {
+                        Button {
+                            VoxtHaptics.selection()
+                            showingSpeechPicker = true
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                VoxtSettingRow(
+                                    title: L("Speech models"),
+                                    value: model.speechDisplayName
+                                )
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.speechModels")
+                    }
+
+                    if matches(L("Language models"), llmShortValue, "llm", "cleanup", "语言", "润色") {
+                        Button {
+                            VoxtHaptics.selection()
+                            showingLanguagePicker = true
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                VoxtSettingRow(
+                                    title: L("Language models"),
+                                    value: llmShortValue
+                                )
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.languageModels")
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Models"))
+                        .textCase(nil)
+                }
+            }
+
+            // Group 3: Data (2 rows)
+            if showIntegrationsSection {
+                Section {
+                    if matches(L("Connected apps"), L("Notion"), L("Feishu"), "lark", "linear", "mcp", "connector", "连接", "应用", "飞书") {
+                        NavigationLink {
+                            ConnectorsView(model: model)
+                        } label: {
+                            let count = model.connectedConnectors.count
+                            VoxtSettingRow(
+                                title: L("Connected apps"),
+                                value: count > 0 ? L("%d connected", count) : nil
+                            )
+                        }
+                        .accessibilityIdentifier("settings.connectedApps")
+                    }
+
+                    if matches(L("Sync"), L("iCloud sync"), L("Import settings…"), L("Export settings…"), L("Reset all data…"), "icloud", "sync", "backup", "mac", "library", "reset", "同步", "备份", "重置") {
+                        NavigationLink {
+                            SyncAndBackupSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Sync"),
+                                value: model.iCloudSyncEnabled ? L("iCloud") : L("Local")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.syncBackup")
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Data"))
+                        .textCase(nil)
+                }
+            }
+
+            // Group 4: About (3 rows + hidden Developer unlocked by 5 taps on Version)
+            if showAboutSection || showDeveloperSection {
+                Section {
+                    if showAboutSection {
+                        if query.isEmpty || matches(L("Check for updates"), "update", "testflight", "更新", "检查更新", "版本") {
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                if model.availableAppUpdate != nil {
+                                    model.showAppUpdateSheet = true
+                                } else {
+                                    Task { await model.checkForAppUpdatesNow(presentSheetIfAvailable: true) }
+                                }
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    Text(L("Check for updates"))
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Spacer(minLength: VoxtSpacing.sp2)
+                                    switch model.appUpdateState {
+                                    case .checking:
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    case .checked(let availability, _):
+                                        if let release = availability.availableRelease {
+                                            HStack(spacing: 6) {
+                                                Circle()
+                                                    .fill(theme.colors.ink.color)
+                                                    .frame(width: 6, height: 6)
+                                                Text(L("Build %d available", release.latestBuild))
+                                                    .font(.system(size: 13.5, weight: .regular))
+                                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                            }
+                                        } else {
+                                            Text(L("Up to date"))
+                                                .font(.system(size: 13.5, weight: .regular))
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                    case .failed:
+                                        Text(L("Check failed"))
+                                            .font(.system(size: 13.5, weight: .regular))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    case .idle:
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.checkForUpdates")
+                        }
+
+                        if query.isEmpty || matches(L("Open source licenses"), "license", "open source", "acknowledgements", "trademark", "brand", "logo", "开源", "协议", "致谢", "商标", "品牌", "版权") {
+                            NavigationLink {
+                                OpenSourceLicensesView()
+                            } label: {
+                                VoxtSettingRow(title: L("Open source licenses"))
+                            }
+                            .accessibilityIdentifier("settings.openSourceLicenses")
+                        }
+
+                        if query.isEmpty || matches(L("Version"), "version", "版本") {
+                            Button {
+                                handleVersionTap()
+                            } label: {
+                                VoxtSettingRow(
+                                    title: L("Version"),
+                                    value: developerUnlockedNotice
+                                        ? L("Developer options unlocked")
+                                        : (copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.version")
+                        }
+                    }
+
+                    if showDeveloperSection {
+                        NavigationLink {
+                            DeveloperSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(title: L("Developer options"))
+                        }
+                        .accessibilityIdentifier("settings.developer")
+
+                        NavigationLink {
+                            DiagnosticsSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Diagnostics"),
+                                value: model.settings.diagnostics.enabled ? L("On") : L("Off")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.diagnostics")
+                    }
+                } header: {
+                    VoxtSectionHeader(L("About"))
+                        .textCase(nil)
+                } footer: {
+                    if query.isEmpty {
+                        Text(L("On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .accessibilityIdentifier("settings.appLanguage")
-                LanguagePicker(model: model, title: L("Main language"), code: $model.settings.general.mainLanguage, automatic: true)
-                NavigationLink(L("Other languages I speak")) { OtherLanguages(model: model) }
             }
-            Section(L("Dictionary")) {
-                NavigationLink(L("Dictionary")) { DictionarySettings(model: model) }
-                NavigationLink(L("Snippets")) { SnippetSettings(model: model) }
-            }
-            Section(L("Keyboard")) {
-                NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
-                    .accessibilityIdentifier("settings.keyboard")
-            }
-            Section {
-                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+
+            if query.isEmpty && model.settings.developer.enabled {
+                #if DEBUG
+                Section {
+                    NavigationLink {
+                        VoxtDesignCatalogView()
+                    } label: {
+                        VoxtSettingRow(title: "VoxtDesign", value: "Catalog")
+                    }
+                }
+                #endif
             }
         }
+        .voxtGroupedSurface()
+        .searchable(text: $search, prompt: L("Search settings"))
         .navigationTitle(L("Settings"))
+        .navigationDestination(isPresented: $model.openKeyboardSettingsRequested) {
+            KeyboardSettings(model: model, focusMicToggle: true)
+        }
+        .navigationDestination(isPresented: $model.openConnectorsRequested) {
+            ConnectorsView(model: model)
+        }
+        .navigationDestination(isPresented: $model.openSystemShortcutsRequested) {
+            SystemShortcutsGuideView(model: model)
+        }
+        .sheet(isPresented: $showingSpeechPicker) {
+            ActiveSpeechPickerSheet(model: model)
+                .voxtThemed()
+        }
+        .sheet(isPresented: $showingLanguagePicker) {
+            ActiveLanguagePickerSheet(model: model)
+                .voxtThemed()
+        }
+    }
+
+    private var llmShortValue: String {
+        if !model.settings.transcribe.cleanup { return L("Off") }
+        return model.pipelineLanguageName(.transcribe)
+    }
+
+    private var transcribeSummary: String {
+        if !model.settings.transcribe.cleanup { return L("Raw") }
+        return model.settings.transcribe.structure ? L("Lists and paragraphs") : L("Clean up speech")
+    }
+
+    private var dictionarySummary: String {
+        if !model.settings.dictionary.enabled { return L("Off") }
+        let count = model.settings.dictionary.terms.count
+        return count == 0 ? L("On") : "\(count)"
+    }
+
+    private func handleVersionTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastVersionTap) > 3 {
+            versionTapCount = 0
+        }
+        lastVersionTap = now
+        versionTapCount += 1
+
+        if !model.settings.developer.enabled && versionTapCount >= 5 {
+            versionTapCount = 0
+            model.settings.developer.enabled = true
+            VoxtHaptics.success()
+            developerUnlockedNotice = true
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                developerUnlockedNotice = false
+            }
+            return
+        }
+
+        Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
+        VoxtHaptics.lightImpact()
+        copiedVersion = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedVersion = false
+        }
     }
 }
 
-struct LanguageModelSettings: View {
+struct DeveloperSettings: View {
     @ObservedObject var model: AppModel
-    @State private var testing = false
-    @State private var testResult: String?
-    @State private var testTask: Task<Void, Never>?
+    @State private var resetDone = false
+    @AppStorage("voxt.history.showTimings") private var showHistoryTimings = false
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
-        let lm = $model.settings.languageModel
-        let preset = model.preset
         Form {
             Section {
-                Picker(L("Service"), selection: lm.preset) {
-                    ForEach(model.presets) { Text($0.name).tag($0.id) }
+                Toggle(isOn: $model.settings.developer.liveStreamingEnabled) {
+                    VoxtSettingRow(
+                        title: L("Live streaming recognition"),
+                        subtitle: L("Applies to streaming remote services and on-device ANE; falls back to full-clip recognition otherwise"),
+                        subtitleLineLimit: nil
+                    )
                 }
-                .accessibilityIdentifier("lm.service")
-                TextField(preset?.baseURL ?? L("API address, https://…/v1"), text: lm.baseURL)
-                    .plainInput()
-                    .accessibilityIdentifier("lm.baseURL")
-                TextField(preset?.defaultModel ?? L("Model"), text: lm.model)
-                    .plainInput()
-                    .accessibilityIdentifier("lm.model")
-                if let models = preset?.models, !models.isEmpty {
-                    Picker(L("Suggested models"), selection: lm.model) {
-                        Text(L("Default")).tag("")
-                        ForEach(models, id: \.self) { Text($0).tag($0) }
-                    }
+                Toggle(isOn: $model.settings.developer.speculativeHeadStartEnabled) {
+                    VoxtSettingRow(
+                        title: L("Speculative pre-cleanup"),
+                        subtitle: L("Cuts post-stop wait, but frequent pauses can increase language model API calls"),
+                        subtitleLineLimit: nil
+                    )
                 }
+                Toggle(isOn: $model.settings.developer.predictedOutputsEnabled) {
+                    VoxtSettingRow(
+                        title: L("Predicted outputs (OpenAI)"),
+                        subtitle: L("Sends the ASR draft as a reference so OpenAI reuses unchanged words; supported non-reasoning models only"),
+                        subtitleLineLimit: nil
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Pipeline"))
+                    .textCase(nil)
+            }
+
+            Section {
+                Toggle(isOn: $showHistoryTimings) {
+                    VoxtSettingRow(
+                        title: L("Show timings in History")
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("History"))
+                    .textCase(nil)
+            }
+
+            Section {
+                NavigationLink {
+                    DeveloperPromptOverrideView(
+                        model: model,
+                        title: L("Transcribe system prompt"),
+                        isTranslate: false,
+                        overrideText: $model.settings.developer.transcribeSystemPromptOverride
+                    )
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Transcribe system prompt"),
+                        value: model.settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? L("Built-in")
+                            : L("Overridden")
+                    )
+                }
+
+                NavigationLink {
+                    DeveloperPromptOverrideView(
+                        model: model,
+                        title: L("Translate system prompt"),
+                        isTranslate: true,
+                        overrideText: $model.settings.developer.translateSystemPromptOverride
+                    )
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Translate system prompt"),
+                        value: model.settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? L("Built-in")
+                            : L("Overridden")
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Built-in system prompts"))
+                    .textCase(nil)
             } footer: {
-                Text(L("Leave the address and the model empty to use the service's defaults."))
+                Text(L("Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Section {
-                KeyField(model: model, title: preset?.keyOptional == true ? L("API key (optional)") : L("API key"),
-                         account: KeyAccount.languageModel(model.settings.languageModel.preset), identifier: "lm.key")
-                if let url = preset?.keyURL.flatMap(URL.init(string:)) {
-                    Link(L("Get an API key"), destination: url)
-                }
-            }
-            Section {
-                Button(testing ? L("Testing…") : L("Test connection")) {
-                    testTask?.cancel()
-                    testTask = Task { await test() }
-                }
-                    .disabled(testing)
-                    .accessibilityIdentifier("lm.test")
-                if let testResult {
-                    Text(testResult).font(.callout).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("lm.result")
-                }
-            }
-        }
-        .navigationTitle(L("Language models"))
-        .onChange(of: model.settings.languageModel.preset) { _, _ in
-            testTask?.cancel()
-            testTask = nil
-            testing = false
-            model.settings.languageModel.baseURL = ""
-            model.settings.languageModel.model = ""
-            testResult = nil
-        }
-        .onDisappear {
-            testTask?.cancel()
-            testTask = nil
-            testing = false
-        }
-    }
 
-    private func test() async {
-        testing = true
-        defer {
-            if !Task.isCancelled {
-                testing = false
+            Section {
+                Button {
+                    model.settings.resetDeveloperDefaults()
+                    VoxtHaptics.success()
+                    resetDone = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        resetDone = false
+                    }
+                } label: {
+                    VoxtSettingRow(
+                        title: resetDone ? L("Defaults restored") : L("Reset developer options to defaults")
+                    )
+                }
+                .accessibilityIdentifier("developer.reset")
             }
         }
-        do {
-            let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
-            guard !Task.isCancelled else { return }
-            testResult = L("Connected in %d ms.", result.latencyMillis)
-        } catch {
-            guard !Task.isCancelled else { return }
-            testResult = L("Not connected: %@", error.localizedDescription)
-        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Developer options"))
+        .hideTabBarOnPush()
     }
 }
 
-/// An API key field. The Keychain is read when the field appears (or its
-/// account changes) and written as the key changes; a key the Keychain
-/// refuses says so under the field instead of just vanishing.
-struct KeyField: View {
-    var model: AppModel
-    var title: String
-    var account: String
-    var identifier: String
-    @State private var key = ""
-    @State private var saved = ""
-    @State private var loadedAccount = ""
-    @State private var refused: OSStatus?
-
-    var body: some View {
-        SecureField(title, text: $key)
-            .plainInput()
-            .accessibilityIdentifier(identifier)
-            .task(id: account) {
-                loadedAccount = account
-                key = model.keys.key(account) ?? ""
-                saved = key
-                refused = nil
-            }
-            .onChange(of: key) { _, value in
-                guard loadedAccount == account else { return }
-                guard value != saved else {
-                    refused = nil // back at the key the Keychain holds
-                    return
-                }
-                refused = model.saveKey(value, for: account)
-                if refused == nil {
-                    saved = value
-                }
-            }
-        if let refused {
-            Text(L("The key could not be saved in this iPhone's Keychain (error %d).", Int(refused)))
-                .font(.footnote)
-                .foregroundStyle(.orange)
-        }
-    }
-}
-
-struct SpeechSettings: View {
+private struct DeveloperPromptOverrideView: View {
     @ObservedObject var model: AppModel
-    @State private var testing = false
-    @State private var testResult: String?
-    @State private var testTask: Task<Void, Never>?
+    let title: String
+    let isTranslate: Bool
+    @Binding var overrideText: String
+
+    @State private var builtIn = ComposePromptsResult()
+    @State private var previewChinese = true
+    @State private var copiedBuiltIn = false
+    @Environment(\.voxtTheme) private var theme
+
+    private var activeBuiltInPrompt: String {
+        if isTranslate {
+            return previewChinese ? builtIn.translateZH : builtIn.translateEN
+        }
+        return previewChinese ? builtIn.transcribeZH : builtIn.transcribeEN
+    }
+
+    private var hasOverride: Bool {
+        !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        let speech = $model.settings.speech
-        let preset = model.speechPreset
         Form {
             Section {
-                Picker(L("Speech model"), selection: speech.engine) {
-                    Text(L("On this iPhone")).tag(SpeechEngineKind.onDevice)
-                        .accessibilityIdentifier("speech.onDevice")
-                    Text(L("Remote speech service")).tag(SpeechEngineKind.remote)
-                        .accessibilityIdentifier("speech.remote")
-                    if LocalEngines.available || model.settings.speech.engine == .local {
-                        Text(L("Voxt's models on this iPhone (experimental)")).tag(SpeechEngineKind.local)
-                            .accessibilityIdentifier("speech.local")
+                TextEditor(text: $overrideText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .frame(minHeight: 170)
+
+                if !hasOverride {
+                    Button {
+                        overrideText = activeBuiltInPrompt
+                        VoxtHaptics.lightImpact()
+                    } label: {
+                        VoxtSettingRow(title: L("Copy built-in template into editor"))
+                    }
+                    .disabled(activeBuiltInPrompt.isEmpty)
+                } else {
+                    Button(role: .destructive) {
+                        overrideText = ""
+                        VoxtHaptics.lightImpact()
+                    } label: {
+                        Text(L("Restore built-in template"))
                     }
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+            } header: {
+                VoxtSectionHeader(L("Custom system prompt override"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("When non-empty, this replaces the entire built-in system prompt for both the app and keyboard."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
-            if model.localSetup != nil || model.cleanupOffer != nil {
-                Section { LocalSetupCard(model: model, offersCleanup: true) }  // the Voice screen's card: the same state and action
-            }
-            switch model.settings.speech.engine {
-            case .local:
-                let readiness = model.localReadiness, wanted = model.settings.speech.localCleanup
-                Section {
-                    choice(L("Recognition only"), detail: L("Qwen3-ASR 0.6B types what it heard."), chosen: !wanted,
-                           enabled: readiness.asr == .ready, identifier: "speech.localRecognitionOnly") { model.settings.speech.localCleanup = false }
-                    choice(L("Recognition and 4B cleanup"), detail: Self.cleanupDetail(readiness.cleanup), chosen: wanted,
-                           enabled: readiness.cleanup == .ready, identifier: "speech.localCleanup") { model.settings.speech.localCleanup = true }
-                } footer: {
-                    if wanted && readiness.asr == .ready && readiness.cleanup != .ready {
-                        Text(Self.stage(readiness) != nil
-                             ? L("You can dictate; the cleanup is still getting ready. Until then recordings are typed as recognised.")
-                             : L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
-                    }
+
+            Section {
+                Picker(L("Template language"), selection: $previewChinese) {
+                    Text(L("Simplified Chinese")).tag(true)
+                    Text(L("English")).tag(false)
                 }
-                Section {
-                    LocalStageRow(readiness: readiness)
-                    LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: Self.describe(readiness.asr))
-                        .accessibilityIdentifier("speech.localASR")
-                    LabeledContent(L("Cleanup: Qwen3-4B"), value: Self.describe(readiness.cleanup))
-                        .accessibilityIdentifier("speech.local4B")
-                    if let action = Self.action(readiness) {
-                        Button(action) { model.retryLocalModels() }
-                            .accessibilityIdentifier("speech.localRetry")
-                    }
-                } footer: {
-                    Text(LocalEngines.available
-                         ? [Self.advice(readiness), L("Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.")]
-                            .compactMap { $0 }.joined(separator: "\n\n")
-                         : L("This build of Voxt has no local models. Choose another speech model."))
-                }
-            case .onDevice:
-                Section {
-                    Toggle(L("Only on this iPhone"), isOn: speech.requireOffline)
-                } footer: {
-                    Text(Self.onDeviceFooter(localModels: LocalEngines.available))
-                }
-            case .remote:
-                Section {
-                    if !model.speechPresets.isEmpty {
-                        Picker(L("Service"), selection: speech.preset) {
-                            ForEach(model.speechPresets) { Text($0.name).tag($0.id) }
+                .pickerStyle(.segmented)
+
+                if activeBuiltInPrompt.isEmpty {
+                    ProgressView()
+                } else {
+                    Text(activeBuiltInPrompt)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .textSelection(.enabled)
+                        .padding(.vertical, 4)
+
+                    Button {
+                        Clipboard.copy(activeBuiltInPrompt)
+                        VoxtHaptics.lightImpact()
+                        copiedBuiltIn = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedBuiltIn = false
                         }
-                        .accessibilityIdentifier("speech.service")
+                    } label: {
+                        VoxtSettingRow(title: copiedBuiltIn ? L("Copied") : L("Copy built-in template"))
                     }
-                    TextField(preset?.endpoint ?? L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
-                        .plainInput()
-                        .accessibilityIdentifier("speech.endpoint")
-                    TextField(preset?.defaultModel ?? L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
-                        .plainInput()
-                        .accessibilityIdentifier("speech.model")
-                    if let models = preset?.models, !models.isEmpty {
-                        Picker(L("Suggested models"), selection: speech.model) {
-                            Text(L("Default")).tag("")
-                            ForEach(models, id: \.self) { Text($0).tag($0) }
+                }
+            } header: {
+                VoxtSectionHeader(L("Active built-in template"))
+                    .textCase(nil)
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(title)
+        .task {
+            previewChinese = AppLocalization.isChinese(model.settings.general.language) || model.settings.mainLanguage().hasPrefix("zh")
+            builtIn = await model.loadDefaultComposePrompts()
+        }
+    }
+}
+
+struct DiagnosticsSettings: View {
+    @ObservedObject var model: AppModel
+    @State private var copied = false
+    @State private var pendingOptIn: OptInKind?
+    @State private var eventCount = DiagnosticsLog.shared.count
+    @State private var timeRange: DiagnosticsTimeRange = .last30Minutes
+    @AppStorage("voxt.diagnostics.anonymizeBeforeShare") private var anonymizeBeforeShare = false
+    @State private var exportingBundle = false
+    @State private var shareItem: ShareBundleItem?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.voxtTheme) private var theme
+
+    private struct ShareBundleItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    private enum OptInKind: Identifiable {
+        case text
+        case prompts
+        case audio
+
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L("Enable debug logging"), isOn: $model.settings.diagnostics.enabled)
+                    .accessibilityIdentifier("diagnostics.enabled")
+            } footer: {
+                Text(L("Default debug logging records only timings, character counts, and error codes—never your text, prompts, or audio."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            if model.settings.diagnostics.enabled {
+                Section {
+                    Toggle(
+                        L("Include text content"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includeTextContent },
+                            set: { next in
+                                if next { pendingOptIn = .text } else { model.settings.diagnostics.includeTextContent = false }
+                            }
+                        )
+                    )
+                    Toggle(
+                        L("Include prompt rules"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includePrompts },
+                            set: { next in
+                                if next { pendingOptIn = .prompts } else { model.settings.diagnostics.includePrompts = false }
+                            }
+                        )
+                    )
+                    Toggle(
+                        L("Include audio diagnostics"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includeAudioDiagnostics },
+                            set: { next in
+                                if next { pendingOptIn = .audio } else { model.settings.diagnostics.includeAudioDiagnostics = false }
+                            }
+                        )
+                    )
+                } header: {
+                    VoxtSectionHeader(L("Sensitive capture (opt-in)"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("API keys and auth tokens are always stripped even when sensitive capture is enabled."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+
+                Section {
+                    VoxtSettingRow(title: L("Recorded events"), value: "\(eventCount)")
+
+                    Picker(L("Time range"), selection: $timeRange) {
+                        Text(L("Last 5 min")).tag(DiagnosticsTimeRange.last5Minutes)
+                        Text(L("Last 30 min")).tag(DiagnosticsTimeRange.last30Minutes)
+                        Text(L("Last 2 hours")).tag(DiagnosticsTimeRange.last2Hours)
+                        Text(L("Today")).tag(DiagnosticsTimeRange.today)
+                        Text(L("All")).tag(DiagnosticsTimeRange.all)
+                    }
+
+                    Toggle(L("Anonymize personal info"), isOn: $anonymizeBeforeShare)
+                        .accessibilityIdentifier("diagnostics.anonymize")
+
+                    Button {
+                        guard !exportingBundle else { return }
+                        exportingBundle = true
+                        Task {
+                            defer { exportingBundle = false }
+                            if let url = await model.exportDiagnosticBundle(
+                                timeRange: timeRange,
+                                anonymize: anonymizeBeforeShare
+                            ) {
+                                eventCount = model.totalDiagnosticEventCount
+                                VoxtHaptics.selection()
+                                shareItem = ShareBundleItem(url: url)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            if exportingBundle {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            Text(L("Share debug bundle (.zip)"))
                         }
                     }
-                    if preset?.appID == true {
-                        TextField(L("App ID (optional)"), text: speech.appID)
-                            .plainInput()
+                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                    .disabled(exportingBundle)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("diagnostics.exportBundle")
+
+                    Button {
+                        Task {
+                            model.ingestPendingKeyboardHistory()
+                            let prompts = model.settings.diagnostics.includePrompts ? await model.loadDefaultComposePrompts() : nil
+                            Clipboard.copy(model.diagnosticReport(
+                                timeRange: timeRange,
+                                prompts: prompts,
+                                anonymize: anonymizeBeforeShare,
+                                compactPrompts: true
+                            ))
+                            eventCount = model.totalDiagnosticEventCount
+                            VoxtHaptics.success()
+                            copied = true
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copied = false
+                        }
+                    } label: {
+                        VoxtSettingRow(title: copied ? L("Copied") : L("Copy compact log"))
                     }
+                    .accessibilityIdentifier("diagnostics.copy")
+
+                    Button(role: .destructive) {
+                        model.clearDiagnostics()
+                        eventCount = 0
+                        shareItem = nil
+                    } label: {
+                        Text(L("Clear logs"))
+                    }
+                    .accessibilityIdentifier("diagnostics.clear")
                 } footer: {
-                    Text(L("Leave the address and the model empty to use the service's defaults."))
-                }
-                Section {
-                    KeyField(model: model, title: L("API key"),
-                             account: KeyAccount.speech(model.settings.speech.preset), identifier: "speech.key")
-                    if let url = preset?.keyURL.flatMap(URL.init(string:)) {
-                        Link(L("Get an API key"), destination: url)
-                    }
-                }
-                Section {
-                    Button(testing ? L("Testing…") : L("Test connection")) {
-                        testTask?.cancel()
-                        testTask = Task { await test() }
-                    }
-                    .disabled(testing)
-                    .accessibilityIdentifier("speech.test")
-                    if let testResult {
-                        Text(testResult).font(.callout).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("speech.result")
-                    }
+                    Text(L("One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
             }
         }
-        .navigationTitle(L("Speech models"))
-        .onChange(of: model.settings.speech.preset) { _, _ in
-            resetTest()
-            model.settings.speech.endpoint = ""
-            model.settings.speech.model = ""
-            model.settings.speech.appID = ""
+        .voxtGroupedSurface()
+        .navigationTitle(L("Diagnostics"))
+        .hideTabBarOnPush()
+        .onAppear {
+            model.ingestPendingKeyboardHistory()
+            eventCount = model.totalDiagnosticEventCount
         }
-        .onChange(of: model.settings.speech.engine) { _, _ in
-            resetTest()
-        }
-        .onDisappear {
-            resetTest(clearResult: false)
-        }
-    }
-
-    /// One choice of the local models: a row to tap, checked when chosen, greyed with its reason when not ready.
-    private func choice(_ title: String, detail: String, chosen: Bool, enabled: Bool, identifier: String,
-                        choose: @escaping () -> Void) -> some View {
-        Button(action: choose) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(enabled ? .primary : .secondary)
-                    Text(detail).font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if chosen {
-                    Image(systemName: "checkmark").foregroundStyle(enabled ? Color.accentColor : .secondary)
-                }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.ingestPendingKeyboardHistory()
+                eventCount = model.totalDiagnosticEventCount
             }
         }
-        .disabled(!enabled)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
-    private func resetTest(clearResult: Bool = true) {
-        testTask?.cancel()
-        testTask = nil
-        testing = false
-        if clearResult {
-            testResult = nil
+        .onChange(of: model.settings.diagnostics.enabled) { _, _ in
+            eventCount = model.totalDiagnosticEventCount
+        }
+        #if os(iOS)
+        .sheet(item: $shareItem) { item in
+            LibraryShareSheet(url: item.url) {
+                shareItem = nil
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+        .alert(item: $pendingOptIn) { kind in
+            Alert(
+                title: Text(alertTitle(for: kind)),
+                message: Text(alertMessage(for: kind)),
+                primaryButton: .default(Text(L("Enable"))) {
+                    switch kind {
+                    case .text: model.settings.diagnostics.includeTextContent = true
+                    case .prompts: model.settings.diagnostics.includePrompts = true
+                    case .audio: model.settings.diagnostics.includeAudioDiagnostics = true
+                    }
+                },
+                secondaryButton: .cancel(Text(L("Cancel")))
+            )
         }
     }
 
-    private func test() async {
-        testing = true
-        defer {
-            if !Task.isCancelled {
-                testing = false
+    private func alertTitle(for kind: OptInKind) -> String {
+        switch kind {
+        case .text: return L("Include text content in logs?")
+        case .prompts: return L("Include prompt rules in logs?")
+        case .audio: return L("Include audio diagnostics?")
+        }
+    }
+
+    private func alertMessage(for kind: OptInKind) -> String {
+        switch kind {
+        case .text:
+            return L("Copied diagnostic logs will contain your recognized and cleaned text. Only turn this on when sharing a reproduction you are comfortable disclosing.")
+        case .prompts:
+            return L("Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior.")
+        case .audio:
+            return L("Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished.")
+        }
+    }
+}
+
+/// Dedicated On-Device provider management screen (`Settings → Providers → On-device`).
+/// Manages ONLY on-device speech engines (Apple Speech offline toggle + Qwen3-ASR 1.7B download/compile/memory).
+/// Zero cloud providers, zero duplicate model pickers, zero cloud test-connection buttons.
+struct OnDeviceModelsView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.voxtTheme) private var theme
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Apple Speech"))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(L("Built into iOS"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    Spacer(minLength: 8)
+                    VoxtBadge(L("System"))
+                }
+
+                Toggle(L("Only on this iPhone"), isOn: $model.settings.speech.requireOffline)
+            } header: {
+                VoxtSectionHeader(L("Apple Speech"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            LocalModelsSection(model: model)
+
+            Qwen3ASRANESettingsSection(
+                model: model,
+                manager: model.aneModelManager
+            )
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("On-device"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+    }
+}
+
+/// Experimental Qwen3-ASR-1.7B Core AI ANE model management panel.
+private struct Qwen3ASRANESettingsSection: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var manager: Qwen3ASRANEModelManager
+    @Environment(\.voxtTheme) private var theme
+    @State private var confirmHighRiskDownload = false
+
+    private var diskGB: Double { Qwen3ASRANEModelStore.availableDiskGB() }
+    private var ramGB: Double { Qwen3ASRANEModelStore.physicalMemoryGB() }
+    private var coreAISupported: Bool { Qwen3ASRANEModelStore.isCoreAISupported }
+    private var capability: Qwen3ASRANEDeviceCapability { Qwen3ASRANEModelStore.deviceCapability() }
+    private var hasEnoughDisk: Bool {
+        diskGB <= 0 || Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB)
+    }
+
+    var body: some View {
+        Section {
+            VoxtSettingRow(
+                title: L("Apple Core AI (ANE)"),
+                value: coreAISupported ? L("Available") : L("Requires iOS 27+"),
+                statusActive: coreAISupported
+            )
+            VoxtSettingRow(
+                title: L("Device memory"),
+                value: String(format: "%.1f GB RAM", ramGB)
+            )
+            VoxtSettingRow(
+                title: L("Free storage"),
+                value: String(format: "%.1f GB", diskGB)
+            )
+            switch capability {
+            case .borderlineMemory(let ram):
+                VoxtNotice(
+                    tone: .warning,
+                    message: L("Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure.", ram)
+                )
+            case .supported:
+                VoxtNotice(
+                    tone: .warning,
+                    message: L("Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure.")
+                )
+            case .unsupportedOS, .unsupportedMemory:
+                VoxtNotice(
+                    tone: .warning,
+                    message: L("Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled.")
+                )
+            }
+            if diskGB > 0 && !Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB) {
+                VoxtNotice(
+                    tone: .warning,
+                    message: L("Requires at least %@ free storage to download and compile this model.", LocalSetup.bytes(Qwen3ASRANEDeviceCapability.minimumDownloadBytes))
+                )
+            } else if diskGB > 0 && diskGB < 18.0 {
+                VoxtNotice(
+                    tone: .warning,
+                    message: L("Core AI may evict compiled ANE caches when free storage drops below 15 GB.")
+                )
+            }
+        } header: {
+            VoxtSectionHeader(L("Qwen3-ASR 1.7B (Experimental)"))
+                .textCase(nil)
+        } footer: {
+            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines."))
+                .voxtText(.footnote)
+                .foregroundStyle(theme.colors.textSecondary.color)
+        }
+
+        Section {
+            Picker(L("Download source"), selection: $manager.mirror) {
+                Text(verbatim: "HuggingFace").tag(Qwen3ASRANEMirror.huggingFace)
+                Text(L("HF Mirror (hf-mirror)")).tag(Qwen3ASRANEMirror.hfMirror)
+            }
+            .disabled(isBusy)
+
+            switch manager.phase {
+            case .notDownloaded:
+                Button {
+                    if capability.requiresHighRiskConfirmation {
+                        confirmHighRiskDownload = true
+                    } else {
+                        manager.startDownload()
+                    }
+                } label: {
+                    Text(L("Download model (1.93 GB)"))
+                }
+                .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                .disabled(!capability.isAllowed || !hasEnoughDisk)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .accessibilityIdentifier("speech.ane.download")
+                .alert(L("High memory warning"), isPresented: $confirmHighRiskDownload) {
+                    Button(L("Cancel"), role: .cancel) {}
+                    Button(L("Download anyway"), role: .destructive) {
+                        manager.startDownload()
+                    }
+                } message: {
+                    Text(L("Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?", ramGB))
+                }
+
+            case .downloading(let state):
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(value: Double(state.bytesDone) / Double(max(state.bytesTotal, 1)))
+                    HStack {
+                        Text(L("%@ of %@", LocalSetup.bytes(state.bytesDone), LocalSetup.bytes(state.bytesTotal)))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        Spacer()
+                        Button(L("Cancel")) {
+                            manager.cancelActiveOperation()
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                    }
+                    if let text = LocalSetup.text(state.phase) {
+                        Text(text)
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textMuted.color)
+                    }
+                    if state.phase == .waitingForWiFi || state.cellularAllowed {
+                        Toggle(L("Use cellular data"), isOn: Binding(get: { state.cellularAllowed },
+                                                                    set: { manager.downloader?.allowCellular($0) }))
+                    }
+                }
+                .padding(.vertical, 4)
+
+            case .downloadFailed(let failure):
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(tone: .error, message: failure.message)
+                    Button(L("Retry download")) { manager.startDownload() }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                }
+                .padding(.vertical, 4)
+
+            case .downloaded:
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(
+                        tone: .neutral,
+                        message: L("Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating.")
+                    )
+                    Button {
+                        manager.precompile()
+                    } label: {
+                        Text(L("Precompile to ANE (~30 s)"))
+                    }
+                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                    .disabled(!capability.isAllowed)
+                    .accessibilityIdentifier("speech.ane.compile")
+                }
+                .padding(.vertical, 4)
+
+            case .compiling(let elapsed):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(L("Compiling for Apple Neural Engine… (%d s)", elapsed))
+                            .voxtText(.callout)
+                    }
+                    Text(L("Keep Voxt open on screen. Subsequent warm loads take ~0.4 s."))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                .padding(.vertical, 4)
+
+            case .ready(let compileSeconds):
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        VoxtStatusDot(active: true)
+                        if let secs = compileSeconds {
+                            Text(L("Ready on ANE (compiled in %.1f s)", secs))
+                                .voxtText(.callout)
+                        } else {
+                            Text(L("Ready on ANE"))
+                                .voxtText(.callout)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        if manager.isLoadedInMemory {
+                            Button(L("Unload RAM now")) {
+                                manager.unloadWeightsNow()
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                        } else {
+                            Button(L("Warm load (~0.4 s)")) {
+                                manager.precompile()
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                        }
+                        Spacer()
+                        Text(manager.isLoadedInMemory ? L("Loaded in RAM") : L("Unloaded (auto-reloads on speak)"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+                .padding(.vertical, 4)
+
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(tone: .error, message: VoxtErrorDisplay.message(for: message))
+                    Button(manager.store.isDownloaded ? L("Retry precompile") : L("Retry download")) {
+                        if manager.store.isDownloaded {
+                            manager.precompile()
+                        } else {
+                            manager.startDownload()
+                        }
+                    }
+                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                }
+                .padding(.vertical, 4)
+            }
+
+            if manager.store.isOlder && !isBusy {
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(
+                        tone: .neutral,
+                        message: L("A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it.", LocalSetup.bytes(Qwen3ASRANEModelStore.updateBytes))
+                    )
+                    Button(L("Download the new version")) { manager.startDownload() }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                        .disabled(!capability.isAllowed)
+                        .accessibilityIdentifier("speech.ane.update")
+                }
+                .padding(.vertical, 4)
+            }
+
+            if manager.store.isDownloaded && !isBusy {
+                Button(role: .destructive) {
+                    manager.deleteDownloadedModel()
+                } label: {
+                    Text(L("Delete downloaded model"))
+                }
+            }
+        } header: {
+            VoxtSectionHeader(L("Model package"))
+                .textCase(nil)
+        }
+
+        if let t = manager.lastTelemetry {
+            Section {
+                VoxtSettingRow(title: L("TTFT / Total"), value: String(format: "%.0f ms / %.0f ms", t.ttftMs, t.totalMs))
+                VoxtSettingRow(title: L("Encoder / Prefill"), value: String(format: "%.0f ms / %.0f ms", t.encoderMs, t.prefillMs))
+                VoxtSettingRow(title: L("Decode speed"), value: String(format: "%.1f tok/s (%d tok)", t.decodeTokPerSec, t.decodeTokens))
+                VoxtSettingRow(title: L("App footprint / Thermal"), value: String(format: "%.0f MB (%@)", t.residentMB, localizedThermalState(t.thermalState)))
+            } header: {
+                VoxtSectionHeader(L("Last ANE run"))
+                    .textCase(nil)
             }
         }
-        do {
-            let result = try await model.core.testSpeech(model.settings.speech.provider(keys: model.keys))
-            guard !Task.isCancelled else { return }
-            testResult = L("Connected in %d ms.", result.latencyMillis)
-        } catch {
-            guard !Task.isCancelled else { return }
-            testResult = L("Not connected: %@", error.localizedDescription)
+
+        Section {
+            Link(destination: URL(string: "https://github.com/luokelabs/qwen3-asr-ane")!) {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "luokelabs/qwen3-asr-ane")
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(verbatim: "github.com/luokelabs/qwen3-asr-ane")
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Text(verbatim: "Apache-2.0")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+            .accessibilityIdentifier("speech.ane.credit.github")
+        } header: {
+            VoxtSectionHeader(L("Acknowledgements"))
+                .textCase(nil)
         }
+        .onAppear {
+            manager.refreshStatus()
+        }
+    }
+
+    private func localizedThermalState(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "nominal": return L("Nominal")
+        case "fair": return L("Fair")
+        case "serious": return L("Serious")
+        case "critical": return L("Critical")
+        default: return raw
+        }
+    }
+
+    private var isBusy: Bool {
+        switch manager.phase {
+        case .downloading, .compiling:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Controls whether the Chinese-specific auto-spacing picker is shown in Transcribe settings.
+public enum TranscribeFormattingVisibility {
+    public static func shouldShowChineseSpacing(
+        uiLanguage: String,
+        mainLanguage: String,
+        otherLanguages: [String],
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        chineseSpacing: ChineseSpacingMode
+    ) -> Bool {
+        if AppLocalization.isChinese(uiLanguage, preferred: preferredLanguages) {
+            return true
+        }
+        if mainLanguage.lowercased().hasPrefix("zh") {
+            return true
+        }
+        if otherLanguages.contains(where: { $0.lowercased().hasPrefix("zh") }) {
+            return true
+        }
+        return chineseSpacing != .latin
     }
 }
 
@@ -358,6 +1218,9 @@ struct FeatureSettingsView: View {
     var title: String
     @Binding var feature: AppSettings.FeatureSettings
     var structure: Bool
+    var showFormatting: Bool = false
+    var showChineseSpacing: Bool = false
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
@@ -369,9 +1232,33 @@ struct FeatureSettingsView: View {
                 }
             } footer: {
                 Text(L("The language model removes fillers and false starts and fixes punctuation, without changing what you said."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             PromptSection(prompt: $feature.prompt)
+            if showFormatting {
+                Section {
+                    Toggle(L("Omit trailing period"), isOn: $feature.omitTrailingPeriod)
+                    if showChineseSpacing {
+                        Picker(L("Auto-space English & numbers"), selection: $feature.chineseSpacing) {
+                            Text(L("Off")).tag(ChineseSpacingMode.off)
+                            Text(L("English only")).tag(ChineseSpacingMode.latin)
+                            Text(L("English & numbers")).tag(ChineseSpacingMode.latinAndDigits)
+                        }
+                        .pickerStyle(.menu)
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Formatting"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Applied after cleanup; also applies when Clean up speech is off."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+        .voxtGroupedSurface()
         .navigationTitle(title)
     }
 }
@@ -387,21 +1274,69 @@ struct TranslateSettings: View {
             }
             PromptSection(prompt: $model.settings.translate.prompt)
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Translate"))
     }
 }
 
 struct PromptSection: View {
     @Binding var prompt: String
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Section {
-            TextEditor(text: $prompt).frame(minHeight: 100)
+            VoxtTextArea(
+                text: $prompt,
+                placeholder: L("Added to Voxt's rules for this feature, for example \"Write numbers as digits\"."),
+                minHeight: 112
+            )
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
         } header: {
-            Text(L("Your rules"))
-        } footer: {
-            Text(L("Added to Voxt's rules for this feature, for example \"Write numbers as digits\"."))
+            VoxtSectionHeader(L("Your rules"))
+                .textCase(nil)
         }
+    }
+}
+
+/// Reads and formats the app's semantic version and build number (e.g. `"2.0.0 (35)"`).
+public enum AppBuildInfo {
+    public static func format(shortVersion: String?, build: String?) -> String {
+        let short = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let num = build?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch (short.isEmpty, num.isEmpty) {
+        case (false, false): return "\(short) (\(num))"
+        case (false, true): return short
+        case (true, false):
+            if let n = Int(num) {
+                return L("Build %d", n)
+            }
+            return "Build \(num)"
+        case (true, true): return "—"
+        }
+    }
+
+    public static func currentDisplay(in bundle: Bundle = .main) -> String {
+        format(
+            shortVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        )
+    }
+
+    public static var currentDisplay: String {
+        currentDisplay(in: .main)
+    }
+}
+
+/// Multilingual search matcher for the ~100 supported languages (English, Chinese, native, ISO code).
+public enum LanguageSearch {
+    public static func matches(_ language: Language, query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        return language.name.localizedCaseInsensitiveContains(q)
+            || language.chinese.localizedCaseInsensitiveContains(q)
+            || (language.native?.localizedCaseInsensitiveContains(q) ?? false)
+            || language.code.localizedCaseInsensitiveContains(q)
     }
 }
 
@@ -412,11 +1347,101 @@ struct LanguagePicker: View {
     var automatic: Bool
 
     var body: some View {
-        Picker(title, selection: $code) {
-            if automatic {
-                Text(L("Same as this iPhone")).tag("")
+        NavigationLink {
+            LanguagePickerList(model: model, title: title, code: $code, automatic: automatic)
+        } label: {
+            VoxtSettingRow(title: title, value: selectedLabel)
+        }
+    }
+
+    private var selectedLabel: String {
+        if code.isEmpty && automatic {
+            return L("Same as this iPhone")
+        }
+        return model.languageName(code)
+    }
+}
+
+struct LanguagePickerList: View {
+    @ObservedObject var model: AppModel
+    var title: String
+    @Binding var code: String
+    var automatic: Bool
+    var showDoneButton: Bool = false
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var filtered: [Language] {
+        model.languages.filter { LanguageSearch.matches($0, query: search) }
+    }
+
+    var body: some View {
+        List {
+            if automatic && (search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             || L("Same as this iPhone").localizedCaseInsensitiveContains(search)) {
+                Button {
+                    code = ""
+                    VoxtHaptics.selection()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(L("Same as this iPhone"))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Spacer()
+                        if code.isEmpty {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink.color)
+                        }
+                    }
+                }
             }
-            ForEach(model.languages) { Text($0.displayName(chinese: showsChinese)).tag($0.code) }
+            ForEach(filtered) { language in
+                Button {
+                    code = language.code
+                    VoxtHaptics.selection()
+                    dismiss()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(language.displayName(chinese: showsChinese))
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            if let native = language.native, !native.isEmpty,
+                               native != language.displayName(chinese: showsChinese) {
+                                Text(native)
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
+                        Spacer()
+                        if code == language.code {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink.color)
+                        }
+                    }
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        #if os(iOS)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Search languages"))
+        #else
+        .searchable(text: $search, prompt: L("Search languages"))
+        #endif
+        .navigationTitle(title)
+        .toolbar {
+            if showDoneButton {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Done")) {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
         }
     }
 }
@@ -424,10 +1449,11 @@ struct LanguagePicker: View {
 struct OtherLanguages: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let chosen = Set(model.settings.general.otherLanguages)
-        List(model.languages.filter { search.isEmpty || $0.displayName(chinese: showsChinese).localizedCaseInsensitiveContains(search) }) { language in
+        List(model.languages.filter { LanguageSearch.matches($0, query: search) }) { language in
             Button {
                 if chosen.contains(language.code) {
                     model.settings.general.otherLanguages.removeAll { $0 == language.code }
@@ -436,121 +1462,32 @@ struct OtherLanguages: View {
                 }
             } label: {
                 HStack {
-                    Text(language.displayName(chinese: showsChinese)).foregroundStyle(.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(language.displayName(chinese: showsChinese))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        if let native = language.native, !native.isEmpty,
+                           native != language.displayName(chinese: showsChinese) {
+                            Text(native)
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
                     Spacer()
                     if chosen.contains(language.code) {
-                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.colors.ink.color)
                     }
                 }
             }
         }
-        .searchable(text: $search)
+        .voxtGroupedSurface()
+        #if os(iOS)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Search languages"))
+        #else
+        .searchable(text: $search, prompt: L("Search languages"))
+        #endif
         .navigationTitle(L("Other languages I speak"))
-    }
-}
-
-/// Where the local models are on their way to the first recording: a bar when the share done is known, the system's
-/// activity indicator otherwise (an hourglass with Reduce Motion), and the stage in words for VoiceOver.
-struct LocalStageRow: View {
-    let readiness: LocalReadiness
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if let stage = SpeechSettings.stage(readiness) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if stage.step == 4 {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    } else if stage.fraction == nil {
-                        if reduceMotion { Image(systemName: "hourglass") } else { ProgressView() }
-                    }
-                    Text(L("Step %d of 4: %@", stage.step, stage.text))
-                }
-                if let fraction = stage.fraction {
-                    ProgressView(value: fraction)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("speech.localStage")
-        }
-    }
-}
-
-extension SpeechSettings {
-    struct Stage: Equatable {
-        var step: Int
-        var text: String
-        var fraction: Double?
-    }
-
-    /// Check the model files, prepare recognition, prepare the 4B cleanup, ready: the stage under way, or nil when
-    /// nothing is under way and the models' rows say why.
-    static func stage(_ readiness: LocalReadiness) -> Stage? {
-        switch readiness.asr {
-        case .installing(let fraction): return Stage(step: 1, text: L("Checking the model files"), fraction: fraction)
-        case .loading: return Stage(step: 2, text: L("Preparing recognition"))
-        case .ready: break
-        default: return nil
-        }
-        return switch readiness.cleanup {
-        case .installing(let fraction): Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: fraction)
-        case .loading: Stage(step: 3, text: readiness.restoringCleanup ? L("Restoring the cleanup") : L("Preparing the 4B cleanup"))
-        case .ready: Stage(step: 4, text: L("Ready to use"))
-        default: nil
-        }
-    }
-
-    /// One model's state in a few words.
-    static func describe(_ model: LocalReadiness.Model) -> String {
-        switch model {
-        case .notInstalled: L("Not installed")
-        case .installing(let fraction): fraction.map { L("Installing… %@", "\(Int($0 * 100))%") } ?? L("Installing…")
-        case .damaged(let why): PackageProblem(why).label
-        case .unsupported: L("Not supported on this iPhone")
-        case .loading: L("Preparing…")
-        case .ready: L("Ready")
-        case .released(.memory): L("Let go: low memory")
-        case .released(.energy): L("Paused to save energy")
-        case .released(.idle): L("Not loaded")
-        case .failed: L("Failed to load")
-        }
-    }
-
-    /// Under the 4B choice: what it does when ready, or why it cannot be chosen now.
-    /// Apple's recognition explained; a build with Voxt's own models offers them in the card above instead of later.
-    static func onDeviceFooter(localModels: Bool) -> String {
-        localModels
-            ? L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead.")
-            : L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version.")
-    }
-
-    static func cleanupDetail(_ cleanup: LocalReadiness.Model) -> String {
-        cleanup == .ready ? L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said.")
-                          : L("Not ready: %@", describe(cleanup))
-    }
-
-    /// What to do about the first model that is not ready, nil when there is nothing to do but wait.
-    static func advice(_ readiness: LocalReadiness) -> String? {
-        for model in [readiness.asr, readiness.cleanup] {
-            switch model {
-            case .notInstalled: return PackageProblem.missing.message
-            case .damaged(let why), .failed(let why, _): return PackageProblem(why).message
-            case .unsupported(let why): return why
-            case .released(.memory): return L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.")
-            default: continue
-            }
-        }
-        return readiness.refusedUpdate.map { L("New model files were not used: %@ Voxt keeps the models it has.", PackageProblem($0).message) }
-    }
-
-    /// The prepare, repair or try-again entry, apart from the choice: it loads the 4B too while recognition only is
-    /// chosen. nil while a model installs or loads, or when nothing in Voxt can help (files to copy).
-    static func action(_ readiness: LocalReadiness) -> String? {
-        let models = [readiness.asr, readiness.cleanup]
-        if models.contains(where: { if case .installing = $0 { true } else { $0 == .loading } }) { return nil }
-        if models.contains(where: { if case .failed = $0 { true } else { false } }) { return L("Try again") }
-        if models.contains(where: { if case .damaged = $0 { true } else { false } }) { return L("Check the models again") }
-        if models.contains(where: { if case .released = $0 { true } else { false } }) { return L("Prepare now") }
-        return nil
     }
 }

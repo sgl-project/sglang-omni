@@ -2,6 +2,8 @@ import Foundation
 
 /// The release rules for a clean-up answer: what of it may go into the user's text.
 enum Dictation {
+    /// Speech with nothing to keep ("嗯。", "Oh."): its empty answer is a clean-up, not a failure.
+    static let onlyFiller = try! NSRegularExpression(pattern: #"^(?:[嗯呃啊哦噢欸诶唔]|\b(?:um+|uh+|er+|ah+|oh+|hm+)\b|[^\p{L}\p{N}])+$"#, options: [.caseInsensitive])
     /// The model's answer as Voxt inserts it (compose.CleanOutput): the content of the <output> tags the prompt asks for;
     /// if the transcript itself has the tags, only one outermost pair wrapping the whole answer goes. Returns nil and the
     /// reason when the answer has no closing tag, nothing left, lost a digit string the speaker read out (DigitRuns) or
@@ -26,7 +28,7 @@ enum Dictation {
         // Markdown line breaks ("  " before a newline) from the 4B would be typed into the field as spaces.
         s = s.split(separator: "\n", omittingEmptySubsequences: false)
             .map { line in String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed()) }.joined(separator: "\n")
-        if s.isEmpty { return (nil, "empty answer") }
+        if s.isEmpty { return (nil, Meaning.has(onlyFiller, input) ? "empty answer: filler" : "empty answer") }
         s = Meaning.restoringQuestionMark(input: input, answer: s)
         let lost = DigitRuns.changed(input: input, answer: s)
         if !lost.isEmpty { return (nil, "digits changed: \(lost.joined(separator: ","))") }
@@ -108,7 +110,7 @@ enum Meaning {
         return n(firstPerson, input) - n(firstPerson, answer) >= 2 && n(secondPerson, answer) - n(secondPerson, input) >= 2
     }
     static let filler = try! NSRegularExpression(pattern: #"(那个)?怎么说(呢)?[？?]|是吧[？?]|对吧[？?]|\bhow (should|do) I (put|say) (it|this)\?|\byou know\?|\bright\?|\bhuh\?|\byeah\?|\bwhat'?s it called\?"#, options: [.caseInsensitive])
-    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
+    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|不[，,]|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
     static let unsure = try! NSRegularExpression(pattern: #"\bnot (totally |really |quite |entirely |a hundred percent |100% )?sure\b|\bunsure\b|不确定|不太确定|拿不准|说不准|不敢肯定"#, options: [.caseInsensitive])
 
     /// The questions in s that count (each `?` or `？`).
@@ -432,7 +434,7 @@ enum Correction {
         if t.first!.isLetter && t.first!.isASCII { return t }
         let n = t.hasPrefix("百分之") ? String(t.dropFirst(3)) : t
         if n.contains(".") { return n }  // a version or a decimal is compared as written
-        if let d = Double(n) { return String(Int(d)) }
+        if let d = Int(n) { return String(d) }  // more digits than an Int holds stay as written
         return AddedNumbers.cn(n).map(String.init) ?? n
     }
 
@@ -578,11 +580,11 @@ enum DigitRuns {
     static let word: [String: Character] = ["zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
         "six": "6", "seven": "7", "eight": "8", "nine": "9", "零": "0", "〇": "0", "一": "1", "幺": "1", "二": "2", "两": "2", "三": "3",
         "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"]
-    static let tok = try! NSRegularExpression(pattern: #"[a-z]+|[\x{4e00}-\x{9fff}]|\d"#)
+    static let tok = try! NSRegularExpression(pattern: #"[A-Za-z]+|[\x{4e00}-\x{9fff}]|\d"#)
     static let cue = try! NSRegularExpression(pattern: #"不对|不是|错了|等等|说错|我是说|\bno\b|\bwait\b|\bnot\b|\bsorry\b|\bactually\b|\bI mean\b"#, options: [.caseInsensitive])
     private static func tokens(_ s: String) -> [(String, Int, Int)] {
-        let l = s.lowercased() as NSString
-        return tok.matches(in: l as String, range: NSRange(location: 0, length: l.length)).map { (l.substring(with: $0.range), $0.range.location, NSMaxRange($0.range)) }
+        let ns = s as NSString  // matched before lowercasing: "İ" gets longer, and the ranges cut the original
+        return tok.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { (ns.substring(with: $0.range).lowercased(), $0.range.location, NSMaxRange($0.range)) }
     }
     static func isDigit(_ t: String) -> Bool { t.count == 1 && t.first!.isASCII && t.first!.isNumber }
     static func runs(_ a: String, skipCorrected: Bool = false) -> [String] {
@@ -678,16 +680,20 @@ enum AddedNumbers {
             else if ch == "千" { total += cur * 1000; cur = 0 }
             else if ch == "万" { total = (total + cur) * 10000; cur = 0 }
             else { return nil }
+            if total > limit { return nil }
         }
         return total + cur
     }
+    /// Past this a number is a recogniser's loop ("万万万万万"), and the next step up could overflow.
+    static let limit = 1_000_000_000_000
     /// the numbers said, as whole numbers (fractions dropped).
     static func values(_ t: String) -> Set<Int> {
         var v = Set<Int>()
-        for d in all(re(#"\d+(?:\.\d+)?"#), t.replacingOccurrences(of: ",", with: "")) { v.insert(Int(Double(d)!)) }
+        for d in all(re(#"\d+(?:\.\d+)?"#), t.replacingOccurrences(of: ",", with: "")) { if let n = Int(d.prefix { $0 != "." }) { v.insert(n) } }
         for m in all(enRun, t) {
             var nums: [Int] = [], total = 0, cur: Int? = nil, last = ""
             for w in all(re("[a-z]+"), m.lowercased()) {
+                if max(total, cur ?? 0) > limit { break }
                 if w == "thousand" { total = (total + (cur ?? 1)) * 1000; cur = nil; last = "k"; continue }
                 if w == "hundred" { cur = (cur ?? 1) * 100; last = "h"; continue }
                 if w == "one" && !["h", "k", "tens"].contains(last) { continue }  // 'one' alone is mostly a pronoun
@@ -726,7 +732,8 @@ enum AddedNumbers {
                        ("twentieth", 20), ("thirtieth", 30)] where has(#"\b"# + w + #"\b"#, a) { vs.insert(n) }
         if a.contains("半") || has(#"\bhalf\b"#, a) { vs.insert(30) }
         vs.formUnion(vs.filter { (1...11).contains($0) }.map { $0 + 12 })  // 2 pm -> 14:00
-        return vs.filter { $0 != 0 }.map(String.init).sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+        let long = Set(all(re(#"\d+"#), a).filter { Int($0) == nil })  // a card or tracking number longer than an Int holds
+        return (vs.filter { $0 != 0 }.map(String.init) + long).sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
     }
     /// Numbers written in the answer that nobody said.
     static func added(input a: String, answer o: String) -> [String] {
