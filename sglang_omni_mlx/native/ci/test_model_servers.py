@@ -1076,18 +1076,21 @@ def test_funasr_uses_the_published_dflash_draft() -> None:
     )
     try:
         fields = {"stream": "true", "include_generation_metadata": "true"}
-        status, body = server.post_form(fields, clip("0064_en_mid"))
-        assert status == 200
-        result, end = sse_events(body)
-        assert end == "[DONE]"
-        assert result["text"]
-        assert result["generation_metadata"]["accepted_draft_token_count"] > 0
-        # A penalized request decodes without the draft.
-        status, body = server.post_form(
-            {**fields, "repetition_penalty": "1.1"}, clip("0064_en_mid")
-        )
-        assert status == 200
-        assert "verify_round_count" not in sse_events(body)[0]["generation_metadata"]
+        for penalty_fields in ({}, {"repetition_penalty": "1.1"}):
+            status, body = server.post_form(
+                fields | penalty_fields, clip("0064_en_mid")
+            )
+            assert status == 200
+            result, end = sse_events(body)
+            assert end == "[DONE]"
+            assert result["text"]
+            metadata = result["generation_metadata"]
+            assert metadata["verify_round_count"] > 0
+            assert (
+                0
+                < metadata["accepted_draft_token_count"]
+                <= metadata["proposed_draft_token_count"]
+            )
     finally:
         server.stop()
 

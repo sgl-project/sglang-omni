@@ -209,12 +209,18 @@ def test_voxt_final_request_streams_text_and_generation_metadata(
     }
 
 
-def test_a_draft_model_serves_the_voxt_final_request() -> None:
+@pytest.mark.parametrize(
+    "penalty_fields", [{}, {"repetition_penalty": "1.2"}], ids=["default", "penalized"]
+)
+def test_a_draft_model_serves_the_voxt_final_request(
+    penalty_fields: dict[str, str],
+) -> None:
     """The draft's proposals are verified in place: Voxt's request is answered as without one,
     a token budget below the block size is kept exactly, and a guess of the text saves the
     draft's rounds when it is right and changes nothing when it is wrong."""
     with_draft = Server(flags=("--draft-model-path", str(model_directory(DRAFT_REPO))))
     final_fields = {
+        **penalty_fields,
         "model": with_draft.ready["model_name"],
         "stream": "true",
         "language": "English",
@@ -237,6 +243,7 @@ def test_a_draft_model_serves_the_voxt_final_request() -> None:
             guessed_events[guessed_text] = sse_events(guess_body)[0]
         budget_status, budget_body = with_draft.post_form(
             {
+                **penalty_fields,
                 "model": with_draft.ready["model_name"],
                 "stream": "true",
                 "language": "English",
@@ -416,23 +423,24 @@ def test_repetition_penalty_ends_a_token_loop(server: Server) -> None:
     looping_wav = wav_bytes(
         pcm16("0366_zh_long")[int(30.0 * 32000) : int(31.1 * 32000)]
     )
-    finish_reasons = {}
-    for repetition_penalty in ("1", "1.2"):
-        status, body = server.post_form(
-            {
-                "stream": "true",
-                "language": "zh",
-                "include_generation_metadata": "true",
-                "stop_on_token_loop": "false",
-                "repetition_penalty": repetition_penalty,
-            },
-            looping_wav,
-        )
-        assert status == 200
-        finish_reasons[repetition_penalty] = sse_events(body)[0]["generation_metadata"][
-            "finish_reason"
-        ]
-    assert finish_reasons == {"1": "length", "1.2": "stop"}
+    fields = {**STREAMED_WITH_METADATA, "language": "zh", "stop_on_token_loop": "false"}
+    with_draft = Server(flags=("--draft-model-path", str(model_directory(DRAFT_REPO))))
+    try:
+        for decoder in (server, with_draft):
+            for penalty, expected_finish in (("1", "length"), ("1.2", "stop")):
+                event = streamed_transcript(
+                    decoder.post_form(
+                        fields | {"repetition_penalty": penalty}, looping_wav
+                    )
+                )
+                metadata = event["generation_metadata"]
+                assert metadata["finish_reason"] == expected_finish
+                if decoder is with_draft:
+                    assert metadata["verify_round_count"] > 0
+                else:
+                    assert "verify_round_count" not in metadata
+    finally:
+        with_draft.stop()
 
 
 def test_a_disconnected_stream_stops_its_decode(server: Server) -> None:

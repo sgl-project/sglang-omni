@@ -48,7 +48,11 @@ agree on it with a maintainer first.
 
 ## Speculative decoding
 
-`qwen3_asr_server` and `qwen3_asr_transcribe` take `--draft-model-path DIR` (and `--draft-bits 4|6|8` to quantize the draft at load). The Qwen3-ASR target then verifies a DFlash draft's block of proposals each step and keeps its own greedy transcript; the parity tool reports `verify_rounds` per clip. The draft is a Speculators-layout DFlash checkpoint (`aux_hidden_state_layer_ids`, `block_size`, `mask_token_id`, `transformer_layer_config`; weights `fc`, `hidden_norm`, `layers.*`, `norm`, `lm_head`, `d2t`) checked against the target at load: hidden size, the layers it reads (in order), the `fc`, `lm_head` and `d2t` shapes, `d2t` landing inside the target's vocabulary, and a causal block; one that does not fit is refused at load. A request that sets `repetition_penalty` decodes without the draft.
+`qwen3_asr_server` and `qwen3_asr_transcribe` take `--draft-model-path DIR` and optionally `--draft-bits 4|6|8` to quantize the draft at load. The Qwen3-ASR target verifies a block of DFlash proposals at each step and keeps its own greedy predictions. The parity tool reports `verify_rounds` per clip.
+
+The target applies `repetition_penalty` when it verifies draft proposals and prompt guesses. For each prediction, it scales a token's logit once if the token has already appeared in the output. Prompt tokens and rejected proposals do not count. Batched decoding still excludes requests that set `repetition_penalty`.
+
+The draft uses the Speculators DFlash checkpoint layout with `aux_hidden_state_layer_ids`, `block_size`, `mask_token_id`, and `transformer_layer_config`, plus weights `fc`, `hidden_norm`, `layers.*`, `norm`, `lm_head`, and `d2t`. At load time, the runtime checks the hidden size, the order of the target layers the draft reads, and the shapes of `fc`, `lm_head`, and `d2t`. It rejects drafts with incompatible dimensions, invalid layers, noncausal blocks, or `d2t` entries that map outside the target vocabulary.
 
 | Target | Draft | Golden |
 | --- | --- | --- |
@@ -65,7 +69,7 @@ The Qwen3-ASR drafts are pinned in `ci/models.json`; the MOSS-TD, ARK-ASR, Fun-A
 
 `arkasr_server` and `arkasr_transcribe` take the same draft flags as MOSS-TD. Each 30 s window decodes with the draft under the request's one token budget, so stop rules, budget and window joining are plain decoding's; the draft counts and the CLI's `verify_rounds` sum over windows. ARK-ASR decodes greedily only, so every request uses the draft.
 
-`funasr_server` and `funasr_transcribe` take the same draft flags. Each 30 s window decodes with the draft under the request's one token budget, and the draft counts and the CLI's `verify_rounds` sum over windows; a request that sets `repetition_penalty` decodes without the draft.
+`funasr_server` and `funasr_transcribe` take the same draft flags. Fun-ASR-Nano verifies draft proposals with `repetition_penalty` and starts a fresh token history for each 30 s window. The windows share one token budget. The draft counts and the CLI's `verify_rounds` sum over all windows.
 
 `cosyvoice3_server` and `cosyvoice3_synthesize` take the same draft flags for a DSpark draft: the same draft network with a first-order (`vanilla`) Markov head over the speech tokens. Its checkpoint indexes a unified text-and-speech vocabulary, which is remapped onto the LLM's 6,761 speech and control ids at load, after its type, Markov head, mask id and table shapes are checked. The LLM samples, so each round it verifies the draft's block on the GPU by rejection sampling against its own sampler's distribution (stop suppression, repetition penalty, top-k, top-p and the repetition-aware redraw), and the speech tokens are distributed as plain sampling's; a greedy request keeps the LLM's argmax. It drafts fixed unless given `--draft-policy adaptive`, and the CLI reports `verify_rounds`, `proposed_draft_token_count` and `accepted_draft_token_count`.
 
