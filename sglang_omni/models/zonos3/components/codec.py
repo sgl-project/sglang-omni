@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 from dataclasses import dataclass, replace
@@ -28,6 +29,7 @@ from sglang_omni.models.zonos3.components.codec_transformer import (
     TRANSFORMER_INFIX_RENAMES,
     ProjectedTransformer,
     TransformerStageSpec,
+    rotary_tables,
 )
 from sglang_omni.models.zonos3.components.istft_head import ISTFT_HOP_SAMPLES, IstftHead
 from sglang_omni.platforms import current_platform
@@ -42,8 +44,10 @@ CODEBOOK_COUNT = 10
 CODEBOOK_SIZE = 4096
 # note (zhaochenyang20): One codec frame covers the iSTFT half-window, FIR mixer and resampler lookahead; only the final decode may emit it.
 BOUNDARY_HOLDBACK_FRAMES = 1
-# note (zhaochenyang20): Decoder lengths up to 256 frames (17 s) are captured as CUDA graphs; the 32 single-request lengths captured before serving took about 2.5 s and 0.25 GB on one H100, and the cap leaves 96 graphs for batched shapes.
+# note (zhaochenyang20): Decoder lengths up to 256 frames (17 s) are captured as device graphs, 32 lengths per batch size. Off CUDA only the single-row ones are captured before serving, and the cap leaves 96 graphs for batched shapes.
 MAX_DECODER_GRAPH_FRAMES = 256
+# note (XXXXRT666): A batch pads to the next of these row counts. About three in four of the 4-row decodes at SeedTTS EN concurrency 64 held 3 rows, and on one H100 5.3 s clips decode in 9.9 ms for 3 rows, 11.5 for 4 and 19.8 for 8.
+FULL_DECODE_BATCH_SIZES = (1, 2, 3, 4, 6, 8)
 MAX_DECODER_GRAPHS = 128
 # note (zhaochenyang20): The trunk input is right-padded to a multiple of this many frames so 32 graphs per batch size cover every length; the trunk is causal, so padding never changes the real frames.
 DECODER_GRAPH_FRAME_MULTIPLE = 8
@@ -176,11 +180,12 @@ class SemanticResidualQuantizer(nn.Module):
 
 @dataclass(kw_only=True)
 class CodecDecodeGraph:
-    """A captured decoder trunk: replay reads codes and writes hidden_states in place."""
+    """A captured decode: replay reads right-padded codes and each row's frame count and writes outputs in place, the waveforms or, on a device whose graphs hold no FFT, the trunk states."""
 
     graph: ReplayableGraph
     codes: torch.Tensor
-    hidden_states: torch.Tensor
+    frame_counts: torch.Tensor
+    outputs: torch.Tensor
 
 
 class Zonos3CodecDecoder(nn.Module):
@@ -203,10 +208,13 @@ class Zonos3CodecDecoder(nn.Module):
         self.eager_shapes: set[tuple[int, int]] = set()
         self.graph_pool: DeviceGraphPool | None = None
         self.graph_stream: torch.Stream | None = None
+        self.rotary_cos: torch.Tensor | None = None
+        self.rotary_signed_sin: torch.Tensor | None = None
         self.uses_fused_trunk: bool = False
-        # The backend that records this decoder's trunk graphs, or None for a
+        # The backend that records this decoder's graphs, or None for a
         # device whose platform records none; set when the weights land.
         self.graph_backend: DeviceGraphBackend | None = None
+        self.captures_synthesis: bool = False
 
     @classmethod
     def from_model_directory(
@@ -260,6 +268,29 @@ class Zonos3CodecDecoder(nn.Module):
                 current_platform.is_cuda()
                 and compute_capability_major == FLASH_ATTENTION_DEVICE_MAJOR
             )
+            if decoder.uses_fused_trunk:
+                head_dimension = (
+                    DECODER_TRANSFORMER_STAGES[0].model_dimension
+                    // DECODER_TRANSFORMER_STAGES[0].head_count
+                )
+                assert all(
+                    stage_spec.model_dimension // stage_spec.head_count
+                    == head_dimension
+                    for stage_spec in DECODER_TRANSFORMER_STAGES
+                ), DECODER_TRANSFORMER_STAGES
+                max_stage_frames = MAX_DECODER_GRAPH_FRAMES * (
+                    STAGE_PATCH_SIZE ** (len(DECODER_TRANSFORMER_STAGES) - 1)
+                )
+                decoder.rotary_cos, decoder.rotary_signed_sin = rotary_tables(
+                    torch.arange(
+                        max_stage_frames,
+                        device=decoder.to_external_kernel.device,
+                        dtype=torch.float32,
+                    ),
+                    head_dimension,
+                )
+            else:
+                pass
         else:
             pass
         graph_backend = current_platform.get_device_graph_backend(
@@ -272,6 +303,7 @@ class Zonos3CodecDecoder(nn.Module):
             and graph_backend.supports_non_reclaiming_capture()
         ):
             decoder.graph_backend = graph_backend
+            decoder.captures_synthesis = current_platform.supports_graph_captured_fft()
         else:
             pass
         return decoder
@@ -287,14 +319,38 @@ class Zonos3CodecDecoder(nn.Module):
             else:
                 hidden_states = patch_up(hidden_states, STAGE_PATCH_SIZE)
             if self.uses_fused_trunk:
-                hidden_states = fused_transformer_forward(stage, hidden_states)
+                hidden_states = fused_transformer_forward(
+                    stage,
+                    hidden_states,
+                    rotary_cos=self.rotary_cos,
+                    rotary_signed_sin=self.rotary_signed_sin,
+                )
             else:
                 hidden_states = stage(hidden_states)
         return hidden_states.float()
 
     def decode(self, codes: torch.Tensor) -> torch.Tensor:
         """Map (batch, 10, frames) codes to a (batch, frames * 2940) float waveform."""
-        return self.synthesize(self.decode_hidden_states(codes))
+        return self.decode_waveforms(codes, [codes.shape[-1]] * codes.shape[0])
+
+    def masked_waveforms(
+        self, hidden_states: torch.Tensor, frame_counts: torch.Tensor
+    ) -> torch.Tensor:
+        """Map right-padded (batch, head width, T * 16) trunk states to (batch, T * 2940) waveforms: row b as synthesize makes it from its first frame_counts[b] frames, followed by samples that are not defined."""
+        return polyphase_resample(
+            self.head.masked_waveforms(
+                hidden_states, frame_counts * HEAD_FRAMES_PER_CODE_FRAME
+            ),
+            self.to_external_kernel,
+            INTERNAL_RESAMPLE_RATIO,
+            EXTERNAL_RESAMPLE_RATIO,
+        )
+
+    def decode_padded(
+        self, codes: torch.Tensor, frame_counts: torch.Tensor
+    ) -> torch.Tensor:
+        """The trunk and masked synthesis of (batch, 10, T) codes padded past each row's frame_counts (batch,)."""
+        return self.masked_waveforms(self.decode_trunk(codes), frame_counts)
 
     @torch.inference_mode()
     def synthesize(self, hidden_states: torch.Tensor) -> torch.Tensor:
@@ -306,23 +362,24 @@ class Zonos3CodecDecoder(nn.Module):
             EXTERNAL_RESAMPLE_RATIO,
         )
 
-    def capture_trunk_graph(self, codes: torch.Tensor) -> CodecDecodeGraph:
-        """Capture the trunk at the padded (batch, 10, trunk frames) codes' shape on the private capture stream and keep it."""
+    def capture_decode_graph(self, codes: torch.Tensor) -> CodecDecodeGraph:
+        """Capture the decode at the padded (batch, 10, trunk frames) codes' shape on the private capture stream and keep it."""
         assert self.graph_backend is not None
         device_module = torch.get_device_module(codes.device)
         current_stream = device_module.current_stream(codes.device)
         if self.graph_stream is None:
             self.graph_stream = device_module.Stream(device=codes.device)
             self.graph_pool = self.graph_backend.graph_pool_handle()
-            # note (zhaochenyang20): Warm the private capture stream once; the trunk's kernels need no per-shape eager pass before capture, and graph replays matched eager decodes bit for bit at every batch size 1-4 and length 8-256 on one H100.
-            self.graph_stream.wait_stream(current_stream)
-            with device_module.stream(self.graph_stream):
-                self.decode_trunk(codes)
-            current_stream.wait_stream(self.graph_stream)
         else:
             pass
         static_codes = codes.clone()
+        static_frame_counts = torch.full(
+            (codes.shape[0],), codes.shape[-1], dtype=torch.long, device=codes.device
+        )
         self.graph_stream.wait_stream(current_stream)
+        # The synthesis builds an FFT plan per shape, which must exist before capture.
+        with device_module.stream(self.graph_stream):
+            self.decode_padded(static_codes, static_frame_counts)
         # note (zhaochenyang20): torch.cuda.graph empties the device and pinned host caches on entry; capturing while serving made the engine re-pin its batch uploads through cudaHostAlloc, which waits 13-30 ms behind other threads' blocking copies.
         with self.graph_backend.capture(
             pool=self.graph_pool,
@@ -330,90 +387,109 @@ class Zonos3CodecDecoder(nn.Module):
             thread_local_errors=True,
             reclaim_memory=False,
         ) as graph:
-            hidden_states = self.decode_trunk(static_codes)
+            if self.captures_synthesis:
+                outputs = self.decode_padded(static_codes, static_frame_counts)
+            else:
+                outputs = self.decode_trunk(static_codes)
         decode_graph = CodecDecodeGraph(
-            graph=graph, codes=static_codes, hidden_states=hidden_states
+            graph=graph,
+            codes=static_codes,
+            frame_counts=static_frame_counts,
+            outputs=outputs,
         )
         self.decode_graphs[(codes.shape[0], codes.shape[-1])] = decode_graph
         return decode_graph
 
     @torch.inference_mode()
-    def capture_decode_graphs(self) -> None:
-        """Before serving, capture the trunk of every single-request graph length and synthesize every single-request length once.
+    def capture_decode_graphs(self, max_row_count: int, max_batch_frames: int) -> None:
+        """Before serving, capture the decode of every graph length at each batch size up to the one that holds max_row_count rows, while rows times frames stay within max_batch_frames, or only of single rows off CUDA.
 
-        Trunk lengths go longest first so the shared pool grows once. One synthesis per frame count leaves its FFT and convolution plans cached, so a non-streaming decode never builds them while serving.
+        Batch sizes and trunk lengths go largest first so the shared pool grows once.
         """
         device = self.to_external_kernel.device
-        for trunk_frame_count in range(
-            MAX_DECODER_GRAPH_FRAMES, 0, -DECODER_GRAPH_FRAME_MULTIPLE
-        ):
-            self.capture_trunk_graph(
-                torch.zeros(
-                    (1, CODEBOOK_COUNT, trunk_frame_count),
-                    dtype=torch.long,
-                    device=device,
+        if current_platform.is_cuda():
+            size_count = bisect.bisect_left(FULL_DECODE_BATCH_SIZES, max_row_count) + 1
+        else:
+            size_count = 1
+        for batch_size in reversed(FULL_DECODE_BATCH_SIZES[:size_count]):
+            length_count = (
+                min(MAX_DECODER_GRAPH_FRAMES, max_batch_frames // batch_size)
+                // DECODER_GRAPH_FRAME_MULTIPLE
+            )
+            for length_index in range(length_count, 0, -1):
+                self.capture_decode_graph(
+                    torch.zeros(
+                        (
+                            batch_size,
+                            CODEBOOK_COUNT,
+                            length_index * DECODER_GRAPH_FRAME_MULTIPLE,
+                        ),
+                        dtype=torch.long,
+                        device=device,
+                    )
                 )
-            )
-        hidden_states = torch.zeros(
-            (
-                1,
-                self.head.blocks[0].dwconv.in_channels,
-                MAX_DECODER_GRAPH_FRAMES * HEAD_FRAMES_PER_CODE_FRAME,
-            ),
-            device=device,
-        )
-        for frame_count in range(1, MAX_DECODER_GRAPH_FRAMES + 1):
-            self.synthesize(
-                hidden_states[..., : frame_count * HEAD_FRAMES_PER_CODE_FRAME]
-            )
         torch.get_device_module(device).synchronize(device)
 
     @torch.inference_mode()
-    def decode_hidden_states(self, codes: torch.Tensor) -> torch.Tensor:
-        """Map (batch, 10, frames) codes to (batch, head width, frames * 16) trunk states.
+    def decode_waveforms(
+        self, codes: torch.Tensor, frame_counts: list[int]
+    ) -> torch.Tensor:
+        """Map (batch, 10, frames) codes, row b real for its first frame_counts[b] frames, to (batch, frames * 2940) waveforms; row b is its frames' waveform, as decode of them alone gives it, then samples that are not defined.
 
-        A trunk shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed states stay valid until the next decode.
+        Off CUDA, a shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed waveforms stay valid until the next decode.
         """
         assert codes.dim() == 3 and codes.shape[1] == CODEBOOK_COUNT, codes.shape
-        codes = codes.to(self.to_external_kernel.device)
+        device = self.to_external_kernel.device
+        codes = codes.to(device)
         batch_size, _, frame_count = codes.shape
         trunk_frame_count = (
             math.ceil(frame_count / DECODER_GRAPH_FRAME_MULTIPLE)
             * DECODER_GRAPH_FRAME_MULTIPLE
         )
+        # The causal trunk upsamples every frame alike, so padding never changes a real frame.
         codes = F.pad(codes, (0, trunk_frame_count - frame_count))
+        host_frame_counts = torch.tensor(
+            frame_counts,
+            dtype=torch.long,
+            device="cpu",
+            pin_memory=device.type == "cuda",
+        )
         trunk_shape = (batch_size, trunk_frame_count)
         is_graph_shape = (
             self.graph_backend is not None
             and 0 < trunk_frame_count <= MAX_DECODER_GRAPH_FRAMES
         )
         decode_graph = self.decode_graphs.get(trunk_shape) if is_graph_shape else None
+        # note (XXXXRT666): On CUDA only the graphs captured before serving replay. An eager decode takes back memory its process has cached, a capture without reclaim_memory cannot: on ZONOS3-Small, captures made while serving ran out of memory after one clip of 136 s, with over 4 GiB cached.
         if (
             is_graph_shape
             and decode_graph is None
+            and not current_platform.is_cuda()
             and trunk_shape in self.eager_shapes
             and len(self.decode_graphs) < MAX_DECODER_GRAPHS
         ):
-            decode_graph = self.capture_trunk_graph(codes)
+            decode_graph = self.capture_decode_graph(codes)
         else:
             pass
         if decode_graph is not None:
             decode_graph.codes.copy_(codes)
+            decode_graph.frame_counts.copy_(host_frame_counts, non_blocking=True)
             decode_graph.graph.replay()
-            hidden_states = decode_graph.hidden_states
-        elif is_graph_shape:
-            self.eager_shapes.add(trunk_shape)
-            hidden_states = self.decode_trunk(codes)
+            if self.captures_synthesis:
+                waveforms = decode_graph.outputs
+            else:
+                waveforms = self.masked_waveforms(
+                    decode_graph.outputs, decode_graph.frame_counts
+                )
         else:
-            hidden_states = self.decode_trunk(codes)
-        if trunk_frame_count == frame_count:
-            pass
-        else:
-            # The causal trunk upsamples every frame alike, so cutting its padded tail leaves the real frames exact.
-            hidden_states = hidden_states[
-                ..., : hidden_states.shape[-1] // trunk_frame_count * frame_count
-            ]
-        return hidden_states
+            if is_graph_shape:
+                self.eager_shapes.add(trunk_shape)
+            else:
+                pass
+            waveforms = self.decode_padded(
+                codes, host_frame_counts.to(device, non_blocking=True)
+            )
+        return waveforms[:, : frame_count * EXTERNAL_SAMPLES_PER_FRAME]
 
 
 @dataclass(frozen=True, kw_only=True)

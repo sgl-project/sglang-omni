@@ -23,10 +23,12 @@ from sglang.srt.runtime_context import get_parallel, get_schedule
 from torch import nn
 
 from sglang_omni.models.zonos3.backbone_kernels import (
+    ROUTE_MAX_TOKENS,
     add_and_mix_chat_block,
     mix_blocks,
     mix_running_block,
     normalize_chat_router,
+    route_tokens,
     select_experts,
     store_and_mix_values,
 )
@@ -59,6 +61,8 @@ DOWN_CHECKPOINT_SUFFIX = ".experts.down_proj"
 RUNTIME_PARAMETER_NAMES = frozenset({"decode_input_embedding.weight"})
 # The frozen dequantizer loads from its own file.
 DEQUANTIZER_PARAMETER_PREFIX = "context_dequantizer."
+# Pad the audio head output dimension to a 16-column boundary so Hopper cuBLAS picks an SM90 kernel instead of SM80 align2.
+MULTI_OUTPUT_ALIGNMENT = 16
 # Token-mixer tensors whose heads are split across tensor-parallel ranks, by the axis that lists the heads.
 HEAD_ROW_SUFFIXES = (
     ".attention.wq.weight",
@@ -136,6 +140,32 @@ SMALL_BATCH_EXPERT_KERNEL_CONFIG = {
     "num_stages": 4,
 }
 SMALL_BATCH_EXPERT_MAX_TOKENS = 64
+# note (XXXXRT666): searched on one H200 at 8 to 1024 tokens; every tile here gives bitwise the outputs of the small-batch tile. Above 64 tokens the experts took sglang's generic table, 69 to 79 us per call at 128 to 1024 prefill tokens against 51 to 68 us with these tiles, and three pipeline stages beat four by 3 to 9 % at 8 to 64 decode tokens. One H100 gained 1 to 4 % at 8 to 64 tokens, 6 to 10 % at 128 to 256 and 11 % at 1024.
+HOPPER_EXPERT_KERNEL_CONFIGS = (
+    (256, {**SMALL_BATCH_EXPERT_KERNEL_CONFIG, "num_stages": 3}),
+    (
+        768,
+        {
+            "BLOCK_SIZE_M": 32,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 1,
+            "num_warps": 4,
+            "num_stages": 4,
+        },
+    ),
+    (
+        None,
+        {
+            "BLOCK_SIZE_M": 64,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 1,
+            "num_warps": 4,
+            "num_stages": 3,
+        },
+    ),
+)
 # note (zhaochenyang20): Wider output tiles with two pipeline stages improve the chat model's 8-to-32-token bf16 experts on H200 without changing their accumulation depth.
 CHAT_EXPERT_KERNEL_CONFIG = {
     **SMALL_BATCH_EXPERT_KERNEL_CONFIG,
@@ -274,6 +304,27 @@ class Zonos3Router(nn.Module):
         )
 
     def forward(self, hidden_states: torch.Tensor) -> StandardTopKOutput:
+        if (
+            not self.is_chat_format
+            and hidden_states.is_cuda
+            and hidden_states.ndim == 2
+            and hidden_states.shape[0] <= ROUTE_MAX_TOKENS
+        ):
+            expert_weights, expert_ids, router_logits = route_tokens(
+                hidden_states,
+                self.rmsnorm_eda.weight,
+                self.rmsnorm_eda.epsilon,
+                self.router_linear.weight,
+                self.balancing_biases,
+                top_k=self.top_k,
+            )
+            return StandardTopKOutput(
+                topk_weights=expert_weights,
+                topk_ids=expert_ids,
+                router_logits=router_logits,
+            )
+        else:
+            pass
         router_logits = self.router_linear(self.rmsnorm_eda(hidden_states))
         expert_weights, expert_ids = select_experts(
             router_logits,
@@ -339,6 +390,19 @@ class Zonos3LatentMoE(nn.Module):
                 *QUANT_BLOCK,
             )
             else SMALL_BATCH_EXPERT_KERNEL_CONFIG
+        )
+        # Tiles by token count, each for counts up to its bound (None: any).
+        self.expert_kernel_configs: tuple[
+            tuple[int | None, dict[str, int] | None], ...
+        ] = (
+            HOPPER_EXPERT_KERNEL_CONFIGS
+            if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
+            and current_platform.is_cuda()
+            and any(name in torch.cuda.get_device_name() for name in ("H100", "H200"))
+            else (
+                (SMALL_BATCH_EXPERT_MAX_TOKENS, self.small_batch_config),
+                (None, None),
+            )
         )
         self.is_chat_expert_kernel: bool = (
             config.chat_format is not None
@@ -416,10 +480,12 @@ class Zonos3LatentMoE(nn.Module):
             <= CHAT_EXPERT_MAX_TOKENS
         ):
             kernel_config = CHAT_EXPERT_KERNEL_CONFIG
-        elif hidden_states.shape[0] <= SMALL_BATCH_EXPERT_MAX_TOKENS:
-            kernel_config = self.small_batch_config
         else:
-            kernel_config = None
+            kernel_config = next(
+                config
+                for max_tokens, config in self.expert_kernel_configs
+                if max_tokens is None or hidden_states.shape[0] <= max_tokens
+            )
         with override_config(kernel_config):
             expert_output = self.experts(
                 self.latent_down(hidden_states), self.router(hidden_states)
@@ -657,10 +723,10 @@ class Zonos3Backbone(nn.Module):
         token_count, hidden_size = input_embeds.shape
         epsilon = self.config.rms_norm_eps
         model_dtype = input_embeds.dtype
-        # Model-dtype sublayer outputs held in float32, and each one's logits against every query.
+        # Keep sublayer outputs in model precision and compute the residual mix in float32.
         values = torch.empty(
             (token_count, self.query_count, hidden_size),
-            dtype=torch.float32,
+            dtype=model_dtype,
             device=input_embeds.device,
         )
         value_logits = torch.empty(
@@ -749,6 +815,7 @@ class Zonos3SGLangModel(nn.Module):
         self.multi_output = nn.Linear(
             hidden_size, config.codebook_count * config.audio_vocab_size, bias=False
         )
+        self.padded_multi_output_weight: torch.Tensor | None = None
         if config.has_text_head:
             self.multi_output_text: nn.Linear | None = nn.Linear(
                 hidden_size, config.text_pad_id, bias=False
@@ -878,9 +945,17 @@ class Zonos3SGLangModel(nn.Module):
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Model-dtype logits [tokens, codebooks, audio vocab] before the soft cap, which the sampler applies."""
-        return self.multi_output(hidden_states).view(
-            -1, self.config.codebook_count, self.config.audio_vocab_size
-        )
+        if self.padded_multi_output_weight is not None:
+            raw_logits = F.linear(hidden_states, self.padded_multi_output_weight)[
+                :, : self.multi_output.out_features
+            ]
+            return raw_logits.unflatten(
+                1, (self.config.codebook_count, self.config.audio_vocab_size)
+            )
+        else:
+            return self.multi_output(hidden_states).view(
+                -1, self.config.codebook_count, self.config.audio_vocab_size
+            )
 
     def compute_text_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Model-dtype text logits [tokens, text vocab]."""
@@ -1007,6 +1082,27 @@ class Zonos3SGLangModel(nn.Module):
             raise ValueError(f"checkpoint is missing {sorted(missing_names)}")
         else:
             pass
+        self.prepare_for_inference()
+
+    def prepare_for_inference(self) -> None:
+        """Build the packed and aligned weights once loading finishes; the original parameters become views of them."""
+        for layer in self.model.layers:
+            if isinstance(layer.attention, Zonos3Attention):
+                layer.attention.prepare_for_inference()
+            else:
+                pass
+        # note (XXXXRT666): ZONOS3-Mini's audio head has 40980 rows (4 mod 16), which fell back to an SM80 align2 CUTLASS GEMM on H200; padding 12 zero rows to 40992 enables SM90 Hopper GEMM (1.3-1.9x faster) with zero-copy strided logits read by sample_code_rows.
+        remainder = self.multi_output.out_features % MULTI_OUTPUT_ALIGNMENT
+        if self.multi_output.weight.is_cuda and remainder != 0:
+            pad_rows = MULTI_OUTPUT_ALIGNMENT - remainder
+            self.padded_multi_output_weight = F.pad(
+                self.multi_output.weight.data, (0, 0, 0, pad_rows)
+            )
+            self.multi_output.weight.data = self.padded_multi_output_weight[
+                : self.multi_output.out_features
+            ]
+        else:
+            self.padded_multi_output_weight = None
 
     def load_expert_weight(
         self,

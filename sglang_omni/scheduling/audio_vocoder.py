@@ -40,7 +40,7 @@ class CodecPassPlan:
 class CodecSlotSchedule:
     """Own the stream slots and partition ragged codec inputs into fixed-shape passes.
 
-    The scratch slot absorbs unused rows and is never handed to a stream. Stateless padding of shared histories is enabled only for codecs that opt into shared state.
+    The scratch slot absorbs unused rows and is never handed to a stream.
     """
 
     def __init__(
@@ -49,7 +49,6 @@ class CodecSlotSchedule:
         stream_slots: int,
         row_buckets: tuple[int, ...],
         pass_frame_buckets: tuple[int, ...],
-        use_shared_codec_state: bool,
     ) -> None:
         for buckets in (row_buckets, pass_frame_buckets):
             if not buckets or buckets[0] < 1 or tuple(sorted(buckets)) != buckets:
@@ -61,9 +60,6 @@ class CodecSlotSchedule:
         self.row_buckets: tuple[int, ...] = row_buckets
         self.pass_frame_buckets: tuple[int, ...] = pass_frame_buckets
         self.scratch_slot: int = stream_slots
-        self.history_pad_slot: int | None = (
-            self.scratch_slot if use_shared_codec_state else None
-        )
         self.free_slots: list[int] = list(reversed(range(stream_slots)))
         self.free_slots_lock: threading.Lock = threading.Lock()
 
@@ -138,30 +134,6 @@ def stack_padded_codec_frames(
             for frames in frame_tensors
         ]
     )
-
-
-@dataclass(kw_only=True)
-class CodecSynthesisRows:
-    separate_rows: list[int]
-    shared_rows: list[int]
-
-
-def plan_codec_synthesis(
-    rows: list[int] | range,
-    frame_counts: list[int],
-    *,
-    final_rows: range | set[int],
-    padded_frame_count: int,
-) -> CodecSynthesisRows:
-    """Separate short final rows whose last sample would otherwise see padding during synthesis."""
-    separate_rows: list[int] = []
-    shared_rows: list[int] = []
-    for row in rows:
-        if row in final_rows and frame_counts[row] < padded_frame_count:
-            separate_rows.append(row)
-        else:
-            shared_rows.append(row)
-    return CodecSynthesisRows(separate_rows=separate_rows, shared_rows=shared_rows)
 
 
 class StreamingVocoderScheduler(StreamingSimpleScheduler, ABC):

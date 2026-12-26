@@ -20,6 +20,12 @@ from sglang_omni.models.zonos3.components.codec_transformer import (
     ProjectedTransformer,
 )
 from sglang_omni.models.zonos3.components.encoder_norm_kernels import residual_norm
+from sglang_omni.platforms import current_platform
+
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attention import flash_attn_varlen_func
+else:
+    pass
 
 RESIDUAL_UNIT_KERNEL_SIZE = 7
 RESIDUAL_UNIT_DILATIONS = (1, 3, 9)
@@ -134,10 +140,12 @@ def encoder_transformer_forward(
     rotary_cos: torch.Tensor,
     rotary_signed_sin: torch.Tensor,
     uses_fused_encoder: bool,
+    *,
+    uses_flash_attention: bool = False,
 ) -> torch.Tensor:
-    """Map (B, C_in, T) to (B, C_out, T) as ProjectedTransformer.forward does under bf16 autocast, bit for bit.
+    """Map (B, C_in, T) to (B, C_out, T) as ProjectedTransformer.forward does under bf16 autocast.
 
-    The rotary tables cover at least T frames. On the CUDA platform the residual adds feed fused norms; when the encoder runs fused the memory-efficient attention kernel also masks the causal local window itself: the same key tiles and scores as the 64-frame block mask, without the block mask, the zero-padded key windows and the output copy.
+    The rotary tables cover at least T frames. On the CUDA platform the residual adds feed fused norms; on SM90 FA3 runs the causal local window directly, while earlier CUDA devices use the memory-efficient attention kernel.
     """
     # note (zhaochenyang20): the fused norms, the windowed attention kernel and shared RoPE tables ran a 4.8 s reference's 80 encoder layers in 5.05 ms instead of 6.50 ms of graph replay on one H100, bit for bit.
     hidden_states = stage.input_proj(hidden_states.transpose(1, 2))
@@ -147,13 +155,14 @@ def encoder_transformer_forward(
     context_frames = stage.spec.context_frames
     rotary_cos = rotary_cos[:frame_count]
     rotary_signed_sin = rotary_signed_sin[:frame_count]
-    if uses_fused_encoder:
+    if uses_fused_encoder or uses_flash_attention:
         window_mask = None
     else:
         frame_positions = torch.arange(frame_count, device=hidden_states.device)
         window_mask = (frame_positions[None, :] <= frame_positions[:, None]) & (
             frame_positions[None, :] > frame_positions[:, None] - context_frames
         )
+    window_size = (context_frames - 1, 0)
     _, normalized_states = residual_norm(
         hidden_states, stage.layers[0].norm1, None, None
     )
@@ -166,7 +175,21 @@ def encoder_transformer_forward(
             query_key_value, rotary_cos, rotary_signed_sin, query_key_value_states, 0
         )
         query, key, value = query_key_value_states
-        if window_mask is None:
+        if uses_flash_attention:
+            # note (XXXXRT666): SM90 FA3 replaces the 80 SM80 cutlassF attention launches and their FillFunctor metadata ops, cutting 80 graph nodes and reducing cross-stream contention on H200.
+            attention_output = flash_attn_varlen_func(
+                query.transpose(1, 2),
+                key.transpose(1, 2),
+                value.transpose(1, 2),
+                None,
+                None,
+                max_seqlen_q=frame_count,
+                max_seqlen_k=frame_count,
+                causal=True,
+                window_size=window_size,
+                num_splits=1,
+            )
+        elif window_mask is None:
             attention_outputs = torch.ops.aten._efficient_attention_forward(  # noqa: leading-underscore  # upstream spelling, the SDPA entry point has no window
                 query.transpose(1, 2),
                 key.transpose(1, 2),
