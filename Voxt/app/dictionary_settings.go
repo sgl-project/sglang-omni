@@ -24,7 +24,7 @@ func dictSettingsDialog(c *ui.Context, state *dictionaryViewState, actions dicti
 			}
 		})
 		dictSettingsRule(c)
-		formRow(c, "dict-hints-row", i18n.T("Let speech recognition use your dictionary terms"), i18n.T("Terms go to the speech model as words to expect."), func() {
+		settingRowNoteTip(c, "dict-hints-row", i18n.T("Let speech recognition use your dictionary terms"), speechHintLimits(), i18n.T("Terms go to the speech model as words to expect."), func() {
 			hints := state.ASRHints
 			if toggle(c.Key("dict-hints"), &hints).Label(i18n.T("Let speech recognition use your dictionary terms")).Disabled(off).Changed() {
 				actions.setDictionaryASRHints(hints)

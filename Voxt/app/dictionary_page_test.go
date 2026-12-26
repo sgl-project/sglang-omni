@@ -14,6 +14,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/learn"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -147,7 +148,15 @@ func TestDictionarySettingsTips(t *testing.T) {
 			}
 		}
 	}
+	accurate, _ := omni.Lookup(omni.ASRAccurate)
+	fast, _ := omni.Lookup(omni.ASRFast)
+	if accurate.ASR == nil || fast.ASR == nil || accurate.ASR.ContextChars != fast.ASR.ContextChars {
+		t.Fatal("the two Qwen3-ASR models need a shared character limit for this help text")
+	}
 	tips("Terms go to the speech model as words to expect.",
+		fmt.Sprintf("1.7B: %d terms", accurate.ASR.ContextTerms),
+		fmt.Sprintf("0.6B: %d terms", fast.ASR.ContextTerms),
+		fmt.Sprintf("%d characters", accurate.ASR.ContextChars), "Meta Muse", "100 tokens",
 		fmt.Sprintf("With more than %d terms", compose.GlossaryAllUpTo),
 		fmt.Sprintf("only those in the text, up to %d.", compose.MaxGlossaryTerms),
 		"Clear corrections are added by themselves.")
@@ -155,6 +164,9 @@ func TestDictionarySettingsTips(t *testing.T) {
 	defer i18n.SetLocale("en")
 	frames(tt)
 	tips("让语音识别更容易认出这些词",
+		fmt.Sprintf("1.7B 最多 %d 条", accurate.ASR.ContextTerms),
+		fmt.Sprintf("0.6B 最多 %d 条", fast.ASR.ContextTerms),
+		fmt.Sprintf("%d 个字符", accurate.ASR.ContextChars), "Meta Muse", "100 个 token",
 		fmt.Sprintf("超过 %d 个时，只用文中出现的", compose.GlossaryAllUpTo),
 		fmt.Sprintf("最多 %d 个", compose.MaxGlossaryTerms))
 }

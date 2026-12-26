@@ -82,7 +82,7 @@ func TestSettingsHoldLab(t *testing.T) {
 			}
 		}
 	}
-	for query, section := range map[string]string{"full text": "transcribe", "dictionary terms": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
+	for query, section := range map[string]string{"100 tokens": "transcribe", "full text": "transcribe", "dictionary terms": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
 		a.navigate("/settings/" + section)
 		a.settingsForm.search = query
 		frames(tt)
