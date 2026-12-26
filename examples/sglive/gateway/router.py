@@ -15,6 +15,7 @@ from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.model_profiles import model_profile
 from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
@@ -610,7 +611,11 @@ async def judge_for_task(
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
         "messages": [
             {
                 "role": "system",
@@ -697,7 +702,11 @@ async def route_request(
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
-        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
         "messages": [
             {
                 "role": "system",

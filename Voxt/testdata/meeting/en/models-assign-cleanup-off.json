@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "2.5 GB on disk",
             "status_text": "Installed",
-            "used": "Used by Transcribe, Translate, Ask, Meetings",
+            "used": "Used by Transcribe, Translate, Rewrite, Meetings",
             "family_text": "Shared with AudioSmith",
             "actions": [
               {
@@ -375,8 +375,8 @@
         },
         {
           "key": "rewrite",
-          "title": "Ask",
-          "label": "Apply model to Ask",
+          "title": "Rewrite",
+          "label": "Apply model to Rewrite",
           "current": "Current: Automatic (now: Fixture language model)"
         },
         {

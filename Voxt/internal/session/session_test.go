@@ -612,15 +612,28 @@ func TestLevel(t *testing.T) {
 func TestElapsed(t *testing.T) {
 	t0 := time.Unix(100, 0)
 	s := Snapshot{}
-	if s.Elapsed(t0) != 0 {
+	if s.Elapsed(t0) != 0 || s.CapturedElapsed(t0) != 0 {
 		t.Error("not heard")
 	}
 	s.HeardAt = t0
 	if s.Elapsed(t0.Add(time.Second)) != time.Second {
 		t.Error("running")
 	}
+	if s.CapturedElapsed(t0.Add(time.Second)) != time.Second {
+		t.Error("captured fallback to HeardAt")
+	}
+	s.CapturedAt = t0.Add(-2 * time.Second)
+	if s.Elapsed(t0.Add(time.Second)) != time.Second {
+		t.Error("Elapsed ignores CapturedAt")
+	}
+	if s.CapturedElapsed(t0.Add(time.Second)) != 3*time.Second {
+		t.Error("CapturedElapsed counts from CapturedAt")
+	}
 	s.StoppedAt = t0.Add(2 * time.Second)
 	if s.Elapsed(t0.Add(time.Minute)) != 2*time.Second {
 		t.Error("stopped")
+	}
+	if s.CapturedElapsed(t0.Add(time.Minute)) != 4*time.Second {
+		t.Error("captured stopped")
 	}
 }

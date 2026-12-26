@@ -19,11 +19,12 @@ from gateway.executor import requests as executor_requests
 from gateway.executor import screen
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
 from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import patched
+from patching import patched, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
@@ -259,7 +260,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 agent = Executor(
                     "https://example.org",
                     "test",
-                    Tabs([AsyncMock()]),
+                    Tabs([unfocused_page()]),
                     AsyncMock(),
                     AsyncMock(),
                 )
@@ -277,7 +278,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -349,7 +350,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
     async def test_click_count_belongs_to_one_adopted_request(self) -> None:
         for speculate in (False, True):
             gateway = Gateway()
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([unfocused_page()])
             gateway.broadcast = AsyncMock()
             counts = []
 
@@ -418,7 +419,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -452,7 +453,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         gateway = Gateway()
         await gateway.http.aclose()
-        gateway.tabs = Tabs([AsyncMock()])
+        gateway.tabs = Tabs([unfocused_page()])
         with (
             patch.dict(
                 os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
@@ -498,7 +499,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -530,7 +531,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://example.org/v1",
                 "test",
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
                 reasoning=reasoning,
@@ -576,7 +577,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://api.openai.com/v1",
                 model,
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
             )
@@ -608,7 +609,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://api.openai.com/v1",
                 model,
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
             )
@@ -638,7 +639,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([unfocused_page()])
             final = asyncio.Event()
             final.set()
             with (
@@ -707,7 +708,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://example.org/v1",
                 "test",
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
                 reasoning=reasoning,
@@ -729,7 +730,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_claude_router_omits_temperature_and_priority(self) -> None:
-        """Claude's Chat Completions endpoint rejects temperature, and priority is only for our own server."""
+        """Claude's Chat Completions endpoint and Kimi K3 reject temperature, and priority is only for our own server."""
         call = {
             "type": "function",
             "id": "a",
@@ -743,7 +744,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B"):
+            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B", "kimi-k3.1"):
                 route = await route_request(
                     client, "https://example.org/v1", model, "填表", [], "", ""
                 )
@@ -751,6 +752,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("temperature", bodies[0])
         self.assertNotIn("priority", bodies[0])
         self.assertEqual(bodies[1]["temperature"], 0)
+        self.assertNotIn("temperature", bodies[2])
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
@@ -1070,7 +1072,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_action_reports_final_usage(self) -> None:
         """A server can report token counts only after the last tool call."""
-        page, emit = AsyncMock(), AsyncMock()
+        page, emit = unfocused_page(), AsyncMock()
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
         )
@@ -1147,7 +1149,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 agent = Executor(
                     "https://example.org/v1",
                     "test",
-                    Tabs([AsyncMock()]),
+                    Tabs([unfocused_page()]),
                     AsyncMock(),
                     AsyncMock(),
                 )
@@ -1201,7 +1203,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_interleaved_calls_and_history(self) -> None:
         """Split arguments used to be dropped, and each result needs the matching call ID."""
-        page = AsyncMock()
+        page = unfocused_page()
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
         )
@@ -1273,7 +1275,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_keeps_completed_tool_turns(self) -> None:
         """A rate-limited request displaced an earlier action and left a stale observation in the retry."""
-        page = AsyncMock()
+        page = unfocused_page()
         agent = Executor(
             "https://example.org/v1",
             "test",
@@ -1399,7 +1401,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(action=action["action"]):
                 gateway = Gateway()
-                page = AsyncMock()
+                page = unfocused_page()
                 page.act.side_effect = checks.Unanswered("still busy")
                 gateway.tabs = Tabs([page])
                 gateway.task_target = (None, object())
@@ -1589,7 +1591,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(http_requests, [])
 
     async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
-        page = AsyncMock()
+        page = unfocused_page()
         shot = io.BytesIO()
         Image.new("RGB", (128, 80)).save(shot, "JPEG")
         page.evaluate.return_value = ["", False, False]
@@ -1714,7 +1716,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         await test_gateway.http.aclose()
         test_gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(test_gateway.http.aclose)
-        page = AsyncMock()
+        page = unfocused_page()
         page.screenshot.return_value = b"frame"
         test_gateway.tabs = Tabs([page])
         test_gateway.broadcast = AsyncMock()
@@ -1838,7 +1840,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "deepseek-flash",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -1992,7 +1994,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         target = FakeTarget()
-        page = AsyncMock()
+        page = unfocused_page()
         page.foreground = MagicMock(return_value=target)
         page.page_ready = AsyncMock(return_value=False)
         page.focus = MagicMock(return_value=None)
@@ -2064,7 +2066,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """DeepSeek XML tool calls in tools style must pass the schema through tool_line."""
-        page = AsyncMock()
+        page = unfocused_page()
         page.url = "https://example.org"
         page.title = AsyncMock(return_value="Example")
         page.evaluate = AsyncMock(return_value=["", False, False])
@@ -2133,9 +2135,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "kimi-k3.1-pro",
             "moonshotai/Kimi-K3",
         ):
-            self.assertTrue(prompts.uses_pixel_coordinates(model))
+            self.assertTrue(model_profile(model).pixel_coordinates)
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
-            self.assertFalse(prompts.uses_pixel_coordinates(model))
+            self.assertFalse(model_profile(model).pixel_coordinates)
 
         first = Image.new("RGB", (1280, 720), (255, 255, 255))
         second = first.copy()
@@ -2166,7 +2168,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "deepseek-flash",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )

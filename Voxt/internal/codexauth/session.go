@@ -23,15 +23,15 @@ import (
 	"time"
 )
 
-// ClientID is the Codex CLI's OAuth client, which this sign-in borrows:
-// Voxt has no OAuth client of its own at OpenAI.
-const ClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-
 // Endpoints are the addresses of the OAuth service.
 type Endpoints struct{ Authorize, Token string }
 
-// OpenAI is OpenAI's OAuth service.
-var OpenAI = Endpoints{Authorize: "https://auth.openai.com/oauth/authorize", Token: "https://auth.openai.com/oauth/token"}
+// OpenAI holds OpenAI's official Sign in with ChatGPT (OIDC / dynamic_agent_client)
+// endpoints verified via https://auth.openai.com/.well-known/openid-configuration.
+var OpenAI = Endpoints{
+	Authorize: "https://auth.openai.com/api/accounts/authorize",
+	Token:     "https://auth.openai.com/api/accounts/oauth/token",
+}
 
 // Store keeps the one Keychain item. Set("") deletes it; Get finds "" when
 // there is none. Calls may block.
@@ -109,17 +109,34 @@ type Config struct {
 	// SignedOut is called, off the main thread, when a refresh found the
 	// sign-in dead and removed it.
 	SignedOut func()
-	Now       func() time.Time // nil: time.Now
+	// Mode, AppName, HostID and ClientID configure OpenAI's official Sign in
+	// with ChatGPT (SIWC) dynamic_agent_client flow.
+	Mode     string
+	AppName  string
+	HostID   string
+	ClientID string
+	Now      func() time.Time // nil: time.Now
 }
 
 // Credential is what one request sends.
-type Credential struct{ Access, AccountID string }
+type Credential struct {
+	Access    string
+	AccountID string
+	Mode      string
+	BaseURL   string
+}
 
 // stored is the Keychain item's content.
 type stored struct {
+	Version   int    `json:"v,omitempty"`
+	Mode      string `json:"m,omitempty"`
 	Refresh   string `json:"r"`
 	AccountID string `json:"a,omitempty"`
 	Email     string `json:"e,omitempty"`
+	ClientID  string `json:"cid,omitempty"`
+	HostID    string `json:"hid,omitempty"`
+	Resource  string `json:"res,omitempty"`
+	TokenURL  string `json:"tu,omitempty"`
 }
 
 // maxStored keeps the item on the one line of at most 4096 bytes that
@@ -156,6 +173,13 @@ func decode(v string) (stored, bool) {
 func Email(item string) string {
 	s, _ := decode(item)
 	return s.Email
+}
+
+// AccountID is the ChatGPT account id in a saved item, "" when the item has
+// none or is not one.
+func AccountID(item string) string {
+	s, _ := decode(item)
+	return s.AccountID
 }
 
 // Session is one sign-in, safe for concurrent use.
@@ -233,12 +257,12 @@ func (s *Session) Token(ctx context.Context, stale string) (Credential, error) {
 		s.mu.Unlock()
 		return Credential{}, err
 	}
-	if s.st.Refresh == "" {
+	if s.st.Refresh == "" || !isValidSIWCStored(s.st) {
 		s.mu.Unlock()
 		return Credential{}, ErrSignedOut
 	}
 	if s.access != "" && s.access != stale && (s.expires.IsZero() || s.cfg.Now().Add(refreshBefore).Before(s.expires)) {
-		c := Credential{Access: s.access, AccountID: s.st.AccountID}
+		c := credentialFor(s.st, s.access)
 		s.mu.Unlock()
 		return c, nil
 	}
@@ -258,29 +282,42 @@ func (s *Session) Token(ctx context.Context, stale string) (Credential, error) {
 }
 
 func (s *Session) refresh(call *refreshCall, st stored, gen int) {
+	defer close(call.done)
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.mu.Lock()
+			if s.call == call {
+				s.call = nil
+			}
+			s.mu.Unlock()
+			call.err = &Error{Kind: KindNetwork, Err: fmt.Errorf("internal panic: %v", rec)}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 	defer cancel()
-	got, err := s.postRefresh(ctx, st.Refresh)
+	got, err := s.postRefreshFor(ctx, st)
 	signedOut := false
 
-	s.mu.Lock()
-	switch {
-	case s.gen != gen:
-		call.err = ErrSignedOut // signed out or in again meanwhile
-	case err != nil:
-		call.err = err
-		if errors.Is(err, ErrSignedOut) {
-			s.st, s.access, s.expires = stored{}, "", time.Time{}
-			signedOut = true
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case s.gen != gen:
+			call.err = ErrSignedOut // signed out or in again meanwhile
+		case err != nil:
+			call.err = err
+			if errors.Is(err, ErrSignedOut) {
+				s.st, s.access, s.expires = stored{}, "", time.Time{}
+				signedOut = true
+			}
+		default:
+			next := s.merge(st, got)
+			s.st, s.access, s.expires = next, got.Access, got.expires(s.cfg.Now())
+			call.cred = credentialFor(next, s.access)
+			call.err = s.save(next)
 		}
-	default:
-		next := s.merge(st, got)
-		s.st, s.access, s.expires = next, got.Access, got.expires(s.cfg.Now())
-		call.cred = Credential{Access: s.access, AccountID: next.AccountID}
-		call.err = s.save(next)
-	}
-	s.call = nil
-	s.mu.Unlock()
+		s.call = nil
+	}()
 
 	if signedOut {
 		// Deleted so that the next use asks to sign in instead of trying
@@ -291,7 +328,6 @@ func (s *Session) refresh(call *refreshCall, st stored, gen int) {
 			s.cfg.SignedOut()
 		}
 	}
-	close(call.done)
 }
 
 // merge keeps what a token response left out.

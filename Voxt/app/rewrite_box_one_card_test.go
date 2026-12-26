@@ -103,7 +103,7 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, ok := tt.Find("More text for Ask")
+	editor, ok := tt.Find("More text for the rewrite")
 	if !ok {
 		t.Fatalf("texts %q", firstTexts(tt))
 	}
@@ -118,7 +118,7 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	frames(tt)
 	asked, ok1 := tt.Find("make it shorter")
 	answer, ok2 := tt.Find("Shorter.")
-	after, ok3 := tt.Find("More text for Ask")
+	after, ok3 := tt.Find("More text for the rewrite")
 	if !ok1 || !ok2 || !ok3 {
 		t.Fatalf("the answered card's texts %q", firstTexts(tt))
 	}
