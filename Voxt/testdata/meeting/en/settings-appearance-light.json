@@ -129,7 +129,8 @@
         "Centred",
         "Left"
       ],
-      "palette": "#0d9384"
+      "palette": "#0d9384",
+      "font": "Charter, Songti SC"
     },
     "appearance": {
       "theme": 1,
@@ -137,12 +138,14 @@
         "Automatic",
         "Light",
         "Dark",
+        "Pure black",
         "Translucent"
       ],
       "theme_values": [
         "system",
         "light",
         "dark",
+        "black",
         "transparent"
       ],
       "scale": 1,
@@ -158,7 +161,7 @@
         1.1,
         1.25
       ],
-      "font": 0,
+      "font": 1,
       "font_options": [
         "Sans",
         "Serif",

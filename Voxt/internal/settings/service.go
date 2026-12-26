@@ -37,6 +37,7 @@ const (
 	ThemeSystem      = "system"
 	ThemeLight       = "light"
 	ThemeDark        = "dark"
+	ThemeBlack       = "black"
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
@@ -47,7 +48,7 @@ const (
 )
 
 // Themes are the choices in the appearance picker.
-var Themes = []string{ThemeSystem, ThemeDark, ThemeLight, ThemeTransparent}
+var Themes = []string{ThemeSystem, ThemeDark, ThemeBlack, ThemeLight, ThemeTransparent}
 
 // Sidebar width bounds, DIPs at 100 %.
 const (

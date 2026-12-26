@@ -183,6 +183,8 @@ Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
+Main window reading font	L	TestMainWindowReceivesReadingFont	Real-Mac font appearance is verified by the parent on the TYPEC display
+Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	Real-Mac appearance is verified by the parent on the TYPEC display
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none
