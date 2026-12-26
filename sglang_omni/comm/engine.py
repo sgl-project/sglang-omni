@@ -243,11 +243,11 @@ class CommEngine:
             )
         else:
             pass
-        queue = self.send_queue_for(to_stage)
         loop = asyncio.get_running_loop()
         ready: asyncio.Future[DataRef] = loop.create_future()
         enqueue_start = _comm_now_ns()
-        await queue.put(
+        await self.enqueue_send(
+            to_stage,
             PayloadSendJob(
                 relay=relay,
                 control_plane=control_plane,
@@ -261,7 +261,7 @@ class CommEngine:
                 enqueued_ns=enqueue_start,
                 replica_bindings=replica_bindings,
                 generation=generation,
-            )
+            ),
         )
         _comm_trace(
             "comm_send_enqueue",
@@ -347,11 +347,11 @@ class CommEngine:
         generation: int = 0,
         session_sampling_identity: SessionIdentityDict | None = None,
     ) -> None:
-        queue = self.send_queue_for(target_stage)
         loop = asyncio.get_running_loop()
         ready: asyncio.Future[DataRef] = loop.create_future()
         enqueue_start = _comm_now_ns()
-        await queue.put(
+        await self.enqueue_send(
+            target_stage,
             StreamSendJob(
                 relay=relay,
                 control_plane=control_plane,
@@ -368,7 +368,7 @@ class CommEngine:
                 replica_bindings=replica_bindings,
                 generation=generation,
                 session_sampling_identity=session_sampling_identity,
-            )
+            ),
         )
         _comm_trace(
             "comm_send_enqueue",
@@ -916,12 +916,16 @@ class CommEngine:
         for socket in self.rank_send_sockets.values():
             socket.close()
         self.rank_send_sockets.clear()
-        for task in self.send_workers.values():
+        send_workers = tuple(self.send_workers.values())
+        for task in send_workers:
             task.cancel()
+        for queue in self.send_queues.values():
+            self.fail_queued_sends(queue)
         self.send_workers.clear()
         self.send_queues.clear()
         for object_id in list(self.pending):
             self.fail_pending(object_id, RuntimeError("comm engine closed"))
+        await asyncio.gather(*send_workers, return_exceptions=True)
         close_error = RuntimeError("comm engine closed")
         for state in self.inbound_kv.values():
             with suppress(Exception):
@@ -1002,6 +1006,27 @@ class CommEngine:
             pass
         return queue
 
+    async def enqueue_send(
+        self, queue_key: str, job: PayloadSendJob | StreamSendJob
+    ) -> None:
+        queue = self.send_queue_for(queue_key)
+        await queue.put(job)
+        # note (shichangs): Draining a full queue during close wakes blocked producers after their worker has stopped.
+        if self.closed:
+            self.fail_queued_sends(queue)
+        else:
+            pass
+
+    @staticmethod
+    def fail_queued_sends(queue: asyncio.Queue[PayloadSendJob | StreamSendJob]) -> None:
+        while not queue.empty():
+            job = queue.get_nowait()
+            if not job.ready.done():
+                job.ready.set_exception(RuntimeError("comm engine closed"))
+            else:
+                pass
+            queue.task_done()
+
     async def run_send_worker(
         self,
         queue_key: str,
@@ -1014,6 +1039,14 @@ class CommEngine:
                     await self.run_payload_send(job, queue_key)
                 else:
                     await self.run_stream_send(job, queue_key)
+            except asyncio.CancelledError:
+                if not self.closed:
+                    job.ready.cancel()
+                elif not job.ready.done():
+                    job.ready.set_exception(RuntimeError("comm engine closed"))
+                else:
+                    pass
+                raise
             finally:
                 queue.task_done()
                 del job

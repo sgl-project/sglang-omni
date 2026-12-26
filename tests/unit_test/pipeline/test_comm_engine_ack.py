@@ -484,6 +484,70 @@ def test_stream_stale_ack_does_not_complete_reused_send(
     assert failed[0]["elapsed_ms"] >= 0.0
 
 
+def test_close_wakes_active_queued_and_blocked_senders() -> None:
+    """Closing a busy engine left senders waiting for a worker that had already stopped."""
+
+    async def run() -> None:
+        publishing = asyncio.Event()
+
+        class BlockedPublisher(RecordingStageControlPlane):
+            async def send_to_stage(
+                self, target: str, endpoint: str, message: DataReadyMessage
+            ) -> None:
+                await super().send_to_stage(target, endpoint, message)
+                publishing.set()
+                await asyncio.Event().wait()
+
+        relay = AckedRelay()
+        control_plane = BlockedPublisher()
+        engine = CommEngine(
+            CommRouter(
+                stage_name="producer",
+                gpu_id=None,
+                same_process_targets=set(),
+                gpu_stage_names=set(),
+                injected_relay=relay,
+                comm_config={"send_queue_size": 1},
+            ),
+            task_done_callback=consume_task_exception,
+        )
+        active = asyncio.create_task(
+            send_stream_for_ack_test(engine, relay, control_plane, request_id="active")
+        )
+        await asyncio.wait_for(publishing.wait(), timeout=1)
+        queued = asyncio.create_task(
+            engine.send_payload(
+                relay=relay,
+                control_plane=control_plane,
+                request_id="queued",
+                payload=make_stage_payload(request_id="queued"),
+                transport=TransportKind.SHM,
+                from_stage="producer",
+                to_stage="consumer",
+                target_endpoint="inproc://consumer",
+            )
+        )
+        waiting = [
+            asyncio.create_task(
+                send_stream_for_ack_test(
+                    engine, relay, control_plane, request_id=request_id
+                )
+            )
+            for request_id in ("blocked", "also-blocked")
+        ]
+        await asyncio.sleep(0)
+        await engine.close()
+        results = await asyncio.wait_for(
+            asyncio.gather(active, queued, *waiting, return_exceptions=True), timeout=1
+        )
+        for result in results:
+            assert isinstance(result, RuntimeError)
+            assert "closed" in str(result)
+        assert len(control_plane.sent_to_stage) == 1
+
+    asyncio.run(run())
+
+
 def test_comm_engine_ignores_duplicate_data_ack() -> None:
     async def run() -> None:
         relay = AckedRelay()
