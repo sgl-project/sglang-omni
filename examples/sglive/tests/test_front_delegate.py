@@ -988,6 +988,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Executor, "run", fake_run),
+            patch.object(Executor, "read_pressed", AsyncMock(return_value=[True])),
             patch.object(
                 self.gateway,
                 "transcribe",
