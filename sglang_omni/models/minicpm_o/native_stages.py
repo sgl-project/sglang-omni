@@ -652,6 +652,7 @@ def create_speech_scheduler(
     n_timesteps: int = DEFAULT_SPEECH_SETTINGS.n_timesteps,
     enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
     enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
+    enable_npu_dit_fusion: bool = DEFAULT_SPEECH_SETTINGS.enable_npu_dit_fusion,
     chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
@@ -659,9 +660,20 @@ def create_speech_scheduler(
 ) -> SessionScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
     device = str(resolved_device)
+    if enable_npu_dit_fusion and not enable_chunk_npu_graph:
+        raise ValueError("DiT fusion requires speech.enable_chunk_npu_graph")
+    else:
+        pass
     if enable_chunk_npu_graph:
         if resolved_device.type != "npu" or dtype != "float32":
             raise ValueError("Speech Flow NPU graphs require an NPU and float32")
+        else:
+            pass
+        if (
+            enable_npu_dit_fusion
+            and torch.npu.get_device_name(resolved_device) != "Ascend910_9382"
+        ):
+            raise ValueError("Speech DiT fusion requires Ascend910_9382")
         else:
             pass
         validate_npu_graph_environment("MiniCPM-o Speech Flow")
@@ -687,6 +699,10 @@ def create_speech_scheduler(
         decode_stream_priority=CODE2WAV_DECODE_STREAM_PRIORITY,
         enable_flow_block_compile=False,
     )
+    if enable_npu_dit_fusion:
+        codec.token2wav.flow.decoder.enable_npu_dit_fusion = True
+    else:
+        pass
     if enable_fused_qkv:
         for block in codec.token2wav.flow.decoder.estimator.blocks:
             block.attn.enable_fused_qkv()

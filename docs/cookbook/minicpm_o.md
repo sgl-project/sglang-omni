@@ -63,6 +63,8 @@ By default this records graphs for one stream. To replay batched Flow on Ascend,
 
 The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.
 
+On Ascend910_9382 with triton-ascend installed, optionally add `--speech.enable_npu_dit_fusion true` to the FP32 NPU graph command. The worker fuses DiT modulation, gated residuals and convolution history updates when capturing 50- and 54-frame chunks at widths 1, 2 and 4. Other widths and eager calls keep the standard operations. Both chunk lengths and operation modes share compiled kernels, which are precompiled in parallel where supported. Keep a persistent local Triton cache (`TRITON_CACHE_DIR`) to reuse the binaries on subsequent starts. Measure cold startup separately from steady-state playback. The option is off by default. Remove it and restart to disable fusion or before turning off the NPU graphs.
+
 The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set `--speech.enable_chunk_npu_graph false` and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
 
 ### Send a chat request
