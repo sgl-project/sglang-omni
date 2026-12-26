@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"testing"
 )
@@ -40,6 +41,51 @@ func TestTaskPanelDragAcrossDisplays(t *testing.T) {
 		if !a.endTaskPanelDrag() || a.panelFrame() != from {
 			t.Fatal("release did not keep the original position")
 		}
+	}
+}
+
+// TestTaskPanelDraggedOverTheEdge: the task card, held over the screen's
+// edge, stays under the pointer while its task goes on and goes back on the
+// screen once let go, as the answer card does. It read AppKit's frame, which
+// trails a dragged window. A drag by one of its tabs moves the window itself.
+func TestTaskPanelDraggedOverTheEdge(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.panelShowTask(r.begin("report").id)
+	pw := &a.panel.win
+	pw.area = ovTestArea
+	pw.frame = a.panelFrame()
+	start := pw.frame
+	pw.w, pw.shown = new(mygo.Window), true // stands in for the window, which a test does not draw
+	t.Cleanup(func() { pw.w, pw.shown = nil, false })
+
+	appKit, server, down := start, start, true // AppKit still has the window where the drag started
+	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+	overlayWindowBounds = func(_ draggedWindow, fromServer bool) mygo.Rectangle {
+		if fromServer {
+			return server
+		}
+		return appKit
+	}
+	overlayPointerDown = func() bool { return down }
+	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
+
+	server.X = ovTestArea.X - 200 // over the screen's left edge, the button still down
+	pw.drag = &taskPanelDrag{open: true}
+	a.syncTaskPanel()
+	if a.hold.on {
+		t.Error("a drag by a tab was read as a second drag of the window")
+	}
+	pw.drag = nil
+	a.syncTaskPanel()
+	if held := a.panelFrame(); held.X != server.X || held.Y != server.Y {
+		t.Errorf("held over the edge at %+v, the card's frame is %+v", server, held)
+	}
+
+	appKit, down = server, false // let go there
+	a.syncTaskPanel()
+	if dropped := a.panelFrame(); a.hold.on || dropped.X != ovTestArea.X-layout.Pad {
+		t.Errorf("let go over the edge: x %d, want %d back on the screen", dropped.X, ovTestArea.X-layout.Pad)
 	}
 }
 
