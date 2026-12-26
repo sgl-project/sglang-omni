@@ -7,6 +7,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+# note (Damon1934): Eight 16-frame streams bound the largest grouped FP32 projection to 16 MiB.
+NPU_GROUPED_MAX_BATCH_FRAMES = 128
+NPU_GROUPED_PROJECTION_SHAPES = {(32, 8, 512), (32, 8, 1024)}
+
 
 def pointwise_conv1d_parameters(
     module: nn.Module,
@@ -90,6 +94,24 @@ class MossAudioTokenizerQuantizerDecoder:
         self.flat_codebooks = torch.stack(codebooks).flatten(0, 1)
         self.weights = tuple(weights)
         self.biases = tuple(biases)
+        projection_shape = (
+            self.num_quantizers,
+            self.flat_codebooks.shape[1],
+            output_dim,
+        )
+        self.grouped_projection: tuple[torch.Tensor, torch.Tensor] | None
+        projection_biases = [bias for bias in biases if bias is not None]
+        if (
+            self.device.type == "npu"
+            and projection_shape in NPU_GROUPED_PROJECTION_SHAPES
+            and len(projection_biases) == self.num_quantizers
+        ):
+            self.grouped_projection = (
+                torch.cat(weights).unsqueeze(-1),
+                torch.cat(projection_biases),
+            )
+        else:
+            self.grouped_projection = None
         self.offsets = (
             torch.arange(
                 self.num_quantizers,
@@ -139,14 +161,28 @@ class MossAudioTokenizerQuantizerDecoder:
             codes + self.offsets[:num_quantizers],
             self.flat_codebooks,
         )
-        for index in range(num_quantizers):
-            decoded.add_(
-                F.conv1d(
-                    embedded[index].transpose(1, 2),
-                    self.weights[index].unsqueeze(-1),
-                    self.biases[index],
+        if (
+            self.grouped_projection is not None
+            and num_quantizers == self.num_quantizers
+            and batch_size * frames <= NPU_GROUPED_MAX_BATCH_FRAMES
+        ):
+            weight, bias = self.grouped_projection
+            channels = embedded.permute(1, 0, 3, 2).flatten(1, 2)
+            projected = F.conv1d(channels, weight, bias, groups=num_quantizers)
+            # note (Damon1934): A parallel reduction can change the FP32 residual sum.
+            for row in projected.view(
+                batch_size, num_quantizers, self.output_dim, frames
+            ).unbind(1):
+                decoded.add_(row)
+        else:
+            for index in range(num_quantizers):
+                decoded.add_(
+                    F.conv1d(
+                        embedded[index].transpose(1, 2),
+                        self.weights[index].unsqueeze(-1),
+                        self.biases[index],
+                    )
                 )
-            )
         if self.output_weight is not None:
             decoded = F.conv1d(
                 decoded,
