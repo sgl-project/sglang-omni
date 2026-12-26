@@ -4,18 +4,24 @@
 from __future__ import annotations
 
 import dataclasses
+import queue
+import threading
 
 import pytest
 import torch
 
-from sglang_omni.models.irodori_tts.generator import GeneratedSpeech
+from sglang_omni.models.irodori_tts.generator import (
+    AdvanceRunningBatch,
+    GeneratedSpeech,
+    PreparedFlow,
+)
 from sglang_omni.models.irodori_tts.model import Conditions
 from sglang_omni.models.irodori_tts.request import (
     GenerationParameters,
     IrodoriRequest,
     IrodoriUtterance,
 )
-from sglang_omni.models.irodori_tts.sampler import FlowBatcher
+from sglang_omni.models.irodori_tts.sampler import FinishedRequest, FlowBatcher
 from sglang_omni.models.irodori_tts.scheduler import (
     IrodoriGenerationScheduler,
     UtteranceState,
@@ -45,7 +51,7 @@ def test_chunks_without_reference_audio_take_the_first_chunks_voice() -> None:
     )
     scheduler.accept(IncomingMessage(request_id="r", type="new_request", data=payload))
     scheduler.admit()
-    assert [job.index for job in scheduler.running.values()] == [0]
+    assert [job.index for job in scheduler.running_jobs.values()] == [0]
     while not scheduler.waiting:
         scheduler.step()
     waiting = list(scheduler.waiting)
@@ -102,7 +108,7 @@ def test_a_whole_text_runs_in_one_pass_only_when_its_estimate_fits(
     scheduler.accept(IncomingMessage(request_id="r", type="new_request", data=payload))
     while scheduler.utterances:
         scheduler.admit()
-        if scheduler.running:
+        if scheduler.running_jobs:
             scheduler.step()
         else:
             pass
@@ -136,7 +142,11 @@ def test_failed_first_chunk_reports_the_error_and_releases_the_utterance(
     assert failure.request_id == "story" and failure.type == "error"
     assert str(failure.data) == "failed to read speech length"
     assert scheduler.outbox.empty()
-    assert not scheduler.running and not scheduler.waiting and not scheduler.utterances
+    assert (
+        not scheduler.running_jobs
+        and not scheduler.waiting
+        and not scheduler.utterances
+    )
 
 
 def cuda_scheduler(flow_parameterization: str) -> IrodoriGenerationScheduler:
@@ -192,14 +202,14 @@ def test_only_meanflow_advances_during_an_incoming_duration_copy(
             2 if flow_parameterization == "meanflow" else 1
         )
         assert batcher.active[1].step == 0
-        while scheduler.running:
+        while scheduler.running_jobs:
             scheduler.step()
         first = scheduler.outbox.get_nowait()
         second = scheduler.outbox.get_nowait()
         assert (first.request_id, second.request_id) == ("first", "second")
         assert scheduler.outbox.empty()
         admit_chunks(scheduler, "alone", [automatic])
-        while scheduler.running:
+        while scheduler.running_jobs:
             scheduler.step()
         alone = scheduler.outbox.get_nowait()
         torch.testing.assert_close(
@@ -240,9 +250,313 @@ def test_failed_update_does_not_readmit_a_sibling_chunk(
     scheduler.stream.wait_stream(torch.cuda.current_stream(scheduler.device))
     with torch.cuda.stream(scheduler.stream):
         admit_chunks(scheduler, "split", [chunk, dataclasses.replace(chunk, seed=6)])
-        assert len(scheduler.running) == len(scheduler.waiting) == 1
+        assert len(scheduler.running_jobs) == len(scheduler.waiting) == 1
         scheduler.admit()
     failure = scheduler.outbox.get_nowait()
     assert failure.type == "error" and str(failure.data) == "failed MF update"
     assert scheduler.outbox.empty()
-    assert not scheduler.running and not scheduler.utterances and not batcher.active
+    assert (
+        not scheduler.running_jobs and not scheduler.utterances and not batcher.active
+    )
+
+
+WAIT_TIMEOUT_SECONDS = 2.0
+
+
+def enqueue_chunks(
+    scheduler: IrodoriGenerationScheduler, request_id: str, chunks: list[IrodoriRequest]
+) -> None:
+    payload = StagePayload(
+        request_id=request_id,
+        request=OmniRequest(inputs="", params={}),
+        data=IrodoriUtterance(chunks=chunks),
+    )
+    scheduler.inbox.put(
+        IncomingMessage(request_id=request_id, type="new_request", data=payload)
+    )
+
+
+def start_scheduler_thread(
+    scheduler: IrodoriGenerationScheduler,
+) -> tuple[threading.Thread, list[BaseException]]:
+    worker_errors: list[BaseException] = []
+
+    def run_loop() -> None:
+        try:
+            scheduler.start()
+        except BaseException as error:
+            worker_errors.append(error)
+
+    worker_thread = threading.Thread(target=run_loop, daemon=True)
+    worker_thread.start()
+    return worker_thread, worker_errors
+
+
+def test_stop_during_prepare_preserves_running_jobs_and_exits_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stop() mid-prepare must not clobber running_jobs into a bool or crash admission."""
+    model = tiny_model()
+    generator = generator_for(model)
+    scheduler = IrodoriGenerationScheduler(
+        generator,
+        FlowBatcher(model=model, max_requests=2, device=CPU, graph_max_row_frames=0),
+        CPU,
+        max_admit_requests=2,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+    original_prepare = generator.prepare
+
+    def blocking_prepare(
+        requests: list[IrodoriRequest],
+        flow_ids: list[str],
+        *,
+        while_waiting: AdvanceRunningBatch | None = None,
+    ) -> list[PreparedFlow | None]:
+        entered.set()
+        if not release.wait(timeout=WAIT_TIMEOUT_SECONDS):
+            wait_timed_out.set()
+        else:
+            pass
+        return original_prepare(requests, flow_ids, while_waiting=while_waiting)
+
+    monkeypatch.setattr(generator, "prepare", blocking_prepare)
+    chunk = request([1, 20, 21], seconds=0.6, seed=1, num_steps=1)
+    worker_thread, worker_errors = start_scheduler_thread(scheduler)
+    try:
+        enqueue_chunks(scheduler, "req-prepare", [chunk])
+        assert entered.wait(timeout=WAIT_TIMEOUT_SECONDS)
+        scheduler.stop()
+        assert isinstance(scheduler.running_jobs, dict)
+        assert scheduler.running is False
+        release.set()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert not worker_errors, worker_errors
+    assert isinstance(scheduler.running_jobs, dict)
+    assert len(scheduler.running_jobs) == 1
+    assert scheduler.outbox.empty()
+
+
+def test_stop_during_step_preserves_running_jobs_and_exits_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stop() mid-step must keep running_jobs intact and complete the active step cleanly."""
+    model = tiny_model()
+    batcher = FlowBatcher(
+        model=model, max_requests=2, device=CPU, graph_max_row_frames=0
+    )
+    scheduler = IrodoriGenerationScheduler(
+        generator_for(model),
+        batcher,
+        CPU,
+        max_admit_requests=2,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+    original_step = batcher.step
+
+    def blocking_step() -> list[FinishedRequest]:
+        entered.set()
+        if not release.wait(timeout=WAIT_TIMEOUT_SECONDS):
+            wait_timed_out.set()
+        else:
+            pass
+        return original_step()
+
+    monkeypatch.setattr(batcher, "step", blocking_step)
+    chunk = request([1, 20, 21], seconds=0.6, seed=2, num_steps=1)
+    worker_thread, worker_errors = start_scheduler_thread(scheduler)
+    try:
+        enqueue_chunks(scheduler, "req-step", [chunk])
+        assert entered.wait(timeout=WAIT_TIMEOUT_SECONDS)
+        scheduler.stop()
+        assert scheduler.running is False
+        assert isinstance(scheduler.running_jobs, dict)
+        assert scheduler.has_pending_cache_writes() is True
+        release.set()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert not worker_errors, worker_errors
+    result = scheduler.outbox.get_nowait()
+    assert result.type == "result" and result.request_id == "req-step"
+    assert isinstance(result.data.data, GeneratedSpeech)
+    assert scheduler.outbox.empty()
+    assert scheduler.running_jobs == {}
+    assert scheduler.utterances == {}
+    assert scheduler.has_pending_cache_writes() is False
+    assert scheduler.running is False
+
+
+def test_stop_before_start_latches_and_ignores_queued_requests() -> None:
+    """Calling stop() before start() latches shutdown, invokes callback once, and skips queued work."""
+    model = tiny_model()
+    scheduler = IrodoriGenerationScheduler(
+        generator_for(model),
+        FlowBatcher(model=model, max_requests=2, device=CPU, graph_max_row_frames=0),
+        CPU,
+        max_admit_requests=2,
+    )
+    callback_calls = 0
+
+    def record_shutdown() -> None:
+        nonlocal callback_calls
+        callback_calls += 1
+
+    scheduler.shutdown_callback = record_shutdown
+    chunk = request([1, 20, 21], seconds=0.6, seed=3, num_steps=1)
+    enqueue_chunks(scheduler, "req-early-stop", [chunk])
+    scheduler.stop()
+    assert callback_calls == 1
+    assert isinstance(scheduler.running_jobs, dict)
+    assert scheduler.running is False
+
+    worker_thread, worker_errors = start_scheduler_thread(scheduler)
+    worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+    assert not worker_thread.is_alive()
+    assert not worker_errors, worker_errors
+    assert scheduler.running is False
+    assert scheduler.running_jobs == {}
+    assert scheduler.utterances == {}
+    assert scheduler.outbox.empty()
+
+
+def test_stop_after_queued_request_does_not_admit_or_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If stop() races while receive() wakes with a queued request, do not admit it."""
+    model = tiny_model()
+    generator = generator_for(model)
+    scheduler = IrodoriGenerationScheduler(
+        generator,
+        FlowBatcher(model=model, max_requests=2, device=CPU, graph_max_row_frames=0),
+        CPU,
+        max_admit_requests=2,
+    )
+    prepare_calls = 0
+
+    def fail_if_called(
+        requests: list[IrodoriRequest],
+        flow_ids: list[str],
+        *,
+        while_waiting: AdvanceRunningBatch | None = None,
+    ) -> list[PreparedFlow | None]:
+        nonlocal prepare_calls
+        prepare_calls += 1
+        raise AssertionError("prepare should not be called after stop")
+
+    monkeypatch.setattr(generator, "prepare", fail_if_called)
+
+    waiting = threading.Event()
+    resume = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class ControlledInbox(queue.Queue):
+        def get(
+            self, block: bool = True, timeout: float | None = None
+        ) -> IncomingMessage:
+            waiting.set()
+            if not resume.wait(timeout=WAIT_TIMEOUT_SECONDS):
+                wait_timed_out.set()
+            else:
+                pass
+            return super().get(block=block, timeout=timeout)
+
+    scheduler.inbox = ControlledInbox()
+    chunk = request([1, 20, 21], seconds=0.6, seed=4, num_steps=1)
+    worker_thread, worker_errors = start_scheduler_thread(scheduler)
+    try:
+        assert waiting.wait(timeout=WAIT_TIMEOUT_SECONDS)
+        enqueue_chunks(scheduler, "req-race", [chunk])
+        scheduler.stop()
+        assert not wait_timed_out.is_set()
+        resume.set()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+    finally:
+        resume.set()
+        scheduler.stop()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert not worker_errors, worker_errors
+    assert prepare_calls == 0
+    assert isinstance(scheduler.running_jobs, dict)
+    assert scheduler.utterances == {}
+    assert scheduler.outbox.empty()
+
+
+def test_stop_during_drop_aborted_skips_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If stop() completes during drop_aborted(), admit() must not start prepare()."""
+    model = tiny_model()
+    generator = generator_for(model)
+    scheduler = IrodoriGenerationScheduler(
+        generator,
+        FlowBatcher(model=model, max_requests=2, device=CPU, graph_max_row_frames=0),
+        CPU,
+        max_admit_requests=2,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+    prepare_calls = 0
+    original_drop_aborted = scheduler.drop_aborted
+
+    def blocking_drop_aborted() -> None:
+        entered.set()
+        if not release.wait(timeout=WAIT_TIMEOUT_SECONDS):
+            wait_timed_out.set()
+        else:
+            pass
+        original_drop_aborted()
+
+    def fail_if_called(
+        requests: list[IrodoriRequest],
+        flow_ids: list[str],
+        *,
+        while_waiting: AdvanceRunningBatch | None = None,
+    ) -> list[PreparedFlow | None]:
+        nonlocal prepare_calls
+        prepare_calls += 1
+        raise AssertionError("prepare should not be called after stop")
+
+    monkeypatch.setattr(scheduler, "drop_aborted", blocking_drop_aborted)
+    monkeypatch.setattr(generator, "prepare", fail_if_called)
+
+    chunk = request([1, 20, 21], seconds=0.6, seed=5, num_steps=1)
+    worker_thread, worker_errors = start_scheduler_thread(scheduler)
+    try:
+        enqueue_chunks(scheduler, "req-drop-race", [chunk])
+        assert entered.wait(timeout=WAIT_TIMEOUT_SECONDS)
+        scheduler.stop()
+        assert not wait_timed_out.is_set()
+        release.set()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=WAIT_TIMEOUT_SECONDS)
+
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert not worker_errors, worker_errors
+    assert prepare_calls == 0
+    assert scheduler.running_jobs == {}
+    assert scheduler.outbox.empty()
