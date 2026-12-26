@@ -133,6 +133,36 @@ The NPU config uses 16 request slots, four solver steps, and a maximum of 500 ge
 
 The reference worker sets `npu_conv_allow_hf32: false` for NPU convolution HF32. This setting is process-wide; keep the reference worker separate from the vocoder when changing it.
 
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then install `dots.tts==0.2.1` while keeping the CPU PyTorch wheels pinned:
+
+```bash
+uv pip install "dots.tts==0.2.1" \
+  --extra-index-url https://download.pytorch.org/whl/cpu \
+  --index-strategy unsafe-best-match \
+  -c <(python -c 'from importlib.metadata import version; print("torch==" + version("torch")); print("torchaudio==" + version("torchaudio"))')
+```
+
+Run the server from the SGLang-Omni checkout. With the CPU engine enabled, all four stages run on CPU with graph capture disabled.
+
+```bash
+# MeanFlow (dots-studio/dots.tts-mf)
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --config examples/configs/dots_tts.yaml \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+
+# Flow matching (dots-studio/dots.tts-soar or dots-studio/dots.tts-base)
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path dots-studio/dots.tts-soar \
+  --config examples/configs/dots_tts_soar.yaml \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+Replace `--model-path dots-studio/dots.tts-soar` with `--model-path dots-studio/dots.tts-base` to serve the base checkpoint.
+
 ## Synthesizing Speech
 
 The speech endpoint requires exactly one reference clip and its transcript. Supply them in `references` or with `ref_audio` and `ref_text`.

@@ -801,3 +801,35 @@ def test_prompted_flow_matching_matches_single_request_solver(
                 rtol=2e-4,
                 atol=2e-4,
             )
+
+
+@pytest.mark.parametrize("meanflow", [True, False], ids=["meanflow", "flow-matching"])
+def test_single_request_bf16_flow_head_runs_on_cpu(
+    tmp_path: Path, meanflow: bool
+) -> None:
+    torch.manual_seed(7)
+    flow = flow_head(tmp_path, meanflow=meanflow).to(torch.bfloat16)
+    state, _ = flow.new_request(
+        max_audio_patch_count=8,
+        prompt_latents=None,
+        speaker_embedding=torch.randn(1, 512),
+        speaker_scale=1.5,
+        rng=42,
+    )
+    flow.append_hidden(state, torch.randn(1, 1, LLM_HIDDEN, dtype=torch.bfloat16))
+
+    [step] = flow.decode_batch(
+        [state],
+        hidden_states=torch.randn(1, LLM_HIDDEN, dtype=torch.bfloat16),
+        num_steps=[NFE],
+        ode_methods=["euler"],
+        guidance_scales=[1.2],
+        eos_thresholds=[2.0],
+        append_hidden=False,
+    )
+
+    assert step.latent_patch.device.type == "cpu"
+    assert step.latent_patch.shape == (1, PATCH_SIZE, LATENT_DIM)
+    assert bool(step.latent_patch.isfinite().all())
+    assert step.feedback_embedding.shape[-1] == LLM_HIDDEN
+    assert bool(step.feedback_embedding.isfinite().all())

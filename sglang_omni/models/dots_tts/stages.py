@@ -479,11 +479,6 @@ def create_sglang_latent_engine_executor(
 ) -> OmniScheduler[DotsTTSSGLangRequestData]:
     from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.type == "cpu":
-        raise RuntimeError("dots.tts requires an accelerator")
-    else:
-        pass
     return DotsTTSEngineBuilder(
         optimize=optimize,
         num_steps=num_steps,
@@ -515,10 +510,6 @@ def create_vocoder_executor(
 ) -> DotsTTSStreamingVocoder:
     concrete_device = resolve_concrete_device(device, gpu_id)
     is_npu_device = concrete_device.type == "npu"
-    if concrete_device.type == "cpu":
-        raise RuntimeError("dots.tts requires an accelerator")
-    else:
-        pass
     if npu_decoder_precision not in {"float32", "float16"}:
         raise ValueError(f"Unsupported NPU decoder precision: {npu_decoder_precision}")
     elif npu_decoder_precision == "float16" and not is_npu_device:
