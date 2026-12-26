@@ -436,6 +436,8 @@ class BrowserActions:
             except PlaywrightError:
                 if self.page.is_closed():
                     self.tabs.follow()
+                elif self.page in self.tabs.crashed:
+                    await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
         if await self.stop_loading():

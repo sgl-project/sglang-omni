@@ -48,7 +48,8 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=options.VIEWPORT)
+        context = await browser.new_context(viewport=options.VIEWPORT)
+        page = await context.new_page()
         await page.goto(f"{base}/old")
         gateway = Gateway()
         gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
@@ -107,6 +108,31 @@ def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) 
             assert time.perf_counter() - started < 1
             await asyncio.wait_for(start(f"goto {base}/other"), timeout=5)
             assert page.url == f"{base}/other"
+
+    asyncio.run(run())
+
+
+def test_a_tab_that_crashed_is_opened_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a crash, as when memory ran out, every request ended with an error until the gateway was started again."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            gateway.tabs.watch(page.context)
+            session = await page.context.new_cdp_session(page)
+            async with page.expect_event("crash"):
+                crash = asyncio.ensure_future(session.send("Page.crash"))
+            # A look while the user still speaks can come at the same time; it must not open the tab once more.
+            looks = asyncio.gather(start("done ok"), gateway.executor.screenshot())
+            await asyncio.wait_for(looks, timeout=20)
+            await asyncio.gather(crash, return_exceptions=True)
+            assert len(page.context.pages) == 1
+            assert gateway.tabs.page.url == f"{base}/old"
+            # The new tab took the place of the old one, and the browser reported it as a window too.
+            async with asyncio.timeout(5):
+                while not gateway.tabs.opened:
+                    await asyncio.sleep(0.02)
+            await asyncio.wait_for(start(f"goto {base}/other"), timeout=20)
+            assert await gateway.tabs.titles() == ["/other"]
 
     asyncio.run(run())
 

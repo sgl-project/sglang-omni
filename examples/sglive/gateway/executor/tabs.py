@@ -39,6 +39,9 @@ class Tabs:
     requests: dict[Request, float] = field(default_factory=dict, init=False)
     # The tabs that have not said their title in time, until they do.
     unanswered: set[Page] = field(default_factory=set, init=False)
+    # The tabs that crashed, as when memory runs out, until they are opened again.
+    crashed: set[Page] = field(default_factory=set, init=False)
+    reopening: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
 
     @property
     def page(self) -> Page:
@@ -51,6 +54,8 @@ class Tabs:
             self.generation += 1
 
     def watch(self, context: BrowserContext) -> None:
+        for page in self.pages:
+            page.on("crash", self.crashed.add)
         context.on("page", self.add)
         context.on("request", self.expect)
         context.on("requestfinished", self.finish_request)
@@ -95,6 +100,7 @@ class Tabs:
         )
 
     async def add(self, page: Page) -> None:
+        page.on("crash", self.crashed.add)
         # A window whose link downloaded a file has no address and never loads.
         if page.url:
             self.expect_window(page)
@@ -122,11 +128,40 @@ class Tabs:
             pass
         self.opened.append(page)
 
+    async def reopen(self) -> None:
+        """Puts a new tab with the same address in the place of the one in front, which crashed: Playwright refuses to load anything in it again."""
+        async with self.reopening:
+            crashed = self.page
+            if crashed not in self.crashed:
+                # Another look at the page came first.
+                return
+            else:
+                page = await crashed.context.new_page()
+            self.pages[self.pages.index(crashed)] = page
+            self.generation += 1
+            if crashed in self.openers:
+                self.openers[page] = self.openers.pop(crashed)
+            else:
+                pass
+            for window, opener in self.openers.items():
+                if opener is crashed:
+                    self.openers[window] = page
+                else:
+                    pass
+            self.crashed.discard(crashed)
+            await crashed.close()
+            await page.goto(crashed.url, wait_until="domcontentloaded", timeout=15000)
+
     def follow(self) -> None:
         """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
         previous = front = self.page
         while self.opened:
             page = self.opened.pop(0)
+            if page in self.pages:
+                # The browser reports the tab of reopen() like any other.
+                continue
+            else:
+                pass
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
             self.openers.setdefault(page, front)
             self.pages.append(page)
