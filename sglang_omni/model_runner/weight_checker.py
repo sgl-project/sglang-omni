@@ -257,8 +257,8 @@ def tensor_bytes(tensor: "Tensor") -> bytes:
 
             byte_view = tensor.view(torch.uint8)
             return byte_view.numpy().tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"Falling back from uint8 tensor view to tobytes: {exc}")
     else:
         pass
 

@@ -1,0 +1,25 @@
+{
+  "name": "ask-chat-menu",
+  "kind": "meeting-ask",
+  "ask": {
+    "visible": true,
+    "title": "Record this meeting?",
+    "detail": "Slack is using your microphone",
+    "start": "Record",
+    "menu_open": true,
+    "menu": [
+      {
+        "id": "auto",
+        "label": "Record calls without asking"
+      },
+      {
+        "id": "disable",
+        "label": "Don’t ask again"
+      },
+      {
+        "id": "settings",
+        "label": "Meeting settings…"
+      }
+    ]
+  }
+}

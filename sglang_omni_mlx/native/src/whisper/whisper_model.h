@@ -18,6 +18,8 @@
 
 namespace whisper {
 
+using omni_common::DecoderLayerCache;
+
 // Whisper encodes 30 s windows of 16 kHz audio into 3000 mel frames.
 inline constexpr int kWindowSampleCount = 30 * 16000;
 
@@ -33,22 +35,9 @@ struct WhisperConfig {
   int text_layer_count = 0;
 };
 
-// Self-attention keys and values grow in the cache's steps; cross-attention
-// keys and values are projected once per window.
-struct DecoderLayerCache {
-  omni_common::KVCache self_attention;
-  std::optional<mlx::core::array> cross_keys;
-  std::optional<mlx::core::array> cross_values;
-};
-
 // Keeps the first token_count positions of each layer's self-attention keys
 // and values.
 void TruncateCaches(std::vector<DecoderLayerCache> &caches, int token_count);
-// Keeps the batch rows at indices, int32 [rows], of every layer's keys and
-// values.
-void KeepCacheRows(std::vector<DecoderLayerCache> &caches,
-                   const mlx::core::array &rows);
-
 class WhisperModel {
 public:
   // Reads config.json and the weights (*.safetensors, else weights.npz) of an

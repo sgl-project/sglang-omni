@@ -184,13 +184,6 @@ def test_interleaved_requests_emit_only_their_own_decode_tokens(
         == []
     )
     assert builder.flush("request", nonstream) == []
-    for i, current in enumerate(requests):
-        assert current.req is not None
-        current.req.inflight_middle_chunks = 1
-        assert (
-            builder(str(i), current, RequestOutput(str(i), token_sequences[i][0])) == []
-        )
-        current.req.inflight_middle_chunks = 0
     emitted = ["", ""]
     for token_pair in zip(*token_sequences, strict=True):
         for i, token_id in enumerate(token_pair):

@@ -76,6 +76,17 @@ def register_translations(app: FastAPI) -> None:
                 "use /v1/audio/transcriptions instead.",
                 param="model",
             )
+        elif form.keyterms is not None:
+            return invalid_request(
+                f"keyterms is served on /v1/audio/transcriptions only, not on "
+                f"{TRANSLATIONS_ENDPOINT}.",
+                param="keyterms",
+            )
+        elif form.return_word_timestamps:
+            return invalid_request(
+                "return_word_timestamps requires beam search on /v1/audio/transcriptions.",
+                param="return_word_timestamps",
+            )
         elif (form.beam_width or 1) > 1:
             return invalid_request(
                 f"beam_width > 1 is served on /v1/audio/transcriptions only, not on "
@@ -97,12 +108,10 @@ def register_translations(app: FastAPI) -> None:
         segment_timestamps = response_format in speech_to_text.SEGMENT_RESPONSE_FORMATS
         # Note (Akazaakane): Reject unsupported subtitle requests before audio
         # decode and GPU dispatch, matching the transcription endpoint.
-        if (
-            segment_timestamps
-            and not speech_to_text.resolve_speech_to_text_adapter(
-                getattr(app.state, "architectures", None)
-            ).supports_segment_timestamps
-        ):
+        adapter = speech_to_text.resolve_speech_to_text_adapter(
+            getattr(app.state, "architectures", None)
+        )
+        if segment_timestamps and not adapter.supports_segment_timestamps:
             return invalid_request(
                 f"response_format {response_format!r} requires a "
                 "segment-timestamp capability",
@@ -125,7 +134,7 @@ def register_translations(app: FastAPI) -> None:
         )
 
         language = form.language
-        if language is None:
+        if language is None and adapter.supports_language_detection:
             language = await speech_to_text.detect_speech_language(
                 client,
                 audio_bytes=audio_bytes,
@@ -161,7 +170,10 @@ def register_translations(app: FastAPI) -> None:
                     architectures=getattr(app.state, "architectures", None),
                     duration_s=duration_s,
                     operation_name="translation",
+                    language=language,
                     return_spec_tokens_details=form.return_spec_tokens_details,
+                    return_no_speech_prob=form.return_no_speech_prob,
+                    return_language_probability=form.return_language_probability,
                 )
             except HTTPException as exc:
                 return http_exception_response(exc, param=None)
@@ -179,6 +191,7 @@ def register_translations(app: FastAPI) -> None:
         except HTTPException as exc:
             return http_exception_response(exc, param=None)
 
+        reported_language = adapter.reported_language(language or result.language)
         try:
             # note (Junnan Li): verbose_json keeps transcription parity: with no
             # segment-timestamp channel, the shared adapter emits one placeholder
@@ -188,14 +201,26 @@ def register_translations(app: FastAPI) -> None:
                 response_format=form.response_format,
                 endpoint_path=TRANSLATIONS_ENDPOINT,
                 task="translate",
-                language=language,
+                language=reported_language,
                 audio_bytes=audio_bytes,
                 architectures=getattr(app.state, "architectures", None),
                 duration_s=duration_s,
                 response_formats=TRANSLATION_RESPONSE_FORMATS,
                 finish_reason=result.finish_reason,
                 sglext=build_sglext(
-                    form.return_spec_tokens_details, result.spec_tokens_details
+                    form.return_spec_tokens_details,
+                    result.spec_tokens_details,
+                    no_speech_prob=(
+                        result.no_speech_prob if form.return_no_speech_prob else None
+                    ),
+                    language_probability=(
+                        result.language_probability
+                        if form.return_language_probability
+                        else None
+                    ),
+                    language=(
+                        reported_language if form.return_language_probability else None
+                    ),
                 ),
             )
         except HTTPException as exc:

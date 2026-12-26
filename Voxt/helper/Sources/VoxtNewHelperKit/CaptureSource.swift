@@ -108,6 +108,13 @@ public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
     device != defaultInput
 }
 
+/// An IOProc remains bound to its original device and format. A chosen
+/// input passes nil for defaultInput; a default of zero has no replacement yet.
+public func directInputNeedsRestart(device: UInt32, defaultInput: UInt32?, initialRate: Double, currentRate: Double) -> Bool {
+    if let defaultInput, defaultInput != 0, defaultInput != device { return true }
+    return !currentRate.isFinite || currentRate <= 0 || abs(currentRate - initialRate) > 1
+}
+
 /// The engine kept ready (built and prepared, not started) for the next
 /// recording: a new AVAudioEngine takes 370–450 ms to its first buffer, a
 /// prepared one about 275 ms. A prepared engine does not open the input,

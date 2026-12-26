@@ -6,6 +6,6 @@
     "other_app": "Fixture Other App",
     "function": "Fixture transcription",
     "link": "fixture-other:///shortcuts",
-    "feature_path": "/transcribe"
+    "feature_path": "/settings/shortcuts"
   }
 }

@@ -1,0 +1,50 @@
+:root { --accent: #2457c5; --soft: #e8effc; }
+header { display: flex; align-items: center; gap: 24px; padding: 14px 40px; background: #fff; border-bottom: 1px solid var(--line); }
+header .brand { font-size: 21px; font-weight: 700; color: var(--accent); }
+header small { margin-left: auto; }
+main { width: 1200px; margin: 20px auto 60px; }
+#planner { margin-bottom: 20px; padding: 16px 20px 20px; }
+#planner .row { gap: 24px; margin-bottom: 8px; }
+.fields { display: grid; grid-template-columns: 236px 236px 280px 210px 1fr; gap: 12px; align-items: end; }
+.field { position: relative; }
+.field > span { display: block; margin-bottom: 4px; color: var(--muted); font-size: 14px; }
+.field > button { width: 100%; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 9px 12px; }
+#search { height: 44px; }
+#planner .problem { margin: 12px 0 0; }
+.popover { position: absolute; top: 74px; left: 0; z-index: 5; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 34px rgba(20, 30, 60, .2); }
+.cities { width: 300px; padding: 6px; }
+.cities button { display: flex; justify-content: space-between; width: 100%; border: 0; }
+.cities button.marked { background: var(--soft); }
+.calendar { width: 640px; padding: 16px 20px; left: -120px; }
+.months { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+.month h3 { text-align: center; line-height: 38px; margin: 0; }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); }
+.days span { text-align: center; color: var(--muted); font-size: 13px; line-height: 28px; }
+.days button { height: 36px; padding: 0; border: 0; border-radius: 0; }
+.days button.between { background: var(--soft); }
+.days button.edge { background: var(--accent); color: #fff; border-radius: 8px; font-weight: 600; }
+.calendar .turn { position: absolute; top: 14px; padding: 4px 14px; }
+.passengers { width: 290px; padding: 16px; left: -80px; }
+.passengers .spread + .spread { margin-top: 12px; }
+.passengers .primary { width: 100%; margin-top: 16px; }
+.perks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.found { display: grid; grid-template-columns: 220px 1fr; gap: 24px; align-items: start; }
+.found aside section + section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.flight { display: grid; grid-template-columns: 190px 1fr 150px; gap: 20px; align-items: center; margin-bottom: 12px; padding: 14px 20px; }
+.flight .leg { display: grid; grid-template-columns: 70px 190px 90px 1fr; gap: 10px; padding: 3px 0; }
+.flight .leg b { font-weight: 600; }
+.airline { display: flex; align-items: center; gap: 12px; }
+.airline i { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: #fff; font-style: normal; font-weight: 700; }
+.fare { text-align: right; }
+.fare b { display: block; font-size: 21px; }
+.fare button { margin-top: 4px; }
+.sorting select { width: 210px; }
+.cabin { display: grid; grid-template-columns: 500px 1fr; gap: 24px; align-items: start; }
+.seats { display: grid; grid-template-columns: repeat(3, 48px) 48px repeat(3, 48px); gap: 6px; justify-content: center; }
+.seats span { text-align: center; line-height: 34px; color: var(--muted); font-weight: 600; }
+.seats button { height: 34px; padding: 0; border-radius: 8px 8px 4px 4px; background: #dbe7fd; border-color: #9db9ee; }
+.seats button.taken { opacity: 1; background: #d0d5dd; border-color: #d0d5dd; }
+.seats button.mine { background: var(--accent); border-color: var(--accent); color: #fff; }
+.legend { display: flex; justify-content: center; gap: 22px; margin-top: 14px; color: var(--muted); font-size: 14px; }
+.legend i { display: inline-block; width: 16px; height: 16px; margin-right: 6px; border-radius: 4px; vertical-align: -3px; }
+.traveler { display: flex; justify-content: space-between; width: 100%; margin-bottom: 10px; padding: 12px 14px; }

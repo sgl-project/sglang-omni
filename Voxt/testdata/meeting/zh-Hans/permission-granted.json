@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -23,7 +23,7 @@
       false
     ],
     "title": "权限",
-    "subtitle": "Voxt 需要麦克风来听你说话，需要辅助功能把结果输入到光标处。在这里允许，或以后在“设置 → 权限”里允许。",
+    "subtitle": "Voxt 需要麦克风来听你说话，需要辅助功能把结果输入到光标处。在这里允许，或以后在“设置 › 权限”里允许。",
     "recording": false,
     "permissions": {
       "ask_required": false,
@@ -55,14 +55,13 @@
         "ask_tooltip": ""
       },
       "system_audio": {
-        "code": "unknown",
-        "text": "未知",
+        "code": "notDetermined",
+        "text": "还没请求",
         "ok": false,
         "can_ask": true,
-        "can_open": true,
+        "can_open": false,
         "ask_action": "systemAudio",
-        "ask_tooltip": "把 Voxt 加入系统设置中的列表",
-        "tip": "macOS 不让 App 读取这项权限，请在系统设置里查看。"
+        "ask_tooltip": "把 Voxt 加入系统设置中的列表"
       }
     },
     "footer": {

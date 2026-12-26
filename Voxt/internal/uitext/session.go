@@ -5,9 +5,6 @@ package uitext
 // is in the card, its timings, the delivery, the target language.
 
 import (
-	"strings"
-	"time"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
@@ -35,12 +32,12 @@ func DeliveryText(res deliver.Result, target proto.App) string {
 	case deliver.ReasonFailed:
 		return i18n.T("Could not insert: %v", res.Err)
 	case deliver.ReasonUnconfirmed:
-		return i18n.T("The text did not show up where you type. Press ⌘V to paste it from the clipboard.")
+		return i18n.T("The text did not show up where you type. Press %s to paste it from the clipboard.", i18n.Keys("⌘V"))
 	case deliver.ReasonSecureInput:
 		if s := res.Paste.SecureInput; s != nil && s.Name != "" {
-			return i18n.T("Secure input is on in %s and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard.", s.Name)
+			return i18n.T("Secure input is on in %s and may block the keys Voxt sends. Press %s to paste the text from the clipboard.", s.Name, i18n.Keys("⌘V"))
 		}
-		return i18n.T("Secure input is on and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard.")
+		return i18n.T("Secure input is on and may block the keys Voxt sends. Press %s to paste the text from the clipboard.", i18n.Keys("⌘V"))
 	}
 	return ""
 }
@@ -99,13 +96,9 @@ func WorkingTextFor(translator *i18n.Translator, s session.Snapshot) string {
 	return translator.T("Recognising…")
 }
 
-// WaitText says what a session waits for (session.Snapshot.Waiting): the
-// starting icon's accessibility label, and the pill's line for WaitMic
-// until the live text comes; "" for nothing.
-func WaitText(s session.Snapshot) string {
-	return WaitTextFor(i18n.CurrentTranslator(), s)
-}
-
+// WaitTextFor says what a session waits for (session.Snapshot.Waiting):
+// the starting icon's accessibility label, and the pill's line for
+// WaitMic until the live text comes; "" for nothing.
 func WaitTextFor(translator *i18n.Translator, s session.Snapshot) string {
 	switch {
 	case s.Waiting == session.WaitMic && s.State == session.Recording:
@@ -128,44 +121,6 @@ func KindTitleFor(translator *i18n.Translator, k store.Kind) string {
 		return translator.T("Rewrite")
 	}
 	return translator.T("Transcribe")
-}
-
-// TimingsTextFor is a try's stage times and models: "Recording 3.2 s ·
-// Recognition 0.8 s · Clean-up 1.1 s · Accurate speech recognition,
-// Balanced language model".
-func TimingsTextFor(translator *i18n.Translator, s session.Snapshot) string {
-	secs := func(d time.Duration) string { return translator.T("%.1f s", d.Seconds()) }
-	var parts []string
-	tm := s.Timings
-	if tm.Audio > 0 {
-		parts = append(parts, translator.T("Recording %s", secs(tm.Audio)))
-	}
-	if tm.ASR > 0 {
-		parts = append(parts, translator.T("Recognition %s", secs(tm.ASR)))
-	}
-	if tm.LLM > 0 {
-		switch s.Kind {
-		case store.KindTranslate:
-			parts = append(parts, translator.T("Translation %s", secs(tm.LLM)))
-		case store.KindRewrite:
-			parts = append(parts, translator.T("Writing %s", secs(tm.LLM)))
-		default:
-			parts = append(parts, translator.T("Clean-up %s", secs(tm.LLM)))
-		}
-	}
-	if tm.Total > 0 {
-		parts = append(parts, translator.T("Total %s", secs(tm.Total)))
-	}
-	var svc []string
-	for _, m := range []session.Model{s.ASR, s.LLM} {
-		if m.Name != "" {
-			svc = append(svc, m.Name)
-		}
-	}
-	if len(svc) > 0 {
-		parts = append(parts, strings.Join(svc, ", "))
-	}
-	return strings.Join(parts, " · ")
 }
 
 // TargetLanguageLabel names a target language in the UI's language.
@@ -194,9 +149,9 @@ func WhyInCard(r deliver.Reason, selection bool, name string) string {
 	case deliver.ReasonNoAccess:
 		return i18n.T("Allow Accessibility to insert results where you type.")
 	case deliver.ReasonUnconfirmed:
-		return i18n.T("The text did not show up where you type. Press ⌘V to paste it from the clipboard, or insert it again.")
+		return i18n.T("The text did not show up where you type. Press %s to paste it from the clipboard, or insert it again.", i18n.Keys("⌘V"))
 	case deliver.ReasonSecureInput:
-		return i18n.T("Secure input is on in another app and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard, or insert it again.")
+		return i18n.T("Secure input is on in another app and may block the keys Voxt sends. Press %s to paste the text from the clipboard, or insert it again.", i18n.Keys("⌘V"))
 	}
 	return ""
 }
