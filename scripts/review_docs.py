@@ -808,6 +808,14 @@ def run_gate_command(parsed: argparse.Namespace) -> int:
 
 
 def run_replay_command(parsed: argparse.Namespace) -> int:
+    # Before anything is written: replay writes undecided.json as rescore does.
+    check_question_file(
+        parsed.output_directory / "undecided.json",
+        [],
+        "replay",
+        "write over it",
+        remedy="give another --output-directory",
+    )
     if parsed.require_rule and parsed.scoring != LINES_V1:
         raise ValueError("--require-rule belongs to --scoring lines-v1")
     else:
@@ -953,11 +961,15 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
 
 
 def check_question_file(
-    questions_path: Path, match_decisions: list[Path], command: str, overwrite: str
+    questions_path: Path,
+    match_decisions: list[Path],
+    command: str,
+    overwrite: str,
+    remedy: str = "give it with --match-decisions and another --output-directory",
 ) -> None:
     """Refuse to go on when writing the questions at questions_path could lose an answer.
 
-    overwrite says what the command does to the file, for the message.
+    overwrite says what the command does to the file and remedy how to keep it, for the message.
     """
     output_directory = questions_path.parent
     missing = [path for path in match_decisions if not path.is_file()]
@@ -991,8 +1003,7 @@ def check_question_file(
     elif is_answered:
         raise ValueError(
             f"{questions_path} holds answers, or cannot be read as questions, and "
-            f"{command} would {overwrite}; give it with --match-decisions "
-            "and another --output-directory, or move it out of "
+            f"{command} would {overwrite}; {remedy}, or move it out of "
             f"{output_directory} first"
         )
     else:

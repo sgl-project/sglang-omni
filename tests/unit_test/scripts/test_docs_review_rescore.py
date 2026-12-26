@@ -1807,3 +1807,51 @@ def test_rescore_checks_the_question_file_before_it_writes_anything(
     assert rescore_into(broken_cases, broken_run, out, moved) == 1
     assert "Invalid JSON" in capsys.readouterr().err
     assert moved.read_bytes() == kept
+
+
+def test_replay_keeps_a_question_file_that_holds_an_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """replay, run into its output directory again, used to write fresh questions over an undecided.json a person had answered there, so the answers were lost without a word; questions nobody answered are still written over."""
+    cases_file, run = asking_run(tmp_path / "asked")
+    assert rescore_into(cases_file, run, tmp_path / "asked" / "out") == 0
+    questions = json.loads(
+        (tmp_path / "asked" / "out" / QUESTIONS).read_text(encoding="utf-8")
+    )
+    base, head = guide_repository(tmp_path / "repo")
+    replayed_cases = tmp_path / "replayed.json"
+    replayed_cases.write_text(
+        json.dumps([make_case(base, head).model_dump(mode="json")]), encoding="utf-8"
+    )
+    out = tmp_path / "out"
+    arguments = [
+        "replay",
+        "--repository",
+        str(tmp_path / "repo"),
+        "--cases",
+        str(replayed_cases),
+        "--ledger",
+        str(tmp_path / "ledger"),
+        "--output-directory",
+        str(out),
+        "--precision-minimum",
+        "0.5",
+        "--recall-minimum",
+        "0.5",
+    ]
+    assert main(arguments) == 0
+    (out / QUESTIONS).write_text(json.dumps(questions), encoding="utf-8")
+    assert main(arguments) == 0
+    assert json.loads((out / QUESTIONS).read_text(encoding="utf-8")) == []
+    (out / QUESTIONS).write_text(json.dumps(answered(questions, 1)), encoding="utf-8")
+    before = files_in(out)
+    capsys.readouterr()
+
+    assert main(arguments) == 1
+
+    assert capsys.readouterr().err == (
+        f"{out / QUESTIONS} holds answers, or cannot be read as questions, and "
+        "replay would write over it; give another --output-directory, or move it "
+        f"out of {out} first\n"
+    )
+    assert files_in(out) == before
