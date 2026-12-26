@@ -509,12 +509,14 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.silence(5)
         await self.until(lambda: self.gateway.executor is not held)
         await asyncio.wait_for(asyncio.shield(self.gateway.task), 5)
-        # The interruption is recorded after the last prefill, so only the text before it is shared.
         text = text_of(self.steps[1])
-        self.assertIn("(interrupted: superseded)", text)
+        self.assertIn('  (interrupted: superseded)\nThe user now says: "', text)
+        self.assertEqual(
+            self.gateway.memory.lines().count("  (interrupted: superseded)"), 1
+        )
         shared = text_of(self.warm[-2]).removesuffix('The user now says: "')
         self.assertTrue(text.startswith(shared))
-        self.assertEqual(self.prefilled(), [True])
+        self.assertEqual(self.prefilled(), [None])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_off_while_dictating_confirming_or_asking(self) -> None:

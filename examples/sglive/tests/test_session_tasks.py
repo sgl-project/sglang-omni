@@ -2221,18 +2221,20 @@ def test_a_yes_said_before_the_question_starts_nothing(
 def test_a_change_the_executor_ignores_leaves_the_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The change had already ended the task, so nothing was running afterwards."""
+    """An ignored change must leave the original executor running."""
 
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
             heard = iter(["今天好累"])
+            ignored = asyncio.Event()
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "今天好累"' in prompt:
+                    ignored.set()
                     return "ignore"
                 elif (words := next(heard, None)) is not None:
                     gateway.start_text(words, 0)
-                    await asyncio.sleep(30)
+                    await ignored.wait()
                 else:
                     pass
                 return "done both"
@@ -2240,12 +2242,14 @@ def test_a_change_the_executor_ignores_leaves_the_task(
             script_models(monkeypatch, reply)
             gateway.start_text("press first", 0)
             for _ in range(200):
-                if client.of("done"):
+                if client.of("done") and client.of("ignored"):
                     break
                 await asyncio.sleep(0.05)
             assert client.of("task")[-1]["text"] == "press first"
             assert client.of("done")[-1]["answer"] == "both"
-            assert not client.of("ignored")
+            assert [event["text"] for event in client.of("ignored")] == ["今天好累"]
+            assert len(client.of("task")) == 1
+            assert not client.of("stopped")
             assert not any("今天好累" in line for line in gateway.memory.lines())
 
     asyncio.run(run())
@@ -2278,7 +2282,12 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
         async with session(STEPS_PAGE) as (gateway, client, page):
 
             async def reply(prompt: str, step: int) -> str:
-                if step == 1 and changes:
+                if step == 1 and 'now says: "改成周六的"' in prompt:
+                    return "click 300 300 First"
+                elif changes and (
+                    (step == 1 and len(changes) == 2)
+                    or (step == 2 and len(changes) == 1)
+                ):
                     gateway.start_text(changes.pop(0), 0)
                     await asyncio.sleep(30)
                 prompts.append(prompt)

@@ -9,11 +9,12 @@ import os
 import time
 import wave
 from array import array
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 from gateway.config import settings
-from gateway.executor.executor import ScreenPrefill
+from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
 from gateway.model_profiles import model_profile
@@ -66,12 +67,20 @@ def trace(line: str) -> None:
         pass
 
 
+@dataclass(kw_only=True)
+class HeldChange:
+    planning: asyncio.Task[None]
+    executor: Executor
+    typed_text: str | None
+
+
 class Speech:
     """The part of the gateway that listens."""
 
     current_progress: CurrentProgress
     input_generation: int
     is_unheard: bool
+    paused_change: bool
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
@@ -86,7 +95,22 @@ class Speech:
         self.speech.clear()
         self.notify_speech_change()
 
-    def hold(self, *, keep_transcript: bool = False) -> None:
+    def cancel_held_change(self) -> None:
+        if self.held_change is not None:
+            self.held_change.planning.cancel()
+            self.held_change = None
+        else:
+            pass
+
+    async def report_interrupted_text(self, text: str) -> None:
+        event = {"type": "ignored", "text": text, "reason": "interrupted_by_speech"}
+        if self.pending_request is not None:
+            event["request"] = self.pending_request
+        else:
+            pass
+        await self.broadcast(event)
+
+    def hold(self, *, keep_transcript: bool = False, for_speech: bool = False) -> None:
         self.input_generation += 1
         self.track_progress = (
             settings.task_progress
@@ -95,6 +119,20 @@ class Speech:
         )
         # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
         self.held_progress = self.current_progress()
+        if not for_speech:
+            self.cancel_held_change()
+        elif self.pending_executor and self.pending:
+            # Note (rickymao-apple): a sound can be a stop or just a cough. Keep planning, but do not let either task act until recognition finishes.
+            self.pending_executor.may_act.clear()
+            self.held_change = HeldChange(
+                planning=self.pending,
+                executor=self.pending_executor,
+                typed_text=self.pending_text,
+            )
+            self.pending = self.pending_text = self.pending_executor = None
+            self.pending_audio = b""
+        else:
+            pass
         if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
@@ -115,6 +153,7 @@ class Speech:
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
+            self.pending_executor = None
         else:
             pass
         self.held_confirmation_id = self.confirmation_id
@@ -136,10 +175,21 @@ class Speech:
         else:
             pass
         self.held_progress = None
-        if (
+        if self.held_change is not None and self.hooks.may_release():
+            self.pending = self.held_change.planning
+            self.pending_text = self.held_change.typed_text
+            self.pending_executor = self.held_change.executor
+            self.held_change = None
+            self.pending_audio = b""
+            if not self.composing:
+                self.pending_executor.may_act.set()
+            else:
+                pass
+        elif (
             self.executor
             and not self.composing
             and not self.is_unheard
+            and not self.paused_change
             and self.hooks.may_release()
         ):
             self.executor.may_act.set()
@@ -148,7 +198,8 @@ class Speech:
 
     def resume_unheard(self) -> None:
         """The user has been understood again, so a task that waited for them goes on."""
-        self.is_unheard = False
+        # A response to the pending confirmation or clarification is explicit.
+        self.is_unheard = self.paused_change = False
         self.release()
 
     def open_screen(self) -> None:
@@ -331,7 +382,7 @@ class Speech:
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
-                self.hold()
+                self.hold(for_speech=not self.hooks.hears_user)
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
@@ -369,21 +420,10 @@ class Speech:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             utterance = self.speech
-            if starting:
-                # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
-                if interrupted_text is not None:
-                    event = {
-                        "type": "ignored",
-                        "text": interrupted_text,
-                        "reason": "interrupted_by_speech",
-                    }
-                    if self.pending_request is not None:
-                        event["request"] = self.pending_request
-                    await self.broadcast(event)
-                    if not utterance or self.speech is not utterance:
-                        return
-                    else:
-                        pass
+            if starting and interrupted_text is not None and self.held_change is None:
+                await self.report_interrupted_text(interrupted_text)
+                if not utterance or self.speech is not utterance:
+                    return
                 else:
                     pass
             else:
