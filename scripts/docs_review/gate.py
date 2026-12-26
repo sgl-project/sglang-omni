@@ -694,7 +694,7 @@ def decide_gate(
 ) -> GateReport:
     """The verdict on the cases every run completed, under the configuration's noise multiplier and fixed limits.
 
-    While any of those cases still has a finding that waits for a person, in any run, the result goes to a person: deciding it can move the counts, and with them the noise, beyond any scenario. A question about a finding the view leaves out waits only on a case where some run says answers to such questions could make rescore ask about one of the view's findings, or a run with such a question does not say: a decision applies in every run that holds the finding, and elsewhere no answer to it can move the counts. With nothing waiting, every scenario of SCENARIO_CREDIT counts the same, and the strict one must pass the noise test and the limits. The scenarios are reported either way, as what each way of counting the undecided matches gives. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
+    While any of those cases still has a finding that waits for a person, in any run, the result goes to a person: deciding it can move the counts, and with them the noise, beyond any scenario. A question about a finding the view leaves out waits only on a case where some run says answers to such questions could make rescore ask about one of the view's findings, or a run with such a question does not say, or a finding id one run leaves out is one another run scores, since a decision applies in every run that holds the finding id. Elsewhere views found no set of the answers such questions could offer, in any run, that makes rescore ask about one of the view's findings. With nothing waiting, every scenario of SCENARIO_CREDIT counts the same, and the strict one must pass the noise test and the limits. The scenarios are reported either way, as what each way of counting the undecided matches gives. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
     """
     settings = config if config is not None else GateConfig()
     if settings.minimum_paired_coverage is not None and split_case_count is None:
@@ -929,10 +929,11 @@ def decide_gate(
     if set_aside:
         notes.append(
             f"{set_aside} questions about findings the {runs[0].view} view leaves out "
-            f"still wait in the runs' {MODEL_ONLY_QUESTIONS}, on cases where no run "
-            "says that answers to them could make rescore ask about a finding the "
-            "view scores; they cannot move its counts, so they do not hold the "
-            "verdict back."
+            f"still wait in the runs' {MODEL_ONLY_QUESTIONS}, on cases where views "
+            "found, in no run, answers a question could offer that make rescore ask "
+            "about a finding the view scores, and no run scores a finding another "
+            "run leaves out; they do not hold the verdict back. Score every run with "
+            "the same views before comparing them."
         )
     else:
         pass

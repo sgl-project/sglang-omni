@@ -3993,9 +3993,10 @@ def test_a_question_about_the_audits_finding_no_answer_can_carry_holds_no_verdic
         assert flags == [False, False] + [None] * (CASE_COUNT - 2)
     assert (
         f"6 questions about findings the model_only view leaves out still wait in the "
-        f"runs' {QUESTIONS}, on cases where no run says that answers to them could "
-        "make rescore ask about a finding the view scores; they cannot move its "
-        "counts, so they do not hold the verdict back."
+        f"runs' {QUESTIONS}, on cases where views found, in no run, answers a "
+        "question could offer that make rescore ask about a finding the view scores, "
+        "and no run scores a finding another run leaves out; they do not hold the "
+        "verdict back. Score every run with the same views before comparing them."
     ) in saved[
         "notes"
     ]  # type: ignore[operator]
