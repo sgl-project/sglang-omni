@@ -778,7 +778,7 @@ def speculative_admission_scheduler(
         evictable_size=lambda: 0,
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
-        window_reprefill_tail_tokens=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
     scheduler.session_controller = Mock()
     scheduler.session_bridge = None

@@ -224,7 +224,7 @@ def init_request_limit_state(scheduler: OmniScheduler) -> None:
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
-        window_reprefill_tail_tokens=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
 
 
