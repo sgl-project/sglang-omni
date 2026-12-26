@@ -121,6 +121,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── deliver/          the insert transaction: textio.focus, then textio.paste or the answer card
 │   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (loopback TCP on Windows; `Voxt history`, docs/history-access.md)  (store)
 │   ├── dictapi/          `Voxt dictionary import`: the command sends a file to the running app over a Unix socket; the app merges it as Dictionary → Import… does and answers with counts; `Voxt dictionary notes` reads and replaces the personal dictionary's Markdown the same way
+│   ├── appctxapi/        `Voxt app-enhancement rules` (docs/app-enhancement-cli.md): the command reads the App enhancement rules JSON from the running app or sends a file to replace or merge groups over a Unix socket (loopback TCP on Windows) without a restart
 │   ├── harness/          tasks in the signed DeepSeek Harness desktop app, with a separate home in the data folder
 │   │                     (one `<runtime> --profile sdk` process per Session, one Session per conversation): words
 │   │                     into a running turn, plan, steps, questions, cancellation without a new model call, full
@@ -190,6 +191,7 @@ session ──▶ appctx, asr, compose, core, deliver, dict, dsp, helper/proto, 
 dsp ──▶ vad
 compose ──▶ lang              deliver ──▶ helper/proto      hotkey ──▶ helper/proto, settings
 appctx ──▶ helper/proto, hotkey, settings                    dict ──▶ store
+appctxapi ──▶ historyapi
 appicons ──▶ helper/proto        outmute ──▶ helper/proto
 actnow ──▶ models (HubIn: VoxtNew's own model folder), settings
 core, settings, helper/proto, i18n, lang, permission, macx, vad, appbundle, updates, models, resident, secrets ──▶ (nothing internal)

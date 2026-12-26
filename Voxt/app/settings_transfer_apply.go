@@ -59,6 +59,8 @@ func (a *app) transferWriter() func(transfer.Plan, func() error) error {
 				}
 				if rulesChanged && book != nil {
 					book.rules = cloneRules(next)
+					book.gen++
+					book.savedGen++
 				}
 				return nil
 			})

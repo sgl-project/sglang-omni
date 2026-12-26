@@ -37,9 +37,10 @@ type llmDebugUI struct {
 // llmDebugState adds the controller's in-flight and completed run state.
 type llmDebugState struct {
 	llmDebugUI
-	running bool
-	res     *llmDebugResult
-	run     int // counts up to drop the answer of a run that no longer matters
+	filledPrompt string // saved prompt when filled, so unedited refreshes reload
+	running      bool
+	res          *llmDebugResult
+	run          int // counts up to drop the answer of a run that no longer matters
 	// The instructions' test: the app it was in, and what its answer is of.
 	app, ran string
 }
@@ -166,6 +167,9 @@ func (a *app) useLLMDebugPrompt(p llmDebugPreset) {
 	} else {
 		a.savePrompt(p.feature, v)
 	}
+	if a.llmDbg.filled == p.title {
+		a.llmDbg.filledPrompt = v
+	}
 	a.toast(i18n.T("Prompt saved"))
 }
 
@@ -194,9 +198,14 @@ func (a *app) prepareLLMDebug() {
 	if !slices.Contains(titles, u.preset) {
 		u.preset = titles[0]
 	}
+	p := presets[slices.Index(titles, u.preset)]
+	saved := a.savedPrompt(p)
 	if u.filled != u.preset {
-		p := presets[slices.Index(titles, u.preset)]
-		u.prompt, u.filled, u.res = a.savedPrompt(p), u.preset, nil
+		u.prompt, u.filled, u.filledPrompt, u.res = saved, u.preset, saved, nil
+	} else if u.prompt == u.filledPrompt {
+		u.prompt, u.filledPrompt = saved, saved
+	} else if u.prompt == saved {
+		u.filledPrompt = saved
 	}
 }
 

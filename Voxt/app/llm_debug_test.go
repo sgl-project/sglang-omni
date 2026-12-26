@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -116,6 +117,69 @@ func TestLLMDebugPresetUsesItsSavedPrompt(t *testing.T) {
 	}
 	if len(model.PresetStates) != 3 || model.PresetStates[0].SavedPrompt != "Transcribe saved" || model.PresetStates[2].SavedPrompt != "Rewrite saved" {
 		t.Fatalf("preset prompts %+v", model.PresetStates)
+	}
+}
+
+// Returning to the debug page reloads a changed group prompt unless the user has a draft.
+func TestLLMDebugReloadsUneditedGroupPrompt(t *testing.T) {
+	srv, requests := mockOpenAI(t, "Hello there.")
+	useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
+	})
+	a.readUnreadKeys()
+	setPrompt := func(prompt string) {
+		t.Helper()
+		data := []byte(`{"version":1,"groups":[{"id":"g-chat","name":"Chat","enabled":true,"prompt":"` + prompt + `","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		if _, err := a.setRulesForCommand(context.Background(), data, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPrompt("Old prompt")
+	a.navigate(llmDebugPath)
+	a.llmDbg.preset = "App rules: Chat"
+	frames(tt)
+	model := a.llmDebugModel()
+	if a.llmDbg.prompt != "Old prompt" || model.SavedPrompt != "Old prompt" || model.Edited {
+		t.Fatalf("initial state %+v, local prompt %q", model, a.llmDbg.prompt)
+	}
+
+	a.navigate("/home")
+	frames(tt)
+	setPrompt("New prompt")
+	a.navigate(llmDebugPath)
+	frames(tt)
+	model = a.llmDebugModel()
+	if a.llmDbg.prompt != "New prompt" || model.SavedPrompt != "New prompt" || model.Edited {
+		t.Fatalf("reloaded state %+v, local prompt %q", model, a.llmDbg.prompt)
+	}
+	a.llmDbg.input = "hello"
+	a.runRemoteDebug()
+	frames(tt)
+	got := requests()
+	if len(got) != 1 || !strings.Contains(got[0], "New prompt") || strings.Contains(got[0], "Old prompt") {
+		t.Fatalf("requests %q, result %+v", got, a.llmDbg.res)
+	}
+	a.useRemoteDebugPrompt()
+	frames(tt)
+	if page, stored := a.aeRules.Groups[0].Prompt, storedRules(t, a).Groups[0].Prompt; page != "New prompt" || stored != "New prompt" {
+		t.Fatalf("after Use this prompt: page %q, stored %q", page, stored)
+	}
+
+	a.llmDbg.prompt = "User draft"
+	frames(tt)
+	if !a.llmDebugModel().Edited {
+		t.Fatal("draft not marked edited")
+	}
+	a.navigate("/home")
+	frames(tt)
+	setPrompt("Newest prompt")
+	a.navigate(llmDebugPath)
+	frames(tt)
+	model = a.llmDebugModel()
+	if a.llmDbg.prompt != "User draft" || model.SavedPrompt != "Newest prompt" || !model.Edited {
+		t.Fatalf("draft state %+v, local prompt %q", model, a.llmDbg.prompt)
 	}
 }
 
