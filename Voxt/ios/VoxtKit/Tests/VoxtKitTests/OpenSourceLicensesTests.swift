@@ -31,6 +31,10 @@ import Testing
         #expect(aneRepo?.url == "https://github.com/luokelabs/qwen3-asr-ane")
         #expect(aneRepo?.licenseName == "Apache-2.0")
         #expect(aneRepo?.licenseText.contains("https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE") == true)
+
+        let cleanup = licenses.first { $0.name == "Qwen3.5-0.8B-Base-CoreAI-ANE" }
+        #expect(cleanup?.url == "https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE")
+        #expect(cleanup?.licenseText.contains("Copyright 2026 Alibaba Cloud") == true)
     }
 
     @Test func everyBundledLicenseHasCompleteMetadataAndValidURL() {

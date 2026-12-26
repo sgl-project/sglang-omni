@@ -2,7 +2,7 @@
 import CoreAI
 import Foundation
 
-// Qwen3.5-0.8B on Core AI (iOS 27): luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE, its weights unchanged. Three of its four
+// Qwen3.5-0.8B on Core AI (iOS 27): luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE (scripts/coreai-08b.sha256). Three of its four
 // layers keep a running state (rec, conv) in place of a KV, and that state cannot step back over a rejected draft. So a
 // call returns what each of its rows adds to the state (`shares`), its rows wait in `tried`, and the next call's start
 // position says how many of them to add. No row runs twice. Directory:

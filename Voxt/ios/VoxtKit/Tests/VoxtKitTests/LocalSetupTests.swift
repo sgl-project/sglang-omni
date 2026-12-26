@@ -263,6 +263,27 @@ extension ModelDownloaderTests {
             #expect(!fm.fileExists(atPath: bundled.path), "no catalog left from the build before")
             #expect(try build(base: host, catalog: b.path) == 0)
         }
+
+        // the 0.8B: only the files coreai-08b.sha256 pins, those of Luoke Labs' build
+        let pins = try String(contentsOf: ios.appendingPathComponent("scripts/coreai-08b.sha256"), encoding: .utf8)
+        var files: [String: [String: String]] = [:]
+        for line in pins.split(separator: "\n") where !line.hasPrefix("#") {
+            let parts = line.split(separator: " ")
+            files[String(parts[1])] = ["sha256": String(parts[0])]
+        }
+        let head = "coreai-08b/head.aimodel/main.mlirb"
+        #expect(files.count == 15 && files[head]?["sha256"] == "72d583ed570e3cb2c9140f39ce0dbc67c55842e012227becdd24c8050f90f379")
+        func bundles(_ files: [String: [String: String]]) throws -> Bool {
+            try JSONSerialization.data(withJSONObject: ["files": files], options: .withoutEscapingSlashes).write(to: a)
+            return try build(base: host, catalog: a.path) == 0 && fm.fileExists(atPath: bundled.path)
+        }
+        #expect(try bundles(files))
+        var other = files
+        other[head] = ["sha256": String(repeating: "0", count: 64)]
+        #expect(try !bundles(other), "another 0.8B")
+        other = files
+        other[head] = nil
+        #expect(try !bundles(other), "a file short")
     }
     #endif
 }
