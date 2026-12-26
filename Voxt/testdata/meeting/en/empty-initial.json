@@ -3,69 +3,24 @@
   "kind": "overlay",
   "overlay": {
     "visible": false,
+    "shape": "chat",
     "id": "",
     "state": "",
-    "stage": "",
     "mode": "",
-    "progress": 0,
-    "collapsed": false,
-    "show_bar": false,
-    "show_expanded": false,
-    "show_asking": false,
-    "asking_text": "",
-    "asking_hint": "",
-    "keep_label": "",
-    "discard_label": "",
-    "show_finishing": false,
-    "live": false,
-    "paused": false,
-    "starting": false,
-    "status_text": "Meeting in progress",
+    "dot": "off",
     "elapsed_text": "0:00",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
     "mode_title": "Meeting",
-    "mode_hint": "Microphone and system audio",
-    "finishing_text": "Finishing the meeting…",
-    "problem_key": "",
-    "problem_text": "",
-    "show_microphone": true,
-    "show_system": true,
-    "microphone_levels": null,
-    "system_levels": null,
-    "rows": null,
-    "modes": [
-      {
-        "id": "meeting",
-        "title": "Meeting",
-        "hint": "Microphone and system audio",
-        "selected": false
-      },
-      {
-        "id": "captions",
-        "title": "Subtitles",
-        "hint": "Show the latest phrase in a subtitle band",
-        "selected": false
-      },
-      {
-        "id": "recording",
-        "title": "Recording",
-        "hint": "Microphone only",
-        "selected": false
-      }
-    ],
-    "more_items": [
-      {
-        "id": "dictionary",
-        "label": "Dictionary…",
-        "selected": false,
-        "danger": false
-      },
-      {
-        "id": "cancel",
-        "label": "Cancel meeting",
-        "selected": false,
-        "danger": true
-      }
-    ],
-    "card_size": 1
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "note": "Writing the summary",
+    "rows": null
   }
 }

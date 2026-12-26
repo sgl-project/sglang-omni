@@ -8,9 +8,10 @@ import json
 import os
 import time
 from contextvars import ContextVar
+from urllib.parse import urlsplit
 
 import websockets
-from gateway.executor.requests import screen_upload
+from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
@@ -56,14 +57,20 @@ class Front:
             pass
 
     async def front_send(self, event: dict) -> None:
+        front = self.front
+        if front is None:
+            return
+        else:
+            pass
         try:
-            await self.front.send(
+            await front.send(
                 json.dumps({"event_id": f"gw-{time.monotonic_ns()}", **event})
             )
         except Exception as exc:
-            self.front = None
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
+            if self.front is not front:
+                return
+            else:
+                self.reset_front()
             # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
             token = REQUEST_ID.set(None)
             try:
@@ -73,15 +80,39 @@ class Front:
             finally:
                 REQUEST_ID.reset(token)
 
-    async def close_front(self) -> None:
-        if self.front_task:
+    def reset_front(self) -> None:
+        self.front = None
+        self.hooks.on_front_lost()
+        self.front_delegate_ready = False
+        self.delegate_call_id = None
+        self.front_seq = 0
+        self.mic_ms = 0.0
+
+    def start_front(self) -> None:
+        if FRONT_WS and self.clients and self.front_task is None:
+            self.front_task = asyncio.create_task(self.front_loop())
+        else:
+            pass
+
+    def cancel_front(self) -> None:
+        """Stop forwarding immediately but keep the single session slot until the socket closes."""
+        if self.front_task is not None and not self.front_task.cancelling():
             self.front_task.cancel()
-            await asyncio.gather(self.front_task, return_exceptions=True)
-            self.front_task = self.front = None
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
+        else:
+            pass
+
+    async def close_front(self) -> None:
+        task = self.front_task
+        if task is not None:
+            self.cancel_front()
+            await asyncio.gather(task, return_exceptions=True)
+            if self.front_task is task:
+                self.front_task = None
+            else:
+                pass
+        else:
+            pass
 
     async def send_delegate_output(self, call_id: str, output: str) -> None:
         if self.front is None:
@@ -140,7 +171,13 @@ class Front:
                 await asyncio.sleep(1)
                 continue
             try:
-                async with websockets.connect(FRONT_WS, max_size=None) as front:
+                is_loopback = urlsplit(FRONT_WS).hostname in LOOPBACK_HOSTS
+                async with websockets.connect(
+                    FRONT_WS,
+                    max_size=None,
+                    proxy=None if is_loopback else True,
+                    **self.hooks.connect_options(),
+                ) as front:
                     self.front_response_id = None
                     self.cancelled_response_ids.clear()
                     self.cancel_pending = False
@@ -152,7 +189,8 @@ class Front:
                         session_config["instructions"] = FRONT_INSTRUCTIONS
                     await front.send(
                         json.dumps(
-                            {
+                            self.hooks.session_update()
+                            or {
                                 "type": "session.update",
                                 "event_id": "gw-cfg",
                                 "session": session_config,
@@ -162,7 +200,9 @@ class Front:
                     async for raw in front:
                         event = json.loads(raw)
                         kind = event.get("type", "")
-                        if kind == "session.updated":
+                        if await self.hooks.on_front_event(event):
+                            continue
+                        if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
                             await self.broadcast(
@@ -171,6 +211,7 @@ class Front:
                                     "delegate": self.front_delegate_ready,
                                 }
                             )
+                            await self.hooks.on_front_ready()
                         elif kind == "response.created":
                             self.front_response_id = (event.get("response") or {}).get(
                                 "id"
@@ -215,11 +256,7 @@ class Front:
                     {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
-            self.front = None
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
             await asyncio.sleep(1)
 
     async def frame_loop(self) -> None:

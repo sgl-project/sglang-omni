@@ -73,7 +73,11 @@ def say(
         async def allowed(*args) -> bool:
             return True
 
+        async def read_pressed(*args) -> list[bool]:
+            return [True]
+
         monkeypatch.setattr(gateway.tabs, "describe", describe)
+        monkeypatch.setattr(routing.Executor, "read_pressed", read_pressed)
         monkeypatch.setattr(routing.Executor, "allowed", allowed)
         for text in texts:
             gateway.start_text(text, 0)
@@ -113,6 +117,17 @@ def test_the_router_starts_dictation(
     assert (page, modes, gateway.dictating) == (typed, [True], True)
     # The question is part of the routing call that the words need anyway.
     assert len(requests) == 1
+
+
+def test_dictation_in_traditional_chinese(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commands were typed as text. What is dictated between them keeps its script."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("the router was asked")
+
+    texts = ["開始聽寫。買牛奶。", "換行", "撤銷", "寫給媽媽。結束聽寫。"]
+    gateway, page, modes, _ = say(monkeypatch, texts, refuse, False)
+    assert (page, modes) == (["買牛奶。", "寫給媽媽。"], [True, False])
 
 
 def test_a_mention_that_the_router_ignores_starts_nothing(

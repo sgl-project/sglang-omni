@@ -9,7 +9,7 @@
       {
         "id": "g-code",
         "name": "Website rules",
-        "summary": "1 个网站",
+        "summary": "",
         "enabled": true,
         "selected": true,
         "matches": false
@@ -33,37 +33,15 @@
         },
         {
           "id": "rewrite",
-          "label": "改写",
+          "label": "提问",
           "checked": true
-        }
-      ],
-      "variables": [
-        {
-          "name": "USER_MAIN_LANGUAGE",
-          "token": "{{USER_MAIN_LANGUAGE}}",
-          "tooltip": "你的主要语言，来自通用设置。所有功能都用到。"
-        },
-        {
-          "name": "USER_OTHER_LANGUAGES",
-          "token": "{{USER_OTHER_LANGUAGES}}",
-          "tooltip": "你的其他语言，来自通用设置。所有功能都用到。"
-        },
-        {
-          "name": "TARGET_LANGUAGE",
-          "token": "{{TARGET_LANGUAGE}}",
-          "tooltip": "来自翻译页的“目标语言”菜单。只有翻译用到。"
-        },
-        {
-          "name": "APP_NAME",
-          "token": "{{APP_NAME}}",
-          "tooltip": "最前面的 App，在它匹配某个应用增强分组时填入。用于该分组生效的功能。"
         }
       ],
       "apps": [],
       "urls": [
         {
           "text": "",
-          "warning": "请输入网站，例如 github.com。",
+          "warning": "请输入网站，例如 github.com",
           "warning_code": "empty"
         }
       ],
@@ -71,11 +49,11 @@
       "auto_key": {
         "options": [
           {
-            "label": "无",
+            "label": "不按键",
             "value": ""
           },
           {
-            "label": "Return ↩",
+            "label": "回车",
             "value": "Return"
           },
           {
@@ -100,29 +78,145 @@
           }
         ],
         "value": "",
-        "current_label": "无",
+        "current_label": "不按键",
         "custom_label": "自定义…",
         "custom": false,
         "text": ""
       },
-      "transcribe_cleanup": "default"
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "无"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ]
     },
-    "preview": {
-      "app": {
-        "bundle_id": ""
+    "editor": {
+      "id": "g-code",
+      "name": "Website rules",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "",
+          "warning": "请输入网站，例如 github.com",
+          "warning_code": "empty"
+        }
+      ],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
       },
-      "app_name": "",
-      "empty": true,
-      "has_bundle_id": false,
-      "front_text": "切换到其他 App，查看它会命中哪个分组。",
-      "browser": false,
-      "address_status": "none",
-      "matched": false,
-      "match_source": "global",
-      "match_text": "没有命中任何分组，只用各功能自己的规则。",
-      "can_refresh": false,
-      "add_app": false,
-      "add_site": false
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "无"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ],
+      "heading": "Website rules",
+      "sub": "使用时生效",
+      "prompt_placeholder": "例如：这是团队聊天，简短随意，不要问候语和落款"
+    },
+    "apps": {
+      "group_id": "g-code",
+      "title": "“Website rules”的 App 和网站",
+      "loading": false,
+      "rows": null,
+      "has_catalog": false,
+      "no_matches": false,
+      "query": "",
+      "bundle_input": ""
     }
   }
 }

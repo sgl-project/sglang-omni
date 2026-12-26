@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -38,15 +37,13 @@ type settingsSystemCueViewState struct {
 }
 
 type settingsSoundsViewState struct {
-	SourceOptions   []string                     `json:"source_options"`
-	SourceValues    []string                     `json:"source_values"`
-	SourceIndex     int                          `json:"source_index"`
-	SourceID        string                       `json:"source_id"`
-	Pairs           []settingsSoundPairViewState `json:"pairs"`
-	SystemCues      []settingsSystemCueViewState `json:"system_cues"`
-	VolumeOptions   []string                     `json:"volume_options"`
-	VolumeValues    []int                        `json:"volume_values"`
-	VolumeSelection string                       `json:"volume_selection"`
+	SourceOptions []string                     `json:"source_options"`
+	SourceValues  []string                     `json:"source_values"`
+	SourceIndex   int                          `json:"source_index"`
+	SourceID      string                       `json:"source_id"`
+	Pairs         []settingsSoundPairViewState `json:"pairs"`
+	SystemCues    []settingsSystemCueViewState `json:"system_cues"`
+	Volume        int                          `json:"volume"` // percent
 }
 
 type settingsSoundsStateInput struct {
@@ -133,12 +130,7 @@ func buildSettingsSoundsViewState(translator *i18n.Translator, input settingsSou
 		state.SystemCues = append(state.SystemCues, cueState)
 	}
 
-	state.VolumeValues = slices.Clone(soundVolumes)
-	for _, volume := range state.VolumeValues {
-		state.VolumeOptions = append(state.VolumeOptions, fmt.Sprintf("%d%%", volume))
-	}
-	selection := max(soundVolumes[len(soundVolumes)-1], sounds.NearestVolumeStep(input.Prefs.Volume))
-	state.VolumeSelection = fmt.Sprintf("%d%%", selection)
+	state.Volume = input.Prefs.Volume
 	return state
 }
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks a build of VoxtNew (docs/release.md): its signatures, the
 # entitlements of the app and of the helper, the model runtimes inside
-# (every Mach-O file and framework signed, the Omni server starting from
-# the bundle, no voxtnew-llm left) and, for a signed build, the hardened runtime
+# (every Mach-O file and framework signed, the Omni server and the SGLive
+# gateway starting from the bundle, no voxtnew-llm left) and, for a signed build, the hardened runtime
 # and the timestamps of all its code; for a notarized Developer ID build
 # also Gatekeeper's verdict, the stapled tickets and the update files.
 # scripts/release.sh runs it after `go tool mygo build`.
@@ -76,8 +76,9 @@ check "voxtnew-ane is dev.hehehai.voxtnew.ane" has "$res/helper/voxtnew-ane" '^I
 dmg="$(compgen -G "$dir/*.dmg" | head -1 || true)"
 ((want_dmg)) && check "a disk image" test -n "$dmg"
 
-# The code among the resources: the helper, the Omni server and MLX's
-# libraries. mygo signs them one by one
+# The code among the resources: the helper, the Omni server, MLX's
+# libraries, and the SGLive gateway's Python with its modules (*.so, often
+# without the executable bit). mygo signs them one by one
 # (codesign --deep does not reach Resources), the frameworks after their
 # contents.
 code=("$app")
@@ -85,7 +86,7 @@ while IFS= read -r -d '' f; do
   if [[ "$(head -c 4 "$f" | xxd -p)" =~ ^(cffaedfe|cafebabe|feedfacf)$ ]]; then
     code+=("$f")
   fi
-done < <(find "$res" -type f \( -perm -u+x -o -name '*.dylib' \) -not -path '*.framework/*' -print0)
+done < <(find "$res" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -not -path '*.framework/*' -print0)
 while IFS= read -r -d '' f; do code+=("$f"); done < <(find "$res" -type d -name '*.framework' -print0)
 echo "code inside: ${#code[@]} (app, executables, libraries, frameworks)"
 if ((want_runtimes)); then
@@ -98,6 +99,7 @@ if ((want_runtimes)); then
     check "the Omni runtime has $s" test -x "$res/omni/bin/$s"
   done
   check "the Omni server starts from the app (its libraries load)" bash -c "'$server' --model-kind none 2>&1 | grep -q -- '--model-kind must be'"
+  check "the SGLive gateway starts from the app and ends with its input" "$(dirname "$0")/sglive/check.sh" "$res/sglive"
   # Voxt runs no language model of its own any more: a voxtnew-llm left
   # staged by an older checkout (resources/darwin-arm64/llm) must not ship.
   check "no voxtnew-llm inside" test ! -e "$res/llm"

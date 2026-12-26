@@ -62,7 +62,8 @@
     "notes_find_current": 0,
     "notes": {
       "enabled": true,
-      "notes_off": false
+      "notes_off": false,
+      "in_use": false
     },
     "glossary_all_up_to": 30,
     "max_glossary_terms": 60,

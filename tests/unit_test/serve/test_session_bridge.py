@@ -752,6 +752,33 @@ async def test_a_rejected_configure_is_sent_again_when_the_update_is_retried():
 
 
 @pytest.mark.asyncio
+async def test_settings_the_nodes_would_refuse_are_answered_and_not_sent_on():
+    """A CONFIGURE a node refuses ends its Session, so the endpoint refuses it first and the call goes on."""
+
+    def check(settings):
+        if "fallbacks" in settings.get("nodes", {}).get("policy", {}):
+            raise ValueError("node 'policy' has no option 'fallbacks'")
+        else:
+            pass
+
+    h = Harness(replace(PORTS, settings_check=check))
+    await h.open()
+    typo = {**CONFIG, "sglang": {"nodes": {"policy": {"fallbacks": 1.5}}}}
+    with pytest.raises(ProtocolError) as refused:
+        await h.bridge.update(typo)
+    assert (refused.value.code, refused.value.param) == ("invalid_value", "session")
+    assert "fallbacks" in str(refused.value)
+    assert h.client.appended == []
+    # The next update is compared with the settings the Session still has.
+    good = {**CONFIG, "sglang": {"nodes": {"policy": {"fallback_s": 1.5}}}}
+    await h.bridge.update(good)
+    assert [chunk.payload for chunk in h.client.appended] == [
+        {"type": CONFIGURE, "nodes": {"policy": {"fallback_s": 1.5}}}
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_a_client_commit_ends_the_utterance_on_the_session():
     ports = replace(PORTS, controls=frozenset({COMMIT}))
     assert capabilities_of(ports).supports_client_commit is True

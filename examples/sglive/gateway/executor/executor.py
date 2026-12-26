@@ -12,14 +12,17 @@ import time
 from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Awaitable, Callable, Protocol
 
 import anthropic
 import httpx
 from gateway.config import settings
+from gateway.executor import browser
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
 from gateway.executor.browser import (
     BrowserActions,
+    TextTooLong,
     WaitCapture,
     changed_line,
     page_change,
@@ -41,11 +44,13 @@ from gateway.executor.options import (
 )
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
-from gateway.executor.requests import data_url, line_body
+from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
+    SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
     ScreenSample,
+    VisualChange,
     history_parts,
     screen_change,
     small_change,
@@ -58,6 +63,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
 
 MAX_STEPS = settings.max_steps
+WAIT_ACTION_RADIUS_PX = 48
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 DUMP_COUNTER = itertools.count(1)
@@ -114,6 +120,12 @@ class ScreenPrefill(FramePrefill):
 
 
 SENT_NOTE = "   (it happened and cannot be undone)"
+# The screenshot cannot show that a page is the one before, or that it was loaded again, and the model pressed the key once more.
+PAGE_STEP_NOTES = {
+    "go_back": "   (the browser went back one page)",
+    "go_forward": "   (the browser went forward one page)",
+    "reload": "   (the page was loaded again)",
+}
 
 
 Emit = Callable[[dict], Awaitable[None]]
@@ -178,6 +190,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
+    approved_rebuilt_field: bool = False
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -191,6 +204,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
+    is_superseded: bool = field(default=False, init=False)
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
     key_variable: str = "EXECUTOR_API_KEY"
@@ -214,7 +228,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
-            self.claude = anthropic.AsyncAnthropic()
+            self.claude = anthropic.AsyncAnthropic(
+                http_client=anthropic.DefaultAsyncHttpxClient(mounts=DIRECT_LOOPBACK)
+            )
 
     @property
     def page(self) -> Page:
@@ -274,7 +290,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
         pending_frame: tuple[WaitCapture, ScreenSample] | None = None
         observed_wait_index = None
-        after_action = False
+        last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
@@ -284,6 +300,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
+        idle_scrolls_since: float | None = None
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -306,7 +323,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
-            client_context = httpx.AsyncClient(timeout=60)
+            client_context = httpx.AsyncClient(timeout=60, mounts=DIRECT_LOOPBACK)
         async with (
             client_context as client,
             self.prefilling(client),
@@ -314,6 +331,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             AsyncExitStack() as frame_scope,
         ):
             needs_settle = False
+            settle_until: float | None = None
             skipped_step, skips = None, 0
             lost_replies = 0
             for step in range(MAX_STEPS):
@@ -331,15 +349,49 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if last_screen_history_index is not None
                     else []
                 )
+                settled_shot, settled_page = None, None if DESKTOP else self.page
+                ordinary_deadline = None
                 if needs_settle:
-                    await self.settle(
-                        task,
-                        screen_history,
-                        previous_shot,
-                        clicked_at,
-                        last_batch,
-                        repetitions,
-                    )
+                    if (
+                        wait_pace is not None
+                        and wait_pace.action_pending
+                        and wait_pace.action_origin is not None
+                        and wait_pace.action_surface
+                        == (self.page, self.tabs.generation)
+                        and settle_until is not None
+                        and not self.prefill
+                        and self.may_act.is_set()
+                        and not self.stopped.is_set()
+                        and not self.tabs.opened
+                        and not self.tabs.opening
+                    ):
+                        deadline = monotonic() + browser.SETTLE_S
+                        capture = WaitCapture(
+                            self.page, self.tabs.generation, self.may_act.generation
+                        )
+                        frame_scope.enter_context(capture.track())
+                        released = await self.observe_settle(
+                            capture,
+                            wait_pace.action_origin,
+                            wait_pace.action_region,
+                            settle_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
+                            deadline,
+                        )
+                        if released is not None:
+                            pending_frame = capture, released
+                            ordinary_deadline = deadline
+                        else:
+                            await frame_scope.aclose()
+                    else:
+                        settled_shot = await self.settle(
+                            task,
+                            screen_history,
+                            previous_shot,
+                            clicked_at,
+                            last_batch,
+                            repetitions,
+                        )
+                    settle_until = None
                 if not DESKTOP:
                     self.tabs.follow()
                 else:
@@ -365,6 +417,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if review_enabled and step == 1 and previous_shot is not None
                     else None
                 )
+                observed_at = None
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -415,23 +468,38 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         self.table = controls
                 else:
-                    decision_surface = (
-                        (self.page, self.tabs.generation)
-                        if wait_pace is not None
-                        else None
-                    )
                     pending, pending_frame = pending_frame, None
                     await frame_scope.aclose()
-                    if (
-                        pending is not None
-                        and self.may_act.is_set()
+                    if pending is not None and not (
+                        self.may_act.is_set()
                         and not self.stopped.is_set()
                         and pending[0].reusable(
                             self.page, self.tabs.generation, self.may_act.generation
                         )
                     ):
-                        shot = pending[1].data
+                        pending = None
                     else:
+                        pass
+                    if ordinary_deadline is not None and (
+                        pending is None or self.tabs.opening or self.tabs.opened
+                    ):
+                        pending = None
+                        await asyncio.sleep(max(0, ordinary_deadline - monotonic()))
+                        self.tabs.follow()
+                    else:
+                        pass
+                    decision_surface = (
+                        (self.page, self.tabs.generation)
+                        if wait_pace is not None
+                        else None
+                    )
+                    if pending is not None:
+                        shot = pending[1].data
+                        observed_at = pending[0].started_at
+                    elif settled_shot is not None and self.page is settled_page:
+                        shot = settled_shot
+                    else:
+                        observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
@@ -604,12 +672,27 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     for index in screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                 ]
                 recent_screen_actions = repeats[-3:]
+                last_line, last_note = (
+                    history_parts(repeats[-1]) if repeats else ("", "")
+                )
+                if not (
+                    last_line.startswith("scroll ")
+                    and last_note.startswith("NO EFFECT:")
+                ):
+                    idle_scrolls_since = None
+                elif idle_scrolls_since is None:
+                    idle_scrolls_since = monotonic()
+                else:
+                    pass
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
                         history_parts(line)[1].startswith(
-                            ("SMALL CHANGE:", "NO EFFECT:")
+                            # A scroll without effect is ended by its time below: the tenth may show what it waited for.
+                            ("SMALL CHANGE:",)
+                            if last_line.startswith("scroll ")
+                            else ("SMALL CHANGE:", "NO EFFECT:")
                         )
                         for line in repeats
                     )
@@ -634,6 +717,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 if (
+                    idle_scrolls_since is not None
+                    and monotonic() - idle_scrolls_since < SCROLL_WAIT_S
+                ):
+                    # It may be waiting for the page, and a scroll that does nothing presses nothing.
+                    pass
+                elif (
                     waited_out
                     or only_small
                     or (
@@ -750,9 +839,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 if wait_pace is not None:
                     wait_pace.decision(
-                        decision_surface, sample, after_action=after_action
+                        decision_surface,
+                        sample,
+                        remaining_steps=MAX_STEPS - step - 1,
+                        observed_at=observed_at,
                     )
-                    after_action = False
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         model_ms = (time.perf_counter() - started) * 1000
@@ -762,6 +853,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if action.get("typed"):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
+                            failure = ""
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -779,14 +871,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
+                            except TextTooLong as error:
+                                failure = f"FAILED: {error} The earlier part was already typed."
                             except PlaywrightError:
                                 moved = True
                             metric.exec_ms += (
                                 time.perf_counter() - typing_started
                             ) * 1000
-                            if moved:
+                            if failure or moved:
                                 history.append(
-                                    "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
+                                    failure
+                                    or "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
                                     "was not typed; look at where it ends and continue from there"
                                 )
                                 results.append(history[-1])
@@ -795,7 +890,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         "type": "action_feedback",
                                         "action_id": action_id,
                                         "action": metric.action,
-                                        "status": "skipped",
+                                        "status": "failed" if failure else "skipped",
                                         "message": history[-1],
                                     }
                                 )
@@ -881,6 +976,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results.append("Progress update displayed")
                                 communication_results += 1
                                 continue
+                        if wait_pace is not None and action["action"] not in (
+                            "wait",
+                            "note",
+                            "done",
+                            "ignore",
+                        ):
+                            wait_pace.action_attempted()
+                        else:
+                            pass
                         entry, number = None, None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -908,6 +1012,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             keys = action.get("modifiers")
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
+                        elif (
+                            DESKTOP
+                            and not (MACOS or CLIENT)
+                            and action["action"] == "click"
+                            and (label := action.get("element", "")).startswith(
+                                "Taskbar: "
+                            )
+                        ):
+                            matches = [
+                                control
+                                for control in self.table
+                                if control["name"] == label
+                            ]
+                            if len(matches) == 1 and "taskbar_runtime_id" in matches[0]:
+                                (entry,) = matches
+                                self.resolve_control(action, entry, fence)
+                            elif any(
+                                "taskbar_runtime_id" in control
+                                for control in self.table
+                            ):
+                                action = {
+                                    "action": "unreadable",
+                                    "message": "Use the number of the intended taskbar button",
+                                }
+                            else:
+                                pass
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
@@ -1104,7 +1234,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             }
                         )
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
-                        # take before every later action of a reply.
+                        # take before every later action of a reply: only one that lands on no listed control needs it.
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
                             pressed = (
@@ -1124,6 +1254,31 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ) or presses_focused(action)
                             recheck = not DESKTOP and (aimed or typed)
                         fresh_look = skipped_step == step - 1
+                        action_surface = (
+                            (self.page, self.tabs.generation)
+                            if wait_pace is not None
+                            else None
+                        )
+                        origin_url = self.page.url if wait_pace is not None else None
+                        dispatch_screenshots: list[bytes] | None = (
+                            [] if wait_pace is not None else None
+                        )
+                        click_input = (
+                            {
+                                key: (
+                                    action[key].lower()
+                                    if key == "modifiers"
+                                    else action[key]
+                                )
+                                for key in ("action", "x", "y", "modifiers")
+                                if key in action
+                            }
+                            if wait_pace is not None
+                            and action["action"] in ("click", "double_click")
+                            and "x" in action
+                            and "y" in action
+                            else None
+                        )
                         if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
@@ -1149,20 +1304,47 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 }
                             )
                             break
-                        moved = recheck and await self.moved_on(
-                            shot,
-                            action,
-                            fence,
-                            focused,
-                            layout,
-                            aim,
-                            fresh_look,
-                            len(results) > communication_results,
-                        )
+                        moved = False
                         if MACOS and aimed and not pressed and not recheck:
-                            moved = self.listed_place(action, fence) is False
+                            # Note (Jiaxin Deng): compared with the shot that the model saw, as a later one already shows what
+                            # this reply changed.
+                            place = self.listed_place(action, fence)
+                            moved, recheck = place is False, place is None
                         else:
                             pass
+                        moved = (
+                            moved
+                            or recheck
+                            and await self.moved_on(
+                                shot,
+                                action,
+                                fence,
+                                focused,
+                                layout,
+                                aim,
+                                fresh_look,
+                                len(results) > communication_results,
+                                check_context=(
+                                    wait_pace is not None
+                                    and observed_wait_index is not None
+                                    and observed_wait_index == last_screen_history_index
+                                    and self.metrics[-1].step == step - 1
+                                    and wait_pace.last_wake_change
+                                    is not VisualChange.STRONG
+                                    and len(results) == communication_results
+                                    and not fresh_look
+                                    and click_input is not None
+                                    and last_successful_click is not None
+                                    and same_action(last_successful_click, click_input)
+                                ),
+                                dispatch_screenshots=dispatch_screenshots,
+                            )
+                        )
+                        action_origin = (
+                            ScreenSample(dispatch_screenshots[-1])
+                            if dispatch_screenshots
+                            else None
+                        )
                         if self.stopped.is_set():
                             return None
                         started = time.perf_counter()
@@ -1185,7 +1367,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
-                            elif CLIENT and len(results) > communication_results:
+                            elif (CLIENT or MACOS) and len(
+                                results
+                            ) > communication_results:
                                 # An earlier action of this reply was done, and may have moved the rest.
                                 skips = 1
                             else:
@@ -1233,6 +1417,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         status = "succeeded"
                         message = ""
                         execution_method = None
+                        typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
                             clicked = action["action"] in (
@@ -1266,8 +1451,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
                                     expected_text_focus=self.approved_desktop_text_focus,
+                                    accept_rebuilt_field=self.approved_rebuilt_field,
                                 )
                                 if isinstance(observation, dict):
+                                    typed_in_rebuilt_field = observation.get(
+                                        "typed_in_rebuilt_field", False
+                                    )
                                     execution_method = observation.get(
                                         "execution_method"
                                     )
@@ -1286,14 +1475,34 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                            elif entry is not None and "taskbar_runtime_id" in entry:
+                                if action["action"] != "click" or action.get(
+                                    "modifiers"
+                                ):
+                                    raise PlaywrightError(
+                                        "Use a single click on a listed taskbar button"
+                                    )
+                                else:
+                                    desktop_point = (
+                                        await self.page.click_taskbar_button(
+                                            entry,
+                                            fence,
+                                            lambda: self.may_act.is_set()
+                                            and not self.stopped.is_set(),
+                                        )
+                                    )
+                                    execution_method = "taskbar_button"
                             else:
                                 async with released_on_cancel(self.page):
                                     if (
                                         wait_pace is not None
                                         and action["action"] == "wait"
-                                        and len(results) == communication_results
-                                        and decision_surface
-                                        == (self.page, self.tabs.generation)
+                                        and (
+                                            wait_pace.action_pending
+                                            if len(results) > communication_results
+                                            else decision_surface
+                                            == (self.page, self.tabs.generation)
+                                        )
                                     ):
                                         capture = WaitCapture(
                                             self.page,
@@ -1301,14 +1510,38 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             self.may_act.generation,
                                         )
                                         frame_scope.enter_context(capture.track())
-                                        released = await wait_pace.wait(capture.capture)
+                                        if len(results) > communication_results:
+                                            if settle_until is not None:
+                                                released = await wait_pace.wait(
+                                                    capture.capture,
+                                                    post_action_surface=(
+                                                        capture.page,
+                                                        capture.tab_generation,
+                                                    ),
+                                                    release_not_before=settle_until,
+                                                )
+                                            else:
+                                                released = await wait_pace.wait(
+                                                    capture.capture,
+                                                    post_action_surface=(
+                                                        capture.page,
+                                                        capture.tab_generation,
+                                                    ),
+                                                )
+                                            settle_until = None
+                                        else:
+                                            released = await wait_pace.wait(
+                                                capture.capture
+                                            )
                                         observed_wait = True
                                         if released is not None:
                                             pending_frame = capture, released
                                         else:
                                             await frame_scope.aclose()
                                     else:
+                                        self.page_step = None
                                         await self.execute(action)
+                                        line += PAGE_STEP_NOTES.get(self.page_step, "")
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
@@ -1337,6 +1570,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        if status == "succeeded" and (
+                            clicked or (not DESKTOP and action["action"] == "enter")
+                        ):
+                            settle_until = monotonic() + browser.SETTLE_S
+                        else:
+                            pass
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
                         observed_wait_index = (
@@ -1344,14 +1583,46 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if observed_wait and status == "succeeded"
                             else None
                         )
-                        if status == "succeeded" and action["action"] != "wait":
-                            after_action = True
+                        if (
+                            wait_pace is not None
+                            and status == "succeeded"
+                            and action["action"] != "wait"
+                        ):
+                            last_successful_click = click_input
+                            width, height = self.image_size
+                            if (
+                                pixel is not None
+                                and 0 <= pixel[0] < width
+                                and 0 <= pixel[1] < height
+                            ):
+                                x, y = pixel
+                                region = (
+                                    max(0, x - WAIT_ACTION_RADIUS_PX) / width,
+                                    max(0, y - WAIT_ACTION_RADIUS_PX) / height,
+                                    min(width, x + WAIT_ACTION_RADIUS_PX) / width,
+                                    min(height, y + WAIT_ACTION_RADIUS_PX) / height,
+                                )
+                            else:
+                                region = None
+                            wait_pace.action_succeeded(
+                                region,
+                                origin=(
+                                    action_origin
+                                    if action_surface
+                                    == (self.page, self.tabs.generation)
+                                    and origin_url == self.page.url
+                                    else None
+                                ),
+                                surface=action_surface,
+                            )
+                        else:
+                            pass
                         screen_action_history_indices.append(last_screen_history_index)
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )
                         exec_ms = (time.perf_counter() - started) * 1000
-                        focused = self.read_focus()
+                        focused = self.focus_read if unfinished else self.read_focus()
                         metric = StepMetric(
                             step,
                             model_ms,
@@ -1453,9 +1724,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or any(
-                            history_parts(history[-1])[1].startswith(word)
-                            for word in ("FAILED:", "UNSURE:")
+                        # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
+                        if (
+                            execution_method == "taskbar_button"
+                            or action["action"] in ENDS_STEP
+                            or typed_in_rebuilt_field
+                            or any(
+                                history_parts(history[-1])[1].startswith(word)
+                                for word in ("FAILED:", "UNSURE:")
+                            )
                         ):
                             break
                 if self.lost_reply is None:

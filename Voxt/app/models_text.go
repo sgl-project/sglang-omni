@@ -54,7 +54,7 @@ func modelsUsedBy(translator *i18n.Translator, prefs settings.Settings, installe
 	if len(names) == 0 {
 		return ""
 	}
-	return translator.T("Used by %s", strings.Join(names, " · "))
+	return translator.T("Used by %s", strings.Join(names, translator.T(", ")))
 }
 
 // modelSizeTextFor returns a model's size, or how much of it came.

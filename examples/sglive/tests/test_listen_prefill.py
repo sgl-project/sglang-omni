@@ -18,7 +18,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import options, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
-from patching import patched
+from patching import judge_by, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -49,6 +49,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             "SPECULATE": False,
             "LISTEN_PREFILL_PERIOD_S": 0.005,
             "route_request": self.route_request,
+            "judge_for_task": judge_by(self.route_request),
         }.items():
             self.patch("session", name, value)
         self.patch("executor", "SETTLE_S", 0)
@@ -87,7 +88,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
     def patch(self, package: str, name: str, value: object) -> None:
         self.enterContext(patched(package, name, value))
 
-    async def route_request(self, *args: object) -> dict:
+    async def route_request(self, *args: object, **options: object) -> dict:
         await self.route_gate.wait()
         return {"action": "look"}
 

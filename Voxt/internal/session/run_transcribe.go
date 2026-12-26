@@ -117,8 +117,12 @@ func (r *run) glossary() []compose.Term {
 	return terms
 }
 
+// quietOK says whether a recording without speech still goes on: the box
+// has typed text, or a Switch to Translate has a selection to translate.
+func (r *run) quietOK() bool { return r.typedOnly() || r.translatesSelection() }
+
 func (r *run) typedOnly() bool {
-	if !r.req.Box || r.m.cfg.BoxInput == nil {
+	if !r.boxed() || r.m.cfg.BoxInput == nil {
 		return false
 	}
 	typed, _, err := r.m.cfg.BoxInput(r.ctx)

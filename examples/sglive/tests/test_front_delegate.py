@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import unittest
 from array import array
@@ -323,6 +324,26 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.front)
         self.assertFalse(self.gateway.front_delegate_ready)
         self.assertIsNone(self.gateway.delegate_call_id)
+
+    async def test_late_send_failure_keeps_the_reconnected_front(self) -> None:
+        """A write on the old socket could disconnect a replacement and lose its task result."""
+        replacement = AsyncMock()
+
+        async def reconnect(message: str) -> None:
+            self.gateway.front = replacement
+            self.gateway.delegate_call_id = "new-call"
+            raise OSError("old connection closed")
+
+        self.gateway.front = AsyncMock()
+        self.gateway.front.send.side_effect = reconnect
+        await self.gateway.front_send({"type": "ping"})
+        await self.gateway.report_delegate_output("new-call", "Done.")
+        replacement.send.assert_awaited_once()
+        self.assertEqual(
+            json.loads(replacement.send.await_args.args[0])["item"]["call_id"],
+            "new-call",
+        )
+        self.gateway.broadcast.assert_not_awaited()
 
     async def test_typed_text_still_routes_when_front_delegate_is_ready(self) -> None:
         self.gateway.front = AsyncMock()
@@ -734,6 +755,25 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("tools", received_events[0]["session"])
 
+    async def test_a_proxy_never_gets_the_voice_for_this_machine(self) -> None:
+        connected = asyncio.Event()
+
+        async def mock_front(websocket: websockets.ServerConnection) -> None:
+            connected.set()
+            await websocket.wait_closed()
+
+        # Nothing listens on the port of the proxy.
+        proxy = {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}
+        async with websockets.serve(mock_front, "127.0.0.1", 0) as ws_server:
+            port = ws_server.sockets[0].getsockname()[1]
+            with (
+                patched("session", "FRONT_WS", f"ws://127.0.0.1:{port}/v1/realtime"),
+                patch.dict(os.environ, proxy),
+            ):
+                self.gateway.front_task = asyncio.create_task(self.gateway.front_loop())
+                await asyncio.wait_for(connected.wait(), timeout=5)
+                await self.gateway.close_front()
+
     async def test_delegate_after_voice_confirmation_is_dropped_without_cancelling_task(
         self,
     ) -> None:
@@ -968,6 +1008,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Executor, "run", fake_run),
+            patch.object(Executor, "read_pressed", AsyncMock(return_value=[True])),
             patch.object(
                 self.gateway,
                 "transcribe",

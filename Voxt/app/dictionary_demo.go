@@ -16,11 +16,8 @@ func (host *meetingDemoHost) setDictionaryASRHints(on bool) {
 func (host *meetingDemoHost) setDictionaryGlossary(on bool) {
 	host.record("setDictionaryGlossary %t", on)
 }
-func (host *meetingDemoHost) setDictionaryAutoAdd(on bool) {
-	host.record("setDictionaryAutoAdd %t", on)
-}
 func (host *meetingDemoHost) setDictionaryLearn(on bool) { host.record("setDictionaryLearn %t", on) }
-func (host *meetingDemoHost) openDictionaryTranscribe()  { host.record("openDictionaryTranscribe") }
+func (host *meetingDemoHost) openDictionaryModels()      { host.record("openDictionaryModels") }
 func (host *meetingDemoHost) importTerms()               { host.record("importTerms") }
 func (host *meetingDemoHost) importLegacy()              { host.record("importLegacy") }
 func (host *meetingDemoHost) exportTerms(format string)  { host.record("exportTerms %s", format) }
@@ -44,10 +41,6 @@ func (host *meetingDemoHost) submitTerm() { host.record("submitTerm") }
 func (host *meetingDemoHost) deleteDictionaryTerm(id, original, profile string) {
 	host.dictionaryUI.editOpen = false
 	host.record("deleteDictionaryTerm %s %q", id, original)
-}
-
-func (host *meetingDemoHost) setDictionaryTermEnabled(id string, enabled bool) {
-	host.record("setDictionaryTermEnabled %s %t", id, enabled)
 }
 
 func (host *meetingDemoHost) acceptDictionarySuggestion(key string) {
@@ -126,34 +119,3 @@ func (host *meetingDemoHost) copyNote(text string) { host.record("copyNote %q", 
 func (host *meetingDemoHost) saveNoteEdit(id, text string) {
 	host.record("saveNoteEdit %s %q", id, text)
 }
-
-func (host *meetingDemoHost) setNoteKeys(keys string) {
-	host.notesUI.keys.text = keys
-	host.record("setNoteKeys %q", keys)
-}
-
-func (host *meetingDemoHost) recordNoteKeys(keys string) notesShortcutViewState {
-	host.notesUI.keys.text, host.notesUI.keys.edited = keys, false
-	host.record("recordNoteKeys %q", keys)
-	state := host.current().state.Notes.Shortcut
-	state.Text, state.EditingText = keys, keys
-	return state
-}
-
-func (host *meetingDemoHost) updateNoteKeysDraft(text string) notesShortcutViewState {
-	host.notesUI.keys.text, host.notesUI.keys.edited = text, true
-	host.record("updateNoteKeysDraft %q", text)
-	state := host.current().state.Notes.Shortcut
-	state.Text, state.EditingText, state.Edited = text, text, true
-	state.ParsedKeys, state.ParseError = text, ""
-	return state
-}
-
-func (host *meetingDemoHost) setNoteHotkeyFocus(focused bool) {
-	if host.notesUI.keys.recFocused == focused {
-		return
-	}
-	host.record("setNoteHotkeyFocus %t", focused)
-}
-
-func (host *meetingDemoHost) openNotePermissions() { host.record("openNotePermissions") }

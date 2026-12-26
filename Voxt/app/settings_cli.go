@@ -78,7 +78,7 @@ func settingsCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		review, err := transfer.ChangeRewrite(ctx, *db, fs.Arg(0), pass, *expect)
 		if err != nil {
-			fmt.Fprintln(stderr, "Cannot change the Rewrite prompt. Check the password, library and file, then review again.")
+			fmt.Fprintln(stderr, "Cannot change the Ask prompt. Check the password, library and file, then review again.")
 			return exitInterrupted
 		}
 		if *expect == "" && json.NewEncoder(stdout).Encode(review) != nil {
@@ -89,20 +89,20 @@ func settingsCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	local, err := transfer.ReadRewrite(ctx, *db)
 	if err != nil {
-		fmt.Fprintln(stderr, "Cannot read the saved Rewrite prompt.")
+		fmt.Fprintln(stderr, "Cannot read the saved Ask prompt.")
 		return exitUnreadable
 	}
 	path := fs.Arg(0)
 	if args[0] == "export-rewrite" {
 		if err := local.Export(path, pass); err != nil {
-			fmt.Fprintln(stderr, "Cannot export the Rewrite prompt:", err)
+			fmt.Fprintln(stderr, "Cannot export the Ask prompt:", err)
 			return exitInterrupted
 		}
 		return exitOK
 	}
 	incoming, err := transfer.PreviewRewrite(path, pass)
 	if err != nil {
-		fmt.Fprintln(stderr, "Cannot preview the Rewrite prompt:", err)
+		fmt.Fprintln(stderr, "Cannot preview the Ask prompt:", err)
 		return exitInterrupted
 	}
 	if err := json.NewEncoder(stdout).Encode(map[string]string{"local": local.Prompt, "incoming": incoming}); err != nil {

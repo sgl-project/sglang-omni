@@ -1,0 +1,32 @@
+{
+  "name": "meeting-card-ask-quiet",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "recording",
+    "mode": "meeting",
+    "dot": "live",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "会议",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "question": {
+      "id": "quiet",
+      "title": "会议结束了吗？",
+      "detail": "已经 5 分钟没人说话",
+      "no": "继续录音",
+      "yes": "停止并保存"
+    },
+    "rows": null
+  }
+}

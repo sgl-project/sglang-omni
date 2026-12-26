@@ -7,12 +7,11 @@
     "kind": "rewrite",
     "query": "",
     "tabs": [
+      "全部",
       "转录",
       "翻译",
-      "改写",
-      "全部"
+      "提问"
     ],
-    "count_label": "",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -20,9 +19,9 @@
     "empty": {
       "search": false,
       "kind": "rewrite",
-      "title": "还没有改写记录",
-      "body": "改写结果会和你的指令一起显示在这里。",
-      "action_label": "设置改写"
+      "title": "还没有提问记录",
+      "body": "回答会和你的指令一起显示在这里",
+      "action_label": "设置提问"
     }
   }
 }

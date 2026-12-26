@@ -16,13 +16,13 @@ import (
 )
 
 // EntryTitleFor is an entry's line in the list: the first line of its
-// result, else of what was heard, else why it failed (failed true).
+// result, else of what was heard; failed is true when there is neither.
 func EntryTitleFor(translator *i18n.Translator, e store.Entry) (title string, failed bool) {
 	if s := FirstLine(e.Result); s != "" {
 		return s, false
 	}
-	if e.Status == store.StatusFailed && e.Error != "" {
-		return FirstLine(e.Error), true
+	if e.Status == store.StatusFailed {
+		return translator.T("Nothing came through"), true
 	}
 	if s := FirstLine(e.RawText); s != "" {
 		return s, false
@@ -30,7 +30,7 @@ func EntryTitleFor(translator *i18n.Translator, e store.Entry) (title string, fa
 	if s := FirstLine(e.SourceText); s != "" {
 		return s, false
 	}
-	return translator.T("No text"), true
+	return translator.T("Nothing came through"), true
 }
 
 // FirstLine is the first line of s that is not blank, trimmed.
@@ -41,6 +41,24 @@ func FirstLine(s string) string {
 		}
 	}
 	return ""
+}
+
+// JoinFor is parts on one line, a comma between them.
+func JoinFor(translator *i18n.Translator, parts ...string) string {
+	line := parts[0]
+	for _, part := range parts[1:] {
+		line = translator.T("%s, %s", line, part)
+	}
+	return line
+}
+
+// JoinSentences is parts as sentences on one line.
+func JoinSentences(translator *i18n.Translator, parts ...string) string {
+	line := parts[0]
+	for _, part := range parts[1:] {
+		line = translator.T("%s. %s", line, part)
+	}
+	return line
 }
 
 // EntryMetaFor is an entry's second line: when, the app, how long it
@@ -59,7 +77,7 @@ func EntryMetaFor(translator *i18n.Translator, e store.Entry, now time.Time) str
 	if e.AudioMS > 0 {
 		parts = append(parts, ClockMS(e.AudioMS))
 	}
-	return strings.Join(parts, " · ")
+	return JoinFor(translator, parts...)
 }
 
 // TargetLangFor is a translation's target language.

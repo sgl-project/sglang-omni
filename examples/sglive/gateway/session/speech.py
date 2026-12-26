@@ -11,6 +11,7 @@ import wave
 from array import array
 from pathlib import Path
 
+import httpx
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -24,6 +25,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop, only_vocabulary
+from gateway.session.progress import CurrentProgress
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -45,7 +47,8 @@ else:
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
-# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+# An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
+# steady noise cannot grow it without end and a long sentence is kept.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
@@ -68,6 +71,10 @@ def trace(line: str) -> None:
 class Speech:
     """The part of the gateway that listens."""
 
+    current_progress: CurrentProgress
+    input_generation: int
+    is_unheard: bool
+
     def notify_speech_change(self) -> None:
         self.speech_event.set()
         self.speech_event = asyncio.Event()
@@ -81,21 +88,39 @@ class Speech:
         self.speech.clear()
         self.notify_speech_change()
 
-    def hold(self) -> None:
-        if self.pending:
+    def hold(self, *, keep_transcript: bool = False) -> None:
+        self.input_generation += 1
+        self.track_progress = (
+            settings.task_progress
+            and not settings.front_ws
+            and (not DESKTOP or (MACOS and settings.native_client))
+        )
+        # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
+        self.held_progress = self.current_progress()
+        if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
-            # Speech meant for one window must not be typed into another.
+            # Speech meant for one window must not be typed into another. Words to a running task belong to no window, and
+            # the task itself changes the window in front.
             moved = (
                 DESKTOP
                 and not CLIENT
+                and (self.dictating or self.task is None or self.task.done())
                 and self.tabs.page.foreground() != self.input_target
             )
-            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
-            self.carried = self.pending_audio if keep else b""
+            if moved or self.held_confirmation_id != self.confirmation_id:
+                self.carried = b""
+            elif self.carried_bytes <= MAX_CARRIED_BYTES:
+                self.carried = self.pending_audio
+            else:
+                self.carried = self.pending_audio[: self.carried_bytes]
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
+        else:
+            pass
+        self.held_confirmation_id = self.confirmation_id
+        self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -112,10 +137,21 @@ class Speech:
             self.partials.reset()
         else:
             pass
-        if self.executor and not self.composing:
+        self.held_progress = None
+        if (
+            self.executor
+            and not self.composing
+            and not self.is_unheard
+            and self.hooks.may_release()
+        ):
             self.executor.may_act.set()
         else:
             pass
+
+    def resume_unheard(self) -> None:
+        """The user has been understood again, so a task that waited for them goes on."""
+        self.is_unheard = False
+        self.release()
 
     def open_screen(self) -> None:
         if (
@@ -169,12 +205,20 @@ class Speech:
         # Note (Jiaxin Deng): joined to the sentence before it, "停" comes back as "打开下一关，停", which is no stop phrase, so
         # the new speech is also heard on its own, and a stop does not wait for the longer transcript.
         joined = asyncio.create_task(self.transcribe(pcm))
+        stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            return text if is_stop(text) else await joined
+            stopping = is_stop(text)
+            return text if stopping else await joined
         finally:
             joined.cancel()
-            await asyncio.gather(joined, return_exceptions=True)
+            if stopping and self.checking_stop:
+                # Note (Zihao Wang): cleanup of the longer request must not run out the typed input's stop check.
+                joined.add_done_callback(
+                    lambda task: task.cancelled() or task.exception()
+                )
+            else:
+                await asyncio.gather(joined, return_exceptions=True)
 
     async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
         buffer = io.BytesIO()
@@ -198,15 +242,72 @@ class Speech:
             # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
             # Other ASR models reject a prompt or take it as the instruction.
             data={"model": ASR_MODEL}
-            | ({"prompt": VOCABULARY} if "qwen3-asr" in ASR_MODEL.lower() else {}),
+            | (
+                {"prompt": f"Keywords: {VOCABULARY}"}
+                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                else {}
+            ),
         )
-        text = reply.raise_for_status().json().get("text", "").strip()
+        if settings.supervised and not reply.is_success:
+            # The usual message has the address, and the supervisor's has a secret in its path.
+            raise httpx.HTTPStatusError(
+                f"Speech recognition answered HTTP {reply.status_code}",
+                request=reply.request,
+                response=reply,
+            )
+        else:
+            text = reply.raise_for_status().json().get("text", "").strip()
         self.record(sample, (time.perf_counter() - started) * 1000)
         if VAD_TRACE:
             trace(f"asr {text!r}")
         return "" if only_vocabulary(text) else text
 
+    async def discard_speech(self, is_recognizing_discarded: bool) -> None:
+        """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
+        had_speech = bool(self.speech)
+        self.drop_speech()
+        self.preroll.clear()
+        self.carried = self.pending_audio = b""
+        self.carried_bytes = 0
+        self.silence_s = 0.0
+        if had_speech and self.listen_ahead:
+            self.listen_ahead.reset()
+        is_partial = (
+            had_speech and self.utterance_final and not self.utterance_final.is_set()
+        )
+        # Typed words have pending_text; spoken ones do not.
+        is_spoken = is_recognizing_discarded and self.pending_text is None
+        if self.pending and (is_partial or is_spoken):
+            # A submitted task goes on running.
+            task, self.pending = self.pending, None
+            self.utterance_final = None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if is_spoken:
+                await self.broadcast(
+                    {"type": "ignored", "text": "", "reason": "no_speech"}
+                )
+        self.release()
+        if had_speech:
+            await self.broadcast({"type": "speech_stopped"})
+
+    async def hold_microphone(self, held: bool) -> None:
+        """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""
+        self.microphone_held = held
+        if held:
+            self.close_screen()
+            for transcripts in (self.listen_ahead, self.partials):
+                if transcripts:
+                    transcripts.reset()
+                else:
+                    pass
+            await self.discard_speech(is_recognizing_discarded=True)
+        else:
+            pass
+
     async def on_mic(self, pcm: bytes) -> None:
+        if self.microphone_held:
+            return
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
@@ -235,10 +336,15 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
+                self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                if not self.carried:
+                    self.speech_offer = self.offer
+                else:
+                    pass
                 self.close_screen()
                 self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
@@ -250,10 +356,7 @@ class Speech:
                 )
                 self.carried_bytes = len(self.carried)
                 self.carried = b""
-                if self.connecting is None or self.connecting.done():
-                    self.connecting = asyncio.create_task(self.connect_early())
-                else:
-                    pass
+                self.start_connecting()
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
@@ -336,7 +439,13 @@ class Speech:
                 or self.consumed_speech_reason is not None
             )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if (
+            if self.hooks.hears_user:
+                # The front heard the words itself: no transcript and no routing.
+                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
+                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
+                else:
+                    pass
+            elif (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
                 and not self.pending
@@ -346,6 +455,7 @@ class Speech:
                 self.pause_screen()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
+                self.checking_stop = self.held_progress is not None
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
                     self.handle_utterance(
@@ -364,6 +474,7 @@ class Speech:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
+                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
             self.notify_speech_change()
@@ -377,4 +488,5 @@ class Speech:
                 }
             )
             self.front_seq += 1
-        self.mic_ms += seconds * 1000
+            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
+            self.mic_ms += seconds * 1000
