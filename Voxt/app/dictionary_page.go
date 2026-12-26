@@ -50,22 +50,37 @@ type termEdit struct {
 	profile       string // the profile the term was opened in: a switch must not retarget Save/Delete
 }
 
-// dictRowH is a word row's height, and dictWordW the column its word has.
+// dictRowH is a word row's height, dictWordW the column its word has, and
+// dictFindW the width of either view's search.
 const (
 	dictRowH  = 36
 	dictWordW = 150
+	dictFindW = 260
 )
 
 func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI) {
 	t := c.Theme()
 	hits := findHits(state.ListFor, len(state.Terms), func(index int) []string { return termTexts(state.Terms[index]) })
 	matches := findFolded(local.notes.text, local.notesQuery)
-	dictionaryHeader(c, state, actions, local, hits[len(state.Terms)], len(matches))
+	empty := len(state.Terms) == 0 && strings.TrimSpace(state.ListFor) == "" && local.query == ""
+	dictionaryHeader(c, state, actions, local, empty)
 	ui.Column(c).FillWidth().MaxWidth(px(t, pageMaxW)).AlignSelf(ui.Center).Grow(1).MinHeight(0).
 		Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, groupGap)).Children(func() {
 		// Here and not in the bar, so that an empty dictionary has it too.
 		ui.Column(c).Gap(px(t, sp2)).Shrink(0).Children(func() {
-			segmentedSome(c.Key("dict-tab"), &local.tab, []string{i18n.T("Words"), i18n.T("Personal dictionary")}, nil, nil).Label(i18n.T("Dictionary view"))
+			ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
+				segmentedSome(c.Key("dict-tab"), &local.tab, []string{i18n.T("Words"), i18n.T("Personal dictionary")}, nil, nil).Label(i18n.T("Dictionary view"))
+				ui.Spacer(c)
+				if local.tab == dictNotesTab {
+					local.notesFind.count(c, local.notesQuery, len(matches))
+					local.notesFind.field(c, "dict-notes-find", &local.notesQuery, i18n.T("Find in the personal dictionary"), px(t, dictFindW)).Label(i18n.T("Search personal dictionary"))
+				} else if !empty {
+					local.find.count(c, state.ListFor, hits[len(state.Terms)])
+					if local.find.field(c, "dict-search", &local.query, i18n.T("Search words"), px(t, dictFindW)).Label(i18n.T("Search dictionary")).Changed() {
+						actions.searchDictionary(local.query)
+					}
+				}
+			})
 			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the AI only. You can use both at once."))
 		})
 		if local.tab == dictNotesTab {
@@ -80,29 +95,21 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 	dictionaryProfileDialogs(c, state, actions, local)
 }
 
-// dictionaryHeader is the page's bar: the search of the view shown, the list in use when there are several, everything rarer in the menu, and Add a word.
-func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI, termHits, noteHits int) {
-	t := c.Theme()
+// dictionaryHeader is the page's bar: the list in use when there are several, everything rarer in the menu, and Add a word.
+func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI, empty bool) {
 	sub := i18n.T("Voxt learns your names and terms from your fixes, so they’re typed right")
 	if local.tab == dictNotesTab {
 		sub = i18n.T("Rules for the language model in Markdown, such as when a spelling applies.")
 	}
 	topBar(c, i18n.T("Dictionary"), sub, func() {
 		if local.tab == dictNotesTab {
-			local.notesFind.count(c, local.notesQuery, noteHits)
-			local.notesFind.field(c, "dict-notes-find", &local.notesQuery, i18n.T("Find in the personal dictionary"), px(t, 190)).Label(i18n.T("Search personal dictionary"))
 			return
 		}
-		empty := len(state.Terms) == 0 && strings.TrimSpace(state.ListFor) == "" && local.query == ""
 		if empty && len(state.Profiles) > 1 {
 			dictionaryProfilePicker(c, state, actions, local) // the other lists may have words
 		}
 		if empty {
 			return
-		}
-		local.find.count(c, state.ListFor, termHits)
-		if local.find.field(c, "dict-search", &local.query, i18n.T("Search words"), px(t, 190)).Label(i18n.T("Search dictionary")).Changed() {
-			actions.searchDictionary(local.query)
 		}
 		if len(state.Profiles) > 1 {
 			dictionaryProfilePicker(c, state, actions, local)
