@@ -305,7 +305,7 @@ export function compactReads(request) {
     const target = browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
     const text = message.content[0].text;
-    if (text.length >= 512) reads.push({ index, browser, target, text });
+    reads.push({ index, browser, target, text });
   }
   let projected, pages = 0, files = 0;
   function replace(index, replacement) {
@@ -317,23 +317,17 @@ export function compactReads(request) {
   // Keep recent reads from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results under the turn limit.
   const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+  const omitted = '[Earlier read omitted to limit context. Read again if needed.]';
+  // Reserve a marker for each older result, keeping shorter results verbatim.
   let remaining = 48 * 1024;
+  for (const { index, text } of reads) {
+    if (index >= current) break;
+    remaining -= Math.min(Buffer.byteLength(text), omitted.length);
+  }
   const seen = new Map();
-  for (let i = reads.length - 1; i >= 0; i--) {
-    const { index, browser, target, text } = reads[i];
-    if (index < current) {
-      const size = Buffer.byteLength(text);
-      if (size > remaining) {
-        replace(index, '[Earlier read omitted to limit context. Read again if needed.]');
-        continue;
-      }
-      remaining -= size;
-    }
-    const key = JSON.stringify([browser, target, text]);
-    const later = seen.get(key);
-    if (later === undefined) seen.set(key, index);
+  function compact({ index, browser, text }, later) {
     // File reads must not age out the current page's live controls.
-    if ((browser ? ++pages : ++files) <= 2) continue;
+    if ((browser ? ++pages : ++files) <= 2) return;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
@@ -341,14 +335,31 @@ export function compactReads(request) {
       // Stale element identifiers cannot be used to click. Retain the page
       // text, media state and labels, including labels absent from body text.
       let page;
-      try { page = JSON.parse(text); } catch { continue; }
+      try { page = JSON.parse(text); } catch { return; }
       if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
-          !page.controls.every(c => typeof c?.label === 'string')) continue;
+          !page.controls.every(c => typeof c?.label === 'string')) return;
       const { controls, ...rest } = page;
       replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
     }
-    if (!replacement || replacement.length >= text.length) continue;
-    replace(index, replacement);
+    if (replacement && replacement.length < text.length) return replacement;
+  }
+  for (let i = reads.length - 1; i >= 0; i--) {
+    const read = reads[i];
+    const { index, browser, target, text } = read;
+    const key = text.length >= 512 ? JSON.stringify([browser, target, text]) : null;
+    const later = seen.get(key);
+    const output = key ? compact(read, later) ?? text : text;
+    if (index < current) {
+      // Charge what the model sees. A short string may still be large in UTF-8.
+      const extra = Math.max(0, Buffer.byteLength(output) - omitted.length);
+      if (extra > 0 && extra > remaining) {
+        replace(index, omitted);
+        continue;
+      }
+      remaining -= extra;
+    }
+    if (key && later === undefined) seen.set(key, index);
+    if (output !== text) replace(index, output);
   }
   return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
 }

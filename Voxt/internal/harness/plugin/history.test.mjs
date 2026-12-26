@@ -123,3 +123,23 @@ test('limit earlier file and page results by UTF-8 bytes while keeping the curre
   });
   assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
 });
+
+test('charge prior reads after deduplication and include short multilingual results', () => {
+  const next = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'compare' }] };
+  const earlier = read('earlier', 'a'.repeat(12000));
+  const repeated = 'x'.repeat(15000);
+  const messages = [...earlier, ...read('b', repeated), ...read('c', repeated), ...read('d', repeated), next];
+  const result = compactReads({ sessionId: 'root', messages });
+  assert.equal(result.messages[1], earlier[1]);
+  assert.match(result.messages[3].content[0].text, /Identical read omitted/);
+
+  const short = Array.from({ length: 80 }, (_, i) => read(String(i), i + '文'.repeat(400))).flat();
+  const followup = [...short, next, ...read('current', '新'.repeat(400))];
+  const projected = compactReads({ sessionId: 'root', messages: followup });
+  assert.match(projected.messages[1].content[0].text, /Earlier read omitted/);
+  const bytes = projected.messages.slice(0, short.length)
+    .reduce((sum, m) => sum + (m.role === 'tool' ? Buffer.byteLength(m.content[0].text) : 0), 0);
+  assert.ok(bytes <= 48 * 1024);
+  assert.equal(projected.messages[short.length - 1], short.at(-1));
+  assert.equal(projected.messages.at(-1), followup.at(-1));
+});
