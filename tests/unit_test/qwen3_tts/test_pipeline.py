@@ -3532,6 +3532,17 @@ class FakeIncrementalQwen3TTSDecoder:
         )
 
 
+def test_aborted_vocoder_does_not_retain_late_stream_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late completion left the cancelled request waiting for a payload forever."""
+    scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
+    scheduler.abort("cancelled")
+    scheduler.handle_stream_done("cancelled")
+    scheduler.handle_stream_done("live")
+    assert scheduler.pending_done == {"live"}
+
+
 def stateful_qwen3_tts_scheduler(
     monkeypatch: pytest.MonkeyPatch,
     *,
