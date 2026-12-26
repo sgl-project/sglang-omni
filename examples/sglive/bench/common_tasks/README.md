@@ -54,6 +54,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 |---|---|
 | `ok` | the page passed the check, in time and without an error |
 | `identical_resubmits` | accepted office form submissions identical to the immediately preceding submission in this run, field for field. A correction starts a new sequence. Null or absent means unmeasured. The report sums the repeats and shows how many runs were checked. Success is scored separately. |
+| `identical_chat_sends` | consecutive chat posts with the same conversation, parent message and exact text at send time. Later edits and deletions do not change the count. A reply also posted to the channel has two different destinations. Null or absent means unmeasured. |
 | `state_ok`, `note` | the check alone, and what it saw |
 | `check_raised` | true if the check raised, false if it returned, null for an unmeasured run |
 | `error`, `ending` | `timeout`, an exception or a dead worker; how the last request ended (`completed`, `stuck`, `declined`, ...) |
