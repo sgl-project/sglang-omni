@@ -416,3 +416,34 @@ def test_a_window_that_is_not_known_does_not_continue_a_dictation() -> None:
     asyncio.run(gateway.http.aclose())
     assert gateway.request_target is None
     assert not gateway.is_typed_window()
+
+
+@pytest.mark.parametrize(
+    ("log", "called", "expected"),
+    [
+        ([], "look", {"action": "look", "alone": True}),
+        ([], "look_back", {"action": "look"}),
+        (['User: "第一条"', "  you: type_text 第一条"], "look", {"action": "look"}),
+    ],
+    ids=["alone", "points back", "dictating"],
+)
+def test_the_router_tells_whether_the_words_need_earlier_requests(
+    log: list[str], called: str, expected: dict
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        # The prompt of a running dictation stays without it, and there the session always goes along.
+        assert ("look_back" in tool_parameters(body["tools"])) == (not log)
+        assert ("\nlook_back:" in body["messages"][0]["content"]) == (not log)
+        call = {"function": {"name": called, "arguments": "{}"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            return await router.route_request(
+                http, "http://model/v1", "model", "再来一杯", log, "", ""
+            )
+
+    assert asyncio.run(run()) == expected

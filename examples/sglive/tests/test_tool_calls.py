@@ -532,7 +532,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 route = await route_request(
                     client, "https://example.org/v1", model, "填表", [], "", ""
                 )
-                self.assertEqual(route, {"action": "look"})
+                self.assertEqual(route, {"action": "look", "alone": True})
         self.assertNotIn("temperature", bodies[0])
         self.assertNotIn("priority", bodies[0])
         self.assertEqual(bodies[1]["temperature"], 0)
@@ -556,9 +556,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 ({"content": xml}, "stop"),
             ):
                 with self.subTest(name=name, finish=finish):
-                    self.assertEqual(
-                        await self.route(message, finish), {"action": name}
-                    )
+                    route = await self.route(message, finish)
+                    self.assertEqual(route["action"], name)
         function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
         with self.assertRaises(ValueError):
             await self.route({"tool_calls": [{"function": function}]})
@@ -1280,7 +1279,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             "",
                             "",
                         )
-                        self.assertEqual(fallback_route, {"action": "look"})
+                        self.assertEqual(
+                            fallback_route, {"action": "look", "alone": True}
+                        )
                 self.assertEqual(len(http_requests), 4)
 
             http_requests.clear()
@@ -1340,7 +1341,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             "",
                             "",
                         )
-                        self.assertEqual(fallback_route, {"action": "look"})
+                        self.assertEqual(
+                            fallback_route, {"action": "look", "alone": True}
+                        )
                 self.assertEqual(len(http_requests), 3)
 
             http_requests.clear()

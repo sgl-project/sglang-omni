@@ -195,7 +195,7 @@ class Speech:
                 except PlaywrightError:
                     shot = None
                 if shot and self.speech:
-                    screen.head = self.look_head()
+                    screen.head = self.look_head(alone=self.may_stand_alone())
                     for body in await screen.bodies(shot):
                         if self.speech and not screen.inflight:
                             screen.warm(body)

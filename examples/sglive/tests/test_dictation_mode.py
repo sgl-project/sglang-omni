@@ -233,6 +233,7 @@ def test_only_a_mention_changes_the_router_request(
         return names, "start_dictation_mode" in requests[0]["messages"][0]["content"]
 
     listed = [entry["function"]["name"] for entry in router.ROUTER_TOOLS]
+    listed.append("look_back")
     assert tools("Scroll down a bit.") == (listed, False)
     assert tools("Turn dictation on.") == ([*listed, "start_dictation_mode"], True)
 

@@ -94,6 +94,21 @@ MESSAGE_THANKS_RULE = (
 # Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
 ROUTE_LIMIT_S = 60
 
+# Always part of the prompt, also before the first request, so that the warm-up and every request share one prefix.
+LOOK_BACK_RULE = (
+    "\nlook_back: the same as look, for words that leave something out that only the session holds: they point back "
+    "(the same again, that one, also for her, 再来一个, 跟刚才一样, 那周六呢), correct or continue an earlier request, "
+    "name something without saying what it is, or use a value without giving it, because it was said, set or found "
+    "before (as loud as the TV, the number I gave you, my brother's birthday, 跟车库一样的密码). The agent that sees the "
+    "screen gets the earlier requests only with look_back; without them it would have to guess. Call look when the "
+    "words give every value themselves, or ask for what the page shows. When unsure, look_back."
+)
+LOOK_BACK_TOOL = tool(
+    "look_back",
+    "Hand the request to the agent that sees the screen, together with the earlier requests of the session",
+    {},
+)
+
 # Exact stop words never get here: is_stop ends the task as soon as they are transcribed.
 STOP_TASK_RULE = (
     "\nstop: you are doing a task now, and the user tells you to end it right away, in any wording or language, and asks "
@@ -624,6 +639,7 @@ async def route_request(
     *,
     allow_stop: bool = False,
 ) -> dict:
+    """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
         return route
     tools = (
@@ -641,7 +657,8 @@ async def route_request(
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
-        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
+        tools = [*tools, LOOK_BACK_TOOL]
         if allow_stop:
             prompt += STOP_TASK_RULE
             tools = [*tools, STOP_TASK_TOOL]
@@ -803,5 +820,9 @@ async def route_request(
             "action": "press_key",
             "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
         }
+    elif route["action"] == "look_back":
+        return {"action": "look"}
+    elif route["action"] == "look" and LOOK_BACK_TOOL in tools:
+        return {"action": "look", "alone": True}
     else:
         return route
