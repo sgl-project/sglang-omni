@@ -273,7 +273,7 @@ def test_select_reaches_a_dropdown_in_a_frame_or_a_shadow_root(
         content = f"<body style='margin:0'><div id=host></div><script>host.attachShadow({{mode:'open'}}).innerHTML={SIZES!r}</script>"
     # Without allow-same-origin a frame is another site to the page around it.
     sandbox = "sandbox=allow-scripts" if where == "frame of another site" else ""
-    page = f"""<body style="margin:0"><script>onmessage = e => {"{ document.title = e.data }"}</script>
+    page = f"""<body style="margin:0"><script>onmessage = e => { "{ document.title = e.data }" }</script>
 <iframe {sandbox} style="position:absolute;left:300px;top:200px;border:5px solid;width:400px;height:200px" srcdoc="{html.escape(content)}"></iframe>"""
 
     async def check(page, runner, answer, texts) -> None:
@@ -1550,7 +1550,9 @@ def test_a_row_drawn_anew_elsewhere_is_not_mistaken_for_its_neighbour(
 <ul id=list style="margin:0;padding:0"></ul><script>window.pressed = ''; let mail = ['a', 'b', 'c', 'd'];
 const draw = () => { list.innerHTML = mail.map(m => `<li><button onclick="hit('${m}')">Archive</button><span>${m}</span></li>`).join('') };
 const hit = m => { pressed += m; if (ARCHIVED) mail = mail.filter(n => n !== m); draw() };
-draw()</script></body>""".replace("ARCHIVED", str(archived).lower())
+draw()</script></body>""".replace(
+        "ARCHIVED", str(archived).lower()
+    )
 
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("pressed") == pressed

@@ -3900,9 +3900,8 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         monkeypatch.setattr(
             server,
             "DesktopPage",
-            lambda monitor, hidden_process_id: (
-                hidden.append(hidden_process_id) or desktop
-            ),
+            lambda monitor, hidden_process_id: hidden.append(hidden_process_id)
+            or desktop,
             raising=False,
         )
         patch_all(monkeypatch, "session", "FRONT_WS", "")
@@ -5605,8 +5604,8 @@ def test_typing_goes_on_in_a_field_that_its_page_rebuilt(
     field = RebuiltField(change)
     field.install(monkeypatch, page, target)
     paste = MagicMock()
-    paste.return_value.__enter__.side_effect = lambda: (
-        (field.rebuild() if moment == "paste" else None) or Mock()
+    paste.return_value.__enter__.side_effect = (
+        lambda: (field.rebuild() if moment == "paste" else None) or Mock()
     )
     monkeypatch.setattr(ax, "Paste", paste)
     runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
@@ -7726,10 +7725,8 @@ def test_a_listed_link_is_pressed_only_after_the_page_has_answered(
     monkeypatch.setattr(
         ax.AX,
         "AXUIElementPerformAction",
-        lambda element, name: (
-            pressed.append(element)
-            or (ax.AX.kAXErrorSuccess if confirmed else ax.AX.kAXErrorCannotComplete)
-        ),
+        lambda element, name: pressed.append(element)
+        or (ax.AX.kAXErrorSuccess if confirmed else ax.AX.kAXErrorCannotComplete),
     )
     result = (
         contextlib.nullcontext()
@@ -8860,9 +8857,7 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
             return (
                 hit_role
                 if element == 2
-                else parent_role
-                if element == 3
-                else "AXWebArea"
+                else parent_role if element == 3 else "AXWebArea"
             )
         elif attribute_name == "AXParent":
             return element + 1 if element < 4 else None

@@ -1570,10 +1570,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         await self.page.click_taskbar_button(
                                             entry,
                                             fence,
-                                            lambda: (
-                                                self.may_act.is_set()
-                                                and not self.stopped.is_set()
-                                            ),
+                                            lambda: self.may_act.is_set()
+                                            and not self.stopped.is_set(),
                                         )
                                     )
                                     execution_method = "taskbar_button"
