@@ -226,6 +226,24 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+def test_send_rechecks_the_address_after_confirmation() -> None:
+    """A confirmation for the original recipient allowed sending to a different one."""
+
+    async def check(page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert "a@b.c" in question["target"]
+            await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(MAIL, check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
