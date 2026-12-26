@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
+from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor import tabs as executor_tabs
 from gateway.executor.executor import Executor
@@ -130,6 +131,8 @@ def test_the_model_is_told_that_a_window_is_still_opening(
         return texts[-1]
 
     monkeypatch.setattr(Executor, "step_text", seen)
+    # A draft reads the text of a step once more.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def scenario() -> None:
         answer = asyncio.Event()

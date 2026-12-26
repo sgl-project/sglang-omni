@@ -21,7 +21,7 @@ from gateway.executor.page_scripts import (
     PAGE_LINES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
+from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
@@ -778,18 +778,20 @@ class BrowserActions:
             and STYLE == "line"
             and not DESKTOP
             and not self.claude
-            and is_own_server(self.base_url)
             # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
             and not self.adaptive_wait_enabled()
         ):
-            self.prefill = FramePrefill(
-                self.base_url, client, self.emit, self.key_variable
-            )
+            kind = FramePrefill if is_own_server(self.base_url) else HostedDraft
+            self.prefill = kind(self.base_url, client, self.emit, self.key_variable)
+        else:
+            pass
         try:
             yield
         finally:
             if self.prefill:
                 self.prefill.close()
+            else:
+                pass
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""
@@ -853,9 +855,23 @@ class BrowserActions:
     ) -> bytes | None:
         """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
         started = time.perf_counter()
-        for at_s in PREFILL_AT_S if self.prefill else ():
+        shot = None
+        for at_s in self.prefill.frames_at_s if self.prefill else ():
+            if at_s > SETTLE_S:
+                break
+            else:
+                pass
             await asyncio.sleep(max(0, started + at_s - time.perf_counter()))
-            shot = await self.screenshot()
+            earlier, shot = shot, await self.screenshot()
+            has_answered = (
+                previous_shot is not None
+                and previous_shot.data != earlier == shot
+                and not self.tabs.is_loading()
+            )
+            if self.prefill.waits_for_still_page and not has_answered:
+                continue
+            else:
+                pass
             sample = (
                 previous_shot.next_sample(shot)
                 if previous_shot is not None
@@ -875,7 +891,17 @@ class BrowserActions:
             else:
                 pass
             self.prefill.warm(await self.step_request(task, seen, shot))
-        if self.prefill and previous_shot is not None and SETTLE_S > ANSWERED_AT_S:
+            if self.prefill.waits_for_still_page:
+                # Its reply takes longer than the rest of the wait, so the page gets all of it.
+                break
+            else:
+                pass
+        if (
+            self.prefill
+            and not self.prefill.waits_for_still_page
+            and previous_shot is not None
+            and SETTLE_S > ANSWERED_AT_S
+        ):
             page, was_loading = self.page, self.tabs.is_loading()
             await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.perf_counter()))
             last = await self.screenshot()

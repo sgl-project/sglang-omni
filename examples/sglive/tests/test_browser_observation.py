@@ -230,6 +230,8 @@ def image_from_request(image):
 @pytest.mark.parametrize("enabled", [False, True])
 def test_click_batch_only_cuts_for_changed_target(monkeypatch, enabled):
     monkeypatch.setattr(executor, "EVENT_DRIVEN", enabled)
+    # A draft takes screenshots of its own.
+    monkeypatch.setattr(browser, "DRAFT_STEPS", False)
 
     async def run():
         html = """<style>body{margin:0;display:flex}button{width:25vw;height:800px}</style>
