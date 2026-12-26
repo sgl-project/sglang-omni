@@ -161,6 +161,61 @@ def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     )
 
 
+def structural_residual(before: ScreenSample, after: ScreenSample) -> Image.Image:
+    x, y = before.thumbnail, after.thumbnail
+    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
+    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
+    residual = ImageChops.difference(signed, local_median)
+    residual = residual.point(lambda level: min(255, 2 * level))
+    return ImageChops.darker(residual, ImageChops.difference(x, y))
+
+
+def structural_change(residual: Image.Image) -> bool:
+    mean = ImageStat.Stat(residual).mean[0]
+    if mean >= MIN_ACTION_CHANGE:
+        return True
+    else:
+        pass
+    bounds = residual.getbbox()
+    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def ordinary_settle_ready(
+    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+) -> bool:
+    if classify_wait_change(before, after, strong_only=True) is not VisualChange.STRONG:
+        return False
+    else:
+        pass
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    elif region is not None:
+        left, top, right, bottom = region
+        width, height = residual.size
+        bounds = (
+            floor(left * width),
+            floor(top * height),
+            ceil(right * width),
+            ceil(bottom * height),
+        )
+        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return False
+        elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
+            return True
+        else:
+            difference = ImageChops.difference(
+                before.pacing_thumbnail, after.pacing_thumbnail
+            )
+            return rgb_mean_difference(
+                difference.crop(bounds)
+            ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
+    else:
+        return False
+
+
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     """Detect structural change beyond locally coherent luminance shifts."""
     if before.data == after.data:
@@ -170,23 +225,8 @@ def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     else:
         pass
 
-    x = before.thumbnail
-    y = after.thumbnail
-    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
-    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
-    residual = ImageChops.difference(signed, local_median)
-    residual = residual.point(lambda level: min(255, 2 * level))
-    residual = ImageChops.darker(residual, ImageChops.difference(x, y))
-    mean = ImageStat.Stat(residual).mean[0]
-    if mean >= MIN_ACTION_CHANGE:
-        return True
-    else:
-        pass
-
-    bounds = residual.getbbox()
-    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
-        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
-    )
+    residual = structural_residual(before, after)
+    return structural_change(residual)
 
 
 def sequence_feedback(

@@ -346,15 +346,47 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else []
                 )
                 settled_shot, settled_page = None, None if DESKTOP else self.page
+                ordinary_deadline = None
                 if needs_settle:
-                    settled_shot = await self.settle(
-                        task,
-                        screen_history,
-                        previous_shot,
-                        clicked_at,
-                        last_batch,
-                        repetitions,
-                    )
+                    if (
+                        wait_pace is not None
+                        and wait_pace.action_pending
+                        and wait_pace.action_origin is not None
+                        and wait_pace.action_surface
+                        == (self.page, self.tabs.generation)
+                        and settle_until is not None
+                        and not self.prefill
+                        and self.may_act.is_set()
+                        and not self.stopped.is_set()
+                        and not self.tabs.opened
+                        and not self.tabs.opening
+                    ):
+                        deadline = monotonic() + browser.SETTLE_S
+                        capture = WaitCapture(
+                            self.page, self.tabs.generation, self.may_act.generation
+                        )
+                        frame_scope.enter_context(capture.track())
+                        released = await self.observe_settle(
+                            capture,
+                            wait_pace.action_origin,
+                            wait_pace.action_region,
+                            settle_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
+                            deadline,
+                        )
+                        if released is not None:
+                            pending_frame = capture, released
+                            ordinary_deadline = deadline
+                        else:
+                            await frame_scope.aclose()
+                    else:
+                        settled_shot = await self.settle(
+                            task,
+                            screen_history,
+                            previous_shot,
+                            clicked_at,
+                            last_batch,
+                            repetitions,
+                        )
                     settle_until = None
                 if not DESKTOP:
                     self.tabs.follow()
@@ -432,6 +464,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         self.table = controls
                 else:
+                    if ordinary_deadline is not None and pending_frame is not None:
+                        if not (
+                            self.may_act.is_set()
+                            and not self.stopped.is_set()
+                            and pending_frame[0].reusable(
+                                self.page, self.tabs.generation, self.may_act.generation
+                            )
+                        ):
+                            pending_frame = None
+                            await frame_scope.aclose()
+                            await asyncio.sleep(max(0, ordinary_deadline - monotonic()))
+                            self.tabs.follow()
+                        else:
+                            pass
+                    else:
+                        pass
                     decision_surface = (
                         (self.page, self.tabs.generation)
                         if wait_pace is not None

@@ -3,21 +3,74 @@
 import asyncio
 import io
 import random
+from types import SimpleNamespace
 
 import pytest
-from gateway.executor import screen, wait
+from gateway.executor import browser, screen, wait
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     action_visual_effect,
     classify_wait_change,
     looks_same,
+    ordinary_settle_ready,
     spatial_visual_change,
 )
 from PIL import Image, ImageDraw
 
 CENTER_REGION = (0.44, 0.40, 0.56, 0.60)
 TILE = (57, 33, 70, 46)
+
+
+@pytest.mark.parametrize(
+    "change,ready",
+    [
+        ("same", False),
+        ("ticker", False),
+        ("hover", False),
+        ("periodic", False),
+        ("random", False),
+        ("control", True),
+        ("remote", True),
+    ],
+)
+def test_ordinary_settle_requires_visual_evidence(change, ready):
+    before = structured_loading_frame(0, nonrepeating=True)
+    region = (35 / 128, 22 / 80, 93 / 128, 58 / 80)
+    if change == "same":
+        after = before
+    elif change == "ticker":
+        after = with_ticker(before, 150)
+    elif change == "hover":
+        before = plain_frame(20)
+        after = box_frame(20, (0, 0, 64, 79), (55,) * 3)
+    elif change == "periodic":
+        before = structured_loading_frame(0, nonrepeating=False)
+        after = structured_loading_frame(1, nonrepeating=False)
+    elif change == "random":
+        after = structured_loading_frame(1, nonrepeating=True)
+    elif change == "control":
+        image = Image.open(
+            io.BytesIO(structured_loading_frame(1, nonrepeating=True).data)
+        ).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((35, 22, 92, 57), fill="white")
+        draw.text((42, 26), "Ready", fill="black")
+        draw.rectangle((47, 42, 82, 52), fill="black")
+        draw.text((49, 42), "Go", fill="white")
+        after = jpeg_frame(image)
+    else:
+        before = plain_frame(20)
+        after = box_frame(20, (90, 10, 115, 30), (240,) * 3)
+        region = (0.1, 0.4, 0.3, 0.6)
+    assert ordinary_settle_ready(before, after, region) is ready
+    if change == "remote":
+        assert ordinary_settle_ready(
+            before, after, None
+        )  # Structural evidence is sufficient.
+        assert not ordinary_settle_ready(before, plain_frame(100), None)
+    else:
+        pass
 
 
 def jpeg_frame(image: Image.Image) -> ScreenSample:
@@ -529,9 +582,13 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
     ],
 )
 def test_long_wait_task_finishes_within_25_steps(
-    virtual_clock, update_s, reply_s, ready_s, refresh_reply, adaptive
+    virtual_clock, monkeypatch, update_s, reply_s, ready_s, refresh_reply, adaptive
 ):
     now, advance = virtual_clock
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=now))
+    monkeypatch.setattr(
+        browser, "asyncio", SimpleNamespace(sleep=advance, timeout=asyncio.timeout)
+    )
     progress = [plain_frame(shade) for shade in (0, 64, 128, 192)]
     refreshed_progress = [plain_frame(shade) for shade in (32, 96, 160, 224)]
     actionable = plain_frame(255)
@@ -632,18 +689,44 @@ def test_long_wait_task_finishes_within_25_steps(
                 if delayed_local_feedback:
                     feedback_at = now() + 0.8
                 if adaptive:
-                    if refresh_reply in (
-                        "structured-random",
-                        "structured-random-early",
+                    if (
+                        refresh_reply
+                        in (
+                            "structured-random",
+                            "structured-random-early",
+                        )
+                        and mixed_reply
                     ):
                         pacing.action_succeeded(origin=None, surface="tab")
                     else:
                         pacing.action_succeeded(
-                            CENTER_REGION, origin=frame, surface="tab"
+                            CENTER_REGION,
+                            origin=(
+                                current_frame()
+                                if structured_animation and not mixed_reply
+                                else frame
+                            ),
+                            surface="tab",
                         )
                 if not mixed_reply:
-                    await advance(0.4)
-                    frame = current_frame()
+                    if (
+                        adaptive
+                        and (structured_animation or delayed_local_feedback)
+                        and pacing.action_origin is not None
+                    ):
+                        started = now()
+                        released = await browser.BrowserActions.observe_settle(
+                            None,
+                            SimpleNamespace(capture=capture),
+                            pacing.action_origin,
+                            pacing.action_region,
+                            started + browser.ANSWERED_AT_S,
+                            started + browser.SETTLE_S,
+                        )
+                        frame = released if released is not None else current_frame()
+                    else:
+                        await advance(0.4)
+                        frame = current_frame()
                     awaiting_wait_reply = True
                     continue
             awaiting_wait_reply = False
