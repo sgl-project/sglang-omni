@@ -131,8 +131,13 @@ class PageChecks:
             elif move == "reload" and self.page in self.tabs.posted:
                 return True
             else:
-                return await self.page.evaluate(LEAVE_ASKS)
-        except PlaywrightError:
+                async with asyncio.timeout(1):
+                    return any(
+                        await asyncio.gather(
+                            *(frame.evaluate(LEAVE_ASKS) for frame in self.page.frames)
+                        )
+                    )
+        except (PlaywrightError, TimeoutError):
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
 
