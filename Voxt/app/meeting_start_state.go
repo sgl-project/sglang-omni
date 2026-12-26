@@ -25,7 +25,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 	case errors.Is(err, meeting.ErrBusy):
 		return meetingStartViewState{Code: "meeting.busy", Text: translator.T("A meeting is already recording.")}
 	case errors.Is(err, asr.ErrNoGPU):
-		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("This computer has no graphics card this speech model can run on. On Windows, Qwen3-ASR and MOSS need an NVIDIA GeForce RTX 30 series or newer; Qwen3-ASR 1.7B (6bit) and the other local models need an RTX 20 series or newer. All of them need a current driver.")}
+		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver.")}
 	case errors.As(err, &startError) && startError.Guidance == meeting.GuidanceModel:
 		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("Could not load the speech model for meetings: %v", startError.Err)}
 	case errors.As(err, &startError) && startError.Source == meeting.SourceSystem:

@@ -8,8 +8,7 @@ import (
 // TestWithExported: Windows and Linux get the ExecuTorch programs of their own
 // system and the weights both share, under the ids that settings keep, and the
 // MLX weights only to delete them; Macs keep the MLX weights. A draft that a
-// model of MLX weights still uses can be downloaded (RTX 20 cards cannot run the
-// programs).
+// model of MLX weights still uses can be downloaded.
 func TestWithExported(t *testing.T) {
 	replaced := []string{ASRAccurate, ASRFast, ASRMoss}
 	for _, m := range withExported(macCatalog, "darwin") {
