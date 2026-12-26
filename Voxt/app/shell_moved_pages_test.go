@@ -52,7 +52,7 @@ func TestSidebarItems(t *testing.T) {
 		}
 	}
 	a.navigate("/history")
-	for _, name := range []string{"Transcribe", "Translate", "Ask", "App rules", "Lab", "Logs"} {
+	for _, name := range []string{"Transcribe", "Translate", "Rewrite", "App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {
 			t.Errorf("the sidebar has %s at %+v", name, r)
 		}

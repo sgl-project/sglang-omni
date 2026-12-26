@@ -122,7 +122,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// foot (boxLastSlot).
 			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
 				boxModeIcon(context, state.CanSwitch, actions.switchMode)
-				cardTitle(context, i18n.X("voice feature", "Ask")).SingleLine()
+				cardTitle(context, i18n.T("Rewrite")).SingleLine()
 				ui.Box(context).Grow(1).MinWidth(0)
 				// A failed send: Try again, as an icon, its reason in
 				// the line under the header.
@@ -336,7 +336,7 @@ func applyBoxPaste(local *rewriteBoxLocalUI, state rewriteBoxViewState) {
 func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	key := "box-text-" + strconv.Itoa(index)
 	textArea := readingFont(ui.TextAreaBase(context.Key(key), text).
-		Label(i18n.T("More text for Ask")).
+		Label(i18n.T("More text for the rewrite")).
 		Placeholder(state.EditorPlaceholder).
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {

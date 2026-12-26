@@ -33,7 +33,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"language-models", translator.T("AI services"), "Language models services providers API"},
 		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
-		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting instructions rules test"},
+		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
 		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
 		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},

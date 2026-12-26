@@ -236,7 +236,7 @@ func (a *app) boxSync() {
 
 // newBoxWin creates the card's window: an ordinary one, or a panel.
 func (a *app) newBoxWin(panel bool) boxWindow {
-	options := cardWindowOptions(i18n.X("voice feature", "Ask"), boxWinW, boxWinH, nil)
+	options := cardWindowOptions(i18n.T("Rewrite"), boxWinW, boxWinH, nil)
 	options.Panel = panel
 	last := &boxLast{}
 	a.box.last = last

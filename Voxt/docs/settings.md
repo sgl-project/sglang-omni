@@ -154,7 +154,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
 | `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | A screenshot of the window |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Ask |
+| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Rewrite |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
@@ -214,7 +214,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|---|
 | `overlay.position` | string | `bottom` | `bottom`, `top` (else `bottom`) | Position |
 | `overlay.margin` | number | `96` | 0–400 points (clamped) | Distance from the edge. A document with the default of a while, `top` and `152`, loads as `bottom` and `96` |
-| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Ask are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
+| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Rewrite are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
 | `panel.last` | string | absent | the screen dragged on last; a screen without a place of its own takes this one’s | As above |
 | `overlay.opacity` | number | `0.8` | 0.5–1 (clamped) | Opacity |
 | `overlay.radius` | number | `16` | 0–40 points (clamped) | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -231,7 +231,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|
 | `features.transcribe.hotkeys` | array of shortcuts | `[{"keys": "RightOption", "trigger": "tap"}]` | Transcribe |
 | `features.translate.hotkeys` | array of shortcuts | `[{"keys": "RightOption+Shift", "trigger": "tap"}]` | Translate |
-| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Ask |
+| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Rewrite |
 | `features.meeting.hotkeys` | array of shortcuts | absent (none) | Start or end a meeting |
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
@@ -265,7 +265,7 @@ Voxt saves previous versions for built-in edits and writes in the backed-up fold
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Experiments → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -498,8 +498,8 @@ These are only in the settings file: every setting taken out of the window is he
 | `features.returnFinishes` | Return finishes recording | `true` |
 | `features.strictShortcuts` | Strict shortcuts | `false` |
 | `features.translate.cleanup` | Basic clean-up for Translate | `true` |
-| `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |
-| `features.rewrite.polishInstruction` | Polish what you say to Ask | `true` |
+| `features.rewrite.cleanup` | Clean up what you say to Rewrite | `true` |
+| `features.rewrite.polishInstruction` | Polish what you say to Rewrite | `true` |
 | `features.meeting.presentationSeconds` | Longest caption in Subtitles | `0` (3); `3`, `5`, `8` |
 | `features.translate.fallback` | Translate asks first | `""` (none); a language model id |
 | `features.tasksOn` | Show Tasks | `true`; `false` hides Tasks after a restart |

@@ -272,7 +272,7 @@
           "installed": false,
           "size_text": "Built into macOS",
           "status_text": "Ready",
-          "used": "Used by Transcribe, Translate, Ask, Meetings",
+          "used": "Used by Transcribe, Translate, Rewrite, Meetings",
           "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
           "actions": [
             {

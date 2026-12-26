@@ -68,8 +68,8 @@ func TestTranslatePage(t *testing.T) {
 func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
-		"Ask", "Ask needs a speech model", "Ask needs an AI service",
-		"Rules for Ask",
+		"Rewrite", "Rewrite needs a speech model", "Rewrite needs an AI service",
+		"Rules for Rewrite",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
