@@ -14,6 +14,7 @@ if(MSVC)
   set(OMNI_NO_FP_CONTRACT /fp:precise)
   # note (XXXXRT): the programs need AVX2 anyway, and these loops are only fast if the compiler vectorizes them.
   set(OMNI_FAST_LOOPS "/arch:AVX2;/fp:fast")
+  set(OMNI_ANY_CPU_LOOPS "/fp:fast")
   set(OMNI_PLATFORM_LIBS icu normaliz ws2_32)
   add_compile_options(/utf-8 /bigobj /Zc:__cplusplus)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
@@ -21,6 +22,7 @@ else()
   set(OMNI_WARNINGS -Wall -Wextra)
   set(OMNI_NO_FP_CONTRACT -ffp-contract=off)
   set(OMNI_FAST_LOOPS "-O3;-mavx2;-mfma;-ffast-math")
+  set(OMNI_ANY_CPU_LOOPS "-O3;-ffast-math")
   find_package(ICU REQUIRED COMPONENTS uc)
   set(OMNI_PLATFORM_LIBS ICU::uc)
   # note (XXXXRT): glibc takes a thread's thread-local storage from its stack, and the CUDA libraries' does not fit civetweb's default of 100 KB.
@@ -31,7 +33,7 @@ find_package(executorch 1.7 REQUIRED)
 # note (XXXXRT): FindCUDAToolkit wants nvcc, which neither these servers nor the CUDA packages of PyTorch have.
 find_path(CUDART_INCLUDE_DIR cuda_runtime.h HINTS ENV CUDA_PATH PATH_SUFFIXES include REQUIRED)
 if(WIN32)
-  # note (XXXXRT): ExecuTorch's DLLs have it inside too, so nothing needs cudart64_13.dll.
+  # note (XXXXRT): ExecuTorch's DLLs have it inside too. The exported programs still import cudart64_13.dll, which build_executorch_windows.ps1 puts beside the servers.
   set(CUDART_NAMES cudart_static)
 else()
   set(CUDART_NAMES cudart libcudart.so.13)
@@ -118,8 +120,9 @@ add_executable(qwen3_asr_server
   src/qwen3_asr/qwen3_asr_transcriber.cpp
   src/qwen3_asr_server.cpp
   src/silero_vad/silero_vad.cpp)
+# note (XXXXRT): Voxt also runs Silero here for the models that need no AVX2.
 set_source_files_properties(src/silero_vad/silero_vad.cpp PROPERTIES
-  COMPILE_OPTIONS "${OMNI_FAST_LOOPS}")
+  COMPILE_OPTIONS "${OMNI_ANY_CPU_LOOPS}")
 
 add_executable(moss_transcribe_diarize_server
   ../src/moss/moss_realtime.cpp

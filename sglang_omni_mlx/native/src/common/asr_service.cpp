@@ -253,10 +253,14 @@ class AsrService : public omni_server::Service {
 public:
   AsrService(const std::filesystem::path &directory, const ModelLoader &load,
              int max_batch,
-             const std::optional<omni_server::BatchRunner> &batch_runner) {
+             const std::optional<omni_server::BatchRunner> &batch_runner,
+             bool needs_gpu) {
     worker_ = std::make_unique<TranscriptionWorker>(
         [&]() {
-          omni_server::RequireGpu();
+          if (needs_gpu) {
+            omni_server::RequireGpu();
+          } else {
+          }
           model_ = load(directory);
           model_->WarmKernels();
         },
@@ -380,10 +384,11 @@ omni_server::ServedKind CreateServedKind(const ServedKind &kind) {
   return {
       kind.model_kind,
       [load = kind.load, max_batch = kind.max_batch,
-       batch_runner =
-           kind.batch_runner](const std::filesystem::path &directory) {
-        return std::make_unique<AsrService>(
-            directory, load, max_batch ? max_batch() : 1, batch_runner);
+       batch_runner = kind.batch_runner,
+       needs_gpu = kind.needs_gpu](const std::filesystem::path &directory) {
+        return std::make_unique<AsrService>(directory, load,
+                                            max_batch ? max_batch() : 1,
+                                            batch_runner, needs_gpu);
       },
       kind.flags,
       kind.check_flags,

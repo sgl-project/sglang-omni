@@ -15,6 +15,8 @@ int main(int argc, char **argv) {
   // Voxt passes the realtime flags to every kind.
   asr_service::ServedKind silero_vad = qwen3_asr;
   silero_vad.model_kind = "silero_vad";
+  // It also serves the GPUs older than the programs need.
+  silero_vad.needs_gpu = false;
   silero_vad.load = [](const std::filesystem::path &model_directory) {
     return std::make_unique<silero_vad::SileroVADModel>(model_directory);
   };

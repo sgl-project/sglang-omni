@@ -83,6 +83,8 @@ struct ServedKind {
   std::function<int()> max_batch;
   // How the worker decodes a batch; a kind without one decodes one at a time.
   std::optional<omni_server::BatchRunner> batch_runner;
+  // Whether it refuses to load on a machine whose GPU the engine cannot use.
+  bool needs_gpu = true;
 };
 
 // A form field as given, or as an integer or a finite number; the latter two
