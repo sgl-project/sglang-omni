@@ -332,8 +332,9 @@ POLITE = r"^(?:请|麻烦你?|帮我|帮忙|给我)*"
 DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
 # note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
 INPUT_FIELD_OR_METHOD = re.compile(
-    DICTATE_PREFIX
-    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+    DICTATE_PREFIX + r"输入(?:框(?:[里内中填]|是哪|清空)"
+    r"|法(?:切换|[切换改][到回成]|改为|换一下|打不出)"
+    r"|[框法](?:在|的|怎么|如何))"
 )
 DICTATE = re.compile(
     DICTATE_PREFIX
