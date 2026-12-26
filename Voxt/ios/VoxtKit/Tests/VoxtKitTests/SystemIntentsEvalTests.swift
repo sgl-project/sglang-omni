@@ -317,7 +317,7 @@ import Testing
 
         // Control Center / Lock Screen / Action Button widget.
         #expect(controlWidget.contains("struct VoxtRecordControlWidget: ControlWidget"))
-        #expect(controlWidget.contains("StartVoxtRecordingIntent()"))
+        #expect(controlWidget.contains("StartVoxtRecordingIntent(toggleIfRecording: true)"))
         #expect(bundle.contains("VoxtRecordControlWidget()"))
 
         // Indexed entities + composable vocal intents.

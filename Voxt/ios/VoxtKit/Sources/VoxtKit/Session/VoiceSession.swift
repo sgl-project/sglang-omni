@@ -2320,6 +2320,12 @@ public final class VoiceSession: ObservableObject {
                 return label.isEmpty ? settings.languageModel.preset : label
             }()
             let reportedLlmProvider: String = llmRan ? llmLabel : ""
+            let reportedLlmModel: String? = {
+                guard llmRan else { return nil }
+                if let localModel = settings.speech.localCleanupName(for: feature) { return localModel }
+                let configured = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                return configured.isEmpty ? llmLabel : configured
+            }()
             let entryMetrics = HistoryPerformanceMetrics(
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
@@ -2327,6 +2333,7 @@ public final class VoiceSession: ObservableObject {
                 llmMs: reportedLlmMs,
                 speechEngine: speechLabel,
                 llmProvider: reportedLlmProvider,
+                llmModel: reportedLlmModel,
                 path: path,
                 headStart: usedHeadStart ? "hit" : "miss",
                 tokPerSec: aneRun?.tokPerSec,

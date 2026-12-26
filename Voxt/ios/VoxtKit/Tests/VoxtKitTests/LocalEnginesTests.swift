@@ -1032,6 +1032,97 @@ struct NegatedChangeTests {
         #expect(calls.all.last == "unload", "replaced models never load the 1.7B again")
     }
 
+    @Test func compiledTakesTurnsArmsTurnFolderWithoutSwappingASR() async throws {
+        let fm = FileManager.default
+        let folder = scratchDirectory()
+        let records = scratchDirectory()
+        let savedRecords = ModelLoad.records
+        ModelLoad.records = records
+        defer {
+            ModelLoad.records = savedRecords
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: folder)
+            try? fm.removeItem(at: records)
+        }
+        // Build minimal valid coreai-08b package shape (passes LocalInstall.check without real weights).
+        let modelDir = folder.appendingPathComponent(LocalCleanupChoice.qwen35_08B.folder, isDirectory: true)
+        try fm.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try Data([0]).write(to: modelDir.appendingPathComponent("embed.q8"))
+        try Data([0]).write(to: modelDir.appendingPathComponent("vocab.gguf"))
+        for pkg in ["head.aimodel", "chunk_L0-1.aimodel"] {
+            let d = modelDir.appendingPathComponent(pkg, isDirectory: true)
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            for f in ["main.hash", "main.mlirb", "metadata.json"] {
+                try Data("{}".utf8).write(to: d.appendingPathComponent(f))
+            }
+        }
+        // Mark qwen3.5-0.8B as already compiled under current OS install, with zero prior crash marks.
+        try Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(
+            to: records.appendingPathComponent(LocalCleanupChoice.qwen35_08B.rawValue),
+            options: .atomic
+        )
+        #expect(ModelLoad.isCompiled(LocalCleanupChoice.qwen35_08B))
+        #expect(LocalInstall.unfinishedLoads(folder, .qwen35_08B) == 0)
+
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let models = try cache.models(
+            folder: folder,
+            cleanup: true,
+            .qwen35_08B,
+            .qwen3_17B,
+            takesTurns: true,
+            unloadsAfterUse: true
+        )
+        for _ in 0..<200 where LocalEngines.readiness.cleanup == .loading {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(LocalEngines.readiness.cleanup == .ready, "expected ready without dummy prepare swap, got \(LocalEngines.readiness.cleanup)")
+        #expect(models.cleans, "turnFolder must be armed immediately for compiled takesTurns model")
+        #expect(calls.all == ["load"], "already-compiled takesTurns must not unload/reload ASR for a dummy prepare")
+    }
+
+    @Test func onDemandTakeEndedClearsActiveTurnMarkWithoutReloadingRecognition() async throws {
+        let fm = FileManager.default
+        let dir = scratchDirectory()
+        defer { try? fm.removeItem(at: dir) }
+        let mark = LocalInstall.loadMark(dir, .qwen35_08B)
+        try "1".write(to: mark, atomically: true, encoding: .utf8)
+
+        let calls = OutsideCalls()
+        let models = try LocalModels(outside: calls.recognition, vocab: "/nowhere", takesTurns: true, unloadsAfterUse: true, mark: mark)
+        models.recordTurnCleanupAttachedForTesting()
+        models.takeEnded()
+        try await models.run {}
+
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 0, "completed on-demand turn must clear load mark")
+        #expect(LocalInstall.killedLoads(dir, .qwen35_08B) == nil)
+        #expect(calls.all == ["load"], "on-demand takeEnded must not reload recognition")
+    }
+
+    @Test func onDemandTakeEndedPreservesPriorCrashMarkWhenTurnDidNotRun() async throws {
+        let fm = FileManager.default
+        let dir = scratchDirectory()
+        defer {
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: dir)
+        }
+        let mark = LocalInstall.loadMark(dir, .qwen35_08B)
+        try "1".write(to: mark, atomically: true, encoding: .utf8)
+
+        let calls = OutsideCalls()
+        let cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let models = try cache.models(folder: dir, cleanup: false, .qwen35_08B, .qwen3_17B, takesTurns: true, unloadsAfterUse: true)
+        models.takeEnded()
+        try await models.run {}
+
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 1, "prior crash mark must survive takeEnded when no turn ran")
+        #expect(cache.unloadIdle { true })
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 1, "prior crash mark must survive idle unload when no turn ran")
+        #expect(calls.all == ["load", "unload"])
+    }
+
     /// On a real clean-up model: the 1.7B is let go before the clean-up loads and is back after the take; staying
     /// together it is never let go.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
@@ -1662,6 +1753,183 @@ extension LocalEnginesTests {
         #expect(LocalEngines.readiness.cleanup == .notInstalled)
         _ = try? cache.models(folder: dir, cleanup: true, .qwen3_4B)
         #expect(LocalEngines.readiness.cleanup == .released(.idle))
+    }
+
+    @Test func preloadCleanupOnlyInstallsFromDownloadedStagingAndTransitionsState() async throws {
+        let fm = FileManager.default
+        let root = scratchDirectory()
+        let models = root.appendingPathComponent("Models")
+        let downloaded = root.appendingPathComponent("v1")
+        let before = LocalEngines.readiness
+        let savedChanged = LocalEngines.readinessChanged
+        let savedPrepare = LocalEngines.prepare
+        let savedLoadCleanupOnly = LocalEngines.loadCleanupOnly
+        let savedForget = LocalEngines.forgetFailures
+        defer {
+            LocalEngines.readinessChanged = savedChanged
+            LocalEngines.prepare = savedPrepare
+            LocalEngines.loadCleanupOnly = savedLoadCleanupOnly
+            LocalEngines.forgetFailures = savedForget
+            LocalEngines.update { $0 = before }
+            try? fm.removeItem(at: root)
+        }
+
+        let files = try makeDownloadableModels(root.appendingPathComponent("pkg"))
+        try writeSet(models, files, [LocalInstall.asr])
+        try "v1".write(to: models.appendingPathComponent(".\(LocalInstall.asr).release"), atomically: true, encoding: .utf8)
+        try writeSet(downloaded, files, LocalCleanupChoice.qwen3_4B.parts)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var observedInstallingWithChoice = false
+        LocalEngines.readinessChanged = { r in
+            if case .installing = r.cleanup, r.loadedCleanup == .qwen3_4B {
+                lock.withLock { observedInstallingWithChoice = true }
+            }
+        }
+        LocalInstall.register(models: models, downloaded: downloaded)
+        LocalEngines.preloadCleanupOnly(.qwen3_4B, busy: false)
+
+        await waitUntil(seconds: 5) {
+            fm.fileExists(atPath: models.appendingPathComponent(LocalCleanupChoice.qwen3_4B.folder).path)
+                && fm.fileExists(atPath: models.appendingPathComponent(LocalCleanupChoice.qwen3_4B.vocab).path)
+        }
+        #expect(fm.fileExists(atPath: models.appendingPathComponent(LocalCleanupChoice.qwen3_4B.folder).path))
+        #expect(fm.fileExists(atPath: models.appendingPathComponent(LocalCleanupChoice.qwen3_4B.vocab).path))
+        #expect(lock.withLock { observedInstallingWithChoice })
+    }
+
+    @Test func preloadCleanupOnlySurfacesExplicitMissingFailureWithLoadedCleanupChoice() async throws {
+        let fm = FileManager.default
+        let root = scratchDirectory()
+        let models = root.appendingPathComponent("Models")
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        let before = LocalEngines.readiness
+        let savedLoadCleanupOnly = LocalEngines.loadCleanupOnly
+        let savedForget = LocalEngines.forgetFailures
+        defer {
+            LocalEngines.loadCleanupOnly = savedLoadCleanupOnly
+            LocalEngines.forgetFailures = savedForget
+            LocalEngines.update { $0 = before }
+            try? fm.removeItem(at: root)
+        }
+
+        LocalInstall.register(models: models)
+        LocalEngines.preloadCleanupOnly(.qwen3_4B, busy: false)
+        await waitUntil(seconds: 3) { LocalEngines.readiness.loadedCleanup == .qwen3_4B }
+
+        let state = LocalEngines.readiness
+        var isExplicitFailure = false
+        switch state.cleanup {
+        case .failed, .damaged: isExplicitFailure = true
+        default: isExplicitFailure = false
+        }
+        #expect(isExplicitFailure, "expected explicit failed/damaged on tap, got \(state.cleanup)")
+        #expect(state.loadedCleanup == .qwen3_4B, "loadedCleanup must stay set on failure so UI displays it, got \(String(describing: state.loadedCleanup))")
+    }
+
+    @Test func preloadCleanupOnlyRefusedSurfacesFailureWithLoadedCleanupChoice() async throws {
+        let fm = FileManager.default
+        let root = scratchDirectory()
+        let models = root.appendingPathComponent("Models")
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        let before = LocalEngines.readiness
+        let savedLoadCleanupOnly = LocalEngines.loadCleanupOnly
+        let savedForget = LocalEngines.forgetFailures
+        defer {
+            LocalEngines.loadCleanupOnly = savedLoadCleanupOnly
+            LocalEngines.forgetFailures = savedForget
+            LocalEngines.update { $0 = before }
+            try? fm.removeItem(at: root)
+        }
+
+        LocalInstall.register(models: models, refused: { .notInstalled })
+        LocalEngines.preloadCleanupOnly(.qwen3_4B, busy: false)
+        await waitUntil(seconds: 3) { LocalEngines.readiness.loadedCleanup == .qwen3_4B }
+
+        let state = LocalEngines.readiness
+        var isFailed = false
+        if case .failed = state.cleanup { isFailed = true }
+        #expect(isFailed, "expected explicit failed when catalog refuses 4B on user tap, got \(state.cleanup)")
+        #expect(state.loadedCleanup == .qwen3_4B)
+    }
+
+    @Test func preloadCleanupOnlyWithLoadedASRRecoversFromUnusableAndKeepsLoadedCleanup() async throws {
+        let fm = FileManager.default
+        let folder = scratchDirectory()
+        let before = LocalEngines.readiness
+        defer {
+            LocalEngines.update { $0 = before }
+            try? fm.removeItem(at: folder)
+        }
+        final class StubOutside: @unchecked Sendable, StreamingSpeechEngine {
+            func transcribe(_ input: SpeechInput) async throws -> String { "ok" }
+            func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? { nil }
+            var recognition: OutsideRecognition { OutsideRecognition(engine: self, load: {}, unload: {}) }
+        }
+        let calls = StubOutside(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        _ = try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false)
+
+        cache.preloadCleanupOnly(.qwen3_4B, folder: folder, busy: false)
+        await waitUntil(seconds: 3) { !cache.loadInFlight && LocalEngines.readiness.cleanup != .loading }
+        let first = LocalEngines.readiness
+        var firstIsFailure = false
+        switch first.cleanup {
+        case .failed, .damaged: firstIsFailure = true
+        default: firstIsFailure = false
+        }
+        #expect(firstIsFailure, "expected explicit failure when 4B missing with ASR loaded, got \(first.cleanup)")
+        #expect(first.loadedCleanup == .qwen3_4B)
+
+        // Second explicit tap after .unusable must retry and report failure again (not silently return).
+        LocalEngines.update { $0.cleanup = .released(.idle) }
+        cache.forgetFailures()
+        cache.preloadCleanupOnly(.qwen3_4B, folder: folder, busy: false)
+        await waitUntil(seconds: 3) { !cache.loadInFlight && LocalEngines.readiness.cleanup != .loading && LocalEngines.readiness.cleanup != .released(.idle) }
+        #expect(LocalEngines.readiness.loadedCleanup == .qwen3_4B)
+    }
+
+    @Test func localInstallPrepareSetsLoadedASRAndLoadedCleanupDuringInstall() async throws {
+        let fm = FileManager.default
+        let root = scratchDirectory()
+        let models = root.appendingPathComponent("Models")
+        let downloaded = root.appendingPathComponent("v1")
+        let before = LocalEngines.readiness
+        let savedChanged = LocalEngines.readinessChanged
+        let savedPrepare = LocalEngines.prepare
+        defer {
+            LocalEngines.readinessChanged = savedChanged
+            LocalEngines.prepare = savedPrepare
+            LocalEngines.update { $0 = before }
+            try? fm.removeItem(at: root)
+        }
+
+        let files = try makeDownloadableModels(root.appendingPathComponent("pkg"))
+        try writeSet(downloaded, files, [LocalInstall.asr] + LocalCleanupChoice.qwen3_4B.parts)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var sawASR = false
+        nonisolated(unsafe) var sawCleanup = false
+        LocalEngines.readinessChanged = { r in
+            lock.withLock {
+                if case .installing = r.asr, r.loadedASR == .qwen3_06B { sawASR = true }
+                if case .installing = r.cleanup, r.loadedCleanup == .qwen3_4B { sawCleanup = true }
+            }
+        }
+        LocalInstall.register(models: models, downloaded: downloaded)
+        var s = AppSettings().speech
+        s.engine = .local
+        s.localRecognition = .qwen3_06B
+        s.localCleanup = true
+        s.localCleanupModel = .qwen3_4B
+        _ = LocalEngines.prepare?(s)
+
+        await waitUntil(seconds: 5) {
+            fm.fileExists(atPath: models.appendingPathComponent(LocalInstall.asr).path)
+                && fm.fileExists(atPath: models.appendingPathComponent(LocalCleanupChoice.qwen3_4B.folder).path)
+        }
+        #expect(lock.withLock { sawASR }, "prepare must set loadedASR during install")
+        #expect(lock.withLock { sawCleanup }, "prepare must set loadedCleanup during install")
     }
 }
 #endif

@@ -162,3 +162,6 @@
 "Wait for Transcript" = "전사 완료 대기";
 "What would you like to ask?" = "무엇을 물어볼까요?";
 "You do not have any Voxt recordings yet." = "아직 Voxt 녹음이 없습니다.";
+"Toggle if Recording" = "녹음 중이면 중지";
+"Send Latest Note" = "최신 메모 보내기";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "제어 센터, 잠금 화면 또는 동작 버튼에서 백그라운드 Voxt 녹음을 시작하거나 중지합니다.";

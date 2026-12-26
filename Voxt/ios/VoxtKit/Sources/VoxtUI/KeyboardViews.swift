@@ -213,6 +213,31 @@ struct KeyboardSettings: View {
 
                 if !inKeyboardMicActive {
                     Section {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            Text(L("Auto-close mic when idle"))
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Picker(L("Auto-close mic when idle"), selection: $model.settings.keyboard.idleTimeout) {
+                                Text(L("After each take")).tag(AppSettings.BackgroundMicIdleTimeout.afterEachUse)
+                                Text(L("5 min")).tag(AppSettings.BackgroundMicIdleTimeout.fiveMinutes)
+                                Text(L("30 min")).tag(AppSettings.BackgroundMicIdleTimeout.thirtyMinutes)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .accessibilityIdentifier("keyboard.idleTimeout")
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        VoxtSectionHeader(L("Background standby"))
+                            .textCase(nil)
+                    } footer: {
+                        Text(L("Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Section {
                         Toggle(L("Prepare background mic on launch"), isOn: $model.settings.keyboard.ready)
                             .voxtText(.body)
                             .accessibilityIdentifier("keyboard.ready")
@@ -231,11 +256,11 @@ struct KeyboardSettings: View {
                     )
                     VoxtStepRow(
                         step: 2,
-                        text: L("Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.")
+                        text: L("Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout.")
                     )
                     VoxtStepRow(
                         step: 3,
-                        text: L("Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.")
+                        text: L("After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume.")
                     )
                 }
 

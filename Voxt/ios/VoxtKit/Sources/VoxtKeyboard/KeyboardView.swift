@@ -749,7 +749,11 @@ public struct KeyboardView: View {
                         model.openLocalModelsToCompile()
                     }
                 } else {
-                    Text(K("Open Voxt once so iOS keeps the mic ready"))
+                    Text(
+                        model.idleTimeoutMinutes == 0
+                            ? K("Mic closes after each take. Tap to open Voxt")
+                            : String(format: K("Mic closes after %d min idle. Tap to open Voxt"), model.idleTimeoutMinutes)
+                    )
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .multilineTextAlignment(.center)
@@ -982,6 +986,7 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$waitingMessage.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$showPausedWhileClosedPill.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$compileNeededModel.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$idleTimeoutMinutes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)

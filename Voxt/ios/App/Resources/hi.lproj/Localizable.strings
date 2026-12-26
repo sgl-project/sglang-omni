@@ -162,3 +162,6 @@
 "Wait for Transcript" = "ट्रांसक्रिप्ट की प्रतीक्षा करें";
 "What would you like to ask?" = "आप क्या पूछना चाहते हैं?";
 "You do not have any Voxt recordings yet." = "आपके पास अभी कोई Voxt रिकॉर्डिंग नहीं है।";
+"Toggle if Recording" = "रिकॉर्डिंग होने पर रोकें";
+"Send Latest Note" = "नवीनतम नोट भेजें";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "कंट्रोल सेंटर, लॉक स्क्रीन या एक्शन बटन से बैकग्राउंड Voxt रिकॉर्डिंग शुरू या बंद करें।";

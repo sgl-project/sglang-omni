@@ -515,4 +515,31 @@ private final class InMemoryCloudKVForV3: CloudKeyValueBacking, @unchecked Senda
         #expect(dst.dictionary.speechContext == "Quarterly architecture review on vLLM and SGLang")
         #expect(dst.dictionary.advancedEnabled == true)
     }
+
+    @Test func backgroundMicIdleTimeoutDefaultsToFiveMinutesAndRoundTrips() throws {
+        let legacyJSON = #"{"ready":true}"#
+        let legacy = try JSONDecoder().decode(AppSettings.Keyboard.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.ready == true)
+        #expect(legacy.idleTimeout == .fiveMinutes)
+        #expect(legacy.idleTimeout.duration == .seconds(300))
+        #expect(legacy.idleTimeout.minutes == 5)
+
+        let unknownJSON = #"{"ready":true,"idleTimeout":"forever"}"#
+        let unknown = try JSONDecoder().decode(AppSettings.Keyboard.self, from: Data(unknownJSON.utf8))
+        #expect(unknown.idleTimeout == .fiveMinutes)
+
+        for (mode, secs, mins) in [
+            (AppSettings.BackgroundMicIdleTimeout.afterEachUse, Duration.zero, 0),
+            (.fiveMinutes, .seconds(300), 5),
+            (.thirtyMinutes, .seconds(1800), 30),
+        ] {
+            var kb = AppSettings.Keyboard()
+            kb.idleTimeout = mode
+            let data = try JSONEncoder().encode(kb)
+            let decoded = try JSONDecoder().decode(AppSettings.Keyboard.self, from: data)
+            #expect(decoded.idleTimeout == mode)
+            #expect(decoded.idleTimeout.duration == secs)
+            #expect(decoded.idleTimeout.minutes == mins)
+        }
+    }
 }

@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "Удерживайте, чтобы говорить, или нажмите для записи";
 "Insert" = "Вставить";
 "Keep recording" = "Продолжать запись";
+"Mic closes after %d min idle. Tap to open Voxt" = "Микрофон выключается через %d мин простоя. Нажмите, чтобы открыть Voxt";
+"Mic closes after each take. Tap to open Voxt" = "Микрофон выключается после каждой записи. Нажмите, чтобы открыть Voxt";
 "Next" = "Далее";
 "Next keyboard" = "Следующая клавиатура";
 "Open Voxt" = "Открыть Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "Откройте Voxt один раз, чтобы iOS держала микрофон готовым";
 "Paused while closed" = "Пауза при закрытии";
 "Recording stopped when keyboard closed — saved in History." = "Запись остановлена при закрытии клавиатуры — сохранено в истории.";
 "Recording stopped when keyboard closed." = "Запись остановлена при закрытии клавиатуры.";

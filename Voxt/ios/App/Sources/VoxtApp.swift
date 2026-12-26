@@ -50,6 +50,9 @@ struct VoxtApp: App {
                     // loads at launch when chosen, so the first recording does not wait minutes for the models
                     if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
                     LocalEngines.preload(model.settings.speech)
+                    if #available(iOS 18.0, *) {
+                        VoxtAppShortcutsProvider.updateAppShortcutParameters()
+                    }
                 }
                 #endif
                 .onOpenURL { url in

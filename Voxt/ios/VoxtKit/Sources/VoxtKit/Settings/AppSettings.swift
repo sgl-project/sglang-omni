@@ -506,6 +506,30 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// How long the main app holds the background microphone open while idle (used only when
+    /// background mic mode is active, e.g. on-device ANE speech or manual host-app mode).
+    public enum BackgroundMicIdleTimeout: String, Codable, CaseIterable, Sendable {
+        case afterEachUse = "after_each_use"
+        case fiveMinutes = "5m"
+        case thirtyMinutes = "30m"
+
+        public var duration: Duration {
+            switch self {
+            case .afterEachUse: .zero
+            case .fiveMinutes: .seconds(300)
+            case .thirtyMinutes: .seconds(1800)
+            }
+        }
+
+        public var minutes: Int {
+            switch self {
+            case .afterEachUse: 0
+            case .fiveMinutes: 5
+            case .thirtyMinutes: 30
+            }
+        }
+    }
+
     /// The Voxt keyboard (iOS only).
     public struct Keyboard: Codable, Equatable, Sendable {
         public init() {}
@@ -517,6 +541,20 @@ public struct AppSettings: Codable, Equatable, Sendable {
         /// Set to true once the user has chosen or dismissed the one-time prompt
         /// offering experimental in-keyboard recording (shown in Onboarding or Home).
         public var inKeyboardMicPromptDismissed = false
+        /// Idle timeout before releasing the main-app background microphone hold.
+        public var idleTimeout: BackgroundMicIdleTimeout = .fiveMinutes
+
+        enum CodingKeys: String, CodingKey {
+            case ready, inKeyboardMicPromptDismissed, idleTimeout
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
+            inKeyboardMicPromptDismissed = try c.decodeIfPresent(Bool.self, forKey: .inKeyboardMicPromptDismissed) ?? false
+            let rawTimeout = try c.decodeIfPresent(String.self, forKey: .idleTimeout)
+            idleTimeout = rawTimeout.flatMap(BackgroundMicIdleTimeout.init) ?? .fiveMinutes
+        }
     }
 
     public struct Dictionary: Codable, Equatable, Sendable {

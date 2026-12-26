@@ -396,9 +396,6 @@ extension AppModel {
             settings.connectors.append(config)
         }
         saveNow()
-        if config.connected {
-            markFeatureUsed(.connectorsAutoSave)
-        }
     }
 
     public func removeOrDisconnectConnector(id: String) {
@@ -617,16 +614,116 @@ extension AppModel {
         }
         upsertConnector(config)
 
-        // For Linear, opportunistically fetch teams once so `save_issue` has a valid default team ready.
-        if config.voxtKind == .linear && config.destination == nil,
-           tools.contains(where: { $0.name.lowercased() == "list_teams" })
-        {
-            if let teams = try? await fetchLinearTeams(connectorID: id), teams.count == 1 {
-                config.destination = teams[0].asDestination
-                upsertConnector(config)
-            }
+        // Opportunistically fetch destinations once when none is selected so single-target workspaces work out of the box.
+        let autoDiscoverKinds: Set<VoxtConnectorKind> = [.linear, .confluence, .jira, .asana, .clickup, .monday, .github]
+        if config.destination == nil, autoDiscoverKinds.contains(config.voxtKind),
+           let options = try? await fetchConnectorDestinations(connectorID: id), options.count == 1 {
+            config.destination = options[0].asDestination
+            upsertConnector(config)
         }
         return config
+    }
+
+    /// Unified destination discovery across all 12 curated connectors.
+    public func fetchConnectorDestinations(connectorID: String, query: String = "") async throws -> [ConnectorDestinationOption] {
+        guard let config = connector(id: connectorID) else { return [] }
+        switch config.voxtKind {
+        case .linear:
+            return try await fetchLinearTeams(connectorID: connectorID)
+        case .notion:
+            return try await searchNotionDestinations(connectorID: connectorID, query: query)
+        case .confluence:
+            guard let cloud = try await fetchAtlassianCloudID(config: config) else { return [] }
+            let toolName = firstAvailableTool(in: config, candidates: ["getConfluenceSpaces", "listConfluenceSpaces"]) ?? "getConfluenceSpaces"
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: ["cloudId": cloud])
+            return Self.parseDestinationOptions(fromMCPResultJSON: raw, kind: "confluence_space").map {
+                ConnectorDestinationOption(id: "\(cloud)|\($0.id)", label: $0.label, kind: "confluence_space")
+            }
+        case .jira:
+            guard let cloud = try await fetchAtlassianCloudID(config: config) else { return [] }
+            let toolName = firstAvailableTool(in: config, candidates: ["getVisibleJiraProjects", "getVisibleJiraProjectsForUser", "listJiraProjects"]) ?? "getVisibleJiraProjects"
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: ["cloudId": cloud])
+            return Self.parseJiraProjectOptions(fromMCPResultJSON: raw, cloudID: cloud)
+        case .asana:
+            let wsTool = firstAvailableTool(in: config, candidates: ["asana_list_workspaces", "list_workspaces"]) ?? "asana_list_workspaces"
+            let wsRaw = try await callMCPToolRaw(config: config, toolName: wsTool, arguments: [:])
+            let workspaces = Self.parseDestinationOptions(fromMCPResultJSON: wsRaw, kind: "asana_workspace")
+            guard let firstWS = workspaces.first else { return [] }
+            if let projTool = firstAvailableTool(in: config, candidates: ["asana_search_projects", "search_projects", "get_projects", "list_projects"]) {
+                let args: [String: Any] = projTool.contains("search")
+                    ? ["workspace": firstWS.id, "name_pattern": query.isEmpty ? ".*" : query]
+                    : ["workspace": firstWS.id]
+                if let projRaw = try? await callMCPToolRaw(config: config, toolName: projTool, arguments: args) {
+                    let projects = Self.parseDestinationOptions(fromMCPResultJSON: projRaw, kind: "asana_project")
+                    if !projects.isEmpty {
+                        return projects.map {
+                            ConnectorDestinationOption(id: "\(firstWS.id)|\($0.id)", label: $0.label, kind: "asana_project")
+                        }
+                    }
+                }
+            }
+            return workspaces
+        case .github:
+            let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            var searchQuery = trimmedQuery
+            if searchQuery.isEmpty, let meTool = firstAvailableTool(in: config, candidates: ["get_me"]) {
+                if let meRaw = try? await callMCPToolRaw(config: config, toolName: meTool, arguments: [:]),
+                   let login = Self.extractStringField(fromMCPResultJSON: meRaw, key: "login") {
+                    searchQuery = "user:\(login)"
+                }
+            }
+            let toolName = firstAvailableTool(in: config, candidates: ["search_repositories"]) ?? "search_repositories"
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: ["query": searchQuery.isEmpty ? "is:public" : searchQuery])
+            return Self.parseGitHubRepoOptions(fromMCPResultJSON: raw)
+        case .todoist:
+            let toolName = firstAvailableTool(in: config, candidates: ["find-projects", "find_projects", "get_projects", "list_projects"]) ?? "find-projects"
+            let args: [String: Any] = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [:] : ["searchText": query]
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: args)
+            return Self.parseDestinationOptions(fromMCPResultJSON: raw, kind: "project_id")
+        case .clickup:
+            let toolName = firstAvailableTool(in: config, candidates: ["clickup_get_workspace_hierarchy", "get_workspace_hierarchy"]) ?? "clickup_get_workspace_hierarchy"
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: [:])
+            return Self.parseClickUpListOptions(fromMCPResultJSON: raw)
+        case .monday:
+            let toolName = firstAvailableTool(in: config, candidates: ["get_boards", "list_boards", "monday_get_boards"]) ?? "get_boards"
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: [:])
+            return Self.parseDestinationOptions(fromMCPResultJSON: raw, kind: "board_id")
+        case .hubspot:
+            let toolName = firstAvailableTool(in: config, candidates: ["search_crm_objects", "crm_list_objects", "list_crm_objects"]) ?? "search_crm_objects"
+            var args: [String: Any] = ["objectType": "deal", "limit": 20]
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { args["query"] = trimmed }
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: args)
+            return Self.parseHubSpotRecordOptions(fromMCPResultJSON: raw, defaultType: "deal")
+        case .feishu, .lark, .custom:
+            return []
+        }
+    }
+
+    private func firstAvailableTool(in config: KotoMCPServerConfig, candidates: [String]) -> String? {
+        for name in candidates {
+            if let hit = config.discoveredTools.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                return hit.name
+            }
+        }
+        return nil
+    }
+
+    private func callMCPToolRaw(config: KotoMCPServerConfig, toolName: String, arguments: [String: Any]) async throws -> String {
+        let argsJSON = try KotoMCPArgumentMapper.encodeArgumentsJSON(arguments)
+        let res = try await withMCPRefreshRetry(config: config) { headers in
+            let r = try await self.core.mcpToolsCall(
+                MCPToolsCallRequest(endpoint: config.endpoint, headers: headers, toolName: toolName, argumentsJSON: argsJSON)
+            )
+            return (r, r.unauthorized == true)
+        }
+        return res.resultJSON ?? ""
+    }
+
+    private func fetchAtlassianCloudID(config: KotoMCPServerConfig) async throws -> String? {
+        let toolName = firstAvailableTool(in: config, candidates: ["getAccessibleAtlassianResources"]) ?? "getAccessibleAtlassianResources"
+        let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: [:])
+        return Self.parseDestinationOptions(fromMCPResultJSON: raw, kind: "cloud").first?.id
     }
 
     /// Queries Linear `list_teams` so users can choose a default Team in the detail screen.
@@ -782,6 +879,7 @@ extension AppModel {
         updatedEntry.meeting = updatedMeeting
         _ = try? historyStore.replace(updatedEntry)
         reloadHistory()
+        markFeatureUsed(.connectorsAutoSave)
         if session.currentEntryID == updatedEntry.id {
             session.applySentReceipt(receipt)
         }
@@ -872,6 +970,7 @@ extension AppModel {
         updatedArtifact.summary.upsertReceipt(receipt)
         try? historyStore.saveArtifact(updatedArtifact)
         reloadSummaries()
+        markFeatureUsed(.connectorsAutoSave)
         if session.currentArtifactID == updatedArtifact.id {
             session.applySentReceipt(receipt)
         }
@@ -933,6 +1032,14 @@ extension AppModel {
         case .notion: return "Notion"
         case .lark: return "Lark"
         case .linear: return "Linear"
+        case .confluence: return "Confluence"
+        case .asana: return "Asana"
+        case .jira: return "Jira"
+        case .github: return "GitHub"
+        case .todoist: return "Todoist"
+        case .clickup: return "ClickUp"
+        case .monday: return "monday.com"
+        case .hubspot: return "HubSpot"
         case .custom: return config.name
         }
     }
@@ -957,6 +1064,14 @@ extension AppModel {
         case .notion: return L("Save summaries directly as pages")
         case .feishu, .lark: return L("Save summaries directly as cloud docs")
         case .linear: return L("Save summaries and action items as issues or docs")
+        case .confluence: return L("Save summaries to team spaces")
+        case .asana: return L("Save summaries and action items as tasks")
+        case .jira: return L("Save summaries and action items as tickets")
+        case .github: return L("Save summaries as issues or PR discussions")
+        case .todoist: return L("Turn summaries and action items into tasks")
+        case .clickup: return L("Save summaries and action items as tasks or docs")
+        case .monday: return L("Save summaries and follow-ups to boards")
+        case .hubspot: return L("Log call summaries and follow-ups to CRM")
         case .custom:
             return URL(string: config.endpoint)?.host ?? config.endpoint
         }
@@ -971,6 +1086,14 @@ extension AppModel {
         case .feishu, .lark: return L("My Library")
         case .linear:
             return config.resolvedTool?.name.lowercased() == "save_issue" ? L("Choose a team") : L("Private document")
+        case .confluence: return L("Choose a space")
+        case .asana: return L("Choose a project")
+        case .jira: return L("Choose a project")
+        case .github: return L("Choose a repository")
+        case .todoist: return L("Inbox")
+        case .clickup: return L("Choose a list")
+        case .monday: return L("Choose a board")
+        case .hubspot: return L("Choose a record")
         case .custom:
             return L("Default")
         }
@@ -1003,7 +1126,11 @@ extension AppModel {
         case "Create cloud doc": return L("Create cloud doc")
         case "Update cloud doc": return L("Update cloud doc")
         case "Create issue": return L("Create issue")
+        case "Add comment": return L("Add comment")
+        case "Create task": return L("Create task")
         case "Create document": return L("Create document")
+        case "Create item": return L("Create item")
+        case "Add update": return L("Add update")
         case "Create note": return L("Create note")
         default: return key
         }
@@ -1128,7 +1255,7 @@ extension AppModel {
         throw ConnectorSendError.needsReconnect(localizedConnectorName(flagged))
     }
 
-    private static func parseDestinationOptions(fromMCPResultJSON raw: String, kind: String) -> [ConnectorDestinationOption] {
+    static func parseDestinationOptions(fromMCPResultJSON raw: String, kind: String) -> [ConnectorDestinationOption] {
         guard let data = raw.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data)
         else { return [] }
@@ -1138,10 +1265,173 @@ extension AppModel {
         return out.filter { seen.insert($0.id).inserted }
     }
 
+    private static let destinationIDKeys = [
+        "id", "gid", "key", "page_id", "database_id", "node_token", "folder_token",
+        "team_id", "space_id", "spaceId", "list_id", "board_id", "project_id", "full_name",
+    ]
+
+    private static func stringID(from value: Any?) -> String? {
+        if let s = value as? String {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        if let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            return num.stringValue
+        }
+        return nil
+    }
+
+    private static func extractStringField(fromMCPResultJSON raw: String, key: String) -> String? {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return nil }
+        return findStringField(in: root, key: key)
+    }
+
+    private static func findStringField(in value: Any, key: String) -> String? {
+        if let dict = value as? [String: Any] {
+            if let s = dict[key] as? String, !s.isEmpty { return s }
+            if let text = dict["text"] as? String,
+               let nestedData = text.data(using: .utf8),
+               let nested = try? JSONSerialization.jsonObject(with: nestedData),
+               let hit = findStringField(in: nested, key: key) {
+                return hit
+            }
+            for (_, v) in dict {
+                if let hit = findStringField(in: v, key: key) { return hit }
+            }
+        } else if let arr = value as? [Any] {
+            for item in arr {
+                if let hit = findStringField(in: item, key: key) { return hit }
+            }
+        }
+        return nil
+    }
+
+    private static func parseJiraProjectOptions(fromMCPResultJSON raw: String, cloudID: String) -> [ConnectorDestinationOption] {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        var out: [ConnectorDestinationOption] = []
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let key = dict["key"] as? String, !key.isEmpty,
+                   let name = dict["name"] as? String, !name.isEmpty {
+                    out.append(ConnectorDestinationOption(id: "\(cloudID)|\(key)", label: "\(name) (\(key))", kind: "jira_project"))
+                }
+                if let text = dict["text"] as? String,
+                   let nestedData = text.data(using: .utf8),
+                   let nested = try? JSONSerialization.jsonObject(with: nestedData) {
+                    walk(nested)
+                }
+                for (_, v) in dict { walk(v) }
+            } else if let arr = value as? [Any] {
+                for item in arr { walk(item) }
+            }
+        }
+        walk(root)
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func parseGitHubRepoOptions(fromMCPResultJSON raw: String) -> [ConnectorDestinationOption] {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        var out: [ConnectorDestinationOption] = []
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let full = dict["full_name"] as? String, !full.isEmpty {
+                    out.append(ConnectorDestinationOption(id: full, label: full, kind: "github_repo"))
+                }
+                if let text = dict["text"] as? String,
+                   let nestedData = text.data(using: .utf8),
+                   let nested = try? JSONSerialization.jsonObject(with: nestedData) {
+                    walk(nested)
+                }
+                for (_, v) in dict { walk(v) }
+            } else if let arr = value as? [Any] {
+                for item in arr { walk(item) }
+            }
+        }
+        walk(root)
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func parseClickUpListOptions(fromMCPResultJSON raw: String) -> [ConnectorDestinationOption] {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        var out: [ConnectorDestinationOption] = []
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let lists = dict["lists"] as? [[String: Any]] {
+                    for list in lists {
+                        if let id = stringID(from: list["id"]),
+                           let name = list["name"] as? String, !name.isEmpty {
+                            out.append(ConnectorDestinationOption(id: id, label: name, kind: "list_id"))
+                        }
+                    }
+                }
+                if let text = dict["text"] as? String,
+                   let nestedData = text.data(using: .utf8),
+                   let nested = try? JSONSerialization.jsonObject(with: nestedData) {
+                    walk(nested)
+                }
+                for (_, v) in dict { walk(v) }
+            } else if let arr = value as? [Any] {
+                for item in arr { walk(item) }
+            }
+        }
+        walk(root)
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func parseHubSpotRecordOptions(fromMCPResultJSON raw: String, defaultType: String) -> [ConnectorDestinationOption] {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        var out: [ConnectorDestinationOption] = []
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let id = stringID(from: dict["id"]),
+                   let props = dict["properties"] as? [String: Any] {
+                    let firstLast = [props["firstname"] as? String, props["lastname"] as? String]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    let label = (props["dealname"] as? String)
+                        ?? (props["name"] as? String)
+                        ?? (props["subject"] as? String)
+                        ?? (firstLast.isEmpty ? nil : firstLast)
+                        ?? (props["email"] as? String)
+                        ?? ""
+                    if !label.isEmpty {
+                        let objType = (dict["objectType"] as? String)?.lowercased() ?? defaultType
+                        out.append(ConnectorDestinationOption(id: "\(objType)|\(id)", label: label, kind: "hubspot_record"))
+                    }
+                }
+                if let text = dict["text"] as? String,
+                   let nestedData = text.data(using: .utf8),
+                   let nested = try? JSONSerialization.jsonObject(with: nestedData) {
+                    walk(nested)
+                }
+                for (_, v) in dict { walk(v) }
+            } else if let arr = value as? [Any] {
+                for item in arr { walk(item) }
+            }
+        }
+        walk(root)
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.id).inserted }
+    }
+
     private static func collectDestinations(from value: Any, kind: String, into out: inout [ConnectorDestinationOption]) {
         if let dict = value as? [String: Any] {
-            if let id = dict["id"] as? String, !id.isEmpty,
-               let label = (dict["name"] as? String) ?? (dict["title"] as? String), !label.isEmpty
+            if let id = destinationIDKeys.lazy.compactMap({ stringID(from: dict[$0]) }).first,
+               let label = (dict["name"] as? String) ?? (dict["title"] as? String) ?? (dict["full_name"] as? String), !label.isEmpty
             {
                 out.append(ConnectorDestinationOption(id: id, label: label, kind: kind))
             }

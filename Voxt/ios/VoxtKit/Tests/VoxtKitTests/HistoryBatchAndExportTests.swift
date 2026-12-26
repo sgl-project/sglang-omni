@@ -361,6 +361,31 @@ import Testing
         #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: "总耗时") == "总耗时 3.7s  ASR 1.1s  LLM 2.5s")
     }
 
+    @Test func historyStorePersistsLLMModelAndDecodesLegacyJSONWithoutIt() throws {
+        let dir = scratchDirectory()
+        let store = HistoryStore(directory: dir)
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: 10_000,
+            dspMs: 518,
+            asrMs: 553,
+            llmMs: 8_929,
+            speechEngine: "Qwen3-ASR 0.6B",
+            llmProvider: "openai",
+            llmModel: "gpt-5.4-mini",
+            path: "stream"
+        )
+        let entry = HistoryEntry(feature: .transcribe, speech: "raw", result: "clean", seconds: 12.0, metrics: metrics)
+        try store.add(entry)
+        let reopened = HistoryStore(directory: dir)
+        let loaded = try #require(reopened.entries().first)
+        #expect(loaded.metrics?.llmModel == "gpt-5.4-mini")
+
+        let legacy = #"{"totalMs":1200,"asrMs":400,"llmMs":800,"speechEngine":"Qwen3-ASR 0.6B","llmProvider":"openai"}"#
+        let decoded = try JSONDecoder().decode(HistoryPerformanceMetrics.self, from: Data(legacy.utf8))
+        #expect(decoded.llmProvider == "openai")
+        #expect(decoded.llmModel == nil)
+    }
+
     @Test @MainActor func singleAndMultipleAlreadySummarizedRecordingsCreateNewOverlappingSummaries() async throws {
         final class SummaryStubCore: CoreService, @unchecked Sendable {
             private let lock = NSLock()

@@ -132,6 +132,7 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
     public var llmMs: Int?
     public var speechEngine: String?
     public var llmProvider: String?
+    public var llmModel: String?
     public var path: String?
     public var headStart: String?
     public var tokPerSec: Double?
@@ -146,6 +147,7 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         llmMs: Int? = nil,
         speechEngine: String? = nil,
         llmProvider: String? = nil,
+        llmModel: String? = nil,
         path: String? = nil,
         headStart: String? = nil,
         tokPerSec: Double? = nil,
@@ -159,6 +161,7 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         self.llmMs = llmMs.map { max(0, $0) }
         self.speechEngine = speechEngine
         self.llmProvider = llmProvider
+        self.llmModel = llmModel
         self.path = path
         self.headStart = headStart
         self.tokPerSec = tokPerSec

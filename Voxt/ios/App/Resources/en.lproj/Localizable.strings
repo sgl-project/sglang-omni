@@ -162,3 +162,6 @@
 "Wait for Transcript" = "Wait for Transcript";
 "What would you like to ask?" = "What would you like to ask?";
 "You do not have any Voxt recordings yet." = "You do not have any Voxt recordings yet.";
+"Toggle if Recording" = "Toggle if Recording";
+"Send Latest Note" = "Send Latest Note";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button.";

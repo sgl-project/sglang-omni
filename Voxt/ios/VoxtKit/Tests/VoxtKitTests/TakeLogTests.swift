@@ -119,4 +119,24 @@ extension LocalEnginesTests {
             }
         }
     }
+
+    @Test func takeLogRecordsOnDemandMemoryModeAccurately() {
+        var speech = AppSettings().speech
+        speech.engine = .local
+        speech.localCleanup = true
+        speech.localCleanupModel = .qwen35_08B
+
+        speech.localMemory = .onDemand
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "on_demand")
+
+        speech.localMemory = .turns
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "turns")
+
+        speech.localMemory = .together
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "together")
+
+        speech.localCleanup = false
+        speech.localMemory = .onDemand
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "recognition only")
+    }
 }

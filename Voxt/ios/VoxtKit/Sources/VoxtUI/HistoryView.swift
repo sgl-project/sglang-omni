@@ -47,6 +47,8 @@ struct HistoryView: View {
     @State private var confirmClearStep2 = false
     @State private var showExportSheet = false
     @State private var showInsightsSheet = false
+    @State private var sendSheetEntry: HistoryEntry?
+    @State private var sendSheetArtifact: HistoryArtifact?
     @State private var search = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var activeTab: HistoryTabFilter = .all
@@ -231,6 +233,19 @@ struct HistoryView: View {
                                             NavigationLink(value: AppModel.HistoryDeepLinkTarget.summary(artifact.id)) {
                                                 summaryRowContent(artifact)
                                             }
+                                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                                if !model.connectedConnectors.isEmpty {
+                                                    let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                                                    let label = healthy.count == 1 ? model.localizedConnectorName(healthy[0]) : L("Send")
+                                                    Button {
+                                                        VoxtHaptics.selection()
+                                                        sendSheetArtifact = artifact
+                                                    } label: {
+                                                        Label(label, systemImage: "paperplane")
+                                                    }
+                                                    .tint(theme.colors.ink.color)
+                                                }
+                                            }
                                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                                 Button(role: .destructive) {
                                                     VoxtHaptics.lightImpact()
@@ -294,6 +309,19 @@ struct HistoryView: View {
                                     } else {
                                         NavigationLink(value: AppModel.HistoryDeepLinkTarget.recording(entry.id)) {
                                             historyRowContent(entry)
+                                        }
+                                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                            if !model.connectedConnectors.isEmpty {
+                                                let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                                                let label = healthy.count == 1 ? model.localizedConnectorName(healthy[0]) : L("Send")
+                                                Button {
+                                                    VoxtHaptics.selection()
+                                                    sendSheetEntry = entry
+                                                } label: {
+                                                    Label(label, systemImage: "paperplane")
+                                                }
+                                                .tint(theme.colors.ink.color)
+                                            }
                                         }
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                             Button(role: .destructive) {
@@ -518,6 +546,21 @@ struct HistoryView: View {
         .sheet(isPresented: $showExportSheet) {
             HistoryExportSheet(model: model, entries: selectedEntries)
                 .voxtThemed()
+        }
+        .sheet(item: $sendSheetEntry) { target in
+            SendToConnectorSheet(
+                model: model,
+                entry: target,
+                artifact: model.artifacts(forRecordingID: target.id).first
+            )
+            .voxtThemed()
+        }
+        .sheet(item: $sendSheetArtifact) { target in
+            SendToConnectorSheet(
+                model: model,
+                artifact: target
+            )
+            .voxtThemed()
         }
         .sheet(item: $createdArtifact, onDismiss: { createdArtifactPath.removeAll() }) { created in
             NavigationStack(path: $createdArtifactPath) {
@@ -1391,6 +1434,21 @@ struct HistoryDetail: View {
         return linkedArtifacts.first
     }
 
+    private var mergedSentReceipts: [KotoMCPSentReceipt] {
+        var byConnector: [String: KotoMCPSentReceipt] = [:]
+        let all = (entry.meeting?.sentReceipts ?? []) + linkedArtifacts.flatMap(\.summary.sentReceipts)
+        for receipt in all {
+            if let existing = byConnector[receipt.connectorID] {
+                if receipt.sentAt >= existing.sentAt {
+                    byConnector[receipt.connectorID] = receipt
+                }
+            } else {
+                byConnector[receipt.connectorID] = receipt
+            }
+        }
+        return byConnector.values.sorted { $0.sentAt > $1.sentAt }
+    }
+
     private var hasSoloSummary: Bool {
         linkedArtifacts.contains(where: { $0.sourceRecordingIDs.count == 1 })
     }
@@ -1467,21 +1525,28 @@ struct HistoryDetail: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
 
-                if let receipts = entry.meeting?.sentReceipts, !receipts.isEmpty {
-                    SentReceiptsRow(receipts: receipts)
+                if !mergedSentReceipts.isEmpty {
+                    SentReceiptsRow(receipts: mergedSentReceipts)
                 }
 
                 HStack(spacing: VoxtSpacing.sp2) {
                     VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
                         Clipboard.copy(displayedTranscript)
                     }
+                    let sendLabel: String = {
+                        let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                        if healthy.count == 1, let only = healthy.first {
+                            return model.localizedConnectorName(only)
+                        }
+                        return L("Send")
+                    }()
                     Button {
                         showSendSheet = true
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "paperplane")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(L("Send"))
+                            Text(sendLabel)
                         }
                     }
                     .buttonStyle(.voxt(.subtle, size: .compact))
@@ -1881,34 +1946,31 @@ struct HistoryDetail: View {
     }
 }
 
-/// Compact monochrome stage-by-stage timing card shown inside `HistoryDetail`.
+/// Compact pure-monochrome stage-by-stage timing card shown inside `HistoryDetail`.
 private struct HistoryPerformanceCard: View {
     let metrics: HistoryPerformanceMetrics
     @Environment(\.voxtTheme) private var theme
 
-    private var dspRatio: CGFloat {
-        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
-        return CGFloat(metrics.dspMs ?? 0) / CGFloat(sum)
+    private var stageSum: Int {
+        max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
     }
 
-    private var asrRatio: CGFloat {
-        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
-        return CGFloat(metrics.asrMs ?? 0) / CGFloat(sum)
+    private var peakMs: Int {
+        max(metrics.dspMs ?? 0, max(metrics.asrMs ?? 0, metrics.llmMs ?? 0))
     }
 
-    private var llmRatio: CGFloat {
-        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
-        return CGFloat(metrics.llmMs ?? 0) / CGFloat(sum)
+    private var resolvedLLMName: String? {
+        if let model = metrics.llmModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            return model
+        }
+        if let provider = metrics.llmProvider?.trimmingCharacters(in: .whitespacesAndNewlines), !provider.isEmpty {
+            return provider
+        }
+        return nil
     }
 
-    private var detailChips: [String] {
+    private var extraChips: [String] {
         var chips: [String] = []
-        if let engine = metrics.speechEngine, !engine.isEmpty {
-            chips.append(engine)
-        }
-        if let path = metrics.path, !path.isEmpty {
-            chips.append(path)
-        }
         if metrics.headStart == "hit" {
             chips.append(L("Head start"))
         }
@@ -1924,56 +1986,58 @@ private struct HistoryPerformanceCard: View {
         return chips
     }
 
+    private var hasFooterChips: Bool {
+        let hasSpeech = !(metrics.speechEngine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasSpeech || resolvedLLMName != nil || !extraChips.isEmpty
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-            // 3-segment monochrome proportional bar (DSP / ASR / LLM).
-            GeometryReader { geo in
-                let totalW = max(geo.size.width, 1)
-                HStack(spacing: 2) {
-                    if dspRatio > 0.01 {
-                        Capsule()
-                            .fill(theme.colors.textMuted.color.opacity(0.45))
-                            .frame(width: max(4, totalW * dspRatio - 2))
-                    }
-                    if asrRatio > 0.01 {
-                        Capsule()
-                            .fill(theme.colors.ink.color)
-                            .frame(width: max(4, totalW * asrRatio - 2))
-                    }
-                    if llmRatio > 0.01 {
-                        Capsule()
-                            .fill(theme.colors.textSecondary.color.opacity(0.65))
-                            .frame(maxWidth: .infinity)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(L("Total"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                    Text(HistoryPerformanceFormatter.formatDuration(ms: metrics.totalMs))
+                        .font(.system(size: 21, weight: .bold, design: .monospaced))
+                        .foregroundStyle(theme.colors.ink.color)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 8)
+                if let path = metrics.path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+                    Text(verbatim: path)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(theme.colors.control.color))
                 }
             }
-            .frame(height: 6)
 
-            // 4-tile timing breakdown grid.
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8),
-                ],
-                spacing: 8
-            ) {
-                tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
-                tile(label: "ASR", value: metrics.asrMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
-                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
-                tile(label: L("Total"), value: HistoryPerformanceFormatter.formatDuration(ms: metrics.totalMs), emphasized: true)
+            VStack(spacing: 10) {
+                stageRow(label: "DSP", ms: metrics.dspMs, emptyText: L("Off"))
+                stageRow(label: "ASR", ms: metrics.asrMs, emptyText: "—")
+                stageRow(label: "LLM", ms: metrics.llmMs, emptyText: L("Off"))
             }
 
-            if !detailChips.isEmpty {
+            if hasFooterChips {
+                Divider()
+                    .overlay(theme.colors.divider.color)
+
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(detailChips, id: \.self) { chip in
+                        if let engine = metrics.speechEngine?.trimmingCharacters(in: .whitespacesAndNewlines), !engine.isEmpty {
+                            modelChip(prefix: "ASR", name: engine)
+                        }
+                        if let llm = resolvedLLMName {
+                            modelChip(prefix: "LLM", name: llm)
+                        }
+                        ForEach(extraChips, id: \.self) { chip in
                             Text(chip)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(theme.colors.textSecondary.color)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
                                 .background(Capsule().fill(theme.colors.control.color))
                         }
                     }
@@ -1983,24 +2047,64 @@ private struct HistoryPerformanceCard: View {
         .padding(.vertical, 4)
     }
 
-    private func tile(label: String, value: String, emphasized: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func stageRow(label: String, ms: Int?, emptyText: String) -> some View {
+        let value = ms ?? 0
+        let ratio = ms != nil ? CGFloat(max(0, value)) / CGFloat(stageSum) : 0
+        let isPeak = value > 0 && value == peakMs
+        let pctText = ms != nil ? "\(Int((ratio * 100).rounded()))%" : ""
+        return HStack(spacing: 10) {
             Text(label)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(theme.colors.textMuted.color)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isPeak ? theme.colors.ink.color : theme.colors.textSecondary.color)
+                .frame(width: 34, alignment: .leading)
                 .lineLimit(1)
-            Text(value)
-                .font(.system(size: 13.5, weight: emphasized ? .bold : .semibold, design: .monospaced))
-                .foregroundStyle(emphasized ? theme.colors.ink.color : theme.colors.textPrimary.color)
+
+            GeometryReader { geo in
+                let trackW = max(geo.size.width, 1)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(theme.colors.control.color)
+                    if value > 0 {
+                        Capsule()
+                            .fill(isPeak ? theme.colors.ink.color : theme.colors.textSecondary.color.opacity(0.45))
+                            .frame(width: min(trackW, max(6, trackW * ratio)))
+                    }
+                }
+            }
+            .frame(height: 6)
+
+            Text(ms.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? emptyText)
+                .font(.system(size: 13, weight: isPeak ? .bold : .medium, design: .monospaced))
+                .foregroundStyle(ms == nil ? theme.colors.textMuted.color : (isPeak ? theme.colors.ink.color : theme.colors.textPrimary.color))
+                .monospacedDigit()
+                .frame(width: 54, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+
+            Text(pctText)
+                .font(.system(size: 11, weight: isPeak ? .semibold : .medium, design: .monospaced))
+                .foregroundStyle(isPeak ? theme.colors.textSecondary.color : theme.colors.textMuted.color)
+                .monospacedDigit()
+                .frame(width: 34, alignment: .trailing)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(theme.colors.control.color)
+    }
+
+    private func modelChip(prefix: String, name: String) -> some View {
+        HStack(spacing: 6) {
+            Text(prefix)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(theme.colors.textMuted.color)
+            Text(verbatim: name)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(theme.colors.control.color))
+        .overlay(
+            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
     }
 }

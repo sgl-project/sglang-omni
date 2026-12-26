@@ -177,11 +177,20 @@ import Testing
         #expect(AIProviderCatalog.entry(id: "hunyuan")?.capability == .languageOnly)
         #expect(AIProviderCatalog.entry(id: "siliconflow")?.capability == .speechAndLanguage)
 
+        #expect(VoxtConnectorDirectory.preset(id: "notion")?.endpoint == "https://mcp.notion.com/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "feishu")?.endpoint == "https://mcp.feishu.cn/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "lark")?.endpoint == "https://mcp.larksuite.com/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "linear")?.endpoint == "https://mcp.linear.app/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "confluence")?.endpoint == "https://mcp.atlassian.com/v1/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "asana")?.endpoint == "https://mcp.asana.com/v2/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "jira")?.endpoint == "https://mcp.atlassian.com/v1/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "github")?.endpoint == "https://api.githubcopilot.com/mcp/")
         #expect(VoxtConnectorDirectory.preset(id: "todoist")?.endpoint == "https://ai.todoist.net/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "clickup")?.endpoint == "https://mcp.clickup.com/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "monday")?.endpoint == "https://mcp.monday.com/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "hubspot")?.endpoint == "https://mcp.hubspot.com")
+        #expect(VoxtConnectorDirectory.presets.count == 12)
+        #expect(VoxtConnectorDirectory.presets.allSatisfy { $0.kind != .custom })
     }
 
     // MARK: - 3. Connector auto-send

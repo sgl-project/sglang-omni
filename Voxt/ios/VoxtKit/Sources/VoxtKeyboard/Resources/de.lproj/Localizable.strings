@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "Zum Sprechen halten oder zum Fortfahren tippen";
 "Insert" = "Einfügen";
 "Keep recording" = "Weiter aufnehmen";
+"Mic closes after %d min idle. Tap to open Voxt" = "Mikrofon schließt nach %d Min. Inaktivität. Tippen, um Voxt zu öffnen";
+"Mic closes after each take. Tap to open Voxt" = "Mikrofon schließt nach jeder Aufnahme. Tippen, um Voxt zu öffnen";
 "Next" = "Weiter";
 "Next keyboard" = "Nächste Tastatur";
 "Open Voxt" = "Voxt öffnen";
-"Open Voxt once so iOS keeps the mic ready" = "Öffne Voxt einmal, damit iOS das Mikrofon bereit hält";
 "Paused while closed" = "Im geschlossenen Zustand pausiert";
 "Recording stopped when keyboard closed — saved in History." = "Aufnahme beim Schließen der Tastatur gestoppt – im Verlauf gesichert.";
 "Recording stopped when keyboard closed." = "Aufnahme beim Schließen der Tastatur gestoppt.";

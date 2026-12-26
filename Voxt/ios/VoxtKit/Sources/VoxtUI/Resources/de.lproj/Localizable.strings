@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f s";
 "%.1f%% errors" = "%.1f%% Fehler";
 "%.1fx faster than mobile typing" = "%.1f× schneller als Tippen am Handy";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@, Kontoanmeldung";
 "%@, runs locally" = "%@, lokal ausgeführt";
 "%@, sign-in or API key" = "%@, Anmeldung oder API-Schlüssel";
+"%d / %d enabled" = "%d / %d aktiviert";
 "%d chunks" = "%d Abschnitte";
 "%d connected" = "%d verbunden";
 "%d h" = "%d Std.";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d Min. %d s";
 "%d min" = "%d Min.";
 "%d models" = "%d Modelle";
-"%d / %d enabled" = "%d / %d aktiviert";
 "%d new API key(s) ready to save" = "%d neue(r) API-Schlüssel zum Sichern bereit";
 "%d of %d selected have saved audio" = "%d von %d ausgewählten Einträgen haben gesichertes Audio";
 "%d providers" = "%d Anbieter";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. Erlaubte Bereiche festlegen";
 "24h" = "24h";
 "3. Keep work isolated" = "3. Arbeitsdaten trennen";
+"30 min" = "30 Min.";
 "3d" = "3d";
+"5 min" = "5 Min.";
 "7d" = "7d";
 "About" = "Über";
 "Access token" = "Zugriffstoken";
@@ -92,6 +92,8 @@
 "Advanced" = "Erweitert";
 "Advanced & diagnostics" = "Erweitert & Diagnose";
 "Advanced settings" = "Erweiterte Einstellungen";
+"After each take" = "Nach jeder Aufnahme";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "Nach Ablauf des Standby oder wenn iOS Voxt beendet, tippe einmal auf die Tastatur, um Voxt erneut zu öffnen.";
 "AI model ready" = "KI-Modell bereit";
 "Alarm stopped or AirPods Siri trigger" = "Wecker gestoppt oder AirPods-Siri";
 "All" = "Alle";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API-Schlüssel (optional)";
 "API key was rejected. Check your key in Settings → Providers." = "Der API-Schlüssel wurde abgelehnt. Prüfe deinen Schlüssel unter Einstellungen → Anbieter.";
 "API key was rejected: %@" = "Der API-Schlüssel wurde abgelehnt: %@";
-"Show API key" = "API-Schlüssel anzeigen";
-"Hide API key" = "API-Schlüssel ausblenden";
 "API keys already saved on this iPhone" = "API-Schlüssel bereits auf diesem iPhone gesichert";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "API-Schlüssel und Auth-Tokens werden auch bei aktivierter sensibler Erfassung stets entfernt.";
 "App directory" = "App-Verzeichnis";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Das Audiosegment überschreitet das Limit des lokalen Modells. Verwende einen kürzeren Clip oder ein Remote-Modell.";
 "Auth method" = "Authentifizierung";
 "Authentication" = "Authentifizierung";
+"Auto-close mic when idle" = "Mikrofon bei Inaktivität schließen";
 "Auto-save" = "Autom. speichern";
 "Auto-save new summaries" = "Neue Zusammenfassungen automatisch speichern";
 "Auto-space English & numbers" = "Leerzeichen um Englisch und Zahlen";
@@ -155,6 +156,7 @@
 "Background mic" = "Hintergrundmikrofon";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Hintergrundmikrofon bereit – zum Sprechen zurückwechseln";
+"Background standby" = "Hintergrund-Standby";
 "Base URL, https://…/v1" = "Basis-URL, https://…/v1";
 "Battery" = "Akku";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Der Akkuverbrauch zählt nur Läufe im Akkubetrieb. Rohdaten bleiben auf diesem iPhone und werden als performance_metrics.json im Diagnose-ZIP exportiert.";
@@ -197,7 +199,6 @@
 "Clean up speech" = "Sprache bereinigen";
 "Cleaned text" = "Bereinigter Text";
 "Cleaning up with %@…" = "Bereinigen mit %@…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "Bereinigungsregeln";
 "Clear" = "Leeren";
 "Clear all history…" = "Gesamten Verlauf löschen…";
@@ -232,6 +233,7 @@
 "Connect your AI model" = "KI-Modell verbinden";
 "Connected" = "Verbunden";
 "Connected (%d ms)" = "Verbunden (%d ms)";
+"Connected (Language %d ms, Speech %d ms)" = "Verbunden (Sprachmodell %d ms, Spracherkennung %d ms)";
 "Connected apps" = "Verbundene Apps";
 "Connected apps and auto-save" = "Verbundene Apps und automatisches Speichern";
 "Connected in %d ms." = "Verbunden in %d ms.";
@@ -284,7 +286,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "Aktuell verbunden mit %@ (%@).";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "Aktuell %@ (%@). Dieser Schlüssel wird automatisch zwischen Sprach- und Textmodellen geteilt.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "Benutzerdefiniert (OpenAI-kompatibel)";
 "Custom base URL, multiple accounts, or local proxy" = "Eigene Basis-URL, mehrere Konten oder lokaler Proxy";
@@ -422,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "Oft verstanden als (kommagetrennt, optional)";
 "HF Mirror (hf-mirror)" = "HF Mirror (hf-mirror)";
 "Hi Karen," = "Hallo Karen,";
+"Hide API key" = "API-Schlüssel ausblenden";
 "High memory warning" = "Warnung: Hoher Speicherbedarf";
 "History" = "Verlauf";
 "Hold the globe key and choose Voxt." = "Halte die Globustaste gedrückt und wähle Voxt.";
@@ -462,6 +464,7 @@
 "Interrupted" = "Unterbrochen";
 "Invalid authorization URL." = "Ungültige Autorisierungs-URL.";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "iOS fragt dies bei jeder Tastatur ab, die mit ihrer App zusammenarbeitet. Voxt nutzt es nur, um Audio an diese App zu übergeben und den fertigen Text zurückzugeben.";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS begrenzt den Speicher der Tastatur. Lokale Sprache nutzt daher das Hintergrundmikrofon der Haupt-App und schließt bei Inaktivität automatisch. Die Zeit lässt sich unter Einstellungen → Tastatur ändern.";
 "iOS shows this warning for every keyboard with Full Access." = "iOS zeigt diesen Hinweis bei jeder Tastatur mit vollem Zugriff an.";
 "Jot a quick note…" = "Kurze Notiz eingeben…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) – strukturierte Daten für Skripte und Tools.";
@@ -499,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "Anfrage an das Sprachmodell fehlgeschlagen (HTTP %d).";
 "Language model request failed (HTTP %d): %@" = "Anfrage an das Sprachmodell fehlgeschlagen (HTTP %d): %@";
 "Language models" = "Sprachmodelle";
+"Language OK (%d ms), Speech failed: %@" = "Sprachmodell OK (%d ms), Spracherkennung fehlgeschlagen: %@";
 "Language only" = "Nur Text";
 "Languages" = "Sprachen";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "Sprachen, Prompts, Wörterbuch und Textbausteine werden zusammengeführt; dein Verlauf bleibt erhalten.";
@@ -562,6 +566,10 @@
 "missing" = "Fehlt";
 "Model" = "Modell";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Das Modell „%@“ ist für dieses Konto nicht verfügbar. Wähle ein anderes Modell unter Einstellungen → Anbieter.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wähle ein anderes Sprachmodell.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wähle ein anderes Sprachmodell (Audio).";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wechsle in den Sprachmodellen zu \"%@\".";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wechsle in den Sprachmodellen (Audio) zu \"%@\".";
 "Model \"%@\" is unavailable: %@" = "Das Modell „%@“ ist nicht verfügbar: %@";
 "Model download failed. Check your network and try again." = "Modell-Download fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuche es erneut.";
 "Model download was incomplete. Please retry." = "Der Modell-Download war unvollständig. Bitte erneut versuchen.";
@@ -642,6 +650,7 @@
 "Off (raw transcript)" = "Aus (Rohtranskript)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Aus: Voxt startet das Hintergrundmikrofon erst beim ersten Tippen auf das Tastatur-Mikrofon.";
 "Offline multilingual" = "Offline mehrsprachig";
+"Offline privacy and local testing" = "Offline-Datenschutz und lokale Tests";
 "OK" = "OK";
 "Omit trailing period" = "Abschließenden Punkt weglassen";
 "On" = "Ein";
@@ -664,7 +673,7 @@
 "Open source libraries" = "Open-Source-Bibliotheken";
 "Open source licenses" = "Open-Source-Lizenzen";
 "Open TestFlight to update" = "TestFlight zum Aktualisieren öffnen";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "Öffne Voxt einmal. Die App hält das Mikrofon im Hintergrund bereit (die Mikrofonanzeige erscheint), sodass die Tastatur in jeder App funktioniert, ohne hierher zurückzukehren.";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "Öffne Voxt einmal, um Hintergrund-Audio bereitzuhalten (die orange Mikrofonanzeige erscheint). Nach der Standby-Zeit schaltet es sich automatisch ab.";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, eigenes Gateway";
 "OpenAI-compatible" = "OpenAI-kompatibel";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "Öffnet eine isolierte Anmeldesitzung, um ein zweites ChatGPT-Konto hinzuzufügen, ohne das erste abzumelden.";
@@ -782,7 +791,6 @@
 "Regenerate" = "Neu erstellen";
 "Regenerate summary" = "Zusammenfassung neu erstellen";
 "Region" = "Region";
-"Reload teams" = "Teams neu laden";
 "Remote speech service" = "Externer Spracherkennungsdienst";
 "Remove On-Device ANE?" = "Lokales ANE entfernen?";
 "Remove provider" = "Anbieter entfernen";
@@ -880,8 +888,8 @@
 "Share voice snapshot" = "Sprach-Überblick teilen";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Identisch mit Voxt für Desktop. Ein Eintrag ersetzt die integrierten Anweisungen vollständig; leer lassen für Standard.";
 "Shortcut examples" = "Kurzbefehl-Beispiele";
-"Show" = "Anzeigen";
 "Show all (%d)" = "Alle anzeigen (%d)";
+"Show API key" = "API-Schlüssel anzeigen";
 "Show speech context and cleanup rules." = "Sprachkontext und Bereinigungsregeln anzeigen.";
 "Show timings in History" = "Zeiten im Verlauf anzeigen";
 "Sign in" = "Anmelden";
@@ -919,11 +927,13 @@
 "Speech" = "Sprache";
 "Speech & Language" = "Sprache & Text";
 "Speech & Language, on-device" = "Sprache und Text, lokal";
+"Speech and Language both failed: %@" = "Spracherkennung und Sprachmodell fehlgeschlagen: %@";
 "Speech context" = "Sprachkontext";
 "Speech endpoint (optional)" = "Spracherkennungs-Endpunkt (optional)";
 "Speech endpoint (optional, defaults to Base URL)" = "Spracherkennungs-Endpunkt (optional, Standard: Basis-URL)";
 "Speech model" = "Sprachmodell";
 "Speech models" = "Spracherkennungsmodelle";
+"Speech OK (%d ms), Language failed: %@" = "Spracherkennung OK (%d ms), Sprachmodell fehlgeschlagen: %@";
 "Speech only" = "Nur Sprache";
 "Speech only, built-in" = "Nur Sprache, integriert";
 "Speech only, on-device" = "Nur Sprache, lokal";
@@ -934,6 +944,7 @@
 "Spotlight search" = "Spotlight-Suche";
 "Standard" = "Standard";
 "Standby" = "Bereitschaft";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "Im Standby wird die Rauschunterdrückung umgangen, um Akku zu sparen, und es wird erst beim Sprechen aufgenommen. Lokale Modelle werden bei Leerlauf weiterhin entladen.";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "Starten Sie Aufnahmen im Hintergrund, fragen Sie Siri oder nutzen Sie iOS-Automationen.";
 "Start recording" = "Aufnahme starten";
 "Start recording with Voxt" = "Aufnahme mit Voxt starten";
@@ -970,7 +981,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "Tippe auf „Einstellungen öffnen“. Wenn unter Voxt „Tastaturen“ erscheint, aktiviere Voxt und „Vollen Zugriff erlauben“.";
 "Tap the microphone on the Voxt keyboard and say anything." = "Tippe auf das Mikrofon der Voxt-Tastatur und sprich einfach los.";
 "Tap to allow so iOS registers microphone access" = "Zum Erlauben tippen, damit iOS den Mikrofonzugriff registriert";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "Vorlage";
 "Template language" = "Vorlagensprache";
 "Term, as it must be written" = "Begriff in exakter Schreibweise";
@@ -1055,7 +1065,6 @@
 "Try it" = "Ausprobieren";
 "TTFT / Total" = "TTFT / Gesamt";
 "Turn off" = "Ausschalten";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "„Ausschalten“ beendet dies. Falls iOS Voxt schließt (nach einem Neustart oder wenn du es schließt), öffne Voxt einfach einmal erneut.";
 "Turn on" = "Einschalten";
 "Turn summaries and action items into tasks" = "Zusammenfassungen und Aufgaben in Tasks umwandeln";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "Formuliere diese Sprachnotiz als knappe Aufgabenspezifikation mit klaren Abnahmekriterien.";
@@ -1073,10 +1082,10 @@
 "Unsupported language model API: %@" = "Nicht unterstützte Sprachmodell-API: %@";
 "Up to date" = "Auf dem neuesten Stand";
 "Update available" = "Update verfügbar";
-"Update required" = "Update erforderlich";
 "Update cloud doc" = "Cloud-Dokument aktualisieren";
 "Update in TestFlight" = "In TestFlight aktualisieren";
 "Update now" = "Jetzt aktualisieren";
+"Update required" = "Update erforderlich";
 "Updated %d (%d skipped without audio)" = "%d aktualisiert (%d ohne Audio übersprungen)";
 "Updated %d items" = "%d Einträge aktualisiert";
 "Updated %d items (%d skipped)" = "%d aktualisiert (%d übersprungen)";
@@ -1143,11 +1152,47 @@
 "Your transcripts appear here." = "Deine Transkripte erscheinen hier.";
 "Your voice snapshot" = "Dein Sprach-Überblick";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "„hi karen ähm die heizung in 4B geht seit dienstag nicht mehr, äh, kannst du diese woche jemanden schicken? danke“";
-"Connected (Language %d ms, Speech %d ms)" = "Verbunden (Sprachmodell %d ms, Spracherkennung %d ms)";
-"Language OK (%d ms), Speech failed: %@" = "Sprachmodell OK (%d ms), Spracherkennung fehlgeschlagen: %@";
-"Speech OK (%d ms), Language failed: %@" = "Spracherkennung OK (%d ms), Sprachmodell fehlgeschlagen: %@";
-"Speech and Language both failed: %@" = "Spracherkennung und Sprachmodell fehlgeschlagen: %@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wechsle in den Sprachmodellen (Audio) zu \"%@\".";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wähle ein anderes Sprachmodell (Audio).";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wechsle in den Sprachmodellen zu \"%@\".";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Modell \"%@\" ist nicht verfügbar oder wird nicht unterstützt. Wähle ein anderes Sprachmodell.";
+"No matching pages." = "Keine passenden Seiten gefunden.";
+"Choose a space" = "Bereich wählen";
+"Choose a project" = "Projekt wählen";
+"Choose a repository" = "Repository wählen";
+"Inbox" = "Eingang";
+"Choose a list" = "Liste wählen";
+"Choose a board" = "Board wählen";
+"Choose a record" = "Eintrag wählen";
+"Add comment" = "Kommentar hinzufügen";
+"Create task" = "Aufgabe erstellen";
+"Create item" = "Element erstellen";
+"Add update" = "Update hinzufügen";
+"Choose a space or paste a Confluence space or page link." = "Wähle einen Bereich oder füge einen Confluence-Bereichs- oder Seitenlink ein.";
+"Choose a workspace or project, or paste an Asana project link." = "Wähle einen Workspace oder ein Projekt oder füge einen Asana-Projektlink ein.";
+"Choose a Jira project or paste a project or issue link." = "Wähle ein Jira-Projekt oder füge einen Projekt- oder Vorgangslink ein.";
+"Choose a repository or enter owner/repo." = "Wähle ein Repository oder gib owner/repo ein.";
+"Defaults to Inbox. Choose a project or paste a Todoist project link." = "Standardmäßig im Eingang. Wähle ein Projekt oder füge einen Todoist-Projektlink ein.";
+"Choose a ClickUp list or paste a list link." = "Wähle eine ClickUp-Liste oder füge einen Listenlink ein.";
+"Choose a monday.com board or paste a board link." = "Wähle ein monday.com-Board oder füge einen Board-Link ein.";
+"Choose a HubSpot record or paste a record link." = "Wähle einen HubSpot-Eintrag oder füge einen Link ein.";
+"Reload" = "Neu laden";
+"Search repositories…" = "Repositories suchen…";
+"Search HubSpot records…" = "HubSpot-Einträge suchen…";
+"Search…" = "Suchen…";
+"No matching repositories." = "Keine passenden Repositories gefunden.";
+"No matching records." = "Keine passenden Einträge gefunden.";
+"No matching items." = "Keine passenden Elemente gefunden.";
+"Confluence spaces" = "Confluence-Bereiche";
+"Jira projects" = "Jira-Projekte";
+"Asana projects" = "Asana-Projekte";
+"GitHub repositories" = "GitHub-Repositories";
+"Todoist projects" = "Todoist-Projekte";
+"ClickUp lists" = "ClickUp-Listen";
+"monday.com boards" = "monday.com-Boards";
+"HubSpot records" = "HubSpot-Einträge";
+"Loading…" = "Wird geladen…";
+"Paste Confluence space or page link" = "Confluence-Bereichs- oder Seitenlink einfügen";
+"Paste Asana project link or GID" = "Asana-Projektlink oder GID einfügen";
+"Paste Jira project link or key" = "Jira-Projektlink oder Schlüssel einfügen";
+"Enter owner/repo or GitHub link" = "owner/repo oder GitHub-Link eingeben";
+"Paste Todoist project link or ID" = "Todoist-Projektlink oder ID einfügen";
+"Paste ClickUp list link or ID" = "ClickUp-Listenlink oder ID einfügen";
+"Paste monday.com board link or ID" = "monday.com-Board-Link oder ID einfügen";
+"Paste HubSpot record link or type:id" = "HubSpot-Link oder type:id einfügen";

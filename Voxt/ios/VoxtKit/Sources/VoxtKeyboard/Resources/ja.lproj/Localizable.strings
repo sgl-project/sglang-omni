@@ -16,10 +16,11 @@
 "Hold to speak, or tap to keep going" = "長押しで話す、またはタップで続けて録音";
 "Insert" = "挿入";
 "Keep recording" = "閉じても録音を続ける";
+"Mic closes after %d min idle. Tap to open Voxt" = "%d 分間の無操作でマイクを閉じました。タップして Voxt を開く";
+"Mic closes after each take. Tap to open Voxt" = "発話後にマイクを自動で閉じます。タップして Voxt を開く";
 "Next" = "次へ";
 "Next keyboard" = "次のキーボード";
 "Open Voxt" = "Voxt を開く";
-"Open Voxt once so iOS keeps the mic ready" = "Voxt を一度開いて、iOS でマイクを待機状態にしてください";
 "Paused while closed" = "閉じている間は一時停止";
 "Recording stopped when keyboard closed — saved in History." = "キーボードを閉じたため録音を終了しました。履歴に保存されています。";
 "Recording stopped when keyboard closed." = "キーボードを閉じたため録音を終了しました。";

@@ -75,6 +75,8 @@ struct ProviderModelCatalogView: View {
 
     private struct CatalogSnapshot {
         let entries: [ModelEntry]
+        let speechEntries: [ModelEntry]
+        let languageEntries: [ModelEntry]
         let vendors: [(name: String, items: [ModelEntry])]
         let enabledSet: Set<String>
         let enabledCount: Int
@@ -139,8 +141,13 @@ struct ProviderModelCatalogView: View {
             return ModelEntry(modelID: id, supportsSpeech: flags.speech, supportsLanguage: flags.language)
         }
 
+        let speechEntries = filteredEntries.filter(\.supportsSpeech)
+        let languageEntries = filteredEntries.filter { !$0.supportsSpeech && $0.supportsLanguage }
+
         return CatalogSnapshot(
             entries: filteredEntries,
+            speechEntries: speechEntries,
+            languageEntries: languageEntries,
             vendors: groupedVendors(for: filteredEntries),
             enabledSet: enabledSet,
             enabledCount: enabledCount
@@ -214,6 +221,38 @@ struct ProviderModelCatalogView: View {
                                     }
                                 }
                             }
+                        }
+                    } else if !snapshot.speechEntries.isEmpty && !snapshot.languageEntries.isEmpty {
+                        Section {
+                            ForEach(snapshot.speechEntries) { entry in
+                                ModelCatalogToggleRow(
+                                    modelID: entry.modelID,
+                                    capabilityLabel: entry.capabilityLabel,
+                                    isEnabled: enabledSet.contains(entry.modelID)
+                                ) { newValue in
+                                    model.setModelEnabled(newValue, modelID: entry.modelID, accountID: account.id)
+                                }
+                                .equatable()
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Speech models"))
+                                .textCase(nil)
+                        }
+
+                        Section {
+                            ForEach(snapshot.languageEntries) { entry in
+                                ModelCatalogToggleRow(
+                                    modelID: entry.modelID,
+                                    capabilityLabel: entry.capabilityLabel,
+                                    isEnabled: enabledSet.contains(entry.modelID)
+                                ) { newValue in
+                                    model.setModelEnabled(newValue, modelID: entry.modelID, accountID: account.id)
+                                }
+                                .equatable()
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Language models"))
+                                .textCase(nil)
                         }
                     } else {
                         Section {

@@ -130,4 +130,73 @@ struct UIContractEvalTests {
         #expect(source.contains("VoxtSectionHeader(L(\"Language cleanup (LLM)\"))"))
         #expect(source.contains("memoryStrategySection"))
     }
+
+    @Test func backgroundStandbyTimeoutAndLocalANEExperimentalFraming() throws {
+        let kbSettings = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("KeyboardViews.swift"), encoding: .utf8)
+        let activeBlock = kbSettings.range(of: "if !inKeyboardMicActive")
+        let pickerIdx = kbSettings.range(of: "keyboard.idleTimeout")
+        #expect(activeBlock != nil && pickerIdx != nil && activeBlock!.lowerBound < pickerIdx!.lowerBound, "idle timeout picker must be scoped inside !inKeyboardMicActive")
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.afterEachUse"))
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.fiveMinutes"))
+        #expect(kbSettings.contains("BackgroundMicIdleTimeout.thirtyMinutes"))
+        #expect(!kbSettings.contains("L(\"Never\")"), "must never expose an infinite mic hold option")
+
+        let settings = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(settings.contains("VoxtBadge(L(\"Experimental\"))"))
+        #expect(settings.contains("Offline privacy and local testing"))
+
+        let kbViewURL = Self.uiSourcesURL()
+            .deletingLastPathComponent()
+            .appendingPathComponent("VoxtKeyboard/KeyboardView.swift")
+        let kbView = try String(contentsOf: kbViewURL, encoding: .utf8)
+        #expect(kbView.contains("model.idleTimeoutMinutes"))
+        #expect(kbView.contains("Mic closes after each take. Tap to open Voxt"))
+        #expect(kbView.contains("Mic closes after %d min idle. Tap to open Voxt"))
+    }
+
+    @Test func genericConnectorsSurfacingAndBugsFixedAcrossDailyViews() throws {
+        let ui = Self.uiSourcesURL()
+        let history = try String(contentsOf: ui.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let sendSheet = try String(contentsOf: ui.appendingPathComponent("SendToConnectorSheet.swift"), encoding: .utf8)
+        let connectors = try String(contentsOf: ui.appendingPathComponent("ConnectorsView.swift"), encoding: .utf8)
+        let voice = try String(contentsOf: ui.appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+
+        #expect(history.contains("mergedSentReceipts"), "HistoryDetail must merge entry and linked artifact receipts")
+        #expect(history.contains(".swipeActions(edge: .leading"), "History rows must offer leading swipe send for connected apps")
+        #expect(sendSheet.contains("connectedApps.first?.contentScope"), "SendToConnectorSheet must honor configured connector contentScope")
+        #expect(connectors.contains("if model.settings.developer.enabled"), "Connector tool count must stay hidden outside developer mode")
+        #expect(connectors.contains("current.voxtKind == .notion"), "ConnectorDestinationPickerSheet must auto-load Notion pages on open")
+        #expect(voice.contains("primaryConnectorButtonLabel"), "VoiceView must label single connected app on send buttons")
+    }
+
+    @Test func siriControlWidgetTogglesAndClaimsTenthShortcutWithoutBreakingInvariants() throws {
+        let iosRoot = Self.uiSourcesURL()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let liveIntents = try String(contentsOf: iosRoot.appendingPathComponent("App/LiveActivity/VoxtLiveActivityIntents.swift"), encoding: .utf8)
+        let controlWidget = try String(contentsOf: iosRoot.appendingPathComponent("App/LiveActivity/VoxtRecordControlWidget.swift"), encoding: .utf8)
+        let appIntents = try String(contentsOf: iosRoot.appendingPathComponent("App/Sources/VoxtAppIntents.swift"), encoding: .utf8)
+        let voxtApp = try String(contentsOf: iosRoot.appendingPathComponent("App/Sources/VoxtApp.swift"), encoding: .utf8)
+
+        #expect(liveIntents.contains("var toggleIfRecording: Bool"))
+        #expect(controlWidget.contains("StartVoxtRecordingIntent(toggleIfRecording: true)"))
+        #expect(appIntents.contains("struct PauseResumeVoxtRecordingIntent: AppIntent, AudioRecordingIntent, LiveActivityIntent"))
+        #expect(!appIntents.contains("dialog: IntentDialog(\"Voxt status:"))
+        #expect(appIntents.contains("intent: SendRecordingToVoxtConnectorIntent()"))
+        #expect(voxtApp.contains("VoxtAppShortcutsProvider.updateAppShortcutParameters()"))
+    }
+
+    @Test func historyPerformanceCardUsesPureMonochromeRowsAndShowsLLMModel() throws {
+        let history = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let cardStart = try #require(history.range(of: "private struct HistoryPerformanceCard: View"))
+        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(4500, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
+        #expect(cardSlice.contains("metrics.llmModel"))
+        #expect(cardSlice.contains("stageRow("))
+        #expect(!cardSlice.contains("Circle()"))
+        #expect(!cardSlice.contains("Color.blue"))
+        #expect(!cardSlice.contains("Color.teal"))
+        #expect(!cardSlice.contains("Color.orange"))
+        #expect(!cardSlice.contains("Color.amber"))
+    }
 }

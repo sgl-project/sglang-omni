@@ -96,10 +96,13 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var mainAppRecording: Bool
     /// Name of the active local model that is downloaded on disk but not yet compiled in the foreground.
     public var compileNeededModel: String?
+    /// Configured background mic idle timeout in minutes (0 = after each use, 5 = default, 30 = extended).
+    public var idleTimeoutMinutes: Int
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil) {
+                rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil,
+                idleTimeoutMinutes: Int = 5) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -114,10 +117,11 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.inputDevice = inputDevice
         self.mainAppRecording = mainAppRecording
         self.compileNeededModel = compileNeededModel
+        self.idleTimeoutMinutes = idleTimeoutMinutes
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +140,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         inputDevice = try c.decodeIfPresent(String.self, forKey: .inputDevice)
         mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
         compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)
+        idleTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .idleTimeoutMinutes) ?? 5
     }
 
     /// Whether the app is there to answer a command at now.

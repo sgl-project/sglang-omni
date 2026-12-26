@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f 秒";
 "%.1f%% errors" = "エラー率 %.1f%%";
 "%.1fx faster than mobile typing" = "スマホ入力より %.1f 倍高速";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@、アカウントログイン";
 "%@, runs locally" = "%@、ローカル実行";
 "%@, sign-in or API key" = "%@、ログインまたは API キー";
+"%d / %d enabled" = "%d / %d 有効";
 "%d chunks" = "%d 分割";
 "%d connected" = "%d 件接続済み";
 "%d h" = "%d時間";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d分%d秒";
 "%d min" = "%d分";
 "%d models" = "%d モデル";
-"%d / %d enabled" = "%d / %d 有効";
 "%d new API key(s) ready to save" = "%d 件の新しい API キーを保存できます";
 "%d of %d selected have saved audio" = "選択中の %d / %d 件に音声が保存されています";
 "%d providers" = "%d 個のプロバイダー";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. 変更可能な範囲を定義";
 "24h" = "24時間";
 "3. Keep work isolated" = "3. 業務設定を自動分離";
+"30 min" = "30 分";
 "3d" = "3日";
+"5 min" = "5 分";
 "7d" = "7日";
 "About" = "情報";
 "Access token" = "アクセストークン";
@@ -92,6 +92,8 @@
 "Advanced" = "詳細";
 "Advanced & diagnostics" = "詳細と診断";
 "Advanced settings" = "詳細設定";
+"After each take" = "毎回閉じる";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "待機終了後や iOS が Voxt を閉じた後は、キーボードを一度タップして Voxt を開き直してください。";
 "AI model ready" = "AI モデルの準備完了";
 "Alarm stopped or AirPods Siri trigger" = "アラーム停止時または AirPods の Siri";
 "All" = "すべて";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API キー（任意）";
 "API key was rejected. Check your key in Settings → Providers." = "API キーが拒否されました。設定 → プロバイダーでキーを確認してください。";
 "API key was rejected: %@" = "API キーが拒否されました：%@";
-"Show API key" = "API キーを表示";
-"Hide API key" = "API キーを非表示";
 "API keys already saved on this iPhone" = "API キーはこの iPhone に保存済みです";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "機密データの収集がオンでも、API キーと認証トークンは常に除去されます。";
 "App directory" = "アプリディレクトリ";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "音声区間がオンデバイスモデルの処理上限を超えました。短い録音かリモート音声認識モデルをお試しください。";
 "Auth method" = "認証方式";
 "Authentication" = "認証";
+"Auto-close mic when idle" = "無操作時にマイクを自動で閉じる";
 "Auto-save" = "自動保存";
 "Auto-save new summaries" = "新しい要約を自動保存";
 "Auto-space English & numbers" = "英字・数字の前後にスペース";
@@ -155,6 +156,7 @@
 "Background mic" = "バックグラウンドマイク";
 "Background mic host" = "バックグラウンド録音ホスト";
 "Background mic ready — switch back to speak" = "バックグラウンドマイク準備完了 — 元のアプリに戻って話せます";
+"Background standby" = "バックグラウンド待機";
 "Base URL, https://…/v1" = "ベース URL、https://…/v1";
 "Battery" = "バッテリー";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "バッテリー消費は非充電時の実行のみ集計します。詳細データはこの iPhone 内にのみ保存され、診断 ZIP 内の performance_metrics.json に出力されます。";
@@ -197,7 +199,6 @@
 "Clean up speech" = "音声を整える";
 "Cleaned text" = "整形済みテキスト";
 "Cleaning up with %@…" = "%@ で整理中…";
-"Cleanup off" = "整理オフ";
 "Cleanup rules" = "整形ルール";
 "Clear" = "消去";
 "Clear all history…" = "履歴をすべて消去…";
@@ -232,6 +233,7 @@
 "Connect your AI model" = "AI モデルを接続";
 "Connected" = "連携済み";
 "Connected (%d ms)" = "接続済み（%d ms）";
+"Connected (Language %d ms, Speech %d ms)" = "接続済み（言語 %d ms、音声 %d ms）";
 "Connected apps" = "連携アプリ";
 "Connected apps and auto-save" = "連携アプリと自動保存";
 "Connected in %d ms." = "%d ms で接続しました。";
@@ -284,7 +286,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "現在の音声モデル（%@）は端末内モデルのためキーボード内では動作しません。";
 "Currently using %@ (%@)." = "現在 %@（%@）を使用中です。";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "現在 %@（%@）を使用中です。このキーは音声認識モデルと言語モデル間で自動共有されます。";
-"Currently using cloud: %@" = "クラウドを使用中：%@";
 "Currently using: %@" = "現在のモデル：%@";
 "Custom (OpenAI-compatible)" = "カスタム（OpenAI 互換）";
 "Custom base URL, multiple accounts, or local proxy" = "カスタム URL、複数アカウント、またはローカルプロキシ";
@@ -422,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "誤認識されやすい語句（カンマ区切り・任意）";
 "HF Mirror (hf-mirror)" = "HF ミラー (hf-mirror)";
 "Hi Karen," = "カレン様";
+"Hide API key" = "API キーを非表示";
 "High memory warning" = "高メモリ使用の警告";
 "History" = "履歴";
 "Hold the globe key and choose Voxt." = "地球儀キーを長押しして Voxt を選択します。";
@@ -462,6 +464,7 @@
 "Interrupted" = "中断されました";
 "Invalid authorization URL." = "認証 URL が無効です。";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "本アプリと連携するすべてのキーボードに対して iOS が表示する確認です。Voxt は音声をアプリへ渡し、整えたテキストを受け取るためだけに使用します。";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS のキーボードはメモリ制限があるため、ローカル音声はメイン App のバックグラウンドマイクを使い、無操作時に自動で閉じます。待機時間は「設定 → キーボード」で変更できます。";
 "iOS shows this warning for every keyboard with Full Access." = "iOS はフルアクセスを有効にするすべてのキーボードに対してこの警告を表示します。";
 "Jot a quick note…" = "短いメモを入力…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — スクリプトやツール向けの構造化データです。";
@@ -499,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "言語モデルのリクエストに失敗しました（HTTP %d）。";
 "Language model request failed (HTTP %d): %@" = "言語モデルのリクエストに失敗しました（HTTP %d）：%@";
 "Language models" = "言語モデル";
+"Language OK (%d ms), Speech failed: %@" = "言語モデルは正常（%d ms）、音声認識に失敗：%@";
 "Language only" = "言語のみ";
 "Languages" = "言語";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "言語、プロンプト、辞書、スニペットが統合されます。履歴はそのまま残ります。";
@@ -562,6 +566,10 @@
 "missing" = "見つかりません";
 "Model" = "モデル";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "モデル「%@」はこのアカウントでは利用できません。設定 → プロバイダーで別のモデルを選択してください。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで別のモデルを選んでください。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで別のモデルを選んでください。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで「%@」に切り替えてください。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで「%@」に切り替えてください。";
 "Model \"%@\" is unavailable: %@" = "モデル「%@」は利用できません: %@";
 "Model download failed. Check your network and try again." = "モデルのダウンロードに失敗しました。ネットワークを確認して再試行してください。";
 "Model download was incomplete. Please retry." = "モデルのダウンロードが不完全です。再試行してください。";
@@ -642,6 +650,7 @@
 "Off (raw transcript)" = "オフ（原文のまま）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "オフの場合、キーボードのマイクを初めてタップしたときにのみバックグラウンドマイクを起動します。";
 "Offline multilingual" = "オフライン多言語";
+"Offline privacy and local testing" = "オフラインプライバシーとローカル検証";
 "OK" = "OK";
 "Omit trailing period" = "末尾の句点を省く";
 "On" = "オン";
@@ -664,7 +673,7 @@
 "Open source libraries" = "オープンソースライブラリ";
 "Open source licenses" = "オープンソースライセンス";
 "Open TestFlight to update" = "TestFlight を開いてアップデート";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "Voxt を一度開くと、バックグラウンドでマイクが待機状態になり（マイクインジケータが表示されます）、この画面に戻らずどのアプリからでもキーボードを使えます。";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "Voxt を開くとバックグラウンドで待機します（オレンジ色のマイク表示が出ます）。待機時間を過ぎると自動で閉じます。";
 "OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、カスタムゲートウェイ";
 "OpenAI-compatible" = "OpenAI 互換";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "独立したサインイン画面を開き、最初のアカウントからログアウトせずに2つ目の ChatGPT アカウントを追加できます。";
@@ -782,7 +791,6 @@
 "Regenerate" = "再生成";
 "Regenerate summary" = "要約を再生成";
 "Region" = "リージョン";
-"Reload teams" = "チームを再読み込み";
 "Remote speech service" = "リモート音声認識サービス";
 "Remove On-Device ANE?" = "デバイス内 ANE を削除しますか？";
 "Remove provider" = "プロバイダーを削除";
@@ -880,8 +888,8 @@
 "Share voice snapshot" = "音声スナップショットを共有";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "デスクトップ版 Voxt と共通です。入力すると組み込み指示を完全に置き換え、空欄で既定に戻ります。";
 "Shortcut examples" = "ショートカットの例";
-"Show" = "表示";
 "Show all (%d)" = "すべて表示（%d）";
+"Show API key" = "API キーを表示";
 "Show speech context and cleanup rules." = "音声コンテキストと整形ルールを表示します。";
 "Show timings in History" = "履歴に処理時間を表示";
 "Sign in" = "サインイン";
@@ -919,11 +927,13 @@
 "Speech" = "音声";
 "Speech & Language" = "音声と言語";
 "Speech & Language, on-device" = "音声と言語、デバイス内実行";
+"Speech and Language both failed: %@" = "音声認識と言語モデルの両方が失敗：%@";
 "Speech context" = "音声コンテキスト";
 "Speech endpoint (optional)" = "音声認識エンドポイント（任意）";
 "Speech endpoint (optional, defaults to Base URL)" = "音声認識エンドポイント（任意、既定はベース URL）";
 "Speech model" = "音声モデル";
 "Speech models" = "音声認識モデル";
+"Speech OK (%d ms), Language failed: %@" = "音声認識は正常（%d ms）、言語モデルに失敗：%@";
 "Speech only" = "音声のみ";
 "Speech only, built-in" = "音声認識のみ、内蔵";
 "Speech only, on-device" = "音声認識のみ、デバイス内実行";
@@ -934,6 +944,7 @@
 "Spotlight search" = "Spotlight 検索";
 "Standard" = "標準";
 "Standby" = "待機中";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "待機中はノイズ処理をバイパスして電力を節約し、話すまで録音しません。ローカルモデルもクラッシュ防止のため無操作時に先に解放されます。";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "Voxt を開かずにバックグラウンド録音、Siri、オートメーション連携が使えます。";
 "Start recording" = "録音を開始";
 "Start recording with Voxt" = "Voxt で録音を開始";
@@ -970,7 +981,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "「設定を開く」をタップします。Voxt の項目に「キーボード」があれば、Voxt と「フルアクセスを許可」をオンにしてください。";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt キーボードのマイクをタップして、何か話してみてください。";
 "Tap to allow so iOS registers microphone access" = "タップして許可すると、iOS にマイク権限が登録されます";
-"Tap to manage on-device cleanup models" = "タップして端末内整理モデルを管理";
 "Template" = "テンプレート";
 "Template language" = "テンプレートの言語";
 "Term, as it must be written" = "正しい表記";
@@ -1055,7 +1065,6 @@
 "Try it" = "試してみる";
 "TTFT / Total" = "TTFT / 合計";
 "Turn off" = "オフにする";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "「オフにする」で終了します。再起動や手動終了で iOS が Voxt を閉じた場合は、もう一度 Voxt を開いてください。";
 "Turn on" = "オンにする";
 "Turn summaries and action items into tasks" = "要約とアクションアイテムをタスクに変換";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "この音声メモを明確な完了条件付きの簡潔なタスク仕様にまとめてください。";
@@ -1073,10 +1082,10 @@
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Up to date" = "最新です";
 "Update available" = "アップデートがあります";
-"Update required" = "アップデートが必要です";
 "Update cloud doc" = "クラウド文書を更新";
 "Update in TestFlight" = "TestFlight でアップデート";
 "Update now" = "今すぐアップデート";
+"Update required" = "アップデートが必要です";
 "Updated %d (%d skipped without audio)" = "%d 件更新（音声なしの %d 件をスキップ）";
 "Updated %d items" = "%d 件を更新しました";
 "Updated %d items (%d skipped)" = "%d 件を更新（%d 件スキップ）";
@@ -1143,11 +1152,47 @@
 "Your transcripts appear here." = "文字起こし結果がここに表示されます。";
 "Your voice snapshot" = "音声スナップショット";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「あーカレンさん、えっと 4B の暖房が火曜日から動かなくなってて、うーん、今週だれか見に来てもらえますか？ありがとう」";
-"Connected (Language %d ms, Speech %d ms)" = "接続済み（言語 %d ms、音声 %d ms）";
-"Language OK (%d ms), Speech failed: %@" = "言語モデルは正常（%d ms）、音声認識に失敗：%@";
-"Speech OK (%d ms), Language failed: %@" = "音声認識は正常（%d ms）、言語モデルに失敗：%@";
-"Speech and Language both failed: %@" = "音声認識と言語モデルの両方が失敗：%@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで「%@」に切り替えてください。";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで別のモデルを選んでください。";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで「%@」に切り替えてください。";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで別のモデルを選んでください。";
+"No matching pages." = "一致するページが見つかりません。";
+"Choose a space" = "スペースを選択";
+"Choose a project" = "プロジェクトを選択";
+"Choose a repository" = "リポジトリを選択";
+"Inbox" = "インボックス";
+"Choose a list" = "リストを選択";
+"Choose a board" = "ボードを選択";
+"Choose a record" = "レコードを選択";
+"Add comment" = "コメントを追加";
+"Create task" = "タスクを作成";
+"Create item" = "アイテムを作成";
+"Add update" = "アップデートを追加";
+"Choose a space or paste a Confluence space or page link." = "スペースを選ぶか、Confluence のスペースまたはページのリンクを貼り付けてください。";
+"Choose a workspace or project, or paste an Asana project link." = "ワークスペースやプロジェクトを選ぶか、Asana のプロジェクトリンクを貼り付けてください。";
+"Choose a Jira project or paste a project or issue link." = "Jira プロジェクトを選ぶか、プロジェクトまたは課題のリンクを貼り付けてください。";
+"Choose a repository or enter owner/repo." = "リポジトリを選ぶか、owner/repo を入力してください。";
+"Defaults to Inbox. Choose a project or paste a Todoist project link." = "既定ではインボックスに保存されます。プロジェクトを選ぶかリンクを貼り付けられます。";
+"Choose a ClickUp list or paste a list link." = "ClickUp のリストを選ぶか、リストのリンクを貼り付けてください。";
+"Choose a monday.com board or paste a board link." = "monday.com のボードを選ぶか、ボードのリンクを貼り付けてください。";
+"Choose a HubSpot record or paste a record link." = "HubSpot のレコードを選ぶか、レコードのリンクを貼り付けてください。";
+"Reload" = "再読み込み";
+"Search repositories…" = "リポジトリを検索…";
+"Search HubSpot records…" = "HubSpot レコードを検索…";
+"Search…" = "検索…";
+"No matching repositories." = "一致するリポジトリが見つかりません。";
+"No matching records." = "一致するレコードが見つかりません。";
+"No matching items." = "一致する項目が見つかりません。";
+"Confluence spaces" = "Confluence スペース";
+"Jira projects" = "Jira プロジェクト";
+"Asana projects" = "Asana プロジェクト";
+"GitHub repositories" = "GitHub リポジトリ";
+"Todoist projects" = "Todoist プロジェクト";
+"ClickUp lists" = "ClickUp リスト";
+"monday.com boards" = "monday.com ボード";
+"HubSpot records" = "HubSpot レコード";
+"Loading…" = "読み込み中…";
+"Paste Confluence space or page link" = "Confluence スペースまたはページのリンクを貼り付け";
+"Paste Asana project link or GID" = "Asana プロジェクトのリンクまたは GID を貼り付け";
+"Paste Jira project link or key" = "Jira プロジェクトのリンクまたはキーを貼り付け";
+"Enter owner/repo or GitHub link" = "owner/repo または GitHub リンクを入力";
+"Paste Todoist project link or ID" = "Todoist プロジェクトのリンクまたは ID を貼り付け";
+"Paste ClickUp list link or ID" = "ClickUp リストのリンクまたは ID を貼り付け";
+"Paste monday.com board link or ID" = "monday.com ボードのリンクまたは ID を貼り付け";
+"Paste HubSpot record link or type:id" = "HubSpot レコードのリンクまたは type:id を貼り付け";

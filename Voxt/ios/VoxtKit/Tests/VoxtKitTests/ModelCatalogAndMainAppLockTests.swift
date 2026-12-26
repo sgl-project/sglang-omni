@@ -448,4 +448,40 @@ import VoxtBridge
             #expect(section.contains(".onDisappear") && section.contains("showAPIKey = false"), "\(name) must reset showAPIKey on disappear")
         }
     }
+
+    @Test func manageModelsSeparatesSpeechAndLanguageWithoutCrossProviderSuggestion() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let uiDir = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxtUI")
+
+        let settingsSource = try String(contentsOf: uiDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        guard let localStart = settingsSource.range(of: "struct LocalANEModelsView: View {"),
+              let localEnd = settingsSource.range(of: "private var qwen17BRow") else {
+            Issue.record("Could not locate LocalANEModelsView in SettingsView.swift")
+            return
+        }
+        let localSection = String(settingsSource[localStart.lowerBound..<localEnd.lowerBound])
+        #expect(!localSection.contains("shouldCollapseLLM"))
+        #expect(!localSection.contains("expandLocalLLM"))
+        #expect(!localSection.contains("inactiveLLMSummary"))
+        #expect(!localSection.contains("localModels.expandLLM"))
+        #expect(!localSection.contains("Currently using cloud:"))
+        #expect(localSection.contains("VoxtSectionHeader(L(\"Speech recognition (ASR)\"))"))
+        #expect(localSection.contains("VoxtSectionHeader(L(\"Language cleanup (LLM)\"))"))
+
+        let pickerSource = try String(contentsOf: uiDir.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        guard let catStart = pickerSource.range(of: "struct ProviderModelCatalogView: View {"),
+              let catEnd = pickerSource.range(of: "struct ActiveSpeechPickerSheet: View {") else {
+            Issue.record("Could not locate ProviderModelCatalogView in ModelPickerSheet.swift")
+            return
+        }
+        let catalogSection = String(pickerSource[catStart.lowerBound..<catEnd.lowerBound])
+        #expect(catalogSection.contains("let speechEntries: [ModelEntry]"))
+        #expect(catalogSection.contains("let languageEntries: [ModelEntry]"))
+        #expect(catalogSection.contains("VoxtSectionHeader(L(\"Speech models\"))"))
+        #expect(catalogSection.contains("VoxtSectionHeader(L(\"Language models\"))"))
+    }
 }
