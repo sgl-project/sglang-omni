@@ -10,10 +10,12 @@ import pytest
 from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
 from gateway.executor import wait
+from gateway.executor.checks import Unanswered
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
 DONE = b"data: [DONE]\n\n"
@@ -79,6 +81,7 @@ class Run:
         self.replies, self.draft, self.settling = replies, draft, False
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
         self.page = MagicMock()
+        self.page.is_closed.return_value = False
         self.page.screenshot = AsyncMock(side_effect=self.screenshot)
         self.page.wait_for_load_state = AsyncMock()
         self.page.evaluate = AsyncMock(side_effect=self.evaluate)
@@ -268,6 +271,136 @@ def test_changed_frame_gets_a_fresh_reply(
     assert len(run.bodies) == 2
     assert draft not in run.streams
     assert [event["drafted"] for event in run.events("done")] == [False]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "done",
+        "click",
+        "empty",
+        "wait",
+        "held",
+        "surface",
+        "reload",
+        "stopped",
+        "unconfirmed",
+        "plain",
+        "failed",
+        "uncertain",
+    ],
+)
+def test_terminal_verification_at_the_action_limit(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setattr(executor, "MAX_STEPS", 2)
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", case == "done")
+    if case == "plain":
+        monkeypatch.setattr(browser, "DRAFT_STEPS", False)
+    decisions = []
+    decision = wait.WaitPace.decision
+
+    def record_decision(self, *args, **kwargs):
+        decisions.append(kwargs["remaining_steps"])
+        return decision(self, *args, **kwargs)
+
+    monkeypatch.setattr(wait.WaitPace, "decision", record_decision)
+
+    async def check() -> None:
+        received, release = asyncio.Event(), asyncio.Event()
+
+        class HeldReply(Reply):
+            async def __aiter__(self):
+                received.set()
+                await release.wait()
+                async for data in super().__aiter__():
+                    yield data
+
+        terminal = {
+            "done": "done finished\n",
+            "click": "click 30 30 Send\n",
+            "empty": "",
+            "wait": "done unexpected\n",
+            "held": HeldReply("done stale\n"),
+            "surface": HeldReply("done stale\n"),
+            "reload": HeldReply("done stale\n"),
+            "stopped": HeldReply("done stale\n"),
+            "unconfirmed": "done\n",
+            "plain": "done finished\n",
+            "failed": "done unexpected\n",
+            "uncertain": "done unexpected\n",
+        }[case]
+        second = "click 20 20 next\n"
+        draft_text = second
+        if case == "wait":
+            draft_text = "wait\n"
+        elif case == "unconfirmed":
+            draft_text += "done prior answer\n"
+        elif case in ("failed", "uncertain"):
+            draft_text += "click 40 40 broken\n"
+        run = Run(
+            [FIRST, second, terminal] if case == "plain" else [FIRST, terminal],
+            draft=Reply(draft_text),
+        )
+        if case in ("failed", "uncertain"):
+            error = (
+                PlaywrightError("failed") if case == "failed" else Unanswered("unsure")
+            )
+            run.page.mouse.click.side_effect = [None, None, error]
+        snap = run.agent.snap = AsyncMock(wraps=run.agent.snap)
+        task = asyncio.create_task(run.answer())
+        if case in ("held", "surface", "reload", "stopped"):
+            await asyncio.wait_for(received.wait(), 5)
+            if case == "held":
+                run.agent.may_act.clear()
+                run.agent.may_act.set()
+            elif case == "surface":
+                run.page.url = "https://example.com/other"
+            elif case == "reload":
+                event, navigated = run.page.on.call_args.args
+                assert event == "framenavigated"
+                navigated(run.page.main_frame)
+            else:
+                run.agent.stopped.set()
+            release.set()
+        answer = await task
+
+        expected_actions = ["click", "wait" if case == "wait" else "click"]
+        if case in ("failed", "uncertain"):
+            expected_actions.append("click")
+            assert run.actions[-1]["status"] == case
+        assert [event["action"]["action"] for event in run.actions] == expected_actions
+        assert run.clicks == expected_actions.count("click")
+        assert decisions == ([1, 0] if case == "done" else [])
+        if case == "plain":
+            assert all("drafted" not in event for event in run.actions)
+        else:
+            assert [event["drafted"] for event in run.actions] == [False] + [True] * (
+                len(run.actions) - 1
+            )
+        assert len(run.bodies) == (2 if case in ("wait", "failed", "uncertain") else 3)
+        assert not run.confirm.await_count
+        assert all(call.args[0].get("x") != 30 for call in snap.await_args_list)
+        done = run.events("done")
+        if case == "stopped":
+            assert answer is None
+            assert not done
+            return
+        assert len(done) == 1
+        if case in ("done", "unconfirmed", "plain"):
+            assert answer == ("prior answer" if case == "unconfirmed" else "finished")
+            assert done[0]["status"] == "completed"
+            if case == "plain":
+                assert "drafted" not in done[0]
+            else:
+                assert done[0]["drafted"] is False
+            if case == "unconfirmed":
+                assert "NOT CONFIRMED YET" in json.dumps(run.bodies[-1])
+        else:
+            assert answer is None
+            assert done[0]["status"] == "stuck"
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(

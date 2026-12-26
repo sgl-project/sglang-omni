@@ -336,7 +336,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             settle_until: float | None = None
             skipped_step, skips = None, 0
             lost_replies = 0
-            for step in range(MAX_STEPS):
+            terminal_eligible = False
+            for step in range(MAX_STEPS + 1):
+                terminal_only = step == MAX_STEPS
+                if terminal_only:
+                    if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
+                        break
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    terminal_permission = self.may_act.generation
+                    if self.prefill is not None:
+                        self.prefill.close()
+                        self.prefill = None
+                        self.used_draft = False
+                    pending_frame = None
+                    review = None
+                terminal_eligible = False
+                terminal_result_count: int | None = None
                 if step and self.may_act.is_set():
                     await self.emit(
                         {
@@ -495,6 +512,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if wait_pace is not None
                         else None
                     )
+                    if terminal_only:
+                        terminal_capture = WaitCapture(
+                            self.page, self.tabs.generation, terminal_permission
+                        )
+                        frame_scope.enter_context(terminal_capture.track())
+                        terminal_surface = (
+                            self.page,
+                            self.tabs.generation,
+                            self.page.url,
+                            terminal_capture.revision,
+                        )
                     if pending is not None:
                         shot = pending[1].data
                         observed_at = pending[0].started_at
@@ -795,7 +823,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 last_screen_result = ""
                 pending_question = None
                 self.usage = {}
-                if review is not None and review.proposal:
+                if terminal_only:
+                    response = self.ask_model(
+                        client,
+                        task,
+                        history,
+                        outcome,
+                        shot,
+                        in_parts=not DESKTOP and self.drafted is None,
+                    )
+                elif review is not None and review.proposal:
                     response = self.ask_for_action(
                         client, task, history, outcome, shot, review=review
                     )
@@ -818,7 +855,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         response = review.filter_proposal(response, resolve)
                     else:
                         pass
-                if wait_pace is not None:
+                if wait_pace is not None and not terminal_only:
                     wait_pace.decision(
                         decision_surface,
                         sample,
@@ -827,6 +864,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
+                        if terminal_only:
+                            if self.stopped.is_set():
+                                return None
+                            self.tabs.follow()
+                            if (
+                                not self.may_act.is_set()
+                                or self.may_act.generation != terminal_permission
+                                or self.page.is_closed()
+                                or terminal_surface
+                                != (
+                                    self.page,
+                                    self.tabs.generation,
+                                    self.page.url,
+                                    terminal_capture.revision,
+                                )
+                                or action["action"] != "done"
+                            ):
+                                break
                         model_ms = (time.perf_counter() - started) * 1000
                         line = (
                             self.tool_line(action, call) if STYLE == "tools" else call
@@ -915,6 +970,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if same_action(action, done):
                                     history.append(line)
                                     results.append(f"{line}   ok")
+                                    if done["action"] not in ("wait", "note"):
+                                        terminal_result_count = len(results)
                                     last_screen_result = results[-1]
                                     last_screen_history_index = len(history) - 1
                                     screen_action_history_indices.append(
@@ -1546,6 +1603,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        if status == "succeeded" and action["action"] != "wait":
+                            terminal_result_count = len(results)
                         if status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
                         ):
@@ -1711,6 +1770,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         ):
                             break
+                if terminal_only:
+                    if self.stopped.is_set():
+                        return None
+                    if self.lost_reply is not None:
+                        raise self.lost_reply
+                    break
                 if self.lost_reply is None:
                     lost_replies = 0
                 else:
@@ -1843,6 +1908,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         repetitions = 0
                     last_batch = batch
                 outcome = "\n".join(results)
+                terminal_eligible = (
+                    terminal_result_count is not None
+                    and terminal_result_count == len(results)
+                    and not unfinished
+                )
         await self.emit(
             {
                 "type": "done",
