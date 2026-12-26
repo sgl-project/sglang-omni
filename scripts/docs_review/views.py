@@ -28,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as target_invalid there. left_out_reaches_view says whether answers to the questions about findings model_only leaves out could make rescore ask about one of its own; the gate lets those questions hold a verdict back only on a case some compared run marks so. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as target_invalid there. left_out_reaches_view says whether answers to the questions about findings model_only leaves out could make rescore ask about one of its own; the gate lets those questions hold a verdict back only on a case some compared run marks so, where a finding id one run leaves out is one another run scores, or where a run's row has such a question and predates the field. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -140,7 +140,7 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
     "audit_undecided",
     "audit_stale_judgement",
 )
-# The kinds of a question about a finding model_only leaves out: an answer to one never moves its counts itself, so the gate lets it hold a verdict back only on a case where some run says answers to such questions could reach one of the view's findings.
+# The kinds of a question about a finding model_only leaves out: an answer to one moves its counts only through what it leaves to be asked next, so the gate lets it hold a verdict back only on a case some compared run marks as reached, where a left-out finding id is scored in another run, or where a run's row has such a question and predates the mark (see decide_gate).
 LEFT_OUT_KINDS: tuple[PendingKind, ...] = ("audit_undecided", "audit_stale_judgement")
 # The most sets of answers about left-out findings this implementation scores a case with; a case that would need more is taken as one they reach, so its questions keep waiting.
 MAXIMUM_ANSWER_SETS = 4096
