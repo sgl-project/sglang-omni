@@ -9,14 +9,18 @@ from contextlib import asynccontextmanager
 from typing import Awaitable
 
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
+    PLAN,
     RISKY,
+    contextual_risk,
     is_backspace,
     is_checkout,
     is_line_delete_key,
     is_risky_key,
     presses_enter,
     presses_focused,
+    risky_control,
 )
 from gateway.executor.browser import LEAVE_ASKS, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
@@ -192,7 +196,7 @@ class PageChecks:
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             action.get("ask")
-            or RISKY.search(str(action.get("element", "")))
+            or risky_control(str(action.get("element", "")), content=True)
             or key_risky
         )
         activates = presses_focused(action)
@@ -206,16 +210,37 @@ class PageChecks:
         ):
             return named
         try:
-            label, posts, disabled = await self.read_target(action, activates)
-            risky = named or posts or bool(RISKY.search(label))
+            label, posts, disabled, *details = await self.read_target(action, activates)
+            if details:
+                content, names = details
+                marked = any(risky_control(name) for name in names)
+                risky = (
+                    named or posts or marked or risky_control(label, content=content)
+                )
+            else:
+                risky = named or risky_control(label) or (posts and not label.strip())
+            if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
+                context = await self.read_pressed(
+                    "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
+                    "e?.parentElement?.innerText,document.querySelector('[aria-current=page]')?.innerText].filter(Boolean)",
+                    *(() if activates else self.pixel(action)),
+                )
+                risky = risky or contextual_risk(
+                    label, "\n".join(str(text) for text in context)
+                )
             checkout = not (
-                DESKTOP or risky or LEAVES.search(label)
+                DESKTOP or LEAVES.search(label)
             ) and await self.presses_checkout(action, activates)
         except PlaywrightError:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
         if label.strip():
-            action["target"] = " ".join(label.split())[:60]
+            title = " ".join(label.split())
+            if len(title) > 60:
+                title = (
+                    title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]
+                ) + "…"
+            action["target"] = title
         if disabled:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
@@ -300,7 +325,7 @@ class PageChecks:
 
     async def read_target(
         self, action: dict, activates: bool
-    ) -> tuple[str, bool, bool]:
+    ) -> tuple[str, bool, bool] | tuple[str, bool, bool, bool, list[str]]:
         """The label of the control the action presses, whether it submits a POST form, and whether it is disabled."""
         if DESKTOP:
             return await self.page.focused_label(), False, False
@@ -317,13 +342,17 @@ class PageChecks:
                 pass
             targets = [
                 await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS},li,tr,[role=row],[role=listitem]')||made(e);"
+                    "if(!b)return ['',false,false];"
+                    "const content=b.matches('a,li,tr,[role=row],[role=listitem]')&&!b.matches('[role=button],[onclick]');"
+                    "const names=said(b).filter(v=>v&&v.trim()!==shown(b));"
+                    "return [t(b),false,b.matches(':disabled'),content,names]}",
                     *point,
                 )
                 for point in points
             ]
             return next(
-                (entry for entry in targets if RISKY.search(entry[0])),
+                (entry for entry in targets if risky_control(entry[0])),
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
@@ -355,8 +384,10 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
+        dictating: bool = False,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
+        previous, self.retry_candidate = self.retry_candidate, None
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -365,16 +396,20 @@ class PageChecks:
             return True
         hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
-            (entry for entry in hits if entry and RISKY.search(entry[1])), None
+            (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        # A dictated newline bypasses the model. It is not a request to submit the focused form.
+        if dictating and presses_enter(action):
+            label = hit[1] if hit else str(action.get("target") or "")
+            risky = risky or bool(RISKY.search(label))
         switch = None
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)
             if switch is not None:
                 risky, hit = True, (None, switch)
-        if MACOS and not risky and action["action"] != "drag":
+        if MACOS and switch is None and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
                 listed = self.page.buttons_within(target, action, hits, self.table)
@@ -414,7 +449,19 @@ class PageChecks:
             await self.may_act.wait()
             if self.stopped.is_set():
                 return False
-            if not await self.confirm(prompt):
+            # Only the model's extra question can be reused. An unchanged frame cannot prove a payment failed.
+            repeated = (
+                not DESKTOP
+                and not checkout
+                and not addresses
+                and action.get("ask")
+                and action.get("target")
+                and action["action"] == "click"
+                and not RISKY.fullmatch(action["target"])
+                and action == previous
+                and not await self.is_risky({**action, "ask": False}, focus)
+            )
+            if not repeated and not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
         await self.may_act.wait()
@@ -465,7 +512,14 @@ class PageChecks:
         self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
-        if sensitive and not checkout and not switch and not action.get("disabled"):
+        # An ordinary send can still have an effect even when it needs no extra prompt.
+        writes = RISKY.fullmatch(str(action.get("target") or (hit[1] if hit else "")))
+        if (
+            (sensitive or writes)
+            and not checkout
+            and not switch
+            and not action.get("disabled")
+        ):
             self.irreversible.append(action)
         return True
 

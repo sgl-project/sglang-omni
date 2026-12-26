@@ -1622,7 +1622,7 @@ def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "reply", ["click 500 500 Send\n", "key Escape\nclick 500 500 Send\n"]
+    "reply", ["ask click 500 500 Send\n", "key Escape\nask click 500 500 Send\n"]
 )
 def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
     monkeypatch: pytest.MonkeyPatch, reply: str
@@ -1650,7 +1650,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
     original = Executor.allowed
     monkeypatch.setattr(Executor, "allowed", allowed)
     content = BUTTON.format(label="Send")
-    run_script(monkeypatch, [reply, "click 500 500 Send\n"], check, content)
+    run_script(monkeypatch, [reply, "ask click 500 500 Send\n"], check, content)
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -3460,7 +3460,7 @@ def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
     assert max(done) == 1
 
 
-@pytest.mark.parametrize("name", ["Send", "Delete"])
+@pytest.mark.parametrize("name", ["Pay", "Delete forever"])
 def test_mac_asks_before_a_later_click_on_a_risky_button(
     monkeypatch, name: str
 ) -> None:
@@ -3739,7 +3739,7 @@ if(e.key==='Enter'){e.preventDefault();window.sent.push(e.target.value);}};</scr
     reply = "click 500 125 Message\n" + kind + " " + json.dumps(value) + "\n"
     run_script(
         monkeypatch,
-        [reply, "key Tab\nenter\n", "done Draft remains unsent"],
+        [reply, "key Tab\nask enter\n", "done Draft remains unsent"],
         check,
         content,
         on_request=observe_confirmation,

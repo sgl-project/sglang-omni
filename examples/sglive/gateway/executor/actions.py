@@ -347,6 +347,87 @@ RISKY = re.compile(
 )
 
 
+# Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
+TRANSACTION = re.compile(
+    r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|submit (?:the |your |a )?payment|order now|"
+    r"book now|reserve|confirm (?:booking|reservation)|place (?:a )?bid|donate|top[ -]up|withdraw|renew|"
+    r"send (?:money|funds)|(?:delete|erase|remove) (?:.* )?(?:forever|permanently)|permanently (?:delete|erase|remove)|"
+    r"(?:delete|erase|wipe) (?:all (?:files|data)|everything)|empty (?:the )?(?:trash|recycle bin)|delete (?:a |the |my |your )?repositor(?:y|ies)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
+    r"(?:complete|confirm|make) (?:your |a )?payment|payment now|^(?:payment|order|book)$|"
+    r"支付|付款|转账|轉帳|轉賬|下单|下單|(?:提交|确认|確認)(?:订单|訂單)|购买|購買|买入|買入|卖出|賣出|出售|交易|"
+    r"充值|续费|續費|预订|預訂|预定|转出|轉出|提现|提現|打赏|捐款|出价|竞拍|(?:永久|彻底|徹底)(?:删除|刪除)|"
+    r"(?:删除|清除)(?:全部|所有)(?:文件|数据)|(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
+    re.I,
+)
+PRICE = re.compile(
+    r"[$€£¥￥₹]\s*\d|\d[\d,.]*\s*(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币)\b|\b(?:USD|EUR|GBP|CNY|BTC|ETH)\s*\d",
+    re.I,
+)
+PLAN = re.compile(
+    r"^(?:subscribe\b|upgrade\b|start (?:a )?(?:free )?trial\b|(?:立即)?(?:订阅|訂閱|升级|升級|免费试用))",
+    re.I,
+)
+DELETE = re.compile(r"^(?:delete|remove|erase)\b|^(?:删除|刪除)", re.I)
+
+
+def contextual_risk(name: str, context: str) -> bool:
+    if PLAN.match(name):
+        return bool(
+            PRICE.search(context)
+            or re.search(
+                r"\b(?:checkout|billing|credit card)\b|结账|結帳|付款方式",
+                context,
+                re.I,
+            )
+        )
+    return bool(
+        DELETE.match(name)
+        and re.search(
+            r"(?:^|\n)\s*(?:trash|recycle bin|bin|废纸篓|回收站|垃圾箱)\s*(?:$|\n)|permanent(?:ly)?|cannot be undone|永久|彻底|无法撤销",
+            context,
+            re.I,
+        )
+    )
+
+
+def risky_control(name: str, *, content: bool = False) -> bool:
+    """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
+    name = " ".join(name.split()).strip(" .!。！")
+    if re.search(r"(?:交易|付款)(?:记录|历史|通知)", name) or re.fullmatch(
+        r"transfer ownership", name, re.I
+    ):
+        return False
+    if PRICE.search(name) and re.match(
+        r"^(?:send|give|pledge|发送|转给|付款)\b", name, re.I
+    ):
+        return True
+    if PLAN.match(name):
+        return bool(PRICE.search(name))
+    if content:
+        return bool(
+            TRANSACTION.fullmatch(name)
+            or re.match(
+                r"(?:pay now|buy now|place order|complete (?:your )?payment|delete forever|立即付款|永久删除|(?:press|click|confirm|continue)\b.*\b(?:pay|buy|transfer|sell|trade|complete (?:your )?payment)\b|(?:请|点击|确认|立即|马上)+.*?(?:支付|付款|永久删除))",
+                name,
+                re.I,
+            )
+        )
+    if RISKY.fullmatch(name) and not re.fullmatch(
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        name,
+        re.I,
+    ):
+        return True
+    return bool(
+        TRANSACTION.search(name)
+        or re.match(
+            r"^(?:uninstall|format|reformat|shut ?down|close window|卸载|关机|退出应用|解除安裝|關機|退出應用|結束應用)",
+            name,
+            re.I,
+        )
+    )
+
+
 def split_shortcut(combo: str) -> tuple[list[str], str]:
     """Split a shortcut into lowercase modifiers and its final key, keeping a trailing literal +."""
     stripped = combo.strip()

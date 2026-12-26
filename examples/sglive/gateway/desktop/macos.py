@@ -40,11 +40,14 @@ from gateway.desktop.macos_input import (
 from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
-    RISKY,
+    PLAN,
+    contextual_risk,
     is_checkout,
     presses_enter,
     presses_focused,
+    risky_control,
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
@@ -659,9 +662,25 @@ class DesktopPage:
             return None
         if element is None:
             return None
+        return element, self.pressed_label(element)
+
+    @staticmethod
+    def pressed_label(element: AX.AXUIElementRef) -> str:
         labels = ax.pressed_labels(element)
-        risky = (text for text in labels if RISKY.search(text))
-        return element, next(risky, labels[0] if labels else "")
+        role, control = ax.control_around(element)
+        if role in ("row", "checkbox"):
+            return next((text for text in labels if not risky_control(text)), "")
+        if role == "link":
+            return next(
+                (text for text in labels if risky_control(text, content=True)), ""
+            )
+        if role == "button":
+            labels.extend(
+                str(ax.attribute(control, key) or "")
+                for key in ("AXTitle", "AXDescription", "AXHelp")
+            )
+        risky = (text for text in labels if risky_control(text))
+        return next(risky, labels[0] if labels else "")
 
     @staticmethod
     def presses_checkout(
@@ -671,6 +690,25 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
+        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+            parent = ax.attribute(button, "AXParent")
+            nearby = (
+                [
+                    (
+                        str(ax.attribute(child, "AXValue") or ax.label(child))
+                        if ax.role_of(child) == "AXStaticText"
+                        else ax.label(child)
+                    )
+                    for child in ax.visible_children(parent)[:24]
+                ]
+                if parent
+                else []
+            )
+            window = ax.attribute(button, "AXWindow")
+            if window:
+                nearby.append(ax.label(window))
+            if contextual_risk(hit[1], "\n".join(nearby)):
+                return True
         return (
             button is not None
             and not LEAVES.search(ax.label(button))
@@ -1057,7 +1095,7 @@ class DesktopPage:
                 return True
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
-            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+            if risky_control(b[1]) and not risky_control(a[1]):
                 return False
             if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False

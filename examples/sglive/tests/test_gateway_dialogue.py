@@ -208,16 +208,16 @@ def test_stop_cannot_dismiss_the_next_tasks_confirmation(
             asking = asyncio.Event()
 
             async def execute(task: str) -> str:
-                assert "Send my report" in task
+                assert "Pay my invoice" in task
                 asking.set()
                 approved = await gateway.ask_confirm(
-                    {"action": "click", "target": "Send"}
+                    {"action": "click", "target": "Pay"}
                 )
-                return "Sent" if approved else "Declined"
+                return "Paid" if approved else "Declined"
 
             next_executor.run = execute
             gateway.make_executor = Mock(return_value=next_executor)
-            gateway.start_text("Send my report", 0)
+            gateway.start_text("Pay my invoice", 0)
             replacement = gateway.pending
             await asking.wait()
             resume.set()
@@ -1587,5 +1587,22 @@ def test_a_stop_is_heard_after_the_window_changed(
             gateway.hold()
             assert gateway.carried == (LOUD if is_working else b"")
             gateway.task.cancel()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["你自己确认", "全部批准", "全部同意"])
+def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            for phrase, want in ((words, True), ("取消", False)):
+                check = asyncio.create_task(
+                    gateway.ask_confirm({"action": "click", "target": "Pay now"})
+                )
+                await asyncio.sleep(0)
+                assert not check.done()
+                await submit_reply(gateway, "voice", phrase)
+                assert await asyncio.wait_for(check, 1) is want
 
     asyncio.run(run())

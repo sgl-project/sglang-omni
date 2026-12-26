@@ -338,7 +338,7 @@ def test_the_page_decides_whether_a_confirmed_target_is_still_the_same(
     desktop: Desktop, same: bool
 ) -> None:
     async def run() -> None:
-        hits = iter([(1, "Send"), (2, "")])
+        hits = iter([(1, "Pay"), (2, "")])
         desktop.hit = lambda target, action: next(hits)
         desktop.same_hits = lambda target, before, after: same
         confirm = AsyncMock(return_value=True)
@@ -488,7 +488,7 @@ def test_whitespace_padded_activation_keys_check_focused_control(
             return 1
 
         async def focused_label(self) -> str:
-            return "Send"
+            return "Pay"
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -3785,13 +3785,13 @@ def test_declining_sensitive_label_from_hit_test_does_not_activate_target(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def run() -> None:
-        monkeypatch.setattr(desktop, "hit", lambda target, action: (8, "Submit"))
+        monkeypatch.setattr(desktop, "hit", lambda target, action: (8, "Place order"))
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
         runner.may_act.set()
         action = {"action": "click", "element": "OK", "x": 400, "y": 200}
         assert not await runner.allowed(action, 1, 2)
-        assert confirm.await_args.args[0]["target"] == "Submit"
+        assert confirm.await_args.args[0]["target"] == "Place order"
 
     asyncio.run(run())
 
@@ -3802,7 +3802,7 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
     async def run() -> None:
         point_hits: dict[tuple[int, int], tuple[int, str]] = {
             (200, 250): (1, "Draft.txt"),
-            (700, 500): (9, "Delete"),
+            (700, 500): (9, "Delete forever"),
         }
         monkeypatch.setattr(
             desktop,
@@ -3824,7 +3824,7 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
         runner.may_act.set()
 
         assert not await runner.allowed(drag_action, 1, 2)
-        assert confirm.await_args.args[0]["target"] == "Delete"
+        assert confirm.await_args.args[0]["target"] == "Delete forever"
 
         async def approve_unchanged(prompt: dict) -> bool:
             return True
@@ -4635,8 +4635,8 @@ def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress
 @pytest.mark.parametrize(
     "key,label,asks",
     [
-        ("NumpadEnter", "Send", True),
-        (" NumpadEnter ", "Delete", True),
+        ("NumpadEnter", "Pay", True),
+        (" NumpadEnter ", "Delete forever", True),
         ("NumpadEnter", "Cancel", False),
     ],
 )
@@ -4647,7 +4647,7 @@ def test_macos_numpad_enter_checks_focused_control_for_confirmation(
     label: str,
     asks: bool,
 ) -> None:
-    """Bare NumpadEnter on macOS must inspect the focused control before activating Send or Delete."""
+    """Bare NumpadEnter on macOS must inspect the focused control before activating Pay or Delete forever."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -5047,7 +5047,7 @@ class ButtonDesktop(Desktop):
         ("drag 500 500 700 500 card", True, []),
         ("drag #1 700 500", True, []),
         # A control from the list is checked by its accessibility element when it is clicked.
-        ("click #1", True, ["Send"]),
+        ("click #1", True, ["Pay"]),
         # With a held key the pointer clicks the old place, so the window is checked first.
         ("click Shift #1", False, ["Save"]),
         ("click Shift #1", True, []),
@@ -5068,7 +5068,7 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
         if len(texts) == 1:
             if changed:
                 # The same window shows something else by the time the model has answered.
-                page.label = "Send"
+                page.label = "Pay"
             yield f"{line}\n"
         else:
             yield "done looked again"
@@ -5280,7 +5280,7 @@ def test_a_press_the_app_did_not_answer_is_not_reported_as_failed(
 
     async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
         texts.append(text)
-        yield "click #1\nenter\n" if len(texts) < 3 else "done sent"
+        yield "ask click #1\nenter\n" if len(texts) < 3 else "done sent"
 
     async def act(target, action: dict, control: dict | None = None, **kwargs) -> None:
         desktop.actions.append(action["action"])
@@ -6067,7 +6067,7 @@ def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
         (["page"] * 6, "button", True, False),
         (["button"], "page", True, False),
         (["form"], "button", True, True),
-        (["form"], "Delete", True, False),
+        (["form"], "Delete forever", True, False),
     ],
 )
 def test_the_first_guess_of_a_browser_is_not_a_changed_target(
@@ -6083,7 +6083,7 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     parents = {
         "its text": "button",
         "button": "form",
-        "Delete": "form",
+        "Delete forever": "form",
         "form": "page",
         "other button": "page",
     }
@@ -6091,7 +6091,7 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
     monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
     monkeypatch.setattr(
-        ax, "label", lambda element: element if element == "Delete" else ""
+        ax, "label", lambda element: element if element == "Delete forever" else ""
     )
     roles = {"page": "AXWebArea"}
     monkeypatch.setattr(
@@ -6118,10 +6118,15 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
 @pytest.mark.parametrize(
     "point,asks",
     [
-        ("text in Delete", True),
-        ("icon in Delete", True),
-        ("Delete", True),
+        ("text in Delete forever", True),
+        ("icon in Delete forever", True),
+        ("Delete forever", True),
         ("text in Save", False),
+        ("inside transfer", True),
+        ("payment icon", True),
+        ("message", False),
+        ("subject", False),
+        ("permanent", True),
         ("text in the row", False),  # the row is named by its Delete button
         ("text in the page", False),
     ],
@@ -6134,14 +6139,21 @@ def test_a_click_on_the_text_in_a_risky_button_asks_first(
     page, target, _ = quartz_page
     page.pointer_bar = None
     tree = {
-        "text in Delete": ("AXStaticText", "", "span"),
-        "icon in Delete": ("AXImage", "Bin", "Delete"),
-        "span": ("AXGroup", "", "Delete"),
-        "Delete": ("AXButton", "Delete", "row"),
+        "inside transfer": ("AXStaticText", "Continue", "transfer"),
+        "transfer": ("AXButton", "Transfer", "row"),
+        "payment icon": ("AXImage", "", "payment"),
+        "payment": ("AXButton", "立即付款", "row"),
+        "message": ("AXStaticText", "The memo says pay now", "row"),
+        "subject": ("AXLink", "Re: your latest payment", "row"),
+        "permanent": ("AXButton", "永久删除", "row"),
+        "text in Delete forever": ("AXStaticText", "", "span"),
+        "icon in Delete forever": ("AXImage", "Bin", "Delete forever"),
+        "span": ("AXGroup", "", "Delete forever"),
+        "Delete forever": ("AXButton", "Delete forever", "row"),
         "text in Save": ("AXStaticText", "", "Save"),
         "Save": ("AXButton", "Save", "row"),
         "text in the row": ("AXStaticText", "", "row"),
-        "row": ("AXRow", "Draft Delete", "page"),
+        "row": ("AXRow", "Draft Delete forever", "page"),
         "text in the page": ("AXStaticText", "", "page"),
         "page": ("AXWebArea", "How to delete a file", "window"),
         "window": ("AXWindow", "How to delete a file", None),
@@ -9345,3 +9357,25 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         "focused-delete-element",
         "Delete",
     )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name, nearby, asks",
+    [
+        ("Subscribe", "$12/month", True),
+        ("Subscribe", "Newsletter", False),
+        ("Upgrade plan", "每月 18 元", True),
+        ("Delete", "Trash", True),
+        ("Delete", "Inbox", False),
+        ("删除", "此操作无法撤销", True),
+    ],
+)
+def test_ax_control_uses_nearby_static_text(monkeypatch, name, nearby, asks):
+    tree = {
+        "button": {"AXRole": "AXButton", "AXParent": "group", "AXTitle": name},
+        "group": {"AXRole": "AXGroup", "AXChildren": ["text", "button"]},
+        "text": {"AXRole": "AXStaticText", "AXValue": nearby},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda node, key: tree.get(node, {}).get(key))
+    assert macos.DesktopPage.presses_checkout(("button", name)) is asks

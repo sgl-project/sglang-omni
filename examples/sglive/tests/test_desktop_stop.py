@@ -485,7 +485,7 @@ def test_a_window_switch_while_confirming_cancels_the_click(
                 desktop.window = 2  # a dialog took the front while the user answered
             return True
 
-        agent = scripted("click 500 500 Send")(
+        agent = scripted("ask click 500 500 Send")(
             "", "fake", Tabs([desktop]), AsyncMock(), yes
         )
         agent.may_act.set()
