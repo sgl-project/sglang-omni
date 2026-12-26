@@ -148,3 +148,4 @@ report	fix	symptom	level	check
 #5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
 #5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
+#6168	#6229	Editing separate clauses around an English word suggests both clauses as one dictionary term	L	TestEditToSuggestion

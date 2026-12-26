@@ -130,6 +130,7 @@ learn core
 learn deliver
 learn dict
 learn helper/proto
+learn lang
 learn store
 learn compose
 learn llm
