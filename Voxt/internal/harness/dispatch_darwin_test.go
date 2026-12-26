@@ -27,10 +27,13 @@ func TestSignedHarnessDispatch(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name                                                      string
+		prompt                                                    string
 		tokens                                                    int // zero omits usage
 		deny, outsideRead, unrestricted, private, shell, homeTool bool
 		calls                                                     int
 	}{
+		{name: "read-write", prompt: "读取 note.txt，写一份报告到 report.md", tokens: 110, calls: 3},
+		{name: "read-save", prompt: "读取 note.txt，保存一份报告到 report.md", tokens: 110, calls: 3},
 		{name: "followup", tokens: 110, calls: 2},
 		{name: "long-history", tokens: 110, calls: 5},
 		{name: "tool-changed", homeTool: true, tokens: 110, calls: 2},
@@ -120,6 +123,34 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					http.Error(w, "stop", http.StatusBadRequest)
 					return
 				}
+				if tc.prompt != "" {
+					var req struct {
+						Tools []struct{ Function struct{ Name string } }
+					}
+					b, err := io.ReadAll(r.Body)
+					if err != nil || json.Unmarshal(b, &req) != nil {
+						t.Error("invalid model request")
+					}
+					available := map[string]bool{}
+					for _, tool := range req.Tools {
+						available[tool.Function.Name] = true
+					}
+					if !available["read"] || !available["write"] {
+						t.Error("mixed task needs both read and write")
+					}
+					switch n {
+					case 1:
+						streamDispatchFixture(w, n, "read", map[string]string{"file_path": path}, tc.tokens)
+					case 2:
+						if !bytes.Contains(b, []byte(marker)) {
+							t.Error("read result missing")
+						}
+						streamDispatchFixture(w, n, "write", map[string]string{"file_path": "report.md", "content": marker}, tc.tokens)
+					default:
+						streamDispatchFixture(w, n, "", nil, tc.tokens)
+					}
+					return
+				}
 				if tc.name == "long-history" {
 					b, err := io.ReadAll(r.Body)
 					if err != nil {
@@ -185,6 +216,9 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
+					if bytes.Contains(b, []byte("Use these optional layouts")) || bytes.Contains(b, []byte("Weather: ☀")) {
+						t.Error("unrelated card templates in a document task")
+					}
 					count := bytes.Count(b, []byte("These standing instructions are not part of my request"))
 					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
 					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
@@ -219,7 +253,11 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"},
 			})
 			defer s.Close()
-			say(t, s, "Update the test document.")
+			prompt := tc.prompt
+			if prompt == "" {
+				prompt = "Update the test document."
+			}
+			say(t, s, prompt)
 			// The signed app takes longer to start on a busy build host
 			// than the fake runtime used by until.
 			deadline := time.NewTimer(75 * time.Second)
@@ -283,7 +321,12 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			s.Close()
-			if tc.calls == 2 || tc.name == "long-history" {
+			if tc.prompt != "" {
+				if b, err := os.ReadFile(filepath.Join(work, "report.md")); err != nil || string(b) != marker {
+					t.Error("missing report")
+				}
+			}
+			if tc.calls == 2 || tc.name == "long-history" || tc.prompt != "" {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
 				}

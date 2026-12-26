@@ -76,7 +76,9 @@ three budget stops. In both permission modes it checks whether a synthetic
 document outside the task folder reaches the model after approval or
 refusal. It also checks one-time execution of a synthetic home tool,
 replacement during approval and a fresh read after a long follow-up.
-Mock Chrome cookies and cache entries must stay private without
+Two ways of asking to read and write a report must keep both tools
+available and produce the same file. Mock Chrome cookies and cache
+entries must stay private without
 an approval prompt. It needs no model account, browser or API key.
 
 ```sh
