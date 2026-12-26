@@ -42,7 +42,11 @@ OFFICIAL_CONFIGURATION_FILE = "configuration.json"
 
 
 def compose_inputs(arguments: argparse.Namespace) -> int:
-    trial_inputs = write_inputs(arguments.clips, arguments.output)
+    trial_inputs = write_inputs(
+        arguments.clips,
+        arguments.output,
+        soft_hi_offsets_ms=tuple(arguments.soft_hi_offset_ms),
+    )
     print(f"Wrote {len(trial_inputs)} trial inputs to {arguments.output}")
     return 0
 
@@ -221,6 +225,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     inputs_parser.add_argument(
         "--output", type=Path, required=True, help="New inputs directory"
+    )
+    inputs_parser.add_argument(
+        "--soft-hi-offset-ms",
+        type=int,
+        action="append",
+        default=[],
+        help="Also compose the clean soft Hi trial shifted by 1-999 ms (repeatable).",
     )
     inputs_parser.set_defaults(handler=compose_inputs)
 
