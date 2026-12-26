@@ -15,13 +15,14 @@ import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     CLICKED_CONTROL_JS,
+    INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
+from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
@@ -70,7 +71,11 @@ PAGE_KEYS = {
 }
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
-EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))(document.activeElement)"
+EDITS_TEXT_OR_FRAME = (
+    "(e=>e?.matches('iframe,frame')?e:"
+    "!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))"
+    f"(({INNERMOST_JS})([]))"
+)
 # The kind of the field that has the focus, and the order of day and month in the dates the browser shows.
 FIELD_KIND = "(e=>e&&e.matches('input')?e.type:'')(document.activeElement)"
 DATE_ORDER = (
@@ -173,10 +178,25 @@ async def page_move(page: Page, shortcut: str) -> str | None:
     else:
         name = normalize_shortcut(shortcut, desktop=False).lower()
     move = PAGE_KEYS.get(name.replace("controlormeta", "meta"))
-    if move and "arrow" in name and await page.evaluate(EDITS_TEXT):
-        return None
-    else:
+    if not move or "arrow" not in name:
         return move
+    else:
+        frame = page.main_frame
+    try:
+        async with asyncio.timeout(1):
+            while frame is not None:
+                handle = await frame.evaluate_handle(EDITS_TEXT_OR_FRAME)
+                try:
+                    element = handle.as_element()
+                    if element is None:
+                        return None if await handle.json_value() else move
+                    else:
+                        frame = await element.content_frame()
+                finally:
+                    await handle.dispose()
+    except TimeoutError:
+        raise PlaywrightError("The frame did not answer") from None
+    raise PlaywrightError("The focused frame is no longer available")
 
 
 async def has_page(page: Page, move: str) -> bool:
@@ -387,6 +407,10 @@ class WaitCapture:
         )
 
 
+class TextTooLong(PlaywrightError):
+    """The focused field cannot take this text without truncating it."""
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
@@ -438,7 +462,7 @@ class BrowserActions:
             session = await page.context.new_cdp_session(page)
             try:
                 # By now the next request may be opening a page, and the stop would cancel that.
-                if not late:
+                if not late and not self.is_superseded:
                     # The reply may come after the wait below has ended.
                     sent = True
                     await session.send("Page.stopLoading")
@@ -477,6 +501,45 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
+    async def check_text_length(self, text: str, *, append: bool) -> None:
+        """Check the native limit before selecting or typing, including for each new part."""
+        generation = self.may_act.generation
+        page = self.page
+        # note (Songyi Li): A one-character box can pass focus to the next box while the browser types a code.
+        limits = await self.answered(
+            self.read_pressed(
+                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&field.maxLength!==1&&"
+                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+                "?[field.localName,field.maxLength,field.value.length]:[]"
+            )
+        )
+        if (
+            self.stopped.is_set()
+            or generation != self.may_act.generation
+            or page is not self.page
+        ):
+            raise PlaywrightError("Typing interrupted while checking the field")
+        else:
+            pass
+        # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
+        match limits:
+            case ["input", maximum, used]:
+                text = text.rstrip("\r\n")
+            case ["textarea", maximum, used]:
+                pass
+            case _:
+                return
+        normalized = text.replace("\r\n", "\n")
+        required = len(normalized.encode("utf-16-le", errors="surrogatepass")) // 2
+        available = max(0, maximum - used) if append else maximum
+        if required > available:
+            raise TextTooLong(
+                f"Field maxlength={maximum}. This text needs {required} UTF-16 units "
+                f"but only {available} are available. It was not entered."
+            )
+        else:
+            pass
+
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
@@ -490,6 +553,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
+            await self.check_text_length(action["text"], append=True)
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
@@ -605,17 +669,20 @@ class BrowserActions:
             self.page, action["text"]
         ):
             pass
-        elif kind == "type":
+        elif kind in ("type", "append"):
+            inserted = action.pop("inserted", False)
             if not DESKTOP:
+                await self.check_text_length(action["text"], append=kind == "append")
                 await self.page.keyboard.press("ControlOrMeta+a")
-            await self.enter_text(action["text"], action.pop("inserted", False))
-        elif kind == "append":
-            if DESKTOP:
+            else:
+                pass
+            if kind == "append" and DESKTOP:
                 if hasattr(self.page.keyboard, "check_focus"):
                     await self.page.keyboard.check_focus()
+                else:
+                    pass
                 await self.page.keyboard.press("Control+End")
-            else:
-                await self.page.keyboard.press("ControlOrMeta+a")
+            elif kind == "append":
                 # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
                 field = await self.answered(self.innermost())
                 if field is None:
@@ -635,7 +702,9 @@ class BrowserActions:
                     await self.page.keyboard.press("ArrowRight")
                 else:
                     pass
-            await self.enter_text(action["text"], action.pop("inserted", False))
+            else:
+                pass
+            await self.enter_text(action["text"], inserted)
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select" and DESKTOP:
@@ -662,10 +731,19 @@ class BrowserActions:
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
             # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
-            labels, picker_open = await select.evaluate(
+            labels, greyed, picker_open = await select.evaluate(
                 "e=>[[...e.options].map(o=>o.label),"
+                # As Playwright judges it, which waits for a greyed dropdown or option until its timeout.
+                "[e,...e.options].map(n=>n.matches(':disabled')"
+                "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
             )
+            if greyed[0]:
+                raise PlaywrightError(
+                    "the dropdown is greyed out; something else may have to be turned on or chosen first"
+                )
+            else:
+                pass
             if picker_open:
                 await select.press("Escape")
             else:
@@ -700,7 +778,13 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )
-            await select.select_option(label=match)
+            if greyed[1 + labels.index(match)]:
+                raise PlaywrightError(
+                    f"the option {match!r} is greyed out; something else may have to be turned on or chosen first"
+                )
+            else:
+                pass
+            await select.select_option(label=match, timeout=5000)
         elif kind == "scroll":
             if "x" in action:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
@@ -778,18 +862,20 @@ class BrowserActions:
             and STYLE == "line"
             and not DESKTOP
             and not self.claude
-            and is_own_server(self.base_url)
             # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
             and not self.adaptive_wait_enabled()
         ):
-            self.prefill = FramePrefill(
-                self.base_url, client, self.emit, self.key_variable
-            )
+            kind = FramePrefill if is_own_server(self.base_url) else HostedDraft
+            self.prefill = kind(self.base_url, client, self.emit, self.key_variable)
+        else:
+            pass
         try:
             yield
         finally:
             if self.prefill:
                 self.prefill.close()
+            else:
+                pass
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""
@@ -853,9 +939,23 @@ class BrowserActions:
     ) -> bytes | None:
         """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
         started = time.perf_counter()
-        for at_s in PREFILL_AT_S if self.prefill else ():
+        shot = None
+        for at_s in self.prefill.frames_at_s if self.prefill else ():
+            if at_s > SETTLE_S:
+                break
+            else:
+                pass
             await asyncio.sleep(max(0, started + at_s - time.perf_counter()))
-            shot = await self.screenshot()
+            earlier, shot = shot, await self.screenshot()
+            has_answered = (
+                previous_shot is not None
+                and previous_shot.data != earlier == shot
+                and not self.tabs.is_loading()
+            )
+            if self.prefill.waits_for_still_page and not has_answered:
+                continue
+            else:
+                pass
             sample = (
                 previous_shot.next_sample(shot)
                 if previous_shot is not None
@@ -875,7 +975,17 @@ class BrowserActions:
             else:
                 pass
             self.prefill.warm(await self.step_request(task, seen, shot))
-        if self.prefill and previous_shot is not None and SETTLE_S > ANSWERED_AT_S:
+            if self.prefill.waits_for_still_page:
+                # Its reply takes longer than the rest of the wait, so the page gets all of it.
+                break
+            else:
+                pass
+        if (
+            self.prefill
+            and not self.prefill.waits_for_still_page
+            and previous_shot is not None
+            and SETTLE_S > ANSWERED_AT_S
+        ):
             page, was_loading = self.page, self.tabs.is_loading()
             await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.perf_counter()))
             last = await self.screenshot()

@@ -40,6 +40,7 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     web = await asyncio.start_server(serve, "127.0.0.1", 0)
     base = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}"
@@ -96,6 +97,25 @@ def test_a_tab_that_never_answers_does_not_hold_up_the_others() -> None:
         assert await tabs.titles() == ["old", "busy"]
 
     asyncio.run(scenario())
+
+
+def test_alt_arrow_skips_an_unfocused_frame_that_never_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alt+Left failed to go back when an unrelated frame was still loading."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, _, _):
+            await page.goto(f"{base}/other")
+            await page.locator("a").focus()
+            async with page.expect_request(f"{base}/hung"):
+                await page.evaluate(
+                    """document.body.insertAdjacentHTML('beforeend', '<iframe src="/hung"></iframe>')"""
+                )
+            await executor_browser.press_shortcut(page, "Alt+ArrowLeft")
+            assert page.url == f"{base}/old"
+
+    asyncio.run(run())
 
 
 def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) -> None:

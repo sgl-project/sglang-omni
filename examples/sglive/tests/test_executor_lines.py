@@ -64,6 +64,8 @@ def run_script(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    # Some tests change the page at every look, and a draft looks once more.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -561,8 +563,74 @@ def test_type_replaces_and_append_adds_at_the_end(
 
 
 @pytest.mark.parametrize(
+    "field,command",
+    [
+        ("<input maxlength=3 value=Old>", 'type_json "A😀B"'),
+        ("<input maxlength=2 value=Old>", 'type_json "A\\r\\nB"'),
+        ("<input maxlength=4 value=Old>", 'append_json "😀"'),
+        ("<input maxlength=3 value=Old>", 'append_json "\\ud83d"'),
+        ("<textarea maxlength=4>Old</textarea>", "append AB"),
+        ("<input maxlength=0 value=Old>", "type A"),
+    ],
+)
+def test_maxlength_stops_typing_before_selection_and_the_next_key(
+    monkeypatch: pytest.MonkeyPatch, field: str, command: str
+) -> None:
+    content = (
+        field
+        + """<input><script>
+    document.querySelector('input,textarea').focus();
+    window.keys = [];
+    document.onkeydown = event => keys.push(event.key);
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("input,textarea").first.input_value() == "Old"
+        assert await page.evaluate("keys") == []
+        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
+        assert "key Tab" not in texts[1] and "Old" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("command", ["type abcd", 'append_json "abcd"'])
+def test_maxlength_leaves_one_character_boxes_to_the_page(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Checking a code against one box blocked forms that capitalize and advance it."""
+    fields = "<input maxlength=1>" * 4
+    content = f"""<fieldset>{fields}</fieldset><button>Next</button>
+    <script>
+    for (const field of document.querySelectorAll('input')) field.oninput = () => {{
+        field.value = field.value.toUpperCase();
+        field.nextElementSibling?.focus();
+    }};
+    document.querySelector('input').focus();
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["A", "B", "C", "D"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
     ("field", "command", "expected"),
     [
+        ("<input maxlength=4 value=A>", 'append_json "😀B"', "A😀B"),
+        ("<input maxlength=4 value=A>", 'append_json "B\\r\\nC\\n"', "AB C"),
+        ("<textarea maxlength=4>A</textarea>", 'append_json "B\\r\\nC"', "AB\nC"),
+        ("<input type=number maxlength=2 value=1>", "append 23", "123"),
         ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
         ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
         ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
@@ -2287,6 +2355,37 @@ def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
         events=events,
         reply_s=0.1,
     )
+
+
+@pytest.mark.parametrize("wanted", [6, 16])
+def test_scrolling_until_the_page_changes_is_not_stuck(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    """Three scrolls without effect ended a task that waited for a guest to knock."""
+    html = """<h1 id=guest></h1>
+    <script>setTimeout(() => guest.textContent = "Grace is waiting", 2000)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Grace is here"
+        assert any("NO EFFECT" in text for text in texts)
+        assert await page.locator("#guest").inner_text() == "Grace is waiting"
+
+    replies = ["scroll 1"] * wanted + ["done Grace is here"]
+    run_script(monkeypatch, replies, check, html, reply_s=2.5 / wanted)
+
+
+def test_scrolling_on_a_page_that_stays_the_same_is_stuck_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert 3 < len(runner.metrics) < 30
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Stuck: 'scroll 1' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr("gateway.executor.executor.SCROLL_WAIT_S", 1.5)
+    replies = ["scroll 1"] * 30
+    run_script(monkeypatch, replies, check, "<p>Hi", reply_s=0.25, events=events)
 
 
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:

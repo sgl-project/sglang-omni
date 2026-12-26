@@ -30,6 +30,8 @@ Every row carries the tags of its task, and the report splits success by them:
 
 `--tasks quick` is a fixed subset of 18: one short, one medium and one long task of each of the six families, half in each language, with every tag at least once. Use it for a fast before and after, and the whole suite before a claim. Its list is `QUICK` in `core.py`; do not change it, or old results no longer compare.
 
+`recall` is a group of its own: 22 of these tasks asked in words that leave a detail to an earlier request, such as "Do the same with that card" or "as last time". The session starts with nine finished requests, and the one that is meant is the newest of them or has four others after it. Pages, checks and time limits are those of the task it comes from. It runs only when it is named, and `report.py` leaves it out of its tables, so it never counts with the 72.
+
 ## Run it
 
 From `examples/sglive`, with the gateway's Python environment and Chromium for Playwright. A setting of the gateway is given by its name in upper case, in the shell or with `--env`: `EXECUTOR_BASE_URL` for `--executor-base-url`, `VISION_MODEL` for `--vision-model` and so on ([all settings](../../docs/settings.md)). `run.py` does not read a `--config` file.
@@ -46,6 +48,25 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 * Model servers drift, so alternate the variants (`--runs 1` of each, several times, into the same files) instead of measuring one after the other. Keep `--parallel` equal: the runs share the servers.
 * `--env DUMP_DIR=<folder>` makes the gateway write every screenshot a model saw. With `--parallel` above 1 the workers overwrite each other's, so use it for one task at a time.
 
+### Many tasks in one session, and earlier requests
+
+By default every task has a session of its own, so nothing here shows what a long session does to a request. Two more runs do:
+
+```bash
+COUNTED=canvas,commerce,comms,office,research,system
+python bench/common_tasks/run.py --family $COUNTED --session 36 --parallel 2 --variant long
+python bench/common_tasks/run.py --family recall --parallel 4 --variant memory
+python bench/common_tasks/report.py --recall bench/common_tasks/results/memory.jsonl
+```
+
+* `--session 36` says 36 tasks one after the other to one gateway in one browser context, and the session memory grows as it does for a user. After each task the pages of the next one take the place of those in front, and a new client connects while another one stays, because the gateway forgets the session when the last one leaves. The pages start from the same state as ever; a page that kept something in `localStorage` would hand it on, and none does.
+* The tasks are shuffled. Every run has an order of its own, and the same `--runs`, `--session` and `--order` give the same orders again, so two variants see the same tasks after the same others. To alternate the variants, start each with `--runs 1 --order 0`, then `--order 1` and so on.
+* A worker takes a whole session, so `--parallel` above the number of sessions does nothing. If a worker dies, the rest of its session goes on in a new one; `earlier_tasks` then starts from 0 again.
+* Compare a session run with a run of the same tasks without `--session` to see what the session costs. The report warns that the two are not alike, which is the point here.
+* Read `recall` together with the other tasks. A gateway that gives the model no session does well on those and badly on these, and one that always gives it may do the opposite.
+
+With Qwen3.8-27B on one H200, one order of the 72 tasks as two sessions of 36 took about 4 minutes, and one round of `recall` about 1 minute, both next to one or two other variants on the same server.
+
 `run.py` starts `--parallel` worker processes. Each has one run at a time, with a new gateway object, a new browser and an empty session memory, and goes through the gateway's own `lifespan` and websocket handler with a stand-in for the web client. The screen frames of a connected client are taken as usual. The gateway's warm-up is off, so that its requests do not count as those of a task; the first request of every run therefore opens its own connection to the model server, which is part of `first_action_ms`. A worker that hangs or dies is replaced, and its run is a failed row. Importing the gateway creates an empty `results/sessions` folder in its tree; the session log itself is not written, because every event is in the row. `run.py` exits 1 only if no run could be measured.
 
 ## What a row holds
@@ -55,6 +76,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 | `ok` | the page passed the check, in time and without an error |
 | `identical_resubmits` | accepted office form submissions identical to the immediately preceding submission in this run, field for field. A correction starts a new sequence. Null or absent means unmeasured. The report sums the repeats and shows how many runs were checked. Success is scored separately. |
 | `identical_chat_sends` | consecutive chat posts with the same conversation, parent message and exact text at send time. Later edits and deletions do not change the count. A reply also posted to the channel has two different destinations. Null or absent means unmeasured. |
+| `session`, `earlier_tasks` | with `--session`, the name of the session, which is its order and its number; how many tasks the gateway had been through before this one |
 | `state_ok`, `note` | the check alone, and what it saw |
 | `check_raised` | true if the check raised, false if it returned, null for an unmeasured run |
 | `error`, `ending` | `timeout`, an exception or a dead worker; how the last request ended (`completed`, `stuck`, `declined`, ...) |
@@ -120,4 +142,4 @@ A family is `families/<name>.py`, which exports `TASKS`, and its pages in `apps/
 
 ## Test
 
-`python -m pytest bench/common_tasks/test_run.py` takes about 3 minutes and needs Chromium for Playwright, but no model. `stub_model.py` stands in for the model server and writes what the oracles do. The test runs the quick tasks twice through the real gateway with four workers, and checks that every row holds the words, actions and model calls of its own task only, and that no call is in two rows.
+`python -m pytest bench/common_tasks/test_run.py` takes about 4 minutes and needs Chromium for Playwright, but no model. `stub_model.py` stands in for the model server and writes what the oracles do. The test runs the quick tasks twice through the real gateway with four workers, and checks that every row holds the words, actions and model calls of its own task only, and that no call is in two rows.

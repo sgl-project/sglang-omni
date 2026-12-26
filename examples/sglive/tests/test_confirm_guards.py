@@ -368,6 +368,34 @@ def frame(content: str, sandbox: str = "") -> str:
     return f'<iframe {sandbox} style="{PLACE};width:400px;height:300px;border:0" srcdoc="{html.escape(content)}"></iframe>'
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        frame("<textarea></textarea>", "sandbox=allow-scripts"),
+        shadow("<div id=host></div>", "<textarea></textarea>"),
+    ],
+)
+def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
+    """Alt+Left took the browser back instead of reaching the focused editor."""
+
+    async def check(page: Page) -> None:
+        await page.evaluate(
+            "history.replaceState(null, '', '#start'); history.pushState(null, '', '#editing')"
+        )
+        editor = page.frames[-1].locator("textarea")
+        await editor.focus()
+        await editor.evaluate("e => e.onkeydown = event => e.value = event.key")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert page.url.endswith("#editing")
+        assert await editor.input_value() == "ArrowLeft"
+        await editor.blur()
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert not page.url.endswith("#editing")
+
+    run_on_page(content, check)
+
+
 NESTED = {
     "frame": frame(PLAIN),
     # Without allow-same-origin a frame is another site to the page around it.
@@ -541,6 +569,70 @@ def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
         ),
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "dropdown,greyed",
+    [
+        ("<select disabled {}><option>A<option>B</select>", "the dropdown"),
+        (
+            "<fieldset disabled><select {}><option>A<option>B</select></fieldset>",
+            "the dropdown",
+        ),
+        ("<select aria-disabled=true {}><option>A<option>B</select>", "the dropdown"),
+        ("<select {}><option>A<option disabled>B</select>", "the option 'B'"),
+        (
+            "<select {}><option>A<optgroup label=C disabled><option>B</optgroup></select>",
+            "the option 'B'",
+        ),
+    ],
+)
+def test_select_of_something_greyed_out_fails_at_once(
+    dropdown: str, greyed: str
+) -> None:
+    """Playwright waited 30 s for it, and the model read only that the time was over."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match=f"^{greyed} is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+@pytest.mark.parametrize(
+    "dropdown",
+    [
+        "<select {}><option disabled>A<option>B</select>",
+        "<div aria-disabled=true><select aria-disabled=false {}><option>A<option>B</select></div>",
+    ],
+)
+def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.locator("select").input_value() == "B"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
+    async def check(page) -> None:
+        # The page greys the dropdown out after the gateway has looked at it.
+        await page.evaluate(
+            "() => { const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'options').get;"
+            "const select = document.querySelector('select');"
+            "Object.defineProperty(select, 'options', {get() { setTimeout(() => { select.disabled = true });"
+            "return options.call(this) }}) }"
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match="Timeout 5000ms"):
+            await asyncio.wait_for(runner.execute(action), timeout=8)
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
 
 
 @pytest.mark.parametrize("option", ["B", "missing"])

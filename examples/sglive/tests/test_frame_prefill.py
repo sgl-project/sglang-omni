@@ -323,7 +323,9 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         page.evaluate = AsyncMock(return_value=None)
         tabs = Tabs([page])
         agent = Executor("", "test", tabs, AsyncMock(), AsyncMock())
-        agent.prefill = MagicMock()
+        agent.prefill = MagicMock(
+            frames_at_s=executor_prefill.PREFILL_AT_S, waits_for_still_page=False
+        )
         for request, _ in requests:
             tabs.expect(request)
         with patch.object(browser, "SETTLE_S", 0.4):

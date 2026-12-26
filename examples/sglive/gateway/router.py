@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import string
+import sys
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -108,6 +109,33 @@ LOOK_BACK_TOOL = tool(
     "Hand the request to the agent that sees the screen, together with the earlier requests of the session",
     {},
 )
+SYSTEM_VOLUME_TOOL = tool(
+    "system_volume",
+    "Change the default output volume or mute state only for the whole computer. "
+    "Use look when the target is an app, website, tab, microphone, or system settings. "
+    "For follow-ups, use the audio target established in the conversation.",
+    {
+        "operation": {
+            "type": "string",
+            "description": "set, increase, decrease, mute, or unmute",
+        },
+        "percent": {
+            "type": "string",
+            "description": "Digits for the target percent (set) or the number of percentage points (increase/decrease). "
+            "Leave empty for mute, unmute, or a relative request with no stated amount.",
+        },
+        "amount_text": {
+            "type": "string",
+            "description": "For increase/decrease, copy the exact words stating the amount from the latest request. "
+            "Leave empty for a little, a bit, 一点, other unspecified amounts, or any other operation.",
+        },
+        "rest": {
+            "type": "string",
+            "description": "Any other requested work, or an empty string",
+        },
+    },
+)
+DEFAULT_VOLUME_STEP_PERCENT = 5
 
 # Exact stop words never get here: is_stop ends the task as soon as they are transcribed.
 STOP_TASK_RULE = (
@@ -276,6 +304,10 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
+    if desktop and not macos and sys.platform == "win32":
+        tools.append(SYSTEM_VOLUME_TOOL)
+    else:
+        pass
     return tools
 
 
@@ -773,6 +805,38 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "system_volume":
+        operation, percent = route["operation"], route["percent"]
+        if re.search(r"\w", route.get("rest", "")):
+            return {"action": "look"}
+        elif operation in ("mute", "unmute") and not percent:
+            return {
+                "action": "set_system_mute",
+                "state": "muted" if operation == "mute" else "unmuted",
+            }
+        elif operation not in ("set", "increase", "decrease"):
+            raise ValueError("Invalid system volume operation")
+        elif percent and re.fullmatch(r"[0-9]{1,3}", percent) and int(percent) <= 100:
+            amount_percent = int(percent)
+        elif not percent and operation != "set":
+            amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+        else:
+            raise ValueError("System volume must be between 0 and 100 percent")
+        if operation == "set":
+            return {"action": "set_system_volume", "percent": amount_percent}
+        else:
+            # A follow-up may inherit the target from history, but an unspecified step uses the default.
+            amount_text = route["amount_text"].strip()
+            if not amount_text or amount_text.casefold() not in text.casefold():
+                amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+            else:
+                pass
+            return {
+                "action": "adjust_system_volume",
+                "percent": (
+                    -amount_percent if operation == "decrease" else amount_percent
+                ),
+            }
     route.pop("click_count", None)
     if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
         # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
