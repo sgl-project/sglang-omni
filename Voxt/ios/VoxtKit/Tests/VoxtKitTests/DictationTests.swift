@@ -403,6 +403,24 @@ import Testing
         #expect(!s.host.active && s.state.phase == .off)
     }
 
+    /// The words are spoken: losing the microphone now must not lose their text.
+    @Test func losingTheMicrophoneWhileWritingStillAnswers() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.harness.core.delay = .milliseconds(200)
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .stop, .transcribe)
+        await waitUntil { s.session.state == .composing }
+        s.harness.recorder.loseMicrophone()
+        await waitUntil { s.state.phase == .done }
+        #expect(s.state.result == "done" && s.state.isAlive(at: Date()))
+        try s.channel.acknowledge(s.state.resultID)
+        await waitUntil { !s.host.active }
+        #expect(s.state.phase == .off, "typed: now it ends")
+    }
+
     @Test func itStaysOnAndBeatsUntilTurnedOff() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)

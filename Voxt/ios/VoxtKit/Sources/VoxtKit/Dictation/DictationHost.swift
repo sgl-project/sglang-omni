@@ -69,6 +69,7 @@ public final class DictationHost: ObservableObject {
     private var activationGeneration: UInt = 0
     private var pendingStart: Task<Void, Never>?
     private var pendingStopAfterStart = false
+    private var endsAfterAnswer = false
     private var watching: Set<AnyCancellable> = []
 
     deinit {
@@ -111,9 +112,10 @@ public final class DictationHost: ObservableObject {
     /// the held microphone engine and immediately publishes a fresh heartbeat so
     /// switching straight back to the keyboard never sees a stale state.
     private func holdWithTransientRetry() async throws {
+        endsAfterAnswer = false
         do {
             try await microphone.hold(onLost: { [weak self] in
-                Task { @MainActor in self?.end() }
+                Task { @MainActor in self?.microphoneLost() }
             })
         } catch {
             if (error as? RecorderError) == .microphoneDenied {
@@ -127,7 +129,7 @@ public final class DictationHost: ObservableObject {
             microphone.release()
             try? await Task.sleep(for: holdRetryDelay)
             try await microphone.hold(onLost: { [weak self] in
-                Task { @MainActor in self?.end() }
+                Task { @MainActor in self?.microphoneLost() }
             })
         }
     }
@@ -197,6 +199,12 @@ public final class DictationHost: ObservableObject {
         state.message = ""
         publish()
         handleCommand()
+    }
+
+    /// The microphone could not open again. An answer being written does not need it: the session ends once the
+    /// keyboard has typed it (startHeartbeat).
+    private func microphoneLost() {
+        if session.state == .recognizing || session.state == .composing { endsAfterAnswer = true } else { end() }
     }
 
     /// Turns the keyboard's session off and lets the microphone go.
@@ -505,6 +513,7 @@ public final class DictationHost: ObservableObject {
                         self.resultPublishedAt = nil
                     }
                 }
+                if self.endsAfterAnswer, !self.session.isBusy, self.state.result.isEmpty { return self.end() }
                 self.publish()
             }
         }
