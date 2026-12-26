@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+from scripts.docs_review.gate import GateConfig
 from scripts.docs_review.mine import write_cases
 from scripts.docs_review.replay import (
     ReplayCase,
@@ -596,3 +598,139 @@ def test_a_configuration_file_that_is_not_a_configuration_is_refused(
 
     assert main([*arguments, "--output-directory", str(tmp_path / "gate")]) == 1
     assert not (tmp_path / "gate").exists()
+
+
+def gate_with_config_text(scored: Scored, tmp_path: Path, text: str) -> int:
+    """The gate command on the shared runs with a configuration file of exactly this text."""
+    config = tmp_path / "config.json"
+    config.write_text(text, encoding="utf-8")
+    arguments = ["gate", "--cases", str(scored.cases), "--config", str(config)]
+    for role, directory in zip(("baseline", "baseline", "candidate"), scored.views):
+        arguments += [f"--{role}-run", str(directory)]
+    return main([*arguments, "--output-directory", str(tmp_path / "gate")])
+
+
+@pytest.mark.parametrize("value", ["true", "false", '"0.5"', '"1"'])
+@pytest.mark.parametrize("setting", [*SYNTHETIC_THRESHOLDS, "noise_multiplier"])
+@pytest.mark.parametrize("mode", ["dry_run", "enforce"])
+def test_a_number_given_as_true_false_or_text_is_refused(
+    scored: Scored,
+    tmp_path: Path,
+    mode: str,
+    setting: str,
+    value: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A threshold written as true, false or a quoted number was read as 1, 0 or that number, so a typo in a hand-written file set a limit nobody chose; every number of the configuration must be a JSON number."""
+    settings = {**pinned(scored.cases), "mode": mode}
+    settings.pop(setting, None)
+    text = json.dumps(settings)[:-1] + f', "{setting}": {value}}}'
+    capsys.readouterr()
+
+    with pytest.raises(ValidationError, match=setting):
+        GateConfig.model_validate_json(text)
+    assert gate_with_config_text(scored, tmp_path, text) == 1
+    assert setting in capsys.readouterr().err
+    assert not (tmp_path / "gate").exists()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "TBD",
+        "2026-13-45",
+        "2027-02-30",
+        "01-01-2027",
+        "2027/01/01",
+        "20270101",
+        "2027-01-01T10:00:00",
+        " 2027-01-01",
+    ],
+)
+@pytest.mark.parametrize("mode", ["dry_run", "enforce"])
+def test_the_date_the_thresholds_were_confirmed_on_is_a_calendar_date(
+    scored: Scored, tmp_path: Path, mode: str, value: str
+) -> None:
+    """thresholds_confirmed_on took any text, so a placeholder or an impossible date counted as a confirmation that let enforce bind."""
+    settings = {**pinned(scored.cases), "mode": mode, "thresholds_confirmed_on": value}
+
+    with pytest.raises(ValidationError, match="thresholds_confirmed_on"):
+        GateConfig.model_validate(settings)
+    assert gate_with_config_text(scored, tmp_path, json.dumps(settings)) == 1
+    assert not (tmp_path / "gate").exists()
+
+
+@pytest.mark.parametrize("value", ["?", "-", "...", "?? ", "—"])
+@pytest.mark.parametrize("mode", ["dry_run", "enforce"])
+def test_who_confirmed_the_thresholds_is_a_name(
+    scored: Scored, tmp_path: Path, mode: str, value: str
+) -> None:
+    """thresholds_confirmed_by took any text that was not blank, so a question mark counted as the name of whoever confirmed the thresholds."""
+    settings = {**pinned(scored.cases), "mode": mode, "thresholds_confirmed_by": value}
+
+    with pytest.raises(ValidationError, match="thresholds_confirmed_by"):
+        GateConfig.model_validate(settings)
+    assert gate_with_config_text(scored, tmp_path, json.dumps(settings)) == 1
+    assert not (tmp_path / "gate").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "date"),
+    [
+        ("maintainer", "2027-01-01"),
+        ("A. Lee", "2024-02-29"),
+        ("李华", "2027-12-31"),
+        ("team-2", "2027-01-01"),
+    ],
+)
+def test_a_confirmation_with_a_name_and_a_calendar_date_binds(
+    scored: Scored, tmp_path: Path, name: str, date: str
+) -> None:
+    """The control for the two refusals above: any name with a letter or a digit, in any script, and any real date written as year-month-day are accepted."""
+    settings = pinned(
+        scored.cases, thresholds_confirmed_by=name, thresholds_confirmed_on=date
+    )
+
+    assert gate_with_config_text(scored, tmp_path, json.dumps(settings)) == 0
+    saved = saved_gate(tmp_path / "gate")
+    assert (saved["binding"], saved["config"]["thresholds_confirmed_on"]) == (  # type: ignore[index]
+        True,
+        date,
+    )
+
+
+@pytest.mark.parametrize(
+    ("repeated", "later"),
+    [
+        ("mode", '"dry_run"'),
+        ("minimum_recall_gain", "0"),
+        ("required_cases_sha256", '"' + "f" * 64 + '"'),
+    ],
+)
+def test_a_configuration_file_that_gives_a_setting_twice_is_refused(
+    scored: Scored,
+    tmp_path: Path,
+    repeated: str,
+    later: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A setting given twice in a configuration file kept only its last value, so a second mode of dry_run silently cancelled enforce and a second threshold replaced the one that was confirmed."""
+    text = json.dumps(pinned(scored.cases))[:-1] + f', "{repeated}": {later}}}'
+    capsys.readouterr()
+
+    assert gate_with_config_text(scored, tmp_path, text) == 1
+    assert f"{repeated} more than once" in capsys.readouterr().err
+    assert not (tmp_path / "gate").exists()
+
+
+def test_a_setting_given_twice_inside_a_value_is_refused_too(
+    scored: Scored, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keys are checked at every level of the file, before any setting is read."""
+    text = (
+        json.dumps(pinned(scored.cases))[:-1] + ', "required_view": {"a": 1, "a": 2}}'
+    )
+    capsys.readouterr()
+
+    assert gate_with_config_text(scored, tmp_path, text) == 1
+    assert "a more than once" in capsys.readouterr().err

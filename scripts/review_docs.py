@@ -58,6 +58,7 @@ from scripts.docs_review.gate import (
     GATE_VIEWS,
     GateConfig,
     evaluate_gate,
+    load_gate_config,
     load_scored_run,
     load_view_run,
     render_gate,
@@ -777,9 +778,7 @@ def run_gate_command(parsed: argparse.Namespace) -> int:
         )
     elif parsed.config is not None:
         # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
-        config = GateConfig.model_validate_json(
-            parsed.config.read_text(encoding="utf-8-sig")
-        )
+        config = load_gate_config(parsed.config.read_text(encoding="utf-8-sig"))
     else:
         config = GateConfig(
             noise_multiplier=(

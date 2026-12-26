@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 from itertools import combinations
 from pathlib import Path
 from typing import Literal
@@ -24,6 +26,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     TypeAdapter,
     ValidationError,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -187,21 +190,21 @@ class GateConfig(BaseModel):
     mode: GateMode = "dry_run"
     thresholds_confirmed_by: str = ""
     thresholds_confirmed_on: str = ""
-    # Every number must be finite: a NaN or infinite one would switch its test off.
+    # Every number must be a finite number: a NaN or infinite one would switch its test off, and true, false or a quoted number is refused rather than read as 1, 0 or that number.
     noise_multiplier: float = Field(
-        default=DEFAULT_NOISE_MULTIPLIER, gt=0, allow_inf_nan=False
+        default=DEFAULT_NOISE_MULTIPLIER, gt=0, allow_inf_nan=False, strict=True
     )
     # Fixed limits on top of the noise test, in rates: recall points and false positives per case.
     minimum_recall_gain: float | None = Field(
-        default=None, ge=0, le=1, allow_inf_nan=False
+        default=None, ge=0, le=1, allow_inf_nan=False, strict=True
     )
     maximum_false_positive_rise_per_case: float | None = Field(
-        default=None, ge=0, allow_inf_nan=False
+        default=None, ge=0, allow_inf_nan=False, strict=True
     )
     # The share of the dataset's cases in the split that every run must complete;
     # measured against the cases given with --cases, never only those the runs list.
     minimum_paired_coverage: float | None = Field(
-        default=None, gt=0, le=1, allow_inf_nan=False
+        default=None, gt=0, le=1, allow_inf_nan=False, strict=True
     )
     required_dataset_version: str | None = None
     required_cases_sha256: str | None = None
@@ -233,6 +236,32 @@ class GateConfig(BaseModel):
             else:
                 pass
         return data
+
+    @field_validator("thresholds_confirmed_by")
+    @classmethod
+    def check_confirmed_by(cls, value: str) -> str:
+        # Blank stays unset, which enforce refuses; a name has at least one letter or digit.
+        if value.strip() and not any(character.isalnum() for character in value):
+            raise ValueError(
+                "name who confirmed the thresholds, with at least one letter or digit"
+            )
+        else:
+            return value
+
+    @field_validator("thresholds_confirmed_on")
+    @classmethod
+    def check_confirmed_on(cls, value: str) -> str:
+        # Blank stays unset, which enforce refuses; otherwise a real calendar date, YYYY-MM-DD.
+        if not value.strip():
+            return value
+        elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+            raise ValueError("give the date as YYYY-MM-DD")
+        else:
+            try:
+                date.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError(f"{value} is not a calendar date") from error
+            return value
 
     @model_validator(mode="after")
     def check_enforcement(self) -> GateConfig:
@@ -275,6 +304,27 @@ class GateConfig(BaseModel):
             )
         else:
             return self
+
+
+def refuse_repeated_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """One object of a configuration file; a key given twice would silently keep only its last value."""
+    repeated = sorted(
+        key for key, count in Counter(key for key, _ in pairs).items() if count > 1
+    )
+    if repeated:
+        raise ValueError(
+            f"the configuration gives {', '.join(repeated)} more than once; give each "
+            "setting once"
+        )
+    else:
+        return dict(pairs)
+
+
+def load_gate_config(text: str) -> GateConfig:
+    """An eval-gate-config/1 file's text, with every object's keys checked before any setting is read."""
+    return GateConfig.model_validate(
+        json.loads(text, object_pairs_hook=refuse_repeated_keys)
+    )
 
 
 class ExclusionSensitivity(BaseModel):
