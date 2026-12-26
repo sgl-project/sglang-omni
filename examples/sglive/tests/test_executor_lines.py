@@ -4156,3 +4156,78 @@ def test_no_command_logs_claude_stop_reason(
         "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
         "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
     ]
+
+
+@pytest.mark.parametrize(
+    ("control_html", "should_reject"),
+    [
+        (
+            '<button id="control" onclick="window.activated=true">Save</button>',
+            True,
+        ),
+        ('<input id="control" type="checkbox">', True),
+        (
+            '<select id="control"><option>One</option><option>Two</option></select>',
+            True,
+        ),
+        ('<div id="control" tabindex="0" contenteditable="true"></div>', False),
+    ],
+)
+def test_typing_rejects_focused_non_text_controls_before_sending_keys(
+    monkeypatch: pytest.MonkeyPatch, control_html: str, should_reject: bool
+) -> None:
+    content = (
+        control_html
+        + """<script>
+    window.activated = false;
+    window.keys = [];
+    document.getElementById('control').focus();
+    document.addEventListener('keydown', event => window.keys.push(event.key));
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        if should_reject:
+            assert await page.evaluate("window.activated") is False
+            assert await page.evaluate("window.keys") == []
+            is_checked = await page.evaluate(
+                "Boolean(document.getElementById('control').checked)"
+            )
+            assert is_checked is False
+            assert "FAILED:" in texts[1] and "not a text field" in texts[1]
+        else:
+            assert await page.locator("#control").inner_text() == "hi there"
+
+    run_script(monkeypatch, ["type hi there\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("container", ["iframe", "shadow"])
+def test_datetime_local_fields_in_frames_and_shadow_roots_accept_comma_separators(
+    monkeypatch: pytest.MonkeyPatch, container: str
+) -> None:
+    if container == "iframe":
+        content = (
+            "<iframe id='frame' srcdoc='<input id=\"when\" type=\"datetime-local\">'></iframe>"
+            "<script>const frame=document.getElementById('frame');"
+            "frame.onload=()=>{frame.focus();frame.contentDocument.getElementById('when').focus()};</script>"
+        )
+        read_value = "document.getElementById('frame').contentDocument.getElementById('when').value"
+    else:
+        content = (
+            "<div id='host'></div><script>"
+            "const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<input id="when" type="datetime-local">\';'
+            "root.getElementById('when').focus();</script>"
+        )
+        read_value = (
+            "document.getElementById('host').shadowRoot.getElementById('when').value"
+        )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate(read_value) == "2026-06-18T14:30"
+
+    run_script(monkeypatch, ["type 2026-06-18, 14:30\n", "done"], check, content)

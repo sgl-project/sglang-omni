@@ -148,4 +148,5 @@ report	fix	symptom	level	check
 #5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
 #5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
+#4893	#5979	The overlay shows the microphone as started while a Bluetooth headset delivers only digital silence at the start	L	TestWaitingThroughDigitalSilence
 #5562	#6250	Safari and Firefox requests need an explicit route when the Chrome bridge is unavailable	L	TestTaskBrowserPreflight

@@ -19,6 +19,9 @@ class ModelProfile:
     sglang_extensions: bool = True
     # Whether it takes a temperature other than the default of 1.
     custom_temperature: bool = True
+    # Whether it still works well with thinking off. Kimi K3 has only effort levels: without thinking it writes its
+    # reasoning into the reply, often in place of the commands.
+    thinking_switch: bool = True
     # Whether a speech recognition model takes the vocabulary as its prompt.
     vocabulary_prompt: bool = False
 
@@ -52,10 +55,16 @@ PROFILES = (
             pixel_coordinates=True,
         ),
     ),
-    # DeepSeek, Kimi K3, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
+    # DeepSeek, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
     (
-        r"(?i)\s*(.*/)?(claude-|deepseek|kimi-k3)[^/]*$",
+        r"(?i)\s*(.*/)?(claude-|deepseek)[^/]*$",
         ModelProfile(pixel_coordinates=True),
+    ),
+    (
+        r"(?i)\s*(.*/)?kimi-k3[^/]*$",
+        ModelProfile(
+            pixel_coordinates=True, custom_temperature=False, thinking_switch=False
+        ),
     ),
     (
         r"(?i)\s*(.*/)?gpt-6[^/]*$",
