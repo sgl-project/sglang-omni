@@ -84,6 +84,13 @@ func hanCorrection(before, after string) (term, heard string) {
 		return after, before
 	}
 	l, r, ok := lang.ChineseWord(after, lo, hi)
+	if term, heard := boundedTerm(a, b, after, l, r, ok); term != "" {
+		return term, heard
+	}
+	return nounCorrection(a, b, lo, hi, l, r, ok)
+}
+
+func boundedTerm(a, b []rune, after string, l, r int, ok bool) (string, string) {
 	if !ok {
 		return "", ""
 	}

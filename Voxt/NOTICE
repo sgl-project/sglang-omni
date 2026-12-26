@@ -21,6 +21,13 @@ texts: LICENSES/Apache-2.0.txt, LICENSES/Unicode-3.0.txt,
 third_party/mygo/LICENSE, LICENSES/go/ (the Go modules' own files,
 copied unchanged) and LICENSES/omni/ (the speech runtime's libraries).
 
+Chinese word frequencies
+  internal/learn/chinese_terms.txt contains a filtered and repacked subset
+  of data/dict/zh/s_1.txt from GSE v1.3.4 (https://github.com/go-ego/gse,
+  Apache-2.0, LICENSES/Apache-2.0.txt). See scripts/chinese-terms.py.
+  Jieba (https://github.com/fxsjy/jieba), Copyright (c) 2013 Sun Junyi,
+  MIT (LICENSES/jieba.txt).
+
 KaTeX
   internal/transcriptpreview/katex.min.js contains KaTeX 0.19.1
   (https://katex.org), Copyright the KaTeX authors, MIT
