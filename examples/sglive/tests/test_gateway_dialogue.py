@@ -673,6 +673,38 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
     asyncio.run(run())
 
 
+def test_cancelling_a_confirmation_during_its_voice_prompt_allows_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stopping during the voice prompt left the next task unable to ask a question."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            sending = asyncio.Event()
+
+            async def send_prompt(action: dict[str, str]) -> None:
+                assert action["target"] == "Send"
+                sending.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(gateway.hooks, "on_confirm_request", send_prompt)
+            gateway.task = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await sending.wait()
+            await gateway.stop("button")
+            gateway.task = asyncio.current_task()
+            gateway.executor.stopped.clear()
+            question = asyncio.create_task(
+                gateway.ask_user("Which account?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "personal")
+            assert await question == "personal"
+
+    asyncio.run(run())
+
+
 def test_clarification_reply_never_approves_a_safety_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
