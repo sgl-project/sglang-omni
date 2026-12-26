@@ -92,6 +92,9 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	}
 	a.sgliveHolds.follow(process)
 	defer a.sgliveHolds.follow(nil)
+	if sgliveFollowsWhenReady {
+		a.followSGLiveAgain()
+	}
 	defer context.AfterFunc(ctx, process.Stop)()
 	a.post(func() { a.sgliveOpened(start, process) })
 	if err := process.Wait(); err != nil && !errors.Is(err, sglive.ErrClosed) {
@@ -236,6 +239,11 @@ func (a *app) sgliveHas(ctx context.Context, gateway sglive.Gateway, name string
 		proto.PermissionAccessibility: got.Accessibility, proto.PermissionScreenRecording: got.ScreenRecording, proto.PermissionInputMonitoring: got.InputMonitoring,
 	}[name], nil
 }
+
+// sgliveFollowsWhenReady has the helper follow the gateway again once it is ready.
+// On Windows that puts Voxt's hooks before the gateway's, which it sets while it
+// starts. Tests replace it.
+var sgliveFollowsWhenReady = runtime.GOOS == "windows"
 
 // sgliveFollow has the helper follow what the running gateway holds down.
 type sgliveFollow struct {

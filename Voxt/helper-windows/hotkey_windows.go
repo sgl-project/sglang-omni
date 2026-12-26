@@ -190,6 +190,27 @@ func (manager *windowsHotkeys) installOnThread() {
 	}
 }
 
+// hookAgainOnThread puts the hooks before those of other programs. Windows asks the
+// newest hook first, and SGLive must not see a shortcut that Voxt swallows.
+func (manager *windowsHotkeys) hookAgainOnThread() {
+	for _, hook := range []struct {
+		handle   *uintptr
+		kind     int
+		callback uintptr
+	}{{&manager.keyboardHook, hotkeyKeyboardLL, manager.keyboardCallback}, {&manager.mouseHook, hotkeyMouseLL, manager.mouseCallback}} {
+		if *hook.handle == 0 {
+			continue
+		}
+		newest, err := setLowLevelHook(hook.kind, hook.callback)
+		if err != nil {
+			manager.lastError = err.Error()
+			continue
+		}
+		procUnhookWindowsHookEx.Call(*hook.handle)
+		*hook.handle = newest
+	}
+}
+
 func (manager *windowsHotkeys) uninstallOnThread() {
 	if manager.timer != nil {
 		manager.timer.Stop()
@@ -282,6 +303,10 @@ func (manager *windowsHotkeys) registeredHotkey(id int) {
 	for index := range manager.recognizer.config.bindings {
 		binding := &manager.recognizer.config.bindings[index]
 		if binding.ID == bindingID {
+			// Note (Jiaxin Deng): Windows does not say who pressed a registered shortcut.
+			if manager.server.follow.pressed[binding.virtualKey] {
+				return
+			}
 			manager.queueEvents([]hotkeyFired{fire(binding, proto.PhaseTrigger, 0, manager.nowMS())})
 			return
 		}
@@ -310,7 +335,7 @@ func (manager *windowsHotkeys) keyboardHookCallback(code int32, message uintptr,
 	}
 	data := (*lowLevelKeyboardData)(dataPointer)
 	manager.events++
-	if data.extraInfo == helperInputMarker {
+	if skipsShortcuts(data.extraInfo) {
 		return manager.callNext(code, message, dataPointer)
 	}
 	virtualKey := uint16(data.virtualKey)
@@ -373,7 +398,7 @@ func (manager *windowsHotkeys) mouseHookCallback(code int32, message uintptr, da
 		return manager.callNext(code, message, dataPointer)
 	}
 	data := (*lowLevelMouseData)(dataPointer)
-	if data.extraInfo == helperInputMarker {
+	if skipsShortcuts(data.extraInfo) {
 		return manager.callNext(code, message, dataPointer)
 	}
 	press, down, up, ok := mousePress(message, data.mouseData)
@@ -483,6 +508,5 @@ func (manager *windowsHotkeys) nowMS() float64 {
 }
 
 func (manager *windowsHotkeys) callNext(code int32, message uintptr, data unsafe.Pointer) uintptr {
-	result, _, _ := procCallNextHookEx.Call(0, uintptr(code), message, uintptr(data))
-	return result
+	return callNextHook(code, message, data)
 }
