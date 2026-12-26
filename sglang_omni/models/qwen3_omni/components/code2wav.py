@@ -26,6 +26,7 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 )
 
 from sglang_omni.kernels.bias_snake_beta import SnakeBetaCoefficients
+from sglang_omni.kernels.pointwise_conv import pointwise_conv
 from sglang_omni.kernels.single_output_conv import clamped_single_output_conv
 from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
     CodecStatePool,
@@ -58,8 +59,30 @@ def causal_conv(
     conv = module.conv
     assert conv.stride == (1,), "code2wav causal convs are stride 1"
     length = hidden_states.shape[1]
-    padded = F.pad(hidden_states, (0, 0, module.padding, (-length) % conv.dilation[0]))
-    return channels_last_conv1d(padded, conv, conv.weight, conv.bias, length)
+    if (
+        conv.kernel_size == (1,)
+        and conv.groups == 1
+        and module.padding == 0
+        and conv.in_channels == conv.out_channels == hidden_states.shape[2]
+        and conv.in_channels in (96, 192, 384, 768)
+        and conv.bias is not None
+        and hidden_states.dtype == torch.bfloat16
+        and conv.weight.dtype == conv.bias.dtype == torch.bfloat16
+        and hidden_states.is_contiguous()
+        and conv.weight.is_contiguous()
+        and conv.bias.is_contiguous()
+        and hidden_states.device == conv.weight.device == conv.bias.device
+        and hidden_states.is_cuda
+        and current_platform.is_cuda()
+        and not torch.is_grad_enabled()
+        and torch.cuda.get_device_capability(hidden_states.device) == (10, 3)
+    ):
+        return pointwise_conv(hidden_states, conv.weight, conv.bias)
+    else:
+        padded = F.pad(
+            hidden_states, (0, 0, module.padding, (-length) % conv.dilation[0])
+        )
+        return channels_last_conv1d(padded, conv, conv.weight, conv.bias, length)
 
 
 def causal_transconv(
