@@ -1488,6 +1488,7 @@ def create_talker_ar_executor_from_config(
     codec_coalesce_early_frames: int = 0,
     execution_mode: Literal["request", "session"] = "request",
     continuation_aware_admission: bool = True,
+    enable_async_decode: bool = False,
 ) -> QwenTalkerScheduler:
     """Returns OmniScheduler for talker."""
     from sglang_omni.models.qwen3_omni.bootstrap import create_talker_scheduler
@@ -1584,6 +1585,7 @@ def create_talker_ar_executor_from_config(
         codec_coalesce_first_frames=codec_coalesce_first_frames,
         codec_coalesce_early_frames=codec_coalesce_early_frames,
         continuation_aware_admission=continuation_aware_admission,
+        enable_async_decode=enable_async_decode and execution_mode == "request",
     )
     from sglang.srt.runtime_context import get_schedule
 

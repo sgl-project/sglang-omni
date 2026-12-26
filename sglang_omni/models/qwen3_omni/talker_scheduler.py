@@ -141,6 +141,16 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
 
     def update_running_batch(self, batch: ScheduleBatch) -> ScheduleBatch | None:
         """Decode the rows whose next input has arrived; the others are excluded from the step and keep their KV."""
+        # note (rsi): a lookahead step's rows are processed on a copy, so the rows it left out come back here, before rows are chosen again; one may have finished on the step it was resolved with.
+        held_row_count = self.merge_excluded_rows(batch)
+        if held_row_count:
+            self.excluded_row_steps += held_row_count
+            if any(request.finished() for request in batch.reqs):
+                batch.filter_batch()
+            else:
+                pass
+        else:
+            pass
         ready_rows = self.model_runner.ready_decode_rows(batch)
         if len(ready_rows) == batch.batch_size():
             return super().update_running_batch(batch)
@@ -247,7 +257,11 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
         self, batch: ScheduleBatch, result: GenerationBatchResult
     ) -> None:
         super().process_batch_result(batch, result)
-        self.excluded_row_steps += self.merge_excluded_rows(batch)
+        # note (rsi): a resolved lookahead step is a copy of the batch it launched; excluded rows go back only into the live batch.
+        if batch is self.running_batch:
+            self.excluded_row_steps += self.merge_excluded_rows(batch)
+        else:
+            pass
         metrics_reporter = self.metrics_reporter
         if (
             self.excluded_row_steps > 0
