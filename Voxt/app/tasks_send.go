@@ -339,11 +339,7 @@ func (item *taskItem) detachRun() {
 // that never got to work is asked the same once more.
 func (a *app) continueTask(id string) {
 	item := a.task(id)
-	if item == nil || a.tasks.sending || a.sgliveNoRepeat(item) {
-		return
-	}
-	s := item.snap
-	if (s.State != harness.Failed && s.State != harness.Stopped && s.State != taskInterrupted) || s.NeedsReview() {
+	if item == nil || a.tasks.sending || item.snap.State.Busy() || a.sgliveNoRepeat(item) {
 		return
 	}
 	words, context, said := i18n.T("Go on from where you stopped."), "", item.lastSaid()

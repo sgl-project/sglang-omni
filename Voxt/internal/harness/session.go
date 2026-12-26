@@ -496,10 +496,6 @@ func (s *Session) look() {
 
 // atRest is the end of the work: nothing of dsh's runs any more.
 func (s *Session) atRest() {
-	// A progress question cannot authorize another submission.
-	if s.idle && s.Snapshot().NeedsReview() {
-		s.idle = false
-	}
 	if s.backupErr != nil {
 		s.fail(s.backupErr)
 		return

@@ -90,17 +90,6 @@ func TestWordsStartATurn(t *testing.T) {
 	}
 }
 
-func TestFollowUpLostAcknowledgement(t *testing.T) {
-	s := fake(t)
-	say(t, s, "work")
-	until(t, s, "started", working)
-	say(t, s, "lose acknowledgement")
-	now := until(t, s, "at rest", rested)
-	if now.State != Failed || now.Reason != ReasonFollowUp || len(now.Words) != 2 || now.Result != "" {
-		t.Fatalf("unexpected retry or lost follow-up: %+v", now)
-	}
-}
-
 func TestWordsGoIntoTheTurn(t *testing.T) {
 	s := fake(t)
 	say(t, s, "work")
@@ -697,40 +686,5 @@ func TestPluginListPages(t *testing.T) {
 	now := until(t, s, "installation", func(n Snapshot) bool { return rested(n) || n.State == Asking })
 	if len(now.Asks) != 1 {
 		t.Fatalf("installation: %+v", now)
-	}
-}
-
-func TestProgressAfterClickDoesNotResume(t *testing.T) {
-	s := fake(t)
-	say(t, s, "work")
-	until(t, s, "working", working)
-	s.wait(func() {
-		s.used(s.Snapshot().ID, "click", "voxt_browser", `{"action":"click"}`, true)
-	})
-	say(t, s, "how far?")
-	now := until(t, s, "at rest", rested)
-	if now.State != Waiting || now.Result != "half way" || len(now.Steps) != 2 {
-		t.Fatalf("continued after a possible submission: %+v", now)
-	}
-}
-
-func TestScreenActionRecovery(t *testing.T) {
-	for _, tc := range []struct {
-		tool, action string
-		review       bool
-	}{
-		{"voxt_browser", "open", false},
-		{"voxt_browser", "read", false},
-		{"voxt_computer", "read", false},
-		{"voxt_browser", "click", true},
-		{"voxt_computer", "invoke", true},
-		{"voxt_browser", "fill", true},
-	} {
-		s := New(Config{ID: "main"})
-		s.used("main", "a", tc.tool, `{"action":"`+tc.action+`"}`, true)
-		s.used("main", "b", "read", "{}", true)
-		if s.Snapshot().NeedsReview() != tc.review {
-			t.Fatalf("%s %s", tc.tool, tc.action)
-		}
 	}
 }

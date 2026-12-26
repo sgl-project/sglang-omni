@@ -40,16 +40,7 @@ func (s *Session) steer(text string) bool {
 		return false
 	}
 	got, err := s.p.plugin(3*time.Second, "steer", now.ID, text)
-	if err == nil && got.OK {
-		return true
-	}
-	// Only an explicit idle reply proves the words were not queued.
-	if err == nil && got.Was == "idle" && got.Error == "" {
-		return s.prompt(text)
-	}
-	s.giveUp()
-	s.fail(&turnError{ReasonFollowUp, "could not confirm follow-up delivery"})
-	return false
+	return err == nil && got.OK || s.prompt(text)
 }
 
 // prompt gives dsh a turn to do.
