@@ -222,10 +222,10 @@ COSYVOICE3_VC_UTMOS_MEAN_MIN = apply_mos_slack(COSYVOICE3_VC_UTMOS_MEAN_REFERENC
 
 COSYVOICE3_VC_NON_STREAM_P95 = {
     16: {
-        "throughput_qps": 33.954,
-        "output_tok_per_req_s": 412.1,
-        "latency_mean_s": 0.469,
-        "rtf_mean": 0.1057,
+        "throughput_qps": 34.849,
+        "output_tok_per_req_s": 445.2,
+        "latency_mean_s": 0.456,
+        "rtf_mean": 0.1021,
     }
 }
 
