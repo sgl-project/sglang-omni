@@ -856,6 +856,69 @@ def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
 
 
 @pytest.mark.parametrize(
+    ("max_seq_len", "override_value", "expected_context_length", "with_draft"),
+    [
+        (8192, 2048, 2048, False),
+        (8192, None, 8192, False),
+        (8192, 2048, 2064, True),
+    ],
+    ids=["non-speculative", "null-keeps-max-seq-len", "speculative-adds-reserve"],
+)
+def test_the_thinker_stage_accepts_engine_context_length_override(
+    monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int,
+    override_value: int | None,
+    expected_context_length: int,
+    with_draft: bool,
+) -> None:
+    built: list[tuple[int | None, dict[str, Any]]] = []
+
+    def record_server_args(
+        model_path: str, context_length: int | None, **overrides: Any
+    ) -> dict[str, Any]:
+        built.append((context_length, dict(overrides)))
+        return {"context_length": context_length, **overrides}
+
+    def stop_after_build(**kwargs: Any) -> None:
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", record_server_args)
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", stop_after_build
+    )
+    server_args_overrides: dict[str, object] = {"context_length": override_value}
+    if with_draft:
+        monkeypatch.setattr(
+            stages_module,
+            "AutoConfig",
+            SimpleNamespace(
+                from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                    max_position_embeddings=4096
+                )
+            ),
+        )
+        monkeypatch.setattr(
+            stages_module, "speculative_reserve_tokens", lambda server_args: 16
+        )
+        server_args_overrides.update(
+            speculative_algorithm="DSPARK",
+            speculative_draft_model_path="draft",
+        )
+    else:
+        pass
+
+    with pytest.raises(ServerArgsBuilt):
+        stages_module.create_sglang_thinker_executor_from_config(
+            "dummy",
+            max_seq_len=max_seq_len,
+            server_args_overrides=server_args_overrides,
+        )
+
+    assert built[-1][0] == expected_context_length
+    assert "context_length" not in built[-1][1]
+
+
+@pytest.mark.parametrize(
     ("running_requests", "maximum_draft_tokens", "error", "message"),
     [
         (8192, 1, MemoryError, "capture reached"),

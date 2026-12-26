@@ -1195,3 +1195,85 @@ def test_torch_compile_is_disabled_on_npu(
 
     assert result is not None
     assert result["enable_torch_compile"] is expected
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "override_value", "expected_context_length"),
+    [(None, 8192, 8192), (4096, 8192, 8192), (4096, None, 4096)],
+    ids=["sets-context", "replaces-max-seq-len", "null-keeps-max-seq-len"],
+)
+def test_thinker_accepts_engine_context_length_override(
+    monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int | None,
+    override_value: int | None,
+    expected_context_length: int,
+) -> None:
+    """engine.context_length must pop out of overrides instead of colliding with max_seq_len."""
+    captured = thinker_overrides(
+        monkeypatch,
+        allows=True,
+        max_seq_len=max_seq_len,
+        expected_context_length=expected_context_length,
+        server_args_overrides={"context_length": override_value},
+    )
+
+    assert "context_length" not in captured
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "override_value", "expected_context_length"),
+    [(None, 8192, 8192), (4096, 8192, 8192), (4096, None, 4096)],
+    ids=["sets-context", "replaces-max-seq-len", "null-keeps-max-seq-len"],
+)
+def test_talker_accepts_engine_context_length_override(
+    monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int | None,
+    override_value: int | None,
+    expected_context_length: int,
+) -> None:
+    """engine.context_length on talker_ar must pop out of overrides and update context_length."""
+    captured_context: list[int | None] = []
+    captured_overrides: list[dict[str, object]] = []
+
+    def recording_builder(model_path, context_length, **overrides):
+        captured_context.append(context_length)
+        captured_overrides.append(dict(overrides))
+        return SimpleNamespace(
+            mem_fraction_static=overrides.get("mem_fraction_static"),
+            sampling_backend=overrides["sampling_backend"],
+            max_running_requests=overrides["max_running_requests"],
+            cuda_graph_max_bs=overrides["cuda_graph_max_bs"],
+            cuda_graph_bs=overrides["cuda_graph_bs"],
+            torch_compile_max_bs=overrides["torch_compile_max_bs"],
+            disable_cuda_graph=overrides["disable_cuda_graph"],
+            cuda_graph_config=SimpleNamespace(
+                decode=SimpleNamespace(
+                    max_bs=overrides["cuda_graph_max_bs"],
+                    bs=overrides["cuda_graph_bs"],
+                ),
+                prefill=SimpleNamespace(backend="disabled", bs=None, max_bs=None),
+            ),
+            enable_torch_compile=overrides.get("enable_torch_compile", False),
+        )
+
+    monkeypatch.setattr(qwen_stages, "build_sglang_server_args", recording_builder)
+    monkeypatch.setattr(
+        qwen_bootstrap,
+        "create_talker_scheduler",
+        lambda server_args, *a, **k: publish_for(server_args),
+    )
+    monkeypatch.setattr(qwen_stages, "avail_gpu_mem", lambda gpu_id: 90.0)
+    monkeypatch.setattr(
+        qwen_stages, "get_process_gpu_memory_bytes", lambda gpu_id: None
+    )
+    monkeypatch.setattr(current_platform, "enable_talker_graph", lambda: True)
+
+    qwen_stages.create_talker_ar_executor_from_config(
+        "dummy",
+        max_seq_len=max_seq_len,
+        max_running_requests=TALKER_MAX_RUNNING_REQUESTS,
+        server_args_overrides={"context_length": override_value},
+    )
+
+    assert captured_context == [expected_context_length]
+    assert "context_length" not in captured_overrides[0]
