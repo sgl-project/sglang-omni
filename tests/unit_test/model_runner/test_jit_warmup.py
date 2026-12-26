@@ -434,7 +434,6 @@ def test_sgl_model_runner_init_starts_warmup_before_base_init_and_joins_on_exit(
         else:
             pass
 
-    monkeypatch.setattr(SGLModelRunner, "register_omni_model", lambda self: None)
     monkeypatch.setattr(sglang_model_runner, "start_jit_kernel_warmup", fake_start)
     monkeypatch.setattr(sglang_model_runner.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(ModelRunner, "__init__", fake_base_init)
