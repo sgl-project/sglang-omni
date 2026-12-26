@@ -46,6 +46,10 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 		if s.Selection != "" {
 			a.box.selection = s.Selection
 		}
+		if !unsent && a.box.typedFollowUp {
+			// Retry the visible draft, not a hidden instruction.
+			a.box.text, a.box.textSegments, a.box.instruction = a.box.instruction+a.boxTextContent(), nil, ""
+		}
 		a.box.shown = true
 	default: // cancelled: as Esc always did; a follow-up's leaves the answer
 		if a.boxAnswered() {
