@@ -1257,6 +1257,27 @@ def test_no_common_valid_case_is_refused(tmp_path: Path, how: str) -> None:
         evaluate_gate(GateConfig(), baseline, candidate, "held_out")
 
 
+@pytest.mark.parametrize("how", ["incomplete", "excluded"])
+def test_no_common_valid_case_stops_with_an_error_under_a_coverage_minimum_too(
+    tmp_path: Path, how: str
+) -> None:
+    """With no case every run scored there is nothing to measure: the gate stops with an error before a coverage minimum would make the result incomplete, so it gives no verdict, never a pass, whatever the configuration."""
+    cases = dataset_cases()
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(10)),
+        shared=fingerprinted(cases),
+        **{how: set(range(CASE_COUNT))},  # type: ignore[arg-type]
+    )
+
+    for config in (
+        GateConfig(minimum_paired_coverage=0.8),
+        GateConfig(minimum_paired_coverage=0.8, minimum_recall_gain=0.0),
+    ):
+        with pytest.raises(ValueError, match="no labeled defect in the held_out cases"):
+            evaluate_gate(config, baseline, candidate, "held_out", cases)
+
+
 def test_a_fixed_limit_applies_with_every_undecided_match_credited_too(
     tmp_path: Path,
 ) -> None:
