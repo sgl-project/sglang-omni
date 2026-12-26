@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/actnowkit/family"
 	"github.com/hehehai/actnowkit/registry"
@@ -38,6 +39,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -57,12 +59,16 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Nothing a test does is heard: not the cues, nor a meeting's recording.
+	cueOutput = sounds.Silent{}
+	audio.SetVolume(0)
 	if helpertest.Enabled() {
 		helpertest.Main()
 	}
 	if omnitest.Enabled() {
 		omnitest.Main()
 	}
+	sglivetest.GatewayMain()
 	if dir := os.Getenv(crashDirEnv); dir != "" {
 		crashInTest(dir) // shell_crash_test.go
 	}
@@ -459,9 +465,9 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"右 ⌥ ⇧", "右 Alt Shift",
 	"右 ⌥", "右 Alt",
 	"右 ⇧", "右 Shift",
-	"登录信息只保存在这台 Mac 的钥匙串里，退出登录会删除它。", "登录信息只保存在这台电脑的凭据管理器中，退出登录即删除。",
-	"保存在这台 Mac 的钥匙串里。", "保存在本机的凭据管理器中。",
-	"密码保存在钥匙串里。", "密码保存在凭据管理器中。",
+	"登录信息只保存在这台 Mac 的钥匙串里，退出登录会删除它", "登录信息只保存在这台电脑的凭据管理器中，退出登录即删除",
+	"保存在这台 Mac 的钥匙串里", "保存在本机的凭据管理器中",
+	"密码保存在钥匙串里", "密码保存在凭据管理器中",
 	"macOS 会请求麦克风权限", "Windows 会请求麦克风权限",
 	"⌥空格", "Alt 空格",
 	"stay on this Mac.", "stay on this PC.",
@@ -614,13 +620,16 @@ func (a *app) ovTextHeight(key ovSized) (float32, bool) {
 	return measured.h, ok
 }
 
-func recordingPillFaceW(snapshot session.Snapshot, showTime bool) int {
+func recordingPillFaceW(snapshot session.Snapshot) int {
 	pill := sessionPillViewState{Title: uitext.KindTitle(snapshot.Kind), Starting: snapshot.Waiting != session.WaitNone}
+	if snapshot.Switchable && snapshot.State == session.Recording { // a test's first recordings: the Tab hint shows
+		pill.TabHint = i18n.T("Tab to switch mode")
+	}
 	scene := float32(0)
 	if name := uitext.SceneShort(snapshot); name != "" {
 		scene = float32(textWidth(name, float64(layout.SceneSize)))
 	}
-	row, _ := recordingPillRow(&pill, false, showTime, scene, func(key ovSized) (float32, bool) {
+	row, _ := recordingPillRow(&pill, scene, func(key ovSized) (float32, bool) {
 		return float32(textWidth(key.text, float64(key.size))), true
 	})
 	return row + 2*layout.PillPadX

@@ -61,7 +61,7 @@ class ClientLook:
 
 
 class TakenOver(PlaywrightError):
-    """The user stopped the task or took the mouse, which is no error."""
+    """The user stopped the task, or clicked, typed or scrolled, which is no error."""
 
 
 def read_look(output: dict, image: object) -> ClientLook:

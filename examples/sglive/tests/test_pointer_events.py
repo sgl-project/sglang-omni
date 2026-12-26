@@ -122,6 +122,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         apps_on_other_screens=Mock(return_value=[]),
         action_hits=AsyncMock(return_value=(None,)),
         buttons_within=Mock(return_value=[]),
+        security_switch=Mock(return_value=None),
         act=AsyncMock(return_value={"desktop_point": (850, 600)}),
     )
     emit = AsyncMock()
@@ -149,6 +150,7 @@ def test_actual_pointer_and_accessibility_click(
 
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     page.check = Mock()
     page.monitor = Mock(generation=target.generation)
     event = object()

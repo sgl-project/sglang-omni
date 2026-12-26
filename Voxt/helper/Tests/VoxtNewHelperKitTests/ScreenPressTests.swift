@@ -17,6 +17,7 @@ final class ScreenPressTests: XCTestCase {
         var enabled = 1
         var subrole = ""
         var titled: String?
+        var url: String?
     }
 
     struct Tree: PressTree {
@@ -37,6 +38,7 @@ final class ScreenPressTests: XCTestCase {
         func parent(_ e: String) -> String? { nodes[e]?.parent }
         func same(_ a: String, _ b: String) -> Bool { a == b }
         func actions(_ e: String) -> PressActions { nodes[e]?.actions ?? .unreadable }
+        func url(_ e: String) -> String? { nodes[e]?.url }
     }
 
     private let display = CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -186,7 +188,9 @@ final class ScreenPressTests: XCTestCase {
     // MARK: PressGate
 
     private final class Act {
-        let gate = PressGate()
+        /// Whether macOS shows a dialog of its own.
+        var asks = false
+        private(set) lazy var gate = PressGate(prompt: { self.asks })
         var answers: [ScreenActResult] = []
         var released = 0
         var posted = 0
@@ -201,6 +205,19 @@ final class ScreenPressTests: XCTestCase {
     }
 
     private let done = ScreenActResult(result: ScreenOutcome.done, via: ScreenVia.mouse)
+
+    /// The dialog came after the last check of the control.
+    func testNothingIsPressedWhileMacOSAsksTheUser() throws {
+        let act = Act()
+        try act.begin()
+        act.asks = true
+        let refused = act.press()
+        XCTAssertEqual(refused, ScreenActResult(.systemPrompt))
+        XCTAssertEqual(refused?.result, ScreenOutcome.viewChanged)
+        XCTAssertEqual(act.posted, 0)
+        XCTAssertTrue(act.gate.userInput())
+        XCTAssertEqual(act.press()?.reason, ScreenReason.userInput, "the user's input comes first")
+    }
 
     func testAPressIsReleasedAndAnsweredOnce() throws {
         let act = Act()

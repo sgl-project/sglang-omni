@@ -370,6 +370,7 @@ type Meetings interface {
 	// SetMeetingContext saves the user's context for one meeting, during it or after.
 	SetMeetingContext(ctx context.Context, id, text string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
+	ClearSegmentTranslations(ctx context.Context, seq int64) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
@@ -381,6 +382,9 @@ type Meetings interface {
 	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)
+	// SpeakerCounts counts the speakers told apart in each meeting (the user
+	// included), by Seq; a meeting without speaker labels has none.
+	SpeakerCounts(ctx context.Context, seqs []int64) (map[int64]int, error)
 	DeleteMeeting(ctx context.Context, id string) error
 	Unfinished(ctx context.Context) ([]Meeting, error)
 	ExpiredAudio(ctx context.Context, now time.Time) ([]Meeting, error)

@@ -22,6 +22,7 @@ type permissionsState struct {
 		mic     permission.State
 		speech  permission.State
 		access  bool
+		screen  bool // Screen Recording, as the helper read it
 		checked bool
 		// systemAudioOpened: System Settings was opened from the System
 		// Audio Recording row, so the self-test runs when Voxt is back.
@@ -41,6 +42,8 @@ type permissionsCacheKey struct {
 	microphone    permission.State
 	speech        permission.State
 	accessibility bool
+	canScreen     bool
+	screen        bool
 	systemAudio   string
 	checking      bool
 }
@@ -66,6 +69,7 @@ func (a *app) helperPerms(r proto.PermissionsResult, err error) {
 		return // the section keeps what internal/permission read
 	}
 	a.perms.mic, a.perms.access, a.perms.checked = permState(r.Microphone), r.Accessibility, true
+	a.perms.screen = r.ScreenRecording
 	if r.SpeechRecognition != "" {
 		a.perms.speech = permState(r.SpeechRecognition)
 	} else {
@@ -84,6 +88,7 @@ func (a *app) permissionsModel() permissionsViewState {
 	key := permissionsCacheKey{
 		locale: i18n.Locale(), microphone: a.perms.mic, speech: a.perms.speech, accessibility: a.perms.access,
 		systemAudio: a.prefs.Setup.SystemAudio, checking: a.perms.systemAudioChecking,
+		canScreen: a.hstatus.Has(proto.MethodScreenWindow), screen: a.perms.screen,
 	}
 	if a.permissionsCache.valid && a.permissionsCache.key == key {
 		return a.permissionsCache.state
@@ -91,6 +96,7 @@ func (a *app) permissionsModel() permissionsViewState {
 	state := buildPermissionsViewState(i18n.CurrentTranslator(), permissionsStateInput{
 		Microphone: a.perms.mic, Accessibility: a.perms.access, SpeechRecognition: a.perms.speech,
 		SystemAudio: a.prefs.Setup.SystemAudio, Checking: a.perms.systemAudioChecking,
+		CanRecordScreen: key.canScreen, ScreenRecording: a.perms.screen,
 	})
 	a.permissionsCache.key, a.permissionsCache.state, a.permissionsCache.valid = key, state, true
 	return state

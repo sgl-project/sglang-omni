@@ -1,12 +1,10 @@
 package main
 
 // The sidebar's logic (shell_nav.go draws it): the layout choice (the
-// rail or the full sidebar), the width and the closed sections the
-// settings remember, and the view state's cache.
+// rail or the full sidebar), the width the settings remember, and the
+// view state's cache.
 
 import (
-	"slices"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -39,7 +37,7 @@ type navCacheKey struct {
 	settingsOpen bool
 	notices      int
 	locale       string
-	transparency float64 // the slider's preview, while dragged
+	sglive       string
 }
 
 // railMode reports whether the sidebar shows icons only: the user's
@@ -69,20 +67,6 @@ func (a *app) sidebarWidthChanged(width float64) {
 	}
 }
 
-// saveClosedSections saves the sections the user closed or opened.
-func (a *app) saveClosedSections() {
-	var closed []string
-	for _, g := range navGroups {
-		if p, ok := a.navUI.sections[g.id]; ok && !*p {
-			closed = append(closed, g.id)
-		}
-	}
-	if slices.Equal(closed, a.prefs.Appearance.ClosedSections) {
-		return
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Appearance.ClosedSections = closed })
-}
-
 // navModel is the sidebar's view state, rebuilt when the settings, the
 // badges, the page, the dialog, the notifications or the language
 // changed.
@@ -90,8 +74,7 @@ func (a *app) navModel() *navViewState {
 	key := navCacheKey{
 		settings: a.settingsRevision, suggestions: len(a.suggestions),
 		current: section(a.router.Path()), nav: a.nav, settingsOpen: a.settingsOpen,
-		notices: len(a.notices), locale: i18n.Locale(),
-		transparency: a.windowTransparency,
+		notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
 	}
 	if key != a.navViewKey {
 		badges := map[string]string{}
@@ -103,15 +86,12 @@ func (a *app) navModel() *navViewState {
 			}
 		}
 		a.navView = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
-			Appearance:   a.prefs.Appearance,
-			Features:     a.prefs.Features,
-			Closed:       a.prefs.Appearance.ClosedSections,
-			Current:      section(a.router.Path()),
+			Appearance: a.prefs.Appearance,
+			Features:   a.prefs.Features,
+			Current:    section(a.router.Path()), LabChanged: a.labChanged(),
 			SettingsOpen: a.settingsOpen,
 			Notices:      len(a.notices),
 			Badges:       badges,
-
-			WindowTransparency: a.windowTransparency,
 		})
 		a.navViewKey = key
 	}
@@ -125,4 +105,9 @@ func (a *app) navLocal() *navLocalUI {
 		a.navUI.nav, a.navUI.noticesOpen, a.navUI.narrow = &a.nav, &a.noticesOpen, &a.narrowWindow
 	}
 	return &a.navUI
+}
+
+// labChanged reports whether a setting in Lab is not Voxt's default.
+func (a *app) labChanged() bool {
+	return len(buildLabChanges(i18n.CurrentTranslator(), a.prefs, nil)) > 0
 }

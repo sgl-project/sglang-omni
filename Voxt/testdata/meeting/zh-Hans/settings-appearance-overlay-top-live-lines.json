@@ -7,29 +7,14 @@
     "shown_path": "/settings/appearance",
     "sections": [
       {
+        "id": "models",
+        "title": "AI 与语音",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "通用",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "语音识别模型",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "语言模型",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "权限",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "音频",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "语言",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "外观",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "麦克风与声音",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,29 +43,54 @@
       },
       {
         "id": "storage",
-        "title": "存储",
+        "title": "历史与存储",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "实验功能",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI 服务",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "转录",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "翻译",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "提问",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "会议",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "overlay": {
       "position": 1,
       "position_options": [
-        "底部居中",
-        "顶部居中"
+        "底部",
+        "顶部"
       ],
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_text": true,
       "live_layout": 1,
@@ -94,15 +114,15 @@
     "appearance": {
       "theme": 0,
       "theme_options": [
-        "系统",
-        "深色",
+        "自动",
         "浅色",
-        "透明"
+        "深色",
+        "半透明"
       ],
       "theme_values": [
         "system",
-        "dark",
         "light",
+        "dark",
         "transparent"
       ],
       "scale": 1,
@@ -129,35 +149,9 @@
         "serif",
         "mono"
       ],
-      "sidebar": 0,
-      "sidebar_options": [
-        "自动",
-        "名称和图标",
-        "只显示图标"
-      ],
-      "sidebar_values": [
-        "automatic",
-        "names",
-        "icons"
-      ],
       "reduce_motion": false,
-      "opening": true,
-      "opening_length": 1,
-      "opening_length_options": [
-        "3 秒",
-        "2 秒",
-        "1 秒"
-      ],
-      "opening_length_values": [
-        3000,
-        2000,
-        1000
-      ],
       "palette": "#0d9384",
-      "default_palette": "#0d9384",
-      "transparent": false,
-      "min_transparency": 5,
-      "max_transparency": 15
+      "default_palette": "#0d9384"
     }
   }
 }

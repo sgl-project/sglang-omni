@@ -8,7 +8,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/learn"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -199,33 +198,12 @@ func notesFixtureScenarios() []meetingFixtureScenario {
 	} {
 		add("notes-shortcut-system-"+scenario.name, func(input *notesViewStateInput) { input.Features.Note.Keys = scenario.keys })
 	}
-	add("notes-shortcut-custom", func(input *notesViewStateInput) {
-		input.Editing.Custom, input.Editing.Text = true, settings.DefaultNote
+	add("notes-shortcut-recording", func(input *notesViewStateInput) {
+		input.Notes, input.Features.Note = nil, settings.Hotkey{}
+		input.Recording = keyRecording{ID: "note/0", Refused: "Used by Transcribe", Press: 1, Still: true}
 	})
-	add("notes-shortcut-typing", func(input *notesViewStateInput) {
-		input.Editing.Custom, input.Editing.Typing, input.Editing.Edited, input.Editing.Text = true, true, true, "Control+Option+K"
-	})
-	for _, scenario := range []struct {
-		name string
-		text string
-	}{
-		{"empty", ""}, {"two-keys", "Control+A+B"}, {"fn-side", "RightFn"}, {"unknown", "NotAKey"},
-	} {
-		add("notes-shortcut-parse-"+scenario.name, func(input *notesViewStateInput) {
-			input.Editing.Custom, input.Editing.Typing, input.Editing.Edited, input.Editing.Text = true, true, true, scenario.text
-		})
-	}
-	add("notes-shortcut-parse-no-modifier", func(input *notesViewStateInput) {
-		input.Editing.Custom, input.Editing.Typing, input.Editing.Edited, input.Editing.Err = true, true, true, hotkey.ErrNoModifier
-	})
-	add("notes-shortcut-record-denied", func(input *notesViewStateInput) {
-		input.Editing.Custom, input.Editing.RecordDenied, input.Editing.Text = true, true, settings.DefaultNote
-	})
-	add("notes-shortcut-unknown", func(input *notesViewStateInput) {
-		input.Editing.Custom, input.Editing.Unknown, input.Editing.Text = true, true, settings.DefaultNote
-	})
-	add("notes-shortcut-helper", func(input *notesViewStateInput) { input.HelperRecords = true })
-	add("notes-shortcut-used-by", func(input *notesViewStateInput) { input.UsedBy = []string{"Also used by Fixture App"} })
+	add("notes-empty-unset", func(input *notesViewStateInput) { input.Notes, input.Features.Note = nil, settings.Hotkey{} })
+	add("notes-empty-problem", func(input *notesViewStateInput) { input.Notes, input.Features.Note.Keys = nil, "Command+Space" })
 	return scenarios
 }
 
@@ -236,6 +214,5 @@ func notesFixtureInput() notesViewStateInput {
 			{ID: "note-1", Text: "buy milk", CreatedAt: meetingFixtureNow.Add(-2 * time.Hour)},
 		},
 		Read: true, Features: settings.Defaults().Features, Now: meetingFixtureNow,
-		Editing: notesShortcutStateInput{Selection: "Right ⌘", Text: settings.DefaultNote},
 	}
 }

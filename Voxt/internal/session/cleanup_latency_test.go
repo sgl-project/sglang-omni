@@ -490,7 +490,7 @@ func TestCleanupSoftDeadlineNoRawTranscriptDoesNotFabricateResult(t *testing.T) 
 	h := newHarness(t, &fakeFile{text: "  "}, model, cleanupLatencyConfig(clock, true))
 	h.speak(h.start(), 3)
 	end := h.rec.wait(t)
-	if end.Result != "" || end.Problem == nil || end.Problem.Code != ProblemNoSpeech || clock.timerCount() != 0 || len(h.text.pastes()) != 0 {
+	if end.Result != "" || end.Problem == nil || end.Problem.Code != ProblemNoWords || clock.timerCount() != 0 || len(h.text.pastes()) != 0 {
 		t.Fatalf("end %+v, timers %d, pasted %q", end, clock.timerCount(), h.text.pastes())
 	}
 }

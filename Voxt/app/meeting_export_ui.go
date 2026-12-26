@@ -23,5 +23,9 @@ func (a *app) meetingTranslateTarget() (target, main string) {
 	if target := a.prefs.Features.Meeting.TranslateTarget; target != "" {
 		return target, ""
 	}
+	return a.automaticMeetingTarget()
+}
+
+func (a *app) automaticMeetingTarget() (string, string) {
 	return session.TranslateTarget(a.prefs, i18n.Locale(), ""), session.MainLanguage(a.prefs, i18n.Locale())
 }

@@ -37,7 +37,7 @@ func noticeStack(c *ui.Context, notices []noticeViewState, actions noticeActions
 					b.Background(k.Hover)
 				}
 				b.Children(func() {
-					ui.Text(c, i18n.T("Clear all")).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine()
+					ui.Text(c, i18n.T("Clear all")).FontSize(px(t, fsMicro)).TextColor(k.Text70).SingleLine()
 				})
 				if b.Clicked() {
 					actions.clearNotices()
@@ -53,7 +53,7 @@ func noticeStack(c *ui.Context, notices []noticeViewState, actions noticeActions
 				f := float32(i)
 				ui.Box(c).Height(step).Margin(0, inset*f).Clip().Shrink(0).Children(func() {
 					ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(step+2*r).
-						Radius(r).Background(k.Bg).Border(1, k.Line).Opacity(1 - 0.15*f)
+						Radius(r).Background(k.PopWindow).Border(hairline, k.PopLine).Opacity(1 - 0.15*f)
 				})
 			}
 		})
@@ -75,14 +75,14 @@ func noticeCard(c *ui.Context, n noticeViewState, actions noticeActions) {
 		ic, col = icons.CheckCircle, k.Success
 	}
 	card := ui.Column(c.Key("notice-"+n.ID)).Gap(px(t, 2)).Padding(px(t, 6), px(t, sp1), px(t, sp2), px(t, sp2)).
-		Radius(px(t, radiusControl+2)).Background(k.Bg).Border(1, k.Line).Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.06))
+		Radius(px(t, radiusControl+2)).Background(k.PopWindow).Border(hairline, k.PopLine).Shadow(0, 1, 2, 0, k.Shade(.3))
 	card.Children(func() {
 		ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Start).Children(func() {
 			ui.Icon(c, ic.Linear).Size(px(t, 14), px(t, 14)).TextColor(col).Shrink(0).Margin(px(t, 3), 0, 0, 0)
 			ui.Text(c, n.Title).FontSize(px(t, fsCaption)).FontWeight(600).MaxLines(2).Ellipsis("…").Grow(1).MinWidth(0).Margin(px(t, 2), 0, 0, 0)
 			b := ghostBase(c.Key("notice-close")).Size(px(t, 20), px(t, 20)).Center().Shrink(0).Label(i18n.T("Dismiss")).Tooltip(i18n.T("Dismiss"))
 			b.Children(func() {
-				ui.Icon(c, icons.Close.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
+				ui.Icon(c, icons.Close.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text70)
 			})
 			if b.Clicked() {
 				actions.dismissNotice(n.ID)
@@ -122,7 +122,7 @@ func noticePopover(c *ui.Context, notices []noticeViewState, actions noticeActio
 		ui.Divider(c)
 		b := ghostBase(c.Key("notices-settings")).Padding(px(t, 6), px(t, sp2)).Gap(px(t, sp2)).Justify(ui.Start).Label(i18n.T("Settings"))
 		b.Children(func() {
-			ui.Icon(c, icons.Settings.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Text2)
+			ui.Icon(c, icons.Settings.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Text70)
 			ui.Text(c, i18n.T("Settings")).SingleLine().Grow(1)
 			ui.Text(c, "⌘,").FontSize(px(t, fsMicro)).TextColor(tok(t).Text3)
 		})

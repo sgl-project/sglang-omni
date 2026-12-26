@@ -32,10 +32,12 @@ func (a *app) overlayDragged() {
 	if a.ov.win == nil || !a.ov.shown || a.ov.resize.edges != 0 {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.ov.dragging, a.ov.area)
-	a.ov.dragging = dragging
+	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.hold.on, a.ov.area)
 	if moved {
 		a.overlayDraggedTo(bounds)
+	}
+	if !dragging {
+		a.releaseVoice()
 	}
 }
 

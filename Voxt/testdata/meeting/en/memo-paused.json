@@ -1,0 +1,207 @@
+{
+  "name": "memo-paused",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "memo",
+    "id": "fixture-live",
+    "state": "paused",
+    "mode": "recording",
+    "dot": "off",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": true,
+    "controls": true,
+    "time_stays": true,
+    "mode_title": "Voice memo",
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "Meeting",
+        "hint": "A call on Zoom, Meet or Teams",
+        "selected": false
+      },
+      {
+        "id": "captions",
+        "title": "Subtitles",
+        "hint": "Captions for a talk, a video or your own slides",
+        "selected": false
+      },
+      {
+        "id": "recording",
+        "title": "Voice memo",
+        "hint": "Thinking out loud, or a talk in the room",
+        "selected": true
+      }
+    ],
+    "translates": false,
+    "target_title": "",
+    "targets": [
+      {
+        "id": "",
+        "title": "Don’t translate",
+        "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "copy",
+        "label": "Copy transcript"
+      },
+      {
+        "id": "context",
+        "label": "Context for this meeting…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "Dictionary…"
+      },
+      {
+        "id": "discard",
+        "label": "Discard meeting…",
+        "danger": true,
+        "rule": true
+      }
+    ],
+    "no_speakers": true,
+    "rows": [
+      {
+        "key": "live/mic",
+        "who": "",
+        "speaker_id": "me",
+        "text": "still listening",
+        "me": true,
+        "live": true,
+        "first": true,
+        "source": "mic"
+      },
+      {
+        "key": "live/system",
+        "who": "",
+        "speaker_id": "",
+        "text": "system live",
+        "me": false,
+        "live": true,
+        "first": true,
+        "source": "system"
+      }
+    ]
+  }
+}

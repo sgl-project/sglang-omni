@@ -50,7 +50,6 @@ import (
 	"maps"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
@@ -103,9 +102,12 @@ type Input struct {
 	// TaskPrompt is the user's addition to the task's rules
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
-	// KeepTarget leaves {{TARGET_LANGUAGE}} as written, for the built-in
-	// prompt the feature page lets the user edit.
-	KeepTarget bool
+	// KeepVariables leaves {{TARGET_LANGUAGE}} and the user's languages as
+	// written, for the built-in rules Lab lets the user edit.
+	KeepVariables bool
+	// NoRules leaves the feature's own rules out, the user's and the
+	// built-in ones: Lab's test without them.
+	NoRules bool
 	// Scene is the matched app enhancement group; nil for none.
 	Scene *Scene
 	// Dictionary is the user's personal dictionary, Markdown notes
@@ -273,8 +275,12 @@ func Build(in Input) (Output, error) {
 	}
 	set := TemplateSet(in.MainLanguage)
 	vars := Variables(in, set)
-	if in.KeepTarget {
-		vars["TARGET_LANGUAGE"] = "{{TARGET_LANGUAGE}}"
+	if in.KeepVariables {
+		for name, value := range vars {
+			if value != "" {
+				vars[name] = "{{" + name + "}}"
+			}
+		}
 	}
 	var parts, layers []string
 	add := func(layer, text string) {
@@ -305,7 +311,7 @@ func Build(in Input) (Output, error) {
 		return Render(template(set, name), vars, x)
 	}
 
-	if full := strings.TrimSpace(in.TaskPrompt); full != "" {
+	if full := strings.TrimSpace(in.TaskPrompt); full != "" || in.NoRules {
 		return buildFullPrompt(in, set, vars, flags, full)
 	}
 
@@ -364,6 +370,7 @@ func Build(in Input) (Output, error) {
 		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	out := Output{Language: set}
+	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
 	if len(distinctTerms(in.Glossary)) <= GlossaryAllUpTo {
 		if g != "" {
@@ -407,6 +414,12 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	return out, nil
+}
+
+// CleanupRules is Transcribe's clean-up layer as Build writes it.
+func CleanupRules(in Input) string {
+	set := TemplateSet(in.MainLanguage)
+	return strings.TrimSpace(Render(template(set, "cleanup"), Variables(in, set), map[string]string{"FOR_TRANSCRIBE": "1"}))
 }
 
 // withGlossary is a user message msg after the glossary block, if any.
@@ -513,88 +526,4 @@ func Render(tpl string, vars, extra map[string]string) string {
 		pairs = append(pairs, "{{"+k+"}}", v)
 	}
 	return strings.NewReplacer(pairs...).Replace(tpl)
-}
-
-// Glossary lists the terms that fit the limits, one per line ("- Term
-// (heard as: alias, alias)"): a dictionary of at most GlossaryAllUpTo
-// terms whole, in its order, whatever text says (the system prompt stays
-// the same from one dictation to the next, which the model's prompt cache
-// keeps); a larger one only with the terms found in text (their spelling
-// or an alias, ignoring case and spaces). "" when there are none.
-func Glossary(terms []Term, text, set string) string {
-	norm := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || r == '-' || r == '_' {
-				return -1
-			}
-			return unicode.ToLower(r)
-		}, s)
-	}
-	ntext := norm(text)
-	found := func(t Term) bool {
-		if ntext == "" {
-			return false
-		}
-		for _, s := range append([]string{t.Term}, t.Aliases...) {
-			if n := norm(s); n != "" && strings.Contains(ntext, n) {
-				return true
-			}
-		}
-		return false
-	}
-	all := distinctTerms(terms)
-	var mentioned []Term
-	for _, t := range all {
-		if found(t) {
-			mentioned = append(mentioned, t)
-		}
-	}
-	heard := "heard as"
-	sep := ", "
-	if set == Chinese {
-		heard, sep = "可能被听成", "、"
-	}
-	if len(all) > GlossaryAllUpTo {
-		all = mentioned
-	}
-	var lines []string
-	size := 0
-	for _, t := range all {
-		line := "- " + t.Term
-		var aliases []string
-		for _, a := range t.Aliases {
-			if a = strings.TrimSpace(a); a != "" && !strings.EqualFold(a, t.Term) {
-				aliases = append(aliases, a)
-			}
-		}
-		if len(aliases) > 0 {
-			if set == Chinese {
-				line += "（" + heard + "：" + strings.Join(aliases, sep) + "）"
-			} else {
-				line += " (" + heard + ": " + strings.Join(aliases, sep) + ")"
-			}
-		}
-		if len(lines) == MaxGlossaryTerms || size+len(line) > MaxGlossaryChars {
-			break
-		}
-		lines = append(lines, line)
-		size += len(line) + 1
-	}
-	return strings.Join(lines, "\n")
-}
-
-// distinctTerms are terms trimmed, each once (ignoring case), without
-// empty ones.
-func distinctTerms(terms []Term) []Term {
-	var out []Term
-	seen := map[string]bool{}
-	for _, t := range terms {
-		t.Term = strings.TrimSpace(t.Term)
-		if t.Term == "" || seen[strings.ToLower(t.Term)] {
-			continue
-		}
-		seen[strings.ToLower(t.Term)] = true
-		out = append(out, t)
-	}
-	return out
 }
