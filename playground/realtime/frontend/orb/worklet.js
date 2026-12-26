@@ -86,8 +86,12 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     // gap after response.done (flush) is the model going quiet, not a stall.
     this.responseOpen = false;
     this.underruns = 0;
+    this.controlPlayback = false;
+    this.activeResponseId = null;
+    this.paused = false;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
+        if (this.controlPlayback && (!this.responseOpen || data.responseId !== this.activeResponseId)) return;
         // Each chunk remembers its response so a cancel drops only that reply.
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
@@ -96,7 +100,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         // A network stall lets audio pile up while the server keeps generating in
         // real time; without a cap the backlog never shrinks and playback drifts
         // behind the transcript. Skip ahead by dropping the oldest samples.
-        if (this.queuedSamples > this.maxSamples) this.trim(this.keepSamples);
+        if (!this.paused && this.queuedSamples > this.maxSamples) this.trim(this.keepSamples);
       } else if (data.type === "config") {
         // Sent once the server grants its unit size; tunes buffering per model.
         if (data.initialSamples) this.initialSamples = this.target = data.initialSamples;
@@ -105,12 +109,18 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         if (data.keepSamples) this.keepSamples = data.keepSamples;
         if (data.catchUp) this.catchUp = { ...this.catchUp, ...data.catchUp };
         if (data.turnBased !== undefined) this.turnBased = data.turnBased;
+        if (data.controlPlayback !== undefined) this.controlPlayback = data.controlPlayback === true;
         if (data.nativeUnitSamples !== undefined) {
           this.nativeUnitSamples = Number.isSafeInteger(data.nativeUnitSamples) && data.nativeUnitSamples >= 0 ? data.nativeUnitSamples : 0;
         }
       } else if (data.type === "trim") {
         this.trim(data.keepSamples || 0);
       } else if (data.type === "open") {
+        if (this.controlPlayback) {
+          this.discardAudio();
+          this.activeResponseId = data.responseId;
+          this.paused = false;
+        }
         this.responseOpen = true;
       } else if (data.type === "clear") {
         this.queue = [];
@@ -123,21 +133,36 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.outBuf = [];
         this.outPos = 0;
       } else if (data.type === "flush") {
+        if (this.controlPlayback && data.responseId !== this.activeResponseId) return;
         this.responseOpen = false;
-        if (this.queuedSamples > 0) this.started = true;
+        if (this.queuedSamples > 0 || (this.controlPlayback && this.outPos < this.outBuf.length)) this.started = true;
       } else if (data.type === "cancel") {
-        this.responseOpen = false;
-        this.cancel(data.responseId);
+        if (this.controlPlayback) {
+          this.stopControlledResponse(data.responseId);
+        } else {
+          this.responseOpen = false;
+          this.cancel(data.responseId);
+        }
+      } else if (data.type === "pause" || data.type === "resume" || data.type === "stop") {
+        let accepted = false;
+        const ownsResponse = this.controlPlayback && this.activeResponseId !== null && data.responseId === this.activeResponseId;
+        if (data.type === "stop") {
+          accepted = this.stopControlledResponse(data.responseId);
+        } else if (ownsResponse) {
+          this.paused = data.type === "pause";
+          accepted = true;
+        }
+        this.ackControl(data, data.type, accepted);
       } else if (data.type === "reset") {
         this.generation = data.generation ?? null;
         this.responseOpen = false;
+        this.controlPlayback = false;
+        this.activeResponseId = null;
+        this.paused = false;
         this.target = this.initialSamples;
         this.sinceUnderrun = 0;
         this.underruns = 0;
-        this.queue = [];
-        this.headOffset = 0;
-        this.queuedSamples = 0;
-        this.started = false;
+        this.discardAudio();
         this.fadeRemaining = this.fadeLength;
         this.playedSamples = 0;
         this.pushedSamples = 0;
@@ -145,12 +170,47 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.statusEnergy = 0;
         this.statusSamples = 0;
         this.statusCountdown = 0;
-        this.stretch = null;
-        this.rate = 1;
-        this.outBuf = [];
-        this.outPos = 0;
       }
     };
+  }
+
+  discardAudio() {
+    this.queue = [];
+    this.headOffset = 0;
+    this.queuedSamples = 0;
+    this.outBuf = [];
+    this.outPos = 0;
+    this.outResponseId = null;
+    this.started = false;
+    this.fadeRemaining = 0;
+    this.lastSample = 0;
+    this.stretch = null;
+    this.rate = 1;
+  }
+
+  stopControlledResponse(responseId) {
+    if (!this.controlPlayback || this.activeResponseId === null || responseId !== this.activeResponseId) return false;
+    this.discardAudio();
+    this.responseOpen = false;
+    this.activeResponseId = null;
+    this.paused = false;
+    return true;
+  }
+
+  ackControl(data, command, accepted) {
+    this.port.postMessage({
+      type: "control.applied",
+      generation: this.generation,
+      controlId: data.controlId || null,
+      command,
+      responseId: data.responseId,
+      receivedAtMs: data.receivedAtMs ?? null,
+      forwardedAtMs: data.forwardedAtMs ?? null,
+      accepted,
+      paused: this.paused,
+      workletFrame: typeof currentFrame === "number" ? currentFrame : null,
+      workletTimeS: typeof currentTime === "number" ? currentTime : null,
+    });
   }
 
   // Drops every queued sample of one response; audio of a later response keeps its place.
@@ -328,31 +388,36 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const output = outputs[0][0];
-    if (!this.started && this.queuedSamples >= this.target) this.started = true;
-    this.sinceUnderrun += output.length;
-    if (this.target > this.initialSamples && this.sinceUnderrun > sampleRate * 10) {
-      this.target = Math.max(this.initialSamples, this.target - Math.round(sampleRate * 0.05));
-      this.sinceUnderrun = 0;
+    const held = this.controlPlayback && this.paused;
+    if (!held) {
+      if (!this.started && this.queuedSamples >= this.target) this.started = true;
+      this.sinceUnderrun += output.length;
+      if (this.target > this.initialSamples && this.sinceUnderrun > sampleRate * 10) {
+        this.target = Math.max(this.initialSamples, this.target - Math.round(sampleRate * 0.05));
+        this.sinceUnderrun = 0;
+      }
+      if (this.started) this.fill(output.length);
     }
-    if (this.started) this.fill(output.length);
     for (let index = 0; index < output.length; index += 1) {
       let value = 0;
-      if (this.fadeRemaining > 0) {
-        value = this.lastSample * (this.fadeRemaining / this.fadeLength);
-        this.fadeRemaining -= 1;
-      } else if (this.started) {
-        const next = this.takeSample();
-        if (next === null) {
-          this.started = false;
-          if (this.responseOpen) {
-            this.underruns += 1;
-            this.target = Math.min(this.maxJitterSamples, this.target + Math.round(sampleRate * 0.1));
-            this.sinceUnderrun = 0;
-          }
-        } else value = next;
+      if (!held) {
+        if (this.fadeRemaining > 0) {
+          value = this.lastSample * (this.fadeRemaining / this.fadeLength);
+          this.fadeRemaining -= 1;
+        } else if (this.started) {
+          const next = this.takeSample();
+          if (next === null) {
+            this.started = false;
+            if (this.responseOpen) {
+              this.underruns += 1;
+              this.target = Math.min(this.maxJitterSamples, this.target + Math.round(sampleRate * 0.1));
+              this.sinceUnderrun = 0;
+            }
+          } else value = next;
+        }
       }
       output[index] = value;
-      this.lastSample = value;
+      if (!held) this.lastSample = value;
       this.statusEnergy += value * value;
       this.statusSamples += 1;
     }
@@ -369,8 +434,9 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         targetMs: this.target / sampleRate * 1000,
         playedMs: this.playedSamples / sampleRate * 1000,
         pushedMs: this.pushedSamples / sampleRate * 1000,
-        buffering: !this.started,
+        buffering: held || !this.started,
         underruns: this.underruns,
+        paused: held,
         outputRms: this.statusSamples ? Math.sqrt(this.statusEnergy / this.statusSamples) : 0,
       });
       this.statusEnergy = 0;
