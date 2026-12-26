@@ -405,6 +405,31 @@ def action_line(event: dict) -> str:
     )
 
 
+def action_lines(events: list[tuple[float, dict]]) -> list[str]:
+    """Keep one line per action and the original events for timing."""
+    lines = []
+    current = None
+    for _, event in events:
+        if event["type"] == "action":
+            current = event
+            lines.append(action_line(event))
+        elif (
+            event["type"] == "action_text"
+            and current is not None
+            and current.get("action_id") == event["action_id"]
+        ):
+            lines[-1] = action_line(current | {"action": event["action"]})
+        elif event["type"] == "action_feedback" and event["status"] in (
+            "failed",
+            "skipped",
+        ):
+            lines.append(action_line(event))
+            current = None
+        else:
+            pass
+    return lines
+
+
 def measured(
     task: Task,
     client: Client,
@@ -453,13 +478,7 @@ def measured(
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),
         "action_count": len(acted),
-        "actions": [
-            action_line(event)
-            for _, event in events
-            if event["type"] == "action"
-            or event["type"] == "action_feedback"
-            and event["status"] in ("failed", "skipped")
-        ],
+        "actions": action_lines(events),
         "router_ms": [
             call.get("total_ms") for call in calls if call["kind"] == "router"
         ],
