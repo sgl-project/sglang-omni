@@ -929,7 +929,7 @@ class NativeBox:
         appkit = NativeAppKit(
             NSEvent=Mock(mouseLocation=lambda: self.pointer),
             NSCursor=self.cursor,
-            NSTrackingArea=Mock(),
+            NSTrackingArea=AppKit.NSTrackingArea,
         )
         monkeypatch.setattr(bar_box, "AppKit", appkit)
         monkeypatch.setattr(bar_box, "BoxPanel", factory)
@@ -948,8 +948,9 @@ class NativeBox:
         revision: int = 1,
         point: tuple[float, float] | None = None,
         screen: tuple[float, float, float, float] = (0, 0, 1440, 900),
+        title: str = "任务",
     ) -> tuple[float, float, float, float]:
-        content = BoxContent(title="任务", text=text, reply_start=0, needs="")
+        content = BoxContent(title=title, text=text, reply_start=0, needs="")
         self.box.show(content, revision, True, self.capsule, screen, point)
         origin, size = self.frame
         return *origin, *size
@@ -987,6 +988,21 @@ def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
     box.box.hide()
     assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 502, 200)
     assert box.show(long_text, 4) == (500, 64, 440, 340)
+
+
+def test_a_native_reply_without_a_title_ends_its_lines_before_the_cross(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 340, 44))
+    for revision, text in enumerate(("很长的回复，" * 5, "很长的回复，" * 200), 1):
+        box.show(text, revision, title="")
+        shown = box.content.scroll_view.frame()
+        cross = box.box.close_button.frame()
+        assert shown.origin.x + shown.size.width <= cross.origin.x
+        # With a title above them the lines keep their whole width.
+        box.show(text, revision, title="任务")
+        shown = box.content.scroll_view.frame()
+        assert shown.size.width == BOX_WIDTH - 28
 
 
 def test_the_native_reply_stays_and_is_moved_and_resized_by_hand(

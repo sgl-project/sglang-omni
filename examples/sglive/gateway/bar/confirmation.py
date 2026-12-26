@@ -52,7 +52,7 @@ class ConfirmationContent:
         self.view.addSubview_(self.guidance)
         self.view.addSubview_(self.footer)
         self.view.addSubview_(self.scroll_view)
-        self.content: tuple[str, float, float, str, str] | None = None
+        self.content: tuple[str, float, float, str, str, float] | None = None
         self.height_points = 0.0
 
     def first_shown_character(self) -> int:
@@ -74,9 +74,20 @@ class ConfirmationContent:
         *,
         footer: str = "",
         first_character: int | None = 0,
+        corner_points: float = 0,
     ) -> float:
-        """Shows the text from this character on. Without one the reader stays where they are, or at the end."""
-        content = action, width_points, maximum_height_points, guidance, footer
+        """Shows the text from this character on. Without one the reader stays where they are, or at the end.
+
+        Without guidance the lines end before a button this wide in the upper right corner.
+        """
+        content = (
+            action,
+            width_points,
+            maximum_height_points,
+            guidance,
+            footer,
+            corner_points,
+        )
         if content == self.content:
             return self.height_points
         self.content = content
@@ -89,7 +100,10 @@ class ConfirmationContent:
         self.footer.setHidden_(not footer)
         self.guidance.setStringValue_(guidance)
         self.guidance.setHidden_(not guidance)
-        text_width_points = max(1, width_points - 2 * PADDING_POINTS)
+        right_points = (
+            PADDING_POINTS if guidance else max(PADDING_POINTS, corner_points)
+        )
+        text_width_points = max(1, width_points - PADDING_POINTS - right_points)
         self.action_view.setString_(action)
         self.action_view.setAccessibilityLabel_(action)
         self.action_view.setFrameSize_((text_width_points, 1))

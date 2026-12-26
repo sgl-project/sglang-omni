@@ -24,6 +24,8 @@ from gateway.bar.state import (
 # NSCursorFrameResizePosition and NSCursorFrameResizeDirections of AppKit.
 RESIZE_TOP, RESIZE_LEFT, RESIZE_BOTTOM, RESIZE_RIGHT = 1, 2, 4, 8
 RESIZE_BOTH_WAYS = 3
+# From the close button to the edges of the box.
+CLOSE_MARGIN = 8
 
 
 def box_origin(
@@ -270,6 +272,7 @@ class TaskBox:
             self.kept_character = self.drag = self.moved = None
         else:
             pass
+        button = self.close_button.frame().size
         height = self.content.layout(
             content.text,
             width,
@@ -278,17 +281,17 @@ class TaskBox:
             footer=content.needs,
             # A new reply starts at its first line; more lines of the task leave the reader where they are.
             first_character=content.reply_start if is_new else self.kept_character,
+            corner_points=button.width + 2 * CLOSE_MARGIN if can_close else 0,
         )
         if self.drag is None:
             self.kept_character = None
         else:
             pass
         self.revision = revision
-        button_width = self.close_button.frame().size.width
         title = self.content.guidance.frame().size
         # The name of the task ends before the cross.
         self.content.guidance.setFrameSize_(
-            (width - 2 * PADDING_POINTS - button_width, title.height)
+            (width - 2 * PADDING_POINTS - button.width, title.height)
         )
         size = width, height
         if not self.is_free:
@@ -307,9 +310,11 @@ class TaskBox:
         if frame != self.placed:
             self.placed = frame
             self.panel.setFrame_display_(frame, True)
-            button = self.close_button.frame().size
             self.close_button.setFrameOrigin_(
-                (width - button.width - 8, height - button.height - 8)
+                (
+                    width - button.width - CLOSE_MARGIN,
+                    height - button.height - CLOSE_MARGIN,
+                )
             )
         else:
             pass
@@ -317,6 +322,11 @@ class TaskBox:
         if not self.is_shown:
             self.is_shown = True
             self.panel.orderFrontRegardless()
+        else:
+            pass
+        if is_new:
+            # Note (Jiaxin Deng): only whole lines show, so a long reply looks complete without its scroller.
+            self.content.scroll_view.flashScrollers()
         else:
             pass
 

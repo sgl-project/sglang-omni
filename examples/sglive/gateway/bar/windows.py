@@ -41,7 +41,6 @@ from gateway.bar.state import (
     Rectangle,
     ReplyTimer,
     beside_pointer,
-    box_content,
     box_edges,
     button_command,
     clear_height,

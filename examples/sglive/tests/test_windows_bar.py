@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import importlib.util
 import io
@@ -437,9 +438,13 @@ def test_with_a_bar_to_answer_in_any_other_input_is_a_takeover(
     gateway.pending_question = Mock()
     gateway.owns_question = Mock(return_value=True)
     gateway.stop = AsyncMock()
-    monkeypatch.setattr(bar_control.asyncio, "create_task", Mock())
     gateway.task = Mock(done=Mock(return_value=False))
-    gateway.on_input(False)
+
+    async def press() -> None:
+        gateway.on_input(False)
+        await asyncio.sleep(0)
+
+    asyncio.run(press())
     assert gateway.stop.called is has_native_controls
 
 
