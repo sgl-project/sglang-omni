@@ -1408,6 +1408,7 @@ def test_enqueue_built_request_honors_max_queued_requests(monkeypatch) -> None:
 def test_single_row_waiting_timeout_without_metrics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Single-row requests stayed in the queue past their deadline when metrics were disabled."""
     scheduler, _, _ = enqueue_limit_scheduler(monkeypatch)
     scheduler.max_queued_requests = 2
     monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "10")
