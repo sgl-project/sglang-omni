@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 23, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 87d7a02a2eca. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit fd34a1e458e5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -706,8 +707,7 @@
   <section class="tex2jax_ignore mathjax_ignore" id="fun-cosyvoice3">
 <h1>Fun-CosyVoice3<a class="headerlink" href="#fun-cosyvoice3" title="Link to this heading">#</a></h1>
 <p><a class="reference external" href="https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512">Fun-CosyVoice3-0.5B</a> is a lightweight text-to-speech model (0.5B parameters) from the FunAudioLLM team at Alibaba.
-It uses a Qwen2.5-0.5B backbone with FSQ speech tokens (vocab = 6561 + 200 special tokens), conditioned on a CAMPPlus speaker embedding and prompt speech tokens extracted via an ONNX
-speech tokenizer. It supports zero-shot voice cloning, cross-lingual synthesis, and instruction-based style control. The model produces 24 kHz speech at a rate of 25 Hz token frame rate through the <code class="docutils literal notranslate"><span class="pre">preprocessing</span> <span class="pre">→</span> <span class="pre">tts_engine</span> <span class="pre">→</span> <span class="pre">vocoder</span></code> pipeline and the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> endpoint.</p>
+It uses a Qwen2.5-0.5B backbone with FSQ speech tokens (vocab = 6561 + 200 special tokens), conditioned on a CAMPPlus speaker embedding and prompt speech tokens extracted by S3. It supports zero-shot voice cloning, cross-lingual synthesis, and instruction-based style control. The model produces 24 kHz speech at a rate of 25 Hz token frame rate through the <code class="docutils literal notranslate"><span class="pre">preprocessing</span> <span class="pre">→</span> <span class="pre">tts_engine</span> <span class="pre">→</span> <span class="pre">vocoder</span></code> pipeline and the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> endpoint.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
 <p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> from source as in <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>.</p>
@@ -729,7 +729,7 @@ git<span class="w"> </span>-C<span class="w"> </span><span class="si">${</span><
 </pre></div>
 </div>
 <p><strong>Do not</strong> run <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-r</span> <span class="pre">requirements.txt</span></code> from the CosyVoice checkout. That file pins <code class="docutils literal notranslate"><span class="pre">torch</span></code>, <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code>, <code class="docutils literal notranslate"><span class="pre">transformers</span></code>, and <code class="docutils literal notranslate"><span class="pre">diffusers</span></code> versions that conflict with the <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> core pins. Only the <code class="docutils literal notranslate"><span class="pre">fun-cosyvoice3</span></code> extra above and the two <code class="docutils literal notranslate"><span class="pre">PYTHONPATH</span></code> entries are needed; the CosyVoice Flow and HiFT modules import fine against the <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> versions of those shared packages.</p>
-<p>The checkpoint includes ONNX models for the speech tokenizer and speaker encoder, which use the <code class="docutils literal notranslate"><span class="pre">onnxruntime</span></code> already pinned in <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code>’s core dependencies.</p>
+<p>On NVIDIA GPUs, the PyTorch server reads weights directly from <code class="docutils literal notranslate"><span class="pre">speech_tokenizer_v3.onnx</span></code> and <code class="docutils literal notranslate"><span class="pre">campplus.onnx</span></code> with the <code class="docutils literal notranslate"><span class="pre">onnx</span></code> package in the extra. Each new reference is decoded once at its original sampling rate. At startup, the server captures both 16 kHz feature extractors and their encoders in PyTorch CUDA graphs. The CPU prepares the 24 kHz Flow prompt in parallel. Use the original checkpoint, including both ONNX files. Small floating-point differences from ONNX Runtime can change speech tokens near a quantization threshold.</p>
 <p>Download the checkpoint:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>FunAudioLLM/Fun-CosyVoice3-0.5B-2512
 </pre></div>
@@ -1077,7 +1077,7 @@ flow_merge_pad_budget_percent = 25
 <section id="vocoder-configuration">
 <h3>Vocoder Configuration<a class="headerlink" href="#vocoder-configuration" title="Link to this heading">#</a></h3>
 <p>Vocoder configuration controls batching, precision, and acceleration. The scheduler accepts <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> (16) and <code class="docutils literal notranslate"><span class="pre">max_batch_wait_ms</span></code> (30) to tune batch assembly. Flow uses <code class="docutils literal notranslate"><span class="pre">dtype</span></code> (bfloat16) for autocast, while HiFT uses <code class="docutils literal notranslate"><span class="pre">hift_dtype</span></code> (float32), independent of Flow; bfloat16 shows no speedup on H200 and reduces fidelity. Buffered Flow CUDA Graphs and DiT <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> are on by default. The Flow prefix cache keeps the keys and values of each stream’s completed frames for its later hops. It takes the GPU memory left after the TTS engine and the vocoder’s other allocations, within the stage’s <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code> when one is declared. It leaves free the prefix graphs and the largest step the vocoder admits, both measured at startup (the larger of <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> streams, each a 30 s reference prompt and the TTS engine’s context length of generated tokens, and the largest non-streaming batch that <code class="docutils literal notranslate"><span class="pre">flow_batch_admission_frames</span></code> lets through), and the runtime headroom (<code class="docutils literal notranslate"><span class="pre">1</span> <span class="pre">-</span> <span class="pre">mem_fraction_static</span></code> of the GPU memory free before the TTS engine loaded, or before the vocoder loaded in a process without the engine). The cache’s size counts its padding block, each stream’s convolution context and the allocator’s rounding. <code class="docutils literal notranslate"><span class="pre">flow_prefix_cache_gb</span></code> caps that size, a larger value falls back to it with a warning, and <code class="docutils literal notranslate"><span class="pre">0</span></code> turns the cache off. Streaming hops over the Flow prefix cache replay their Euler solve from CUDA graphs captured per frame tier (one at every whole DiT chunk, from a tier holding the shortest hop up to <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> rows of the longest hop). A step above the largest tier runs in eager mode, and <code class="docutils literal notranslate"><span class="pre">enable_flow_prefix_cuda_graph=false</span></code> turns the graphs off. A stream’s final step replays its whole-history Euler solve from CUDA graphs captured per frame tier with <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> row slots, on the prefill graph ladder up to <code class="docutils literal notranslate"><span class="pre">flow_batch_admission_frames</span></code>. A final step above the largest tier runs eagerly, and <code class="docutils literal notranslate"><span class="pre">enable_flow_whole_history_cuda_graph=false</span></code> turns these graphs off. On SM120 the DiT runs FlashAttention 4, the whole-history graphs stay off. When the largest admitted step does not fit on the device, serving runs without the prefix cache. HiFT’s decode replays from CUDA graphs captured per row tier, up to <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code>, and per frame tier, from a first hop’s window to a final’s. F0 and the sine source stay eager, and a step wider than the largest frame tier decodes eagerly. The graphs need a float32 HiFT on CUDA with Triton, and <code class="docutils literal notranslate"><span class="pre">enable_hift_cuda_graph=false</span></code> turns them off. <code class="docutils literal notranslate"><span class="pre">enable_flow_estimator_trt</span></code> stays opt-in; enabling it turns the DiT compile default off, and enabling both explicitly is rejected.</p>
-<p>The TTS engine stage accepts <code class="docutils literal notranslate"><span class="pre">onnx_intra_op_threads</span></code> (16) for the speech tokenizer and speaker encoder ONNX sessions. Preprocessing takes <code class="docutils literal notranslate"><span class="pre">max_concurrency</span></code> (8) to limit concurrent reference conditioning requests.</p>
+<p>The TTS engine stage accepts <code class="docutils literal notranslate"><span class="pre">onnx_intra_op_threads</span></code> (16) on platforms running the reference encoders in ONNX Runtime. It does not control CUDA graph replay. Preprocessing takes <code class="docutils literal notranslate"><span class="pre">max_concurrency</span></code> (8) to limit concurrent reference conditioning requests.</p>
 <p>On CUDA the TTS engine replays prompt prefills from full CUDA graphs captured on the prefill batch ladder, which starts at <code class="docutils literal notranslate"><span class="pre">1</span></code> because a prompt that is already cached prefills a single token. The graphs need the <code class="docutils literal notranslate"><span class="pre">fa3</span></code>, <code class="docutils literal notranslate"><span class="pre">fa4</span></code> or <code class="docutils literal notranslate"><span class="pre">flashinfer</span></code> attention backend, and with any other backend the default prefill runs in eager mode. Opt out with <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span> <span class="pre">disabled</span></code>. Declaring <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code> keeps the declared list as is.</p>
 </section>
 <section id="torch-compile-for-the-dit-backbone">
@@ -1577,7 +1577,7 @@ in sync if you change the hop):</p>
 <td><p>FSQ codebook (vocab=6561) + 200 special tokens, 25 Hz frame rate</p></td>
 </tr>
 <tr class="row-even"><td><p>Speaker Encoder</p></td>
-<td><p>CAMPPlus (192-dim embedding, ONNX)</p></td>
+<td><p>CAMPPlus (192-dim embedding)</p></td>
 </tr>
 <tr class="row-odd"><td><p>Flow Model</p></td>
 <td><p>CausalMaskedDiffWithDiT (DiT depth=22, dim=1024, heads=16)</p></td>
@@ -1596,7 +1596,7 @@ in sync if you change the hop):</p>
 <h2>Known Limitations<a class="headerlink" href="#known-limitations" title="Link to this heading">#</a></h2>
 <ul class="simple">
 <li><p><strong>Reference audio required.</strong> CosyVoice3 requires a reference audio clip for voice cloning; it does not support text-only synthesis without a speaker reference.</p></li>
-<li><p><strong>30-second limit.</strong> Reference audio must be 30 seconds or shorter for speech token extraction.</p></li>
+<li><p><strong>Reference duration.</strong> The PyTorch server requires at least 45 ms of audio for the speaker encoder and accepts up to 30 seconds for speech token extraction.</p></li>
 <li><p><strong>Speaker similarity.</strong> Providing <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> (the transcript) yields better voice similarity than omitting it (cross-lingual mode).</p></li>
 <li><p><strong>Reference shape.</strong> The endpoint accepts either <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> plus optional <code class="docutils literal notranslate"><span class="pre">ref_text</span></code>, or one item in <code class="docutils literal notranslate"><span class="pre">references</span></code>; multiple references are rejected for this checkpoint.</p></li>
 <li><p><strong>Prompt modes.</strong> Provide either <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> or <code class="docutils literal notranslate"><span class="pre">instructions</span></code> for the reference prompt, not both. <code class="docutils literal notranslate"><span class="pre">instructions</span></code> selects CosyVoice3 <code class="docutils literal notranslate"><span class="pre">instruct2</span></code> conditioning.</p></li>
@@ -1724,7 +1724,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 23, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>

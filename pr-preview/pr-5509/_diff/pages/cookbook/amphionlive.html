@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 87d7a02a2eca. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/amphionlive.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/amphionlive.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>77 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-amphionlive-1-0">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit fd34a1e458e5. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/amphionlive.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/amphionlive.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>79 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-amphionlive-1-0">
 <span id="h-amphionlive-10"></span><h1 class="mk mk-add" data-mk="h-102">AmphionLive-1.0</h1>
 <p class="mk mk-add" data-mk="h-127"><a class="reference external" href="https://github.com/AmphionTeam/AmphionLive">AmphionLive-1.0</a> (<a class="reference external" href="https://arxiv.org/abs/2612.13684">technical report</a>) is an open-source native full-duplex voice interaction model family from <a class="reference external" href="https://huggingface.co/AmphionLive">AmphionTeam</a>. The model listens in <strong>80 ms</strong> units while streaming 48 kHz speech. It decides when to speak or yield to an interruption and can call tools or delegate tasks.</p>
 <p class="mk mk-add" data-mk="h-661">SGLang-Omni serves AmphionLive-1.0 over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with five stages in three processes. Perception runs in one process, Thinker and <code class="docutils literal notranslate"><span class="pre">frame_out</span></code> share a second, and the dots.tts Talker and streaming vocoder share a third.</p>
@@ -202,17 +202,19 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <li><p class="mk mk-add" data-mk="h-19008"><strong>Realtime-only endpoint.</strong> AmphionLive supports <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> only; <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> are not supported.</p></li>
 <li><p class="mk mk-add" data-mk="h-19391"><strong>Exported bundle layout.</strong> The pipeline expects a verified export bundle containing <code class="docutils literal notranslate"><span class="pre">amphionlive.json</span></code>, <code class="docutils literal notranslate"><span class="pre">duplex_heads.safetensors</span></code> and <code class="docutils literal notranslate"><span class="pre">talker/</span></code> produced by <code class="docutils literal notranslate"><span class="pre">scripts/export_amphionlive.py</span></code>.</p></li>
 <li><p class="mk mk-add" data-mk="h-19903"><strong>Session length and KV budget.</strong> The Thinker allocates <code class="docutils literal notranslate"><span class="pre">max(16384,</span> <span class="pre">max_sessions</span> <span class="pre">*</span> <span class="pre">4096)</span></code> KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set <code class="docutils literal notranslate"><span class="pre">--thinker.engine.context_length</span></code> to increase the token limit per call and <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code> to size the shared KV pool across concurrent sessions.</p></li>
-<li><p class="mk mk-add" data-mk="h-20673"><strong>Vocoder tail.</strong> At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.</p></li>
-<li><p class="mk mk-add" data-mk="h-20873"><strong>CUDA backend.</strong> The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.</p></li>
+<li><p class="mk mk-add" data-mk="h-20673"><strong>Long calls on 9B.</strong> Pass <code class="docutils literal notranslate"><span class="pre">--window.sliding_window_mode</span> <span class="pre">basic</span></code> to keep the system prompt and recent complete frames. The window is off by default. When the next prompt would exceed <code class="docutils literal notranslate"><span class="pre">--window.window_high_tokens</span></code> (12,288), the Thinker drops the oldest complete frames toward <code class="docutils literal notranslate"><span class="pre">--window.window_low_tokens</span></code> (8,192), retaining at least the latest frame. Full attention loses direct access to dropped frames. The hybrid recurrent state continues across the cut. A tool output that cannot fit after reclamation is rejected.</p></li>
+<li><p class="mk mk-add" data-mk="h-21463"><strong>Window capacity.</strong> With the window on, the Thinker budgets the high watermark plus a full decode burst and three admission slots per session. Keep the default single-token pages and unchunked prefill. Lower the watermarks or <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> if the KV pool cannot hold that many tokens. Tool outputs must fit alongside the system prompt and a full decode burst so that the next frame can still run. A very small window can reject every tool output. The 4B and 1.7B checkpoints do not support this mode.</p></li>
+<li><p class="mk mk-add" data-mk="h-22068"><strong>Vocoder tail.</strong> At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.</p></li>
+<li><p class="mk mk-add" data-mk="h-22268"><strong>CUDA backend.</strong> The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.</p></li>
 </ul>
 </section>
 <section id="h-validation-and-benchmark-summary">
-<h2 class="mk mk-add" data-mk="h-21085">Validation and benchmark summary</h2>
-<p class="mk mk-add" data-mk="h-21127">All three sizes met the realtime targets at the default of one session on a single A100-SXM4-80GB.</p>
-<p class="mk mk-add" data-mk="h-21233"><code class="docutils literal notranslate"><span class="pre">benchmark_duplex_serving</span> <span class="pre">sweep</span></code> ran at <code class="docutils literal notranslate"><span class="pre">39d219376</span></code> with Full-Duplex-Bench v1.5, profile <code class="docutils literal notranslate"><span class="pre">amphionlive-v1</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. <code class="docutils literal notranslate"><span class="pre">C</span></code> is the number of concurrent sessions on one server.</p>
+<h2 class="mk mk-add" data-mk="h-22480">Validation and benchmark summary</h2>
+<p class="mk mk-add" data-mk="h-22522">All three sizes met the realtime targets at the default of one session on a single A100-SXM4-80GB.</p>
+<p class="mk mk-add" data-mk="h-22628"><code class="docutils literal notranslate"><span class="pre">benchmark_duplex_serving</span> <span class="pre">sweep</span></code> ran at <code class="docutils literal notranslate"><span class="pre">39d219376</span></code> with Full-Duplex-Bench v1.5, profile <code class="docutils literal notranslate"><span class="pre">amphionlive-v1</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. <code class="docutils literal notranslate"><span class="pre">C</span></code> is the number of concurrent sessions on one server.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-22047"><th class="head"><p>Model</p></th>
+<tr class="mk mk-add row-odd" data-mk="h-23442"><th class="head"><p>Model</p></th>
 <th class="head text-right"><p><code class="docutils literal notranslate"><span class="pre">max_sessions</span></code></p></th>
 <th class="head text-right"><p>C</p></th>
 <th class="head text-right"><p>Unit miss (%)</p></th>
@@ -226,7 +228,7 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-22775"><td><p>9B</p></td>
+<tr class="mk mk-add row-even" data-mk="h-24170"><td><p>9B</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>0.068</p></td>
@@ -238,7 +240,7 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <td class="text-right"><p>455.51</p></td>
 <td class="text-right"><p>31421</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-23256"><td><p>9B</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-24651"><td><p>9B</p></td>
 <td class="text-right"><p>2</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>0.135</p></td>
@@ -250,7 +252,7 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <td class="text-right"><p>284.32</p></td>
 <td class="text-right"><p>32779</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-23734"><td><p>9B</p></td>
+<tr class="mk mk-add row-even" data-mk="h-25129"><td><p>9B</p></td>
 <td class="text-right"><p>2</p></td>
 <td class="text-right"><p>2</p></td>
 <td class="text-right"><p>11.592</p></td>
@@ -262,7 +264,7 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <td class="text-right"><p>284.32</p></td>
 <td class="text-right"><p>32779</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-24219"><td><p>4B</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-25614"><td><p>4B</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>0.328</p></td>
@@ -274,7 +276,7 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <td class="text-right"><p>184.22</p></td>
 <td class="text-right"><p>23257</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-24697"><td><p>1.7B</p></td>
+<tr class="mk mk-add row-even" data-mk="h-26092"><td><p>1.7B</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>1</p></td>
 <td class="text-right"><p>0.270</p></td>
@@ -289,15 +291,15 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-25203">At two concurrent sessions, the 9B unit miss rate exceeded the 1% limit.</p>
-<p class="mk mk-add" data-mk="h-25283">The default 9B row averages each metric across two fresh servers, including the per-run percentiles and underrun counts. The two 9B loads with <code class="docutils literal notranslate"><span class="pre">max_sessions:</span> <span class="pre">2</span></code> ran in order on one fresh server and share its startup time and peak memory. Each smaller model ran once on a fresh server. Startup measures time from launch to a successful <code class="docutils literal notranslate"><span class="pre">/health</span></code> response. GPU memory was sampled every 250 ms from launch to shutdown. No sessions failed, and there were no admission denials, in-session rejections or pacing violations.</p>
-<p class="mk mk-add" data-mk="h-25978">See the <a class="reference internal" href="../../../design/amphionlive_1_0.html"><span class="std std-doc">design note</span></a> for the Full-Duplex-Bench accuracy results.</p>
+<p class="mk mk-add" data-mk="h-26598">At two concurrent sessions, the 9B unit miss rate exceeded the 1% limit.</p>
+<p class="mk mk-add" data-mk="h-26678">The default 9B row averages each metric across two fresh servers, including the per-run percentiles and underrun counts. The two 9B loads with <code class="docutils literal notranslate"><span class="pre">max_sessions:</span> <span class="pre">2</span></code> ran in order on one fresh server and share its startup time and peak memory. Each smaller model ran once on a fresh server. Startup measures time from launch to a successful <code class="docutils literal notranslate"><span class="pre">/health</span></code> response. GPU memory was sampled every 250 ms from launch to shutdown. No sessions failed, and there were no admission denials, in-session rejections or pacing violations.</p>
+<p class="mk mk-add" data-mk="h-27373">See the <a class="reference internal" href="../../../design/amphionlive_1_0.html"><span class="std std-doc">design note</span></a> for the Full-Duplex-Bench accuracy results.</p>
 <section id="h-b-talker-dit-cache-boundary">
-<span id="h-9b-talker-dit-cache-boundary"></span><h3 class="mk mk-add" data-mk="h-26244">9B Talker DiT cache boundary</h3>
-<p class="mk mk-add" data-mk="h-26282">The 9B Talker caches DiT keys and values for up to <code class="docutils literal notranslate"><span class="pre">dit_patch_capacity</span></code> history patches per reply. The default is 128. Beyond the limit, each Euler step recomputes the history.</p>
+<span id="h-9b-talker-dit-cache-boundary"></span><h3 class="mk mk-add" data-mk="h-27639">9B Talker DiT cache boundary</h3>
+<p class="mk mk-add" data-mk="h-27677">The 9B Talker caches DiT keys and values for up to <code class="docutils literal notranslate"><span class="pre">dit_patch_capacity</span></code> history patches per reply. The default is 128. Beyond the limit, each Euler step recomputes the history.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-26613"><th class="head text-right"><p>History (patches)</p></th>
+<tr class="mk mk-add row-odd" data-mk="h-28008"><th class="head text-right"><p>History (patches)</p></th>
 <th class="head text-right"><p>500 p50 (ms)</p></th>
 <th class="head text-right"><p>128 p50 (ms)</p></th>
 <th class="head text-right"><p>500 peak (GiB)</p></th>
@@ -306,42 +308,42 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-26990"><td class="text-right"><p>120</p></td>
+<tr class="mk mk-add row-even" data-mk="h-28385"><td class="text-right"><p>120</p></td>
 <td class="text-right"><p>27.055</p></td>
 <td class="text-right"><p>27.058</p></td>
 <td class="text-right"><p>33.3</p></td>
 <td class="text-right"><p>10.311</p></td>
 <td class="text-right"><p>0.023</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-27263"><td class="text-right"><p>127</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-28658"><td class="text-right"><p>127</p></td>
 <td class="text-right"><p>27.043</p></td>
 <td class="text-right"><p>27.055</p></td>
 <td class="text-right"><p>33.3</p></td>
 <td class="text-right"><p>10.311</p></td>
 <td class="text-right"><p>0.023</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-27535"><td class="text-right"><p>128</p></td>
+<tr class="mk mk-add row-even" data-mk="h-28930"><td class="text-right"><p>128</p></td>
 <td class="text-right"><p>27.233</p></td>
 <td class="text-right"><p>27.244</p></td>
 <td class="text-right"><p>33.3</p></td>
 <td class="text-right"><p>10.311</p></td>
 <td class="text-right"><p>0.023</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-27808"><td class="text-right"><p>129</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-29203"><td class="text-right"><p>129</p></td>
 <td class="text-right"><p>27.215</p></td>
 <td class="text-right"><p>135.818</p></td>
 <td class="text-right"><p>33.3</p></td>
 <td class="text-right"><p>10.353</p></td>
 <td class="text-right"><p>43.185</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-28082"><td class="text-right"><p>160</p></td>
+<tr class="mk mk-add row-even" data-mk="h-29477"><td class="text-right"><p>160</p></td>
 <td class="text-right"><p>27.581</p></td>
 <td class="text-right"><p>134.641</p></td>
 <td class="text-right"><p>33.3</p></td>
 <td class="text-right"><p>10.369</p></td>
 <td class="text-right"><p>58.359</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-28357"><td class="text-right"><p>200</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-29752"><td class="text-right"><p>200</p></td>
 <td class="text-right"><p>28.146</p></td>
 <td class="text-right"><p>173.737</p></td>
 <td class="text-right"><p>33.3</p></td>
@@ -351,12 +353,12 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-28656">Each cache size ran in a fresh process on one A800-SXM4-80GB with the same seeded inputs, BF16 weights, nine slots, one active slot, 501 patches of total capacity, 10 Euler steps and guidance scale 1.2. Each median covers 11 synchronized calls to <code class="docutils literal notranslate"><span class="pre">DotsTtsAcousticTail.sample_patches</span></code> after three warmups. Peak memory is the CUDA allocator peak during sampling. Temporary memory is the increase over the pre-step allocation. The 500-patch cache replayed a CUDA graph at every tested length. The 128-patch cache replayed it through 128 history patches.</p>
+<p class="mk mk-add" data-mk="h-30051">Each cache size ran in a fresh process on one A800-SXM4-80GB with the same seeded inputs, BF16 weights, nine slots, one active slot, 501 patches of total capacity, 10 Euler steps and guidance scale 1.2. Each median covers 11 synchronized calls to <code class="docutils literal notranslate"><span class="pre">DotsTtsAcousticTail.sample_patches</span></code> after three warmups. Peak memory is the CUDA allocator peak during sampling. Temporary memory is the increase over the pre-step allocation. The 500-patch cache replayed a CUDA graph at every tested length. The 128-patch cache replayed it through 128 history patches.</p>
 </section>
 </section>
 <section id="h-citation">
-<h2 class="mk mk-add" data-mk="h-29333">Citation</h2>
-<div class="highlight-bibtex notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-29416"><span></span><span class="nc">@misc</span><span class="p">{</span><span class="nl">li2026amphionliveopensourcefullduplexvoice</span><span class="p">,</span>
+<h2 class="mk mk-add" data-mk="h-30728">Citation</h2>
+<div class="highlight-bibtex notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-30811"><span></span><span class="nc">@misc</span><span class="p">{</span><span class="nl">li2026amphionliveopensourcefullduplexvoice</span><span class="p">,</span>
 <span class="w">  </span><span class="na">title</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">{AmphionLive: An Open-Source Full-Duplex Voice Interaction Agent}</span><span class="p">,</span>
 <span class="w">  </span><span class="na">author</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">{Jiaqi Li and Yutong Bian and Yanglin Zhang and Zihao Wang and Wancheng Niu</span>
 <span class="s">            and Luoyuan Zhang and Junjie Ma and Yingda Shen and Yuxiang Wang and Zhizheng Wu}</span><span class="p">,</span>

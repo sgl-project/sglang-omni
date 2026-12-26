@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 23, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 87d7a02a2eca. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit fd34a1e458e5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -833,6 +834,8 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <li><p><strong>Realtime-only endpoint.</strong> AmphionLive supports <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> only; <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> are not supported.</p></li>
 <li><p><strong>Exported bundle layout.</strong> The pipeline expects a verified export bundle containing <code class="docutils literal notranslate"><span class="pre">amphionlive.json</span></code>, <code class="docutils literal notranslate"><span class="pre">duplex_heads.safetensors</span></code> and <code class="docutils literal notranslate"><span class="pre">talker/</span></code> produced by <code class="docutils literal notranslate"><span class="pre">scripts/export_amphionlive.py</span></code>.</p></li>
 <li><p><strong>Session length and KV budget.</strong> The Thinker allocates <code class="docutils literal notranslate"><span class="pre">max(16384,</span> <span class="pre">max_sessions</span> <span class="pre">*</span> <span class="pre">4096)</span></code> KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set <code class="docutils literal notranslate"><span class="pre">--thinker.engine.context_length</span></code> to increase the token limit per call and <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code> to size the shared KV pool across concurrent sessions.</p></li>
+<li><p><strong>Long calls on 9B.</strong> Pass <code class="docutils literal notranslate"><span class="pre">--window.sliding_window_mode</span> <span class="pre">basic</span></code> to keep the system prompt and recent complete frames. The window is off by default. When the next prompt would exceed <code class="docutils literal notranslate"><span class="pre">--window.window_high_tokens</span></code> (12,288), the Thinker drops the oldest complete frames toward <code class="docutils literal notranslate"><span class="pre">--window.window_low_tokens</span></code> (8,192), retaining at least the latest frame. Full attention loses direct access to dropped frames. The hybrid recurrent state continues across the cut. A tool output that cannot fit after reclamation is rejected.</p></li>
+<li><p><strong>Window capacity.</strong> With the window on, the Thinker budgets the high watermark plus a full decode burst and three admission slots per session. Keep the default single-token pages and unchunked prefill. Lower the watermarks or <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> if the KV pool cannot hold that many tokens. Tool outputs must fit alongside the system prompt and a full decode burst so that the next frame can still run. A very small window can reject every tool output. The 4B and 1.7B checkpoints do not support this mode.</p></li>
 <li><p><strong>Vocoder tail.</strong> At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.</p></li>
 <li><p><strong>CUDA backend.</strong> The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.</p></li>
 </ul>
@@ -1095,7 +1098,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 23, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>

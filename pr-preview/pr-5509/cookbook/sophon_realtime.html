@@ -59,12 +59,12 @@
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="FireRedTeam" href="companies/fireredteam.html" />
+    <link rel="next" title="Sophon-Realtime v2" href="sophon_realtime_v2.html" />
     <link rel="prev" title="Adventists AI" href="companies/adventists_ai.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 23, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 87d7a02a2eca. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit fd34a1e458e5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 current active has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
 <li class="toctree-l2 current active"><a class="current reference internal" href="#">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -662,6 +663,8 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serving-over-http">Serving over HTTP</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-on-v1-realtime">Full duplex on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex">Native full duplex</a></li>
 </ul>
             </nav>
         </div>
@@ -679,6 +682,13 @@
 <p>The thinker also answers the model’s own turn question: given the user’s speech so far, is the user finished, not finished, back-channeling or hesitating. A full-duplex client asks it at pauses to decide when to reply.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>. The talker runs on the Qwen3-TTS package, so install its dependencies as in the <a class="reference internal" href="qwen3_tts.html#prerequisites"><span class="std std-ref">Qwen3-TTS cookbook</span></a>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>apt-get<span class="w"> </span>update<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>sox
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>sox<span class="w"> </span>einops
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>qwen-tts<span class="o">==</span><span class="m">0</span>.1.1
+</pre></div>
+</div>
+<p>The CUDA 13 wheels need a driver for CUDA 13 (580 or newer). On an older driver no stage finds the GPU (<code class="docutils literal notranslate"><span class="pre">NotImplementedError</span></code> from <code class="docutils literal notranslate"><span class="pre">set_device</span></code>); put the <code class="docutils literal notranslate"><span class="pre">cuda-compat-13-0</span></code> libraries first on <code class="docutils literal notranslate"><span class="pre">LD_LIBRARY_PATH</span></code>. Without <code class="docutils literal notranslate"><span class="pre">nvcc</span></code>, the thinker fails at startup in <code class="docutils literal notranslate"><span class="pre">deep_gemm.set_pdl</span></code>; set <code class="docutils literal notranslate"><span class="pre">SGLANG_ENABLE_JIT_DEEPGEMM=0</span></code>.</p>
 <p>The checkpoint holds three folders, <code class="docutils literal notranslate"><span class="pre">thinker/</span></code>, <code class="docutils literal notranslate"><span class="pre">talker/</span></code> and <code class="docutils literal notranslate"><span class="pre">voices/</span></code>, named in its root <code class="docutils literal notranslate"><span class="pre">config.json</span></code>. <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> takes the repository id or a local copy:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>adventists-ai/Sophon-Realtime-4B-Flash
 </pre></div>
@@ -762,6 +772,40 @@
 </div>
 <p>Sound tags in the reply are kept for the talker, while markdown, bracketed asides and <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> blocks are never spoken.</p>
 </section>
+<section id="full-duplex-on-v1-realtime">
+<span id="full-duplex-on-v1realtime"></span><h2>Full duplex on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code><a class="headerlink" href="#full-duplex-on-v1-realtime" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">examples/sophon_realtime/realtime_4b_flash.yaml</span></code> serves the model as a voice assistant on the realtime API. The speech server above is the profile’s <code class="docutils literal notranslate"><span class="pre">sophon</span></code> service, started when its port does not answer; the Session graph around it runs on the CPU:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/sophon_realtime/realtime_4b_flash.yaml<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8001</span>
+</pre></div>
+</div>
+<p>The service command takes the checkpoint by its repository id; for a local copy, put its root after <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> in the profile.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">policy</span></code> listens with a 20 ms energy VAD. At each pause it asks the model’s own turn question at 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s, with thresholds falling from 0.95 to 0.25, and replies after 2 s of silence at the latest. The answer is drafted 50 ms into each pause and played once the turn is judged finished; speech that resumes drops the draft.</p></li>
+<li><p>Each reply hears the whole conversation: the system prompt, earlier user speech, and earlier replies as audio when they were heard whole or as the text heard when they were cut.</p></li>
+<li><p>Speech over a reply stops it (<code class="docutils literal notranslate"><span class="pre">vad</span></code> reads a Silero VAD node; <code class="docutils literal notranslate"><span class="pre">energy</span></code> the policy’s own onset). Speech within 2 s of a reply’s start is merged with the utterance before it. A back-channel right after a cut continues the cut reply from the words already heard. <code class="docutils literal notranslate"><span class="pre">conversation.item.truncate</span></code> shortens the last reply in the history.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">speaker</span></code> streams each reply’s text and 24 kHz speech from the speech server.</p></li>
+</ul>
+<p>Per-session options go in <code class="docutils literal notranslate"><span class="pre">session.sglang.nodes.policy</span></code>, for example <code class="docutils literal notranslate"><span class="pre">{&quot;language&quot;:</span> <span class="pre">&quot;zh&quot;,</span> <span class="pre">&quot;voice&quot;:</span> <span class="pre">&quot;chelsie&quot;,</span> <span class="pre">&quot;fallback_s&quot;:</span> <span class="pre">1.5}</span></code>; <code class="docutils literal notranslate"><span class="pre">instructions</span></code> replaces the system prompt. A session may set only the tuning options a node lists in <code class="docutils literal notranslate"><span class="pre">session_fields</span></code>; its address, model, credentials and limits stay as the server declared them.</p>
+</section>
+<section id="native-full-duplex">
+<h2>Native full duplex<a class="headerlink" href="#native-full-duplex" title="Link to this heading">#</a></h2>
+<p>The same server also serves the model natively on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>, with no Session graph and no second process: the model itself decides, unit by unit, when to speak and when to stop. The capabilities report <code class="docutils literal notranslate"><span class="pre">&quot;interaction&quot;:</span> <span class="pre">&quot;native&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:</span> <span class="pre">true</span></code>, with 200 ms units. It needs a checkpoint trained to answer the action question at every unit; use <a class="reference external" href="https://huggingface.co/adventists-ai/Sophon-Realtime-4B-Flash-Preview">adventists-ai/Sophon-Realtime-4B-Flash-Preview</a>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-4B-Flash-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.18<span class="w"> </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.14<span class="w"> </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.12<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.06<span class="w"> </span>--duplex.language<span class="w"> </span>en
+</pre></div>
+</div>
+<ul class="simple">
+<li><p>While the assistant is idle, the model hears the last 2 s of the user’s side at every unit and answers whether to take the turn now. The evidence accumulates over units (<code class="docutils literal notranslate"><span class="pre">evidence_decay</span></code> 0.5, <code class="docutils literal notranslate"><span class="pre">evidence_bound</span></code> 1.5), and the reply starts once it reaches the bound. A lower bound answers sooner but talks into more of the user’s pauses.</p></li>
+<li><p>The model is asked only within <code class="docutils literal notranslate"><span class="pre">listen_s</span></code> (3 s) of the user’s voice, so silence and noise alone never make it speak. After an utterance of at least 0.3 s, <code class="docutils literal notranslate"><span class="pre">fallback_s</span></code> (2 s) of silence makes it answer even if it has not judged the turn finished; 0 turns the fallback off.</p></li>
+<li><p>While a reply plays, the model judges, on the user’s side since the reply started, whether to keep talking or stop and listen (<code class="docutils literal notranslate"><span class="pre">barge_in:</span> <span class="pre">model</span></code>, <code class="docutils literal notranslate"><span class="pre">stop_decay</span></code> 0.5, <code class="docutils literal notranslate"><span class="pre">stop_bound</span></code> 1.2), and only when that side had voice in the last second. <code class="docutils literal notranslate"><span class="pre">barge_in:</span> <span class="pre">energy</span></code> stops at the onset of the user’s voice instead. Speech within 2 s of a reply’s start merges the two utterances.</p></li>
+<li><p>Each reply hears the conversation as in the Session cascade above, bounded to 15 s of the user’s latest audio and 60 s of history so that a prompt fits the thinker’s context.</p></li>
+<li><p>The client should cancel echo: with loudspeakers and no echo cancellation, the model hears its own voice over the reply and may stop.</p></li>
+</ul>
+<p>Options are <code class="docutils literal notranslate"><span class="pre">--duplex.&lt;field&gt;</span></code> on the command line (<code class="docutils literal notranslate"><span class="pre">language</span></code>, <code class="docutils literal notranslate"><span class="pre">voice</span></code>, <code class="docutils literal notranslate"><span class="pre">system_prompt</span></code>, <code class="docutils literal notranslate"><span class="pre">evidence_bound</span></code>, <code class="docutils literal notranslate"><span class="pre">listen_s</span></code>, <code class="docutils literal notranslate"><span class="pre">fallback_s</span></code>, <code class="docutils literal notranslate"><span class="pre">barge_in</span></code>, <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code>, …); a Session’s <code class="docutils literal notranslate"><span class="pre">instructions</span></code> replace the system prompt, and <code class="docutils literal notranslate"><span class="pre">session.sglang.voice</span></code> and <code class="docutils literal notranslate"><span class="pre">session.sglang.sampling</span></code> set the voice and the reply sampling.</p>
+<p>Each session asks the thinker at every unit while the user talks, so a GPU holds fewer native sessions than cascade ones. <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> defaults to 8: on an H100 of its own, twelve sessions kept up with real time (each unit judged at most 0.43 s late), while a GPU shared with another job falls behind sooner. A connection beyond it gets HTTP 503 and can retry.</p>
+</section>
 </section>
 
 
@@ -785,11 +829,11 @@
       </div>
     </a>
     <a class="right-next"
-       href="companies/fireredteam.html"
+       href="sophon_realtime_v2.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">FireRedTeam</p>
+        <p class="prev-next-title">Sophon-Realtime v2</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
@@ -814,6 +858,8 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serving-over-http">Serving over HTTP</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-on-v1-realtime">Full duplex on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex">Native full duplex</a></li>
 </ul>
   </nav></div>
 
@@ -847,7 +893,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 23, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>

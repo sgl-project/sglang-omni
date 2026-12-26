@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 23, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 87d7a02a2eca. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit fd34a1e458e5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -817,7 +818,48 @@ curl<span class="w"> </span>--no-buffer<span class="w"> </span>http://127.0.0.1:
 </tbody>
 </table>
 </div>
-<p>Whisper large-v3 transcribes every measured output without a word error, including the reference-only, continuation and <code class="docutils literal notranslate"><span class="pre">ref_continuation</span></code> modes. A seeded request served alone returns the same samples across requests and server restarts, and its WAV equals the concatenated streaming PCM. The first request at a new concurrency waits about 1 s longer for its first audio. VoxCPM 1.5 takes the same compiled path on Intel GPUs and VoxCPM 1.0 keeps its unfused path; both serve with the configurations above. The batch speech endpoint, the speech WebSocket and speaker similarity are untested on Intel GPUs.</p>
+<p>Whisper large-v3 transcribes every measured output without a word error, including the reference-only, continuation and <code class="docutils literal notranslate"><span class="pre">ref_continuation</span></code> modes. A seeded request served alone returns the same samples across requests and server restarts, and its WAV equals the concatenated streaming PCM. The first request at a new concurrency waits about 1 s longer for its first audio. For VoxCPM2, the batch speech endpoint and the speech WebSocket are untested on Intel GPUs, and eight concurrent SeedTTS EN cloning requests crash its engine stage in XPU graph replay (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/5884">#5884</a>).</p>
+<p>VoxCPM 1.5 and 1.0 serve the same way with <code class="docutils literal notranslate"><span class="pre">examples/configs/voxcpm.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/voxcpm1.yaml</span></code> and a local snapshot of <code class="docutils literal notranslate"><span class="pre">openbmb/VoxCPM1.5</span></code> or <code class="docutils literal notranslate"><span class="pre">openbmb/VoxCPM-0.5B</span></code> as <code class="docutils literal notranslate"><span class="pre">--model-path</span></code>. VoxCPM 1.5 compiles and fuses as on CUDA, and VoxCPM 1.0 keeps its unfused language model. On Intel GPUs both send themselves one short streaming request before they report ready, so the first streaming request waits at most 0.13 s for its first audio, even on a first start. Measured as above:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Measurement</p></th>
+<th class="head"><p>VoxCPM 1.0</p></th>
+<th class="head"><p>VoxCPM 1.5</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Startup to ready</p></td>
+<td><p>45 s on the first start, 25 s once the compile cache is warm</p></td>
+<td><p>67 s and 28 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Peak device memory</p></td>
+<td><p>7.97 GiB</p></td>
+<td><p>9.44 GiB</p></td>
+</tr>
+<tr class="row-even"><td><p>Streaming PCM</p></td>
+<td><p>12.24 s of speech, first audio after 0.076 s, an 80 ms chunk every 24 ms, real-time factor 0.30</p></td>
+<td><p>9.44 s of speech, first audio after 0.054 s, a 160 ms chunk every 24 ms, real-time factor 0.16</p></td>
+</tr>
+<tr class="row-odd"><td><p>WAV, 4.32 s and the long text</p></td>
+<td><p>1.08 s and 2.95 s</p></td>
+<td><p>0.51 s and 1.05 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Four concurrent streams</p></td>
+<td><p>8.1 to 8.2 s of audio per second, first audio within 0.25 s</p></td>
+<td><p>11.9 to 12.3 s of audio per second, first audio within 0.17 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Eight concurrent streams</p></td>
+<td><p>9.8 to 10.0 s of audio per second, first audio within 0.25 s</p></td>
+<td><p>14.1 to 14.2 s of audio per second, first audio within 0.20 s</p></td>
+</tr>
+<tr class="row-even"><td><p>SeedTTS EN cloning, 50 requests, eight at a time</p></td>
+<td><p>8.0 s of audio per second, WER 1.6%, speaker similarity 0.78</p></td>
+<td><p>10.7 s of audio per second, WER 1.1%, speaker similarity 0.76</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Speaker similarity is the CAM++ cosine between cloned speech and its reference recording, where two halves of one recording score 0.74 on average and two different speakers 0.28, and WER is from Whisper large-v3 with the benchmark English normalizer. A non-streaming request whose length, rounded up to 2.56 s of audio, the server has not decoded before waits up to 0.8 s longer on VoxCPM 1.0 and up to 1.2 s longer on VoxCPM 1.5. On a first start, the first time several requests prefill together they wait 7.5 to 8 s once while an attention kernel compiles. Served on the same B60, the batch speech endpoint returns every item in order with per-item errors, and the speech WebSocket streams each sentence in order, recovers from a client disconnect and serves four sessions at once.</p>
 </section>
 </section>
 
@@ -905,7 +947,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 23, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>
