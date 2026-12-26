@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
@@ -15,7 +16,10 @@ from sglang_omni.utils.misc import normalize_quantization
 
 if TYPE_CHECKING:
     from sglang_omni.comm.data_ref import TransportKind
-    from sglang_omni.pipeline.stage_workers import StageLaunchConfig
+    from sglang_omni.pipeline.stage_workers import (
+        StageLaunchConfig,
+        StageWorkerProcessSpec,
+    )
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
     from sglang_omni.profiler.torch_profiler import TorchProfiler
 else:
@@ -76,9 +80,9 @@ class BackendPolicyServerArgs(Protocol):
 
 
 class RMSNormCall(Protocol):
-    """A norm call with the ``F.rms_norm`` signature.
+    """A norm call with the F.rms_norm signature.
 
-    Model code calls this shape, so the plain path is ``F.rms_norm`` itself.
+    Model code calls this shape, so the plain path is F.rms_norm itself.
     """
 
     def __call__(
@@ -91,7 +95,7 @@ class RMSNormCall(Protocol):
 
 
 class RMSNormAddKernel(Protocol):
-    """Fused ``residual += hidden_states`` plus RMSNorm.
+    """Fused residual += hidden_states plus RMSNorm.
 
     Returns the normalized tensor and the updated residual sum, so the caller
     does not issue a separate add.
@@ -194,6 +198,38 @@ class OmniPlatform(DeviceMixin):
         """Return per-process environment overrides needed before child startup."""
         return {}
 
+    def get_process_placement_env(
+        self,
+        process_name: str,
+        stage_specs: list[StageLaunchConfig],
+        env: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Return env that places a whole worker process, for platforms that cannot place a stage by device index."""
+        return {}
+
+    def plan_process_placement(
+        self, process_specs: list[StageWorkerProcessSpec]
+    ) -> None:
+        """Forget placements of earlier pipelines and reserve what this pipeline's workers already pin, before any worker starts."""
+
+    def get_process_cpu_mask(self, env: Mapping[str, str]) -> set[int] | None:
+        """CPUs the worker's start env binds it to, which also bound its OMP thread count, or None for no binding."""
+        return None
+
+    def get_process_thread_budget(self) -> int | None:
+        """Threads one worker process can use, replacing the host-wide equal share, or None to keep the share."""
+        return None
+
+    def get_process_reserved_threads(self, process_name: str) -> int | None:
+        """Cores the platform reserves for one process, which replace the host-wide equal share; None for none."""
+        return None
+
+    def prepare_worker_process(self) -> None:
+        """Run once in a freshly spawned stage worker, before model construction."""
+
+    def prepare_engine_runtime(self, sglang_bootstrap: ModuleType) -> None:
+        """Run in an engine worker before it starts SGLang's parallel runtime from *sglang_bootstrap*."""
+
     def get_intra_node_transport(self) -> TransportKind:
         """Get TransportKind between devices on the same node"""
         from sglang_omni.comm.data_ref import TransportKind
@@ -217,7 +253,7 @@ class OmniPlatform(DeviceMixin):
         return reference_rmsnorm
 
     def get_add_rmsnorm(self) -> RMSNormAddKernel | None:
-        """The fused residual-add RMSNorm kernel, or ``None`` when the device has
+        """The fused residual-add RMSNorm kernel, or None when the device has
         none; callers then add the residual before normalizing."""
         return None
 
@@ -319,7 +355,8 @@ class OmniPlatform(DeviceMixin):
         """Check if current platform support torchaudio.functional.resample"""
         return True
 
-    def supports_graph_captured_fft(self) -> bool:
+    def supports_graph_captured_fft(self, n_fft: int | None = None) -> bool:
+        """Whether a device graph records an n_fft-point FFT, or any FFT when n_fft is None."""
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
@@ -335,6 +372,14 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""
+        return True
+
+    def get_stream_priority(self, requested_priority: int) -> int:
+        """The priority a stream requested at requested_priority is created at."""
+        return requested_priority
+
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        """Whether a graph still replays once stage offload swapped the pages it reads."""
         return True
 
     def get_torch_profiler(self) -> TorchProfiler:

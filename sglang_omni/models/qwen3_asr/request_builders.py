@@ -3,14 +3,14 @@
 
 Unlike Whisper (encoder-decoder, features consumed inside the model forward),
 Qwen3-ASR is a Qwen3 causal LM that ingests audio as multimodal embeddings:
-the prompt contains an ``<|audio_pad|>`` placeholder repeated once per audio
-token, and the model's ``general_mm_embed_routine`` scatters the encoder output
+the prompt contains an <|audio_pad|> placeholder repeated once per audio
+token, and the model's general_mm_embed_routine scatters the encoder output
 into those positions. So request_builder must:
   * reuse a cached LM-ready embedding before mel extraction when available,
   * otherwise extract mel features (WhisperFeatureExtractor) + attention mask,
   * compute how many audio tokens the encoder will emit,
-  * build the chat prompt with that many ``<|audio_pad|>`` tokens,
-  * hand features or precomputed embeddings over as a ``MultimodalDataItem``,
+  * build the chat prompt with that many <|audio_pad|> tokens,
+  * hand features or precomputed embeddings over as a MultimodalDataItem,
   * on a cache miss, submit encode and wait or return deferred admission.
 """
 

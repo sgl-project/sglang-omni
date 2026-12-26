@@ -95,7 +95,7 @@ type fakeChat struct {
 	texts  []string
 	status int
 	delay  time.Duration
-	// stall: after the text, the stream waits for the request's end.
+	// stall: after the text, the stream stays open until the request's end.
 	stall bool
 	// chunkDelay: between streamed pieces, instead of 5 ms; above
 	// draftEvery, every piece publishes, so the card's draft is
@@ -147,8 +147,20 @@ func (f *fakeChat) Chat(ctx context.Context, req llm.Request) (llm.Response, err
 		}
 	}
 	if stall {
-		<-ctx.Done()
-		return llm.Response{}, &llm.Error{Code: llm.CodeCancelled, Err: ctx.Err()}
+		// Note (Jiaxin Deng): the session ends a stream that is silent for 5 s, which the later steps of a test can take
+		// on a slow machine.
+		alive := time.NewTicker(time.Second)
+		defer alive.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return llm.Response{}, &llm.Error{Code: llm.CodeCancelled, Err: ctx.Err()}
+			case <-alive.C:
+				if req.OnDelta != nil {
+					req.OnDelta("")
+				}
+			}
+		}
 	}
 	return llm.Response{Text: text, FinishReason: llm.FinishStop, Model: fakeLLMModel.ID,
 		Usage: llm.Usage{PromptTokens: 120, CompletionTokens: 6, TotalTokens: 126}}, nil

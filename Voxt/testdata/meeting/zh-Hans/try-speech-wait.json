@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -31,7 +31,7 @@
         "present": true,
         "feature_title": "转录",
         "text": "右 ⌥",
-        "how": "按一下开始，再按一下停止。",
+        "how": "按一下开始，再按一下停止",
         "accessibility_warning": false,
         "keyboard": {
           "visible": true,
@@ -48,7 +48,7 @@
       "sample_action": false,
       "hint": "",
       "speech_guide": {
-        "text": "语音识别模型还在下载（33%）。",
+        "text": "语音识别模型还在下载（33%）",
         "more": "模型会在后台下载。你可以继续后面的步骤，进度条走满再试，也可以跳过这一步。",
         "action": "",
         "action_label": ""

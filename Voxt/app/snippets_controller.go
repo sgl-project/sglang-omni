@@ -6,11 +6,11 @@ package main
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -126,7 +126,7 @@ func (a *app) saveSnippet(id, trigger, text string) string {
 	}
 	list := &a.snip.list.Snippets
 	if id == "" {
-		s.ID = strconv.FormatInt(time.Now().UnixNano(), 36)
+		s.ID = core.NewID(time.Now()) // a clock's tick may hold two saves
 		*list = append(*list, s)
 	} else {
 		for i := range *list {

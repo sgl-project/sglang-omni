@@ -2,12 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 type meetingRowViewState struct {
@@ -16,9 +21,12 @@ type meetingRowViewState struct {
 	Snippet      string `json:"snippet"`
 	StatusCode   string `json:"status_code"`
 	StatusLabel  string `json:"status_label"`
+	Recording    bool   `json:"recording"`
 	ModeCode     string `json:"mode_code"`
 	ClockText    string `json:"clock_text"`
 	DurationText string `json:"duration_text"`
+	StoppedText  string `json:"stopped_text,omitempty"`  // when an interrupted meeting stopped
+	SpeakersText string `json:"speakers_text,omitempty"` // "3 speakers", once they are told apart
 	Selected     bool   `json:"selected"`
 }
 
@@ -33,6 +41,11 @@ type meetingSummaryViewState struct {
 	Title   string   `json:"title"`
 	Body    string   `json:"body"`
 	Todos   []string `json:"todos"`
+	// BodyParts and TodoParts split the text where a named speaker is
+	// mentioned, so the name shows in that speaker's colour; nil when no
+	// name appears.
+	BodyParts []meetingTextPart   `json:"body_parts,omitempty"`
+	TodoParts [][]meetingTextPart `json:"todo_parts,omitempty"`
 	// Pending: the meeting just ended and its summary is being written.
 	Pending bool `json:"pending,omitempty"`
 	// Draft is the summary as the model writes it (meetings_summary_typing.go),
@@ -50,6 +63,14 @@ type meetingSummaryDraft struct {
 type meetingWork struct {
 	Doing string    `json:"doing"` // "finishing" the recording or writing its "summary"
 	Since time.Time `json:"since,omitzero"`
+	// Percent: how far the final pass is, shown from 1.
+	Percent int `json:"percent,omitempty"`
+}
+
+// meetingTextPart is a run of summary text; Speaker is set on a name.
+type meetingTextPart struct {
+	Text    string `json:"text"`
+	Speaker string `json:"speaker,omitempty"`
 }
 
 type meetingChatViewState struct {
@@ -63,6 +84,7 @@ type meetingSegmentViewState struct {
 	StartMS     int64  `json:"start_ms"`
 	TimeText    string `json:"time_text"`
 	Speaker     string `json:"speaker"`
+	SpeakerID   string `json:"speaker_id"`
 	Me          bool   `json:"me"`
 	Text        string `json:"text"`
 	Translation string `json:"translation"`
@@ -73,34 +95,56 @@ type meetingPlaybackViewState struct {
 	Available    bool   `json:"available"`
 	Playing      bool   `json:"playing"`
 	PositionText string `json:"position_text"`
+	PositionMS   int64  `json:"position_ms,omitempty"`
+	LengthMS     int64  `json:"length_ms,omitempty"`
+	LengthText   string `json:"length_text,omitempty"`
 	Highlight    int    `json:"highlight"`
 }
 
 const meetingLiveSegmentCap = 200
 
 type meetingDetailViewState struct {
-	ID             string                    `json:"id"`
-	Title          string                    `json:"title"`
-	Meta           string                    `json:"meta"`
-	Loading        bool                      `json:"loading"`
-	Error          string                    `json:"error"`
-	Correcting     bool                      `json:"correcting"`
-	Working        *meetingWork              `json:"working,omitempty"`
-	Answering      bool                      `json:"answering"`
-	CanUseLLM      bool                      `json:"can_use_llm"`
-	ShowMore       bool                      `json:"show_more"`
-	CanReprocess   bool                      `json:"can_reprocess"`
-	CanCorrect     bool                      `json:"can_correct"`
-	CanRevealAudio bool                      `json:"can_reveal_audio"`
-	CanContinue    bool                      `json:"can_continue"`
-	DeleteDisabled bool                      `json:"delete_disabled"`
-	HasTranscript  bool                      `json:"has_transcript"`
-	SpeakerHelp    bool                      `json:"speaker_help,omitempty"`
-	ReadingFont    string                    `json:"reading_font,omitempty"`
-	Summary        meetingSummaryViewState   `json:"summary"`
-	Chat           []meetingChatViewState    `json:"chat"`
-	Segments       []meetingSegmentViewState `json:"segments"`
-	Playback       meetingPlaybackViewState  `json:"playback"`
+	ID                 string                    `json:"id"`
+	Title              string                    `json:"title"`
+	Meta               string                    `json:"meta"`
+	Live               bool                      `json:"live,omitempty"`         // being recorded
+	Stopped            bool                      `json:"stopped,omitempty"`      // live, and saved: it can still go on
+	Untranslated       bool                      `json:"untranslated,omitempty"` // being recorded without translation
+	Loading            bool                      `json:"loading"`
+	Error              string                    `json:"error"`
+	Correcting         bool                      `json:"correcting"`
+	Working            *meetingWork              `json:"working,omitempty"`
+	DraftAnswer        string                    `json:"draft_answer,omitempty"`
+	Answering          bool                      `json:"answering"`
+	CanUseLLM          bool                      `json:"can_use_llm"`
+	ShowMore           bool                      `json:"show_more"`
+	CanReprocess       bool                      `json:"can_reprocess"`
+	CanReprocessSpeech bool                      `json:"can_reprocess_speech,omitempty"`
+	CanCorrect         bool                      `json:"can_correct"`
+	CanRevealAudio     bool                      `json:"can_reveal_audio"`
+	CanContinue        bool                      `json:"can_continue"`
+	DeleteDisabled     bool                      `json:"delete_disabled"`
+	HasTranscript      bool                      `json:"has_transcript"`
+	SpeakerHelp        bool                      `json:"speaker_help,omitempty"`
+	ReadingFont        string                    `json:"reading_font,omitempty"`
+	Summary            meetingSummaryViewState   `json:"summary"`
+	Chat               []meetingChatViewState    `json:"chat"`
+	Segments           []meetingSegmentViewState `json:"segments"`
+	Playback           meetingPlaybackViewState  `json:"playback"`
+	// Voices are the numbered voices of the other side, for naming them.
+	Voices []meetingVoiceViewState `json:"voices,omitempty"`
+	// NoSpeakers: only the microphone was heard, so lines name nobody.
+	NoSpeakers bool `json:"no_speakers,omitempty"`
+	// Context is what the user wrote for this meeting (store.Meeting.Context).
+	Context string `json:"context,omitempty"`
+}
+
+// meetingVoiceViewState is one voice in the naming panel.
+type meetingVoiceViewState struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Name   string `json:"name"`
+	Sample string `json:"sample"`
 }
 
 type meetingsViewState struct {
@@ -111,10 +155,13 @@ type meetingsViewState struct {
 	Page              int                     `json:"page"`
 	HasMore           bool                    `json:"has_more"`
 	Active            bool                    `json:"active"`
+	Stopped           bool                    `json:"stopped,omitempty"` // the active one, as in its detail
 	SettingsAvailable bool                    `json:"settings_available"`
 	MeetingCount      int                     `json:"meeting_count"`
 	Items             []meetingItemViewState  `json:"items"`
 	Detail            *meetingDetailViewState `json:"detail,omitempty"`
+	// NextContext is the context written for the next meeting (settings).
+	NextContext string `json:"next_context,omitempty"`
 }
 
 type meetingPlaybackStateInput struct {
@@ -135,14 +182,21 @@ type meetingDetailStateInput struct {
 	MeetingActive bool
 	// FinishingSince: when this meeting began finishing, while it does.
 	FinishingSince time.Time
-	AudioReady     bool
-	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
-	ReadingFont    string
+	// FinishingPercent: how far its final pass is, 0 to 100.
+	FinishingPercent int
+	AudioReady       bool
+	MTDInstalled     bool // MOSS labels remote speakers after the meeting.
+	ReadingFont      string
+	// OnNeuralEngine: meetings use the Neural Engine. Reprocess uses it too,
+	// and Reprocess with the speech model is offered (meeting_ane.go).
+	OnNeuralEngine bool
 	Playback       meetingPlaybackStateInput
+	Now            time.Time
 }
 
 type meetingsViewStateInput struct {
 	List       []store.Meeting
+	Speakers   map[int64]int // store.Meetings.SpeakerCounts
 	Lines      map[string]string
 	Read       bool
 	Loading    bool
@@ -155,16 +209,23 @@ type meetingsViewStateInput struct {
 	Live       meeting.Snapshot
 	Now        time.Time
 	Detail     *meetingDetailStateInput
+	// NextContext is settings' context for the next meeting.
+	NextContext string
 }
 
 func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewStateInput) meetingsViewState {
 	state := meetingsViewState{
 		Read: input.Read, Loading: input.Loading, Error: input.Error, Query: input.Query,
 		Page: input.Page, HasMore: input.HasMore, Active: input.Active, SettingsAvailable: true, MeetingCount: len(input.List),
+		NextContext: input.NextContext,
 	}
 	lastGroup := ""
 	for index := range input.List {
 		stored := input.List[index]
+		if stored.ID == input.Live.ID && input.Live.State.Active() && input.Live.Mode != "" {
+			// The row keeps the mode the meeting started in until it ends: show the one recording now.
+			stored.Mode = meeting.StoreMode(input.Live.Mode)
+		}
 		group := meetingGroup(translator, stored.CreatedAt, input.Now)
 		if group != lastGroup {
 			state.Items = append(state.Items, meetingItemViewState{Key: "head/" + group, Heading: group})
@@ -182,11 +243,26 @@ func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewState
 		if milliseconds > 0 {
 			duration = meetingDuration(translator, milliseconds)
 		}
+		live := meeting.Mode("")
+		if stored.ID == input.Live.ID && input.Live.State.Active() {
+			live = input.Live.Mode
+		}
+		modeCode := string(stored.Mode)
+		if live == meeting.ModeCaptions { // stored as a meeting
+			modeCode = string(live)
+		}
 		row := &meetingRowViewState{
-			ID: stored.ID, Title: meetingDisplayTitle(translator, stored), Snippet: snippet,
+			ID: stored.ID, Title: meetingDisplayTitle(translator, stored, live), Snippet: snippet,
 			StatusCode: string(stored.Status), StatusLabel: meetingStatusLabel(translator, stored.Status),
-			ModeCode: string(stored.Mode), ClockText: stored.CreatedAt.Format("15:04"),
+			Recording: stored.Status == store.MeetingRecording,
+			ModeCode:  modeCode, ClockText: stored.CreatedAt.Format("15:04"),
 			DurationText: duration, Selected: input.SelectedID == stored.ID,
+		}
+		if stored.Status == store.MeetingInterrupted && duration != "" {
+			row.StoppedText = translator.T("Stopped at %s", duration)
+		}
+		if n := input.Speakers[stored.Seq]; n > 1 {
+			row.SpeakersText = translator.N(n, "%d speaker", "%d speakers", n)
 		}
 		state.Items = append(state.Items, meetingItemViewState{Key: stored.ID, Meeting: row})
 	}
@@ -199,7 +275,7 @@ func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewState
 func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetailStateInput) *meetingDetailViewState {
 	stored := input.Meeting
 	state := &meetingDetailViewState{
-		ID: stored.ID, Title: meetingDisplayTitle(translator, stored), Meta: meetingMeta(translator, stored),
+		ID: stored.ID, Title: meetingDisplayTitle(translator, stored, ""), Meta: meetingMeta(translator, stored, input.Now),
 		Loading: input.Loading, Error: input.Error, Correcting: input.Correcting,
 		Answering: input.Answering, CanUseLLM: input.CanUseLLM,
 		// Transcribing again needs the recording, which a finished meeting
@@ -207,19 +283,22 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
 		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
-		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
+		// Not while the pass runs: the row above the button says so.
+		CanContinue:    (stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing) && input.FinishingSince.IsZero(),
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
-		SpeakerHelp:    stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting && !input.MTDInstalled && !meetingHasNumberedSpeaker(input.Segments),
 		ReadingFont:    input.ReadingFont,
+		Live:           input.MeetingActive && stored.Status == store.MeetingRecording,
+		Context:        stored.Context,
 		Playback: meetingPlaybackViewState{
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
+			PositionMS: input.Playback.Position.Milliseconds(), LengthMS: stored.DurationMS, LengthText: meeting.FormatPlaybackTime(time.Duration(stored.DurationMS) * time.Millisecond),
 		},
 	}
-	// The menu shows only with something in it.
-	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
+	state.CanReprocessSpeech = state.CanReprocess && input.OnNeuralEngine
+	state.ShowMore = true // Dictionary… is always in the menu
 	if !input.FinishingSince.IsZero() {
-		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince}
+		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince, Percent: input.FinishingPercent}
 	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)
@@ -231,18 +310,63 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		state.Chat = append(state.Chat, meetingChatViewState{User: message.Role == "user", Text: message.Content})
 	}
 	names := meetingViewSpeakerNameMap(stored.Speakers)
+	if state.Summary.Present {
+		state.Summary.BodyParts = meetingNameParts(state.Summary.Body, names)
+		for _, todo := range state.Summary.Todos {
+			state.Summary.TodoParts = append(state.Summary.TodoParts, meetingNameParts(todo, names))
+		}
+		if !slices.ContainsFunc(state.Summary.TodoParts, func(parts []meetingTextPart) bool { return parts != nil }) {
+			state.Summary.TodoParts = nil
+		}
+	}
 	state.Segments = make([]meetingSegmentViewState, 0, len(input.Segments)+meetingLiveSegmentCap)
 	for _, segment := range input.Segments {
 		state.Segments = append(state.Segments, meetingSegmentViewStateFromStore(translator, segment, names))
 	}
+	if state.NoSpeakers = !meetingOthersSpoke(input.Segments); !state.NoSpeakers {
+		state.Voices = meetingVoices(translator, input.Segments, names)
+	}
+	state.SpeakerHelp = stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting &&
+		!input.MTDInstalled && len(state.Voices) == 0 && !(state.NoSpeakers && len(input.Segments) > 0)
 	return state
+}
+
+func meetingOthersSpoke(segments []store.MeetingSegment) bool {
+	return slices.ContainsFunc(segments, func(s store.MeetingSegment) bool {
+		return meeting.Others(meeting.Source(s.Source), s.Speaker, s.Text)
+	})
+}
+
+// meetingVoices lists the numbered voices (s1, s2…) in order, each with the
+// first thing it said, so the user can tell who is who.
+func meetingVoices(translator *i18n.Translator, segments []store.MeetingSegment, names map[string]string) []meetingVoiceViewState {
+	var voices []meetingVoiceViewState
+	seen := map[string]bool{}
+	for _, segment := range segments {
+		id := segment.Speaker
+		if seen[id] || !meeting.IsNumberedSpeaker(id) {
+			continue
+		}
+		seen[id] = true
+		sample := []rune(strings.TrimSpace(segment.Text))
+		if len(sample) > 60 {
+			sample = append(sample[:60], '…')
+		}
+		voices = append(voices, meetingVoiceViewState{ID: id, Label: translator.T("Speaker %s", id[1:]), Name: names[id], Sample: string(sample)})
+	}
+	sort.SliceStable(voices, func(i, j int) bool {
+		a, _ := strconv.Atoi(voices[i].ID[1:])
+		b, _ := strconv.Atoi(voices[j].ID[1:])
+		return a < b
+	})
+	return voices
 }
 
 func meetingSegmentViewStateFromStore(translator *i18n.Translator, segment store.MeetingSegment, names map[string]string) meetingSegmentViewState {
 	start := time.Duration(segment.StartMS) * time.Millisecond
 	return meetingSegmentViewState{
 		Key: "seg/" + itoa(segment.Idx), Index: segment.Idx, StartMS: segment.StartMS,
-		TimeText: meeting.FormatPlaybackTime(start), Speaker: meetingViewSpeakerText(translator, segment.Speaker, names),
+		TimeText: meeting.FormatPlaybackTime(start), Speaker: meetingViewSpeakerText(translator, segment.Speaker, names), SpeakerID: segment.Speaker,
 		Me: segment.Speaker == "me", Text: segment.Text, Translation: segment.Translation, Source: string(segment.Source),
 	}
 }
@@ -254,17 +378,43 @@ func meetingTitle(stored store.Meeting) string {
 	return stored.CreatedAt.Format("2006-01-02 15:04")
 }
 
-func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting) string {
-	if stored.Title != "" {
+// meetingDisplayTitle names a meeting by what it is and its start until the
+// summary names it: never "Untitled". live is the mode it records in now ("":
+// it ended).
+func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting, live meeting.Mode) string {
+	clock := stored.CreatedAt.Format("15:04")
+	switch {
+	case stored.Title != "":
 		return stored.Title
+	case live == meeting.ModeCaptions || stored.Mode == store.MeetingModeSubtitles:
+		return translator.T("Subtitles at %s", clock)
+	case live == meeting.ModeRecording || live == "" && stored.Mode == store.MeetingModeRecording:
+		return translator.T("Voice memo at %s", clock)
 	}
-	// Named by its start until the summary names it: never "Untitled".
-	return translator.T("Meeting at %s", stored.CreatedAt.Format("15:04"))
+	return translator.T("Meeting at %s", clock)
+}
+
+// meetingLiveMeta says what the meeting s records, and how long it has. app is the call's.
+func meetingLiveMeta(translator *i18n.Translator, s meeting.Snapshot, app string) string {
+	elapsed := formatMeetingOverlayElapsed(s.Elapsed)
+	switch {
+	case s.State == meeting.StateStarting || len(s.Segments)+len(s.Live) == 0 && s.Elapsed < time.Minute:
+		return translator.T("Recording, just started")
+	case s.State == meeting.StatePaused:
+		return translator.T("Paused, %s", elapsed)
+	case s.Mode == meeting.ModeRecording:
+		return translator.T("Recording your microphone, %s", elapsed)
+	case app == "":
+		return translator.T("Recording you and the other apps, %s", elapsed)
+	}
+	return translator.T("Recording you and %s, %s", app, elapsed)
 }
 
 func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus) string {
 	switch status {
-	case store.MeetingRecording, store.MeetingAsking:
+	case store.MeetingRecording:
+		return translator.T("Recording")
+	case store.MeetingAsking:
 		return translator.T("In progress")
 	case store.MeetingInterrupted:
 		return translator.T("Interrupted")
@@ -277,20 +427,17 @@ func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus)
 	}
 }
 
-func meetingMeta(translator *i18n.Translator, stored store.Meeting) string {
-	parts := []string{stored.CreatedAt.Format("2006-01-02 15:04")}
+// meetingMeta is when a meeting was and how long: "Yesterday 10:00, 32 min".
+func meetingMeta(translator *i18n.Translator, stored store.Meeting, now time.Time) string {
+	day := stored.CreatedAt.Format("2006-01-02")
+	if group := meetingGroup(translator, stored.CreatedAt, now); group == translator.T("Today") || group == translator.T("Yesterday") {
+		day = group
+	}
+	parts := []string{day + " " + stored.CreatedAt.Format("15:04")}
 	if stored.DurationMS > 0 {
 		parts = append(parts, meetingDuration(translator, stored.DurationMS))
 	}
-	switch stored.Mode {
-	case store.MeetingModeSubtitles:
-		parts = append(parts, translator.T("System audio only"))
-	case store.MeetingModeRecording:
-		parts = append(parts, translator.T("Microphone only"))
-	default:
-		parts = append(parts, translator.T("Microphone and system audio"))
-	}
-	return strings.Join(parts, " · ")
+	return uitext.JoinFor(translator, parts...)
 }
 
 func meetingDuration(translator *i18n.Translator, milliseconds int64) string {
@@ -356,13 +503,44 @@ func meetingViewSpeakerText(translator *i18n.Translator, speaker string, names m
 	}
 }
 
-// meetingHasNumberedSpeaker reports whether a diarizer already labelled
-// the other side (speakers s1–s4).
-func meetingHasNumberedSpeaker(segments []store.MeetingSegment) bool {
-	for _, seg := range segments {
-		if len(seg.Speaker) == 2 && seg.Speaker[0] == 's' && seg.Speaker[1] >= '1' && seg.Speaker[1] <= '4' {
-			return true
+// meetingNameParts splits text at the names of numbered voices (two runes
+// or more, longest first); nil when none appears.
+func meetingNameParts(text string, names map[string]string) []meetingTextPart {
+	type known struct{ name, id string }
+	var list []known
+	for id, name := range names {
+		if id != "me" && utf8.RuneCountInString(strings.TrimSpace(name)) >= 2 {
+			list = append(list, known{strings.TrimSpace(name), id})
 		}
 	}
-	return false
+	sort.Slice(list, func(i, j int) bool {
+		if len(list[i].name) != len(list[j].name) {
+			return len(list[i].name) > len(list[j].name)
+		}
+		return list[i].id < list[j].id
+	})
+	var parts []meetingTextPart
+	found := false
+	for rest := text; rest != ""; {
+		at, hit := -1, known{}
+		for _, k := range list {
+			if i := strings.Index(rest, k.name); i >= 0 && (at < 0 || i < at) {
+				at, hit = i, k
+			}
+		}
+		if at < 0 {
+			parts = append(parts, meetingTextPart{Text: rest})
+			break
+		}
+		found = true
+		if at > 0 {
+			parts = append(parts, meetingTextPart{Text: rest[:at]})
+		}
+		parts = append(parts, meetingTextPart{Text: hit.name, Speaker: hit.id})
+		rest = rest[at+len(hit.name):]
+	}
+	if !found {
+		return nil
+	}
+	return parts
 }

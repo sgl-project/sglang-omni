@@ -4,7 +4,7 @@
 // speaks, or both. The local speech models are internal/local's (the
 // Omni native MLX servers of sglang_omni_mlx/native, in internal/omni);
 // the remote speech services' clients are this package's subpackages
-// (openai, doubao, aliyun, gemini, mimo), set up by internal/providers.
+// (openai, doubao, aliyun, gemini, mimo, muse), set up by internal/providers.
 //
 // Audio is what the helper records: 16-bit little-endian PCM, mono, at
 // 16 kHz (SampleRate), sent in frames of about 100 ms. File transcribers
@@ -48,6 +48,9 @@ type Caps struct {
 	// anything is sent.
 	MaxBytes    int64
 	MaxDuration time.Duration
+	// Start bounds a local model's start, which Open waits for (0: none
+	// beyond the recognition limit).
+	Start time.Duration
 }
 
 // Provider is what every speech model has.
@@ -119,6 +122,10 @@ type StreamRequest struct {
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// Speakers is a meeting's key: its streams go on numbering the same
+	// speakers, so one opened after a pause does not start again at s1
+	// (ane's stereo streams); the others ignore it.
+	Speakers string
 	// EarlyPieces asks for the first stretch (EventPiece) sooner than the
 	// model's policy gives it: the session works on the stretches while the
 	// recording goes on. A model that finalises none ignores it.
@@ -192,6 +199,12 @@ type Stream interface {
 	// then Events. Safe to call more than once and after the end.
 	Close()
 	Events() <-chan Event
+}
+
+// ChannelSetter is a stereo Stream told which channels carry audio (left:
+// microphone, right: system audio), so it does not analyse the other.
+type ChannelSetter interface {
+	SetChannels(mic, system bool) error
 }
 
 // Salvager is a Stream that can give the text it has when its final

@@ -165,8 +165,8 @@ def test_distinct_references_miss() -> None:
 
 
 def test_eviction_is_recency_ordered() -> None:
-    # Distinguishes LRU recency from FIFO: a read of `a` before inserting `c`
-    # must keep `a` and evict the truly-least-recently-used `b`.
+    # Distinguishes LRU recency from FIFO: a read of a before inserting c
+    # must keep a and evict the truly-least-recently-used b.
     enc, fake = make_encoder(max_items=2)
     a = (torch.zeros(1, 100), 16000)
     b = (torch.ones(1, 100), 16000)

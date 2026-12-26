@@ -65,3 +65,37 @@ func TestCleanWhen(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskPermissionMigration(t *testing.T) {
+	for _, doc := range []string{`{}`, `{"features":{"taskAsk":false}}`, `{"features":{"taskAsk":true}}`, `{"features":{"taskPermission":"unknown"}}`} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.TaskPermission != TaskAutomatic || !s.Features.TasksOn || s.Features.TaskTold {
+			t.Fatalf("%s: %+v %v", doc, s.Features, err)
+		}
+	}
+	for _, mode := range []string{TaskAutomatic, TaskCritical, TaskAll} {
+		s := Defaults()
+		s.Features.TaskPermission = mode
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(b)
+		if err != nil || got.Features.TaskPermission != mode {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+func TestExplicitTaskOptOut(t *testing.T) {
+	s := Defaults()
+	s.Features.TasksOn = false
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Migrate(b)
+	if err != nil || got.Features.TasksOn {
+		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}

@@ -7,12 +7,11 @@
     "kind": "transcribe",
     "query": "",
     "tabs": [
+      "全部",
       "转录",
       "翻译",
-      "改写",
-      "全部"
+      "提问"
     ],
-    "count_label": "",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -21,7 +20,7 @@
       "search": false,
       "kind": "transcribe",
       "title": "还没有转录记录",
-      "body": "每次的结果都会显示在这里。",
+      "body": "每次的结果都会显示在这里",
       "action_label": "设置转录"
     }
   }

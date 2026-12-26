@@ -2,18 +2,18 @@ package main
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) meetingSettingsKey() string {
 	meeting := a.prefs.Features.Meeting
-	return meeting.Mode + "|" + b2s(meeting.HideFromSharing) + "|" + b2s(meeting.NoDetect) + "|" + b2s(meeting.AutoStart)
+	return b2s(meeting.HideFromSharing) + "|" + b2s(meeting.NoDetect) + "|" + b2s(meeting.AutoStart) + "|" + b2s(meeting.NoCaptionOffer)
 }
 
 func (a *app) meetingSettingsSync() {
@@ -33,32 +33,26 @@ func (a *app) meetingSettingsSync() {
 		return
 	}
 	local.seen = seen
-	local.mode = a.prefs.Features.Meeting.Mode
 	local.hide = a.prefs.Features.Meeting.HideFromSharing
 	local.detect = !a.prefs.Features.Meeting.NoDetect
 	local.auto = a.prefs.Features.Meeting.AutoStart
+	local.captions = !a.prefs.Features.Meeting.NoCaptionOffer
 }
 
 func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	a.meetingSettingsSync()
 	meeting := a.prefs.Features.Meeting
-	meeting.Mode = a.meetingUI.mode
 	meeting.HideFromSharing = a.meetingUI.hide
 	meeting.NoDetect = !a.meetingUI.detect
 	meeting.AutoStart = a.meetingUI.auto
+	meeting.NoCaptionOffer = !a.meetingUI.captions
 	readyASR := a.installed(local.ASR)
 	shownASR := slices.DeleteFunc(slices.Clone(readyASR), func(model local.Model) bool { return a.modelHidden(model.ID) })
 	automaticASR, _ := local.Choose(a.meetingAutomaticASR(readyASR), "")
-	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
-		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
-		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
+	state := buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
+		SpokenAuto: session.MainLanguage(a.prefs, i18n.Locale()), Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ANE: a.meetingANEInput(), ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 	})
-}
-
-func (a *app) setMeetingCaptureMode(captureMode string) {
-	a.meetingSettingsSync()
-	a.meetingUI.mode = captureMode
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Mode = captureMode })
+	return state
 }
 
 func (a *app) setMeetingHideFromSharing(hideFromSharing bool) {
@@ -75,8 +69,7 @@ func (a *app) setMeetingDetect(detect bool) {
 	a.meetingSettingsSync()
 	a.meetingUI.detect = detect
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.NoDetect = !detect })
-	if !detect {
-		a.ask.snoozed = ""
+	if !detect && a.ask.key != "" {
 		a.closeMeetingAsk()
 	}
 	a.syncMicWatch()
@@ -91,58 +84,71 @@ func (a *app) setMeetingAutoStart(auto bool) {
 	a.meetingDetectChanged() // meeting_detect.go: a card that asks is answered
 }
 
+// setMeetingASR chooses a meeting's speech model; one for the Neural Engine
+// takes over once it is ready.
 func (a *app) setMeetingASR(speechModelID string) {
+	if model, ok := models.Lookup(speechModelID); ok && model.NeuralEngine() {
+		a.useMeetingANE(speechModelID)
+		return
+	}
+	a.aneWanted = false
+	if a.prefs.Features.Meeting.PowerSaving {
+		if a.setMeetingPowerSaving(false); a.prefs.Features.Meeting.PowerSaving {
+			return // a meeting is on
+		}
+	}
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.ASR = speechModelID })
 }
 
-func (a *app) setMeetingLanguage(languageCode string) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
-}
-
-// setMeetingSpeakers turns Speaker 1–4 labels on or off. A meeting that
+// setMeetingSpeakers picks when a meeting tells speakers apart. A meeting that
 // is recording reads it again when it ends: turned on midway, its system
 // track is recognised again after the end.
-func (a *app) setMeetingSpeakers(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = on })
+func (a *app) setMeetingSpeakers(when string) {
+	after := when == speakersAfter
+	if !after {
+		a.setVoiceMatching(false)
+	}
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = after })
+	a.applyMeetingLiveSpeakers(when == speakersLive)
+}
+
+// downloadMeetingSpeakerModel fetches the model Tell speakers apart needs, or
+// takes the copy another app has.
+func (a *app) downloadMeetingSpeakerModel() {
+	id := meetingSpeakerModelID(a.prefs.Features.Meeting)
+	a.speakersWanted = id
+	if a.modelStatus[id].OnDisk {
+		a.useModel(id)
+		return
+	}
+	a.downloadModel(id)
+}
+
+// meetingSpeakersInstalled runs when the models change: once the model asked
+// for is there, speakers are told apart.
+func (a *app) meetingSpeakersInstalled() {
+	id := a.speakersWanted
+	if id == "" || a.modelStatus[id].Downloading {
+		return
+	}
+	if a.modelStatus[id].Installed {
+		a.toast(i18n.T("Downloaded. Speakers are told apart from your next meeting"))
+	} else if a.modelStatus[id].Err == nil {
+		return // not begun
+	}
+	a.speakersWanted = ""
+	if a.meetMgr != nil {
+		a.meetMgr.RefreshLiveSpeakers()
+	}
+}
+
+// setMeetingLanguage sets the language meetings are in, "" for the one the user mostly speaks.
+func (a *app) setMeetingLanguage(code string) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = code })
 }
 
 func (a *app) setMeetingLLM(languageModelID string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LLM = languageModelID })
-}
-
-// setMeetingTranslateTarget sets the language live translation writes in
-// ("" = Automatic); a meeting translating now switches to it.
-func (a *app) setMeetingTranslateTarget(languageCode string) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = languageCode })
-	if a.meetMgr != nil && a.meetSnap.Translate != "" {
-		target, main := a.meetingTranslateTarget()
-		_ = a.meetMgr.SetTranslate(a.meetSnap.ID, target, main)
-	}
-}
-
-func (a *app) autosaveMeetingCorrectionStyle(changed, focused bool) {
-	a.autosaveState(changed, focused, &a.meetingUI.correction, a.saveMeetingCorrectionStyle)
-}
-
-func (a *app) saveMeetingCorrectionStyle() {
-	local := &a.meetingUI.correction
-	local.dirty = false
-	value := strings.TrimSpace(local.text)
-	if value == strings.TrimSpace(meeting.DefaultCorrectionStyle) {
-		value = ""
-	}
-	local.seen = value
-	if value == "" {
-		local.text = meeting.DefaultCorrectionStyle
-	}
-	if value != a.prefs.Features.Meeting.CorrectionStyle {
-		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.CorrectionStyle = value })
-	}
-}
-
-func (a *app) resetMeetingCorrectionStyle() {
-	a.meetingUI.correction.text = meeting.DefaultCorrectionStyle
-	a.saveMeetingCorrectionStyle()
 }
 
 func b2s(value bool) string {
@@ -150,4 +156,11 @@ func b2s(value bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func (a *app) applyMeetingLiveSpeakers(enabled bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LiveSpeakers = enabled })
+	if a.meetMgr != nil {
+		a.meetMgr.RefreshLiveSpeakers()
+	}
 }

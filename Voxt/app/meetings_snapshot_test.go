@@ -89,7 +89,7 @@ func snapshotsMeetings(t *testing.T, out string) {
 			save("meetings-delete")
 			a.mvUI.delID = ""
 			a.closeMeetingDetail()
-			a.mvUI.setOpen = true
+			a.navigate("/settings/meetings")
 			save("meetings-settings")
 		}
 	}
@@ -130,6 +130,10 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			suffix = "dark-" + run.lang
 			desk, line = ui.RGB(30, 31, 36), ui.RGB(120, 128, 140)
 		}
+		named := rec
+		named.Speakers = map[string]string{"me": "Alex", "s1": "Alice", "s2": "Bob"}
+		named.Segments = append(append([]meeting.Segment(nil), rec.Segments...), meeting.Segment{ID: "third", Source: meeting.SourceSystem, Speaker: "s2", Text: "I will check the results after the call."})
+		named.Live = nil
 		paused, problem, asking, finishing, translating := rec, rec, rec, rec, rec
 		translating.Translate = "zh-Hans"
 		translating.Segments = []meeting.Segment{
@@ -148,6 +152,7 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 		}{
 			{"meeting-overlay-starting", meeting.Snapshot{ID: "ov", Mode: meeting.ModeMeeting, State: meeting.StateStarting, Started: now}, false, meetingMenuNone},
 			{"meeting-overlay-recording", rec, false, meetingMenuNone},
+			{"meeting-overlay-speakers-named", named, false, meetingMenuNone},
 			{"meeting-overlay-translating", translating, false, meetingMenuNone},
 			{"meeting-overlay-paused", paused, false, meetingMenuNone},
 			{"meeting-overlay-problem", problem, false, meetingMenuNone},
@@ -158,18 +163,16 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			{"meeting-overlay-menu-mode", rec, false, meetingMenuMode},
 			{"meeting-overlay-menu-more", paused, false, meetingMenuMore},
 		} {
-			a.meetSnap, a.meetOvUI.collapsed, a.meetOvUI.menu = st.s, st.collapsed, st.menu
-			model := overlayModel(st.s, st.collapsed, 0, st.menu)
-			mode, faceH := meetingOverlayFace(model)
-			radius := faceRadius(a.prefs.Overlay, mode, faceH)
-			w, h := model.Layout.Width, model.Layout.Height
+			a.meetSnap, a.prefs.Features.Meeting.Collapsed, a.meetOvUI.menu = st.s, st.collapsed, st.menu
+			model := a.meetingOverlayModel()
+			w, h := model.Width, model.Height
 			tt := hudTester(func(c *ui.Context) {
 				ui.Column(c).Absolute().Fill().Background(desk).Padding(10, 14).Gap(8).Children(func() {
 					for j := range 12 {
 						ui.Box(c.Key(itoa(j))).Height(6).Width(float32(w) * (0.45 + 0.4*float32((j*37)%10)/10)).Radius(3).Background(line)
 					}
 				})
-				ui.Box(c).Absolute().Left(layout.Pad).Top(layout.Pad).Right(layout.Pad).Bottom(layout.Pad).Radius(radius).Material(glass.Blur{Radius: 8})
+				ui.Box(c).Absolute().Left(layout.Pad).Bottom(layout.Pad).Right(layout.Pad).Height(float32(model.FaceH)).Radius(meetingCardRadius).Material(glass.Blur{Radius: 8})
 				ui.Box(c).Absolute().Fill().Children(func() { a.meetingOverlayView(c) })
 			}, w, h)
 			tt.SetScale(2)

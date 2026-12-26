@@ -26,7 +26,7 @@ The benchmark reads the dedicated server's macOS physical footprint, the kernel'
 
 ## Parakeet final transcription
 
-Parakeet's automatic mode (omit chunk_duration, or use 1199 or more, as Voxt does) keeps audio up to 30 seconds whole and splits longer audio at the quietest 100 ms in the last five seconds before that limit. The ranges are consecutive, without overlap or discarded samples; if the last range would contain less than 10 seconds, the preceding search moves earlier to keep useful tail context. Unlike the bidirectional searches of Cohere Transcribe and MOSS, a cut never exceeds the cap. It requires no VAD checkpoint.
+Parakeet's automatic mode (omit chunk_duration, or use 1199 or more, as Voxt does) keeps audio up to 30 seconds whole and splits longer audio at the quietest 100 ms in the last five seconds before that limit. The ranges are consecutive, without overlap or discarded samples; if the last range would contain less than 10 seconds, the preceding search moves earlier to keep useful tail context. Unlike the bidirectional searches of MOSS and of Cohere Transcribe 03-2026 with chunk_duration, a cut never exceeds the cap. It requires no VAD checkpoint.
 
 A chunk can still produce no tokens or stop while speech continues, including in the Python MLX reference. When an unrecognized tail of at least three seconds has a mean-square amplitude of at least 1e-5 (about -50 dBFS RMS), automatic decoding retries it at most twice: first from one second before the last recognized token, or with 250 ms of leading silence for an entirely blank chunk, then with more padding. Padding only uses spare room in the 30-second input, so no retry discards the source tail, and an attempt whose input would repeat the previous decode, such as on a full 30-second blank chunk, is skipped. Recovered text merges on matching overlap tokens; a failed retry keeps the existing text.
 
@@ -66,13 +66,23 @@ The guarded command above, with the default seed 2888, gave the following. Peak 
 
 Before recovery, 30-second chunks alone left 41- and 86-word deletion runs on the 15- and 30-minute inputs despite 7.66% and 5.43% WER; recovery cut their deleted reference words from 134 to 12 and from 156 to 15. All four cases stayed under the 3 GiB guard, exited normally and reproduced the warmup transcript. These synthetic concatenations do not measure natural meetings, and no 8 GiB Mac or system-wide memory-pressure test was run, so measure on the target machine rather than inferring an OOM guarantee.
 
+## Cohere Transcribe 03-2026
+
+The model takes at most 35 seconds of audio (max_audio_clip_s in its config.json). Decoded whole, longer audio loses sentences without an error: a third of the words of English clips of about a minute, and most of a five-minute recording.
+
+Without chunk_duration, `cohere_transcribe_server` and the `cohere_transcribe` CLI therefore cut longer audio at the quietest 100 ms in the last five seconds before 35 seconds, and keep at least four seconds for the last chunk. An explicit chunk_duration is taken as given, even past 35 seconds, and its cuts fall up to five seconds on either side of it. With vad_model_directory the audio is cut at speech instead.
+
+Without max_new_tokens each chunk has the decoder's whole context of 1024 tokens; an explicit value is one budget for the request, spent in chunk order.
+
+The model does not detect the language: a request without one is decoded as English, and one the model does not take, auto included, gets HTTP 400.
+
 ## Input and scoring
 
 The recording concatenates complete short and medium clips of one language from the frozen corpus. A seeded permutation uses every clip before reusing the pool. Longer recordings necessarily reuse clips; the manifest records their order and the recording's hash. These are synthetic concatenations, not natural hour-long meetings.
 
 The benchmark sends HTTP fields for the voxt_swift audio layout and both stopping flags. These control Qwen3-ASR; Parakeet ignores them and uses its own decoding policy. Qwen3-ASR realtime sessions use the server's own defaults for layout and stopping rules, which can differ between revisions. Do not treat Qwen3-ASR HTTP versus realtime scores as a controlled same-layout comparison. Voxt shows realtime text only as a preview and inserts the text of its HTTP requests, so realtime error rates are not what the app inserts. This tool does not calculate an isolated-short-clip baseline or directly measure natural continuous meetings; differences across durations also include changing clip composition and boundary effects.
 
-The final clip is kept whole, so actual duration is at least the requested duration and may exceed it by one clip. Every reference word remains aligned with audio actually sent. The same seed gives nested recording prefixes across durations. English WER and Chinese CER count the tokens of ci/transcript_tokens.py, which the golden checker also uses, so Chinese keeps embedded Latin words as units. Both missing tails and repeated text count as errors.
+The final clip is kept whole, so actual duration is at least the requested duration and may exceed it by one clip. Every reference word remains aligned with audio actually sent. The same seed gives nested recording prefixes across durations. English WER and Chinese CER count the tokens of ci/transcript_tokens.py, which the golden checker also uses. Its rules do not depend on the language: each Chinese, Japanese, Korean, Thai, Lao, Khmer or Burmese character is one token, and so is each word of any other script. Chinese therefore keeps embedded Latin words as units, and text inserted in another script counts as errors. Both missing tails and repeated text count as errors.
 
 Each score also reports deleted_reference_tokens and longest_deleted_reference_token_run from the same optimal Levenshtein edit alignment as the error count. The former counts deleted reference tokens; the latter is the longest run of adjacent reference positions marked as deletions, not elapsed seconds. Units match reference_tokens: English words, or Chinese characters with embedded Latin words counted as single tokens by ci/transcript_tokens.py. Substitutions are errors but not deletions; retained or substituted reference tokens break a deletion run. Repeated text can admit more than one optimal alignment, so these counts describe the alignment chosen by RapidFuzz rather than timestamp-based speech coverage.
 

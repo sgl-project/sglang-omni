@@ -62,9 +62,8 @@ func retryApp(t *testing.T, text string) (*app, *ui.Tester, *fakeTranscriptions)
 	return a, tt, tr
 }
 
-// TestHistoryRetryRow: a failed entry with a recording has Retry on its
-// row in place of Failed; one without keeps Failed, which says why. Retry
-// makes it again in place: its text, status and time, the recording kept
+// TestHistoryRetryRow: a failed entry with a recording says it can be
+// retried, and has Retry on its row under the pointer. Retry makes it again in place: its text, status and time, the recording kept
 // only for it gone.
 func TestHistoryRetryRow(t *testing.T) {
 	a, tt, tr := retryApp(t, "Recovered dictation.")
@@ -72,8 +71,9 @@ func TestHistoryRetryRow(t *testing.T) {
 	seedRetryEntry(t, a)
 	a.navigate("/history")
 	frames(tt)
-	if !hasExact(tt, "Retry") || !hasExact(tt, "Failed") {
-		t.Fatalf("marks: %q", firstTexts(tt))
+	retryRow := "Transcribe in Notes, 2 min ago · Can retry"
+	if !hasExact(tt, retryRow) || slices.Contains(tt.AccessLabels(), "Retry “Nothing came through”") {
+		t.Fatalf("rows: %q", firstTexts(tt))
 	}
 	// While it runs, the row says what it does.
 	a.hist.retry = entryRetry{id: histRetry, stage: session.Composing}
@@ -81,12 +81,16 @@ func TestHistoryRetryRow(t *testing.T) {
 		t.Errorf("no progress on the row: %q", firstTexts(tt))
 	}
 	a.hist.retry = entryRetry{}
-	click(t, tt, "Retry")
+	frames(tt)
+	rect, _ := tt.Find(retryRow)
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	frames(tt)
+	clickControl(t, tt, "Retry “Nothing came through”")
 	if tr.count() != 1 {
 		t.Fatalf("%d transcriptions", tr.count())
 	}
 	a.loadHistory()
-	if !has(tt, "Recovered dictation.") || hasExact(tt, "Retry") || !hasPrefix(tt, "Recognised again in") {
+	if !has(tt, "Recovered dictation.") || hasExact(tt, retryRow) || !hasPrefix(tt, "Recognised again in") {
 		t.Fatalf("after Retry: %q", firstTexts(tt))
 	}
 	e, err := a.lib.store.History().Get(context.Background(), histRetry)
@@ -120,16 +124,20 @@ func TestHistoryRetryDetail(t *testing.T) {
 		}
 		return n
 	}
+	a.histUI.sel = histInserted
 	row := retries()
+	if row != 0 {
+		t.Errorf("Retry shows away from the pointer: %q", firstTexts(tt))
+	}
 	a.histUI.sel = histRetry
 	frames(tt)
-	if !hasPrefix(tt, "Recording kept until ") || !has(tt, " because recognition failed.") {
+	if !hasPrefix(tt, "The recording is kept until ") || !has(tt, "asr : timeout: no result within 5m51s (4m51s of audio)") {
 		t.Errorf("no retention line: %q", tt.Texts())
 	}
-	if n := retries(); row == 0 || n != 2*row {
-		t.Errorf("Retry %d times on the row, %d with the details: want the details' too", row, n)
+	if n := retries(); n != 1 {
+		t.Errorf("Retry %d times with the details", n)
 	}
-	got := openMenu(t, tt, "asr : timeout: no result within 5m51s (4m51s of audio)")
+	got := openMenu(t, tt, "Nothing came through")
 	if !slices.Contains(got, "Retry") {
 		t.Fatalf("menu %q", got)
 	}
@@ -145,7 +153,8 @@ func TestHistoryRetryDetail(t *testing.T) {
 		t.Errorf("menu %q", got)
 	}
 	tt.CloseMenu()
-	click(t, tt, "Transcribe again")
+	openMenu(t, tt, "Let's move the design review to Thursday afternoon.")
+	choose(t, tt, "Transcribe again")
 	if !has(tt, "The recording is gone.") || tr.count() != 1 {
 		t.Errorf("a missing file: %q, %d transcriptions", firstTexts(tt), tr.count())
 	}
@@ -159,7 +168,7 @@ func TestHistoryRetryDetail(t *testing.T) {
 		t.Errorf("a failed entry without a recording offers a retry: %q", firstTexts(tt))
 	}
 	for _, s := range tt.Texts() {
-		if strings.HasPrefix(s, "Recording kept") {
+		if strings.HasPrefix(s, "The recording is kept") {
 			t.Errorf("retention line without a recording: %q", s)
 		}
 	}

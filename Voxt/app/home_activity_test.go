@@ -113,15 +113,14 @@ func TestHomeUsageNumbersAndHeatmap(t *testing.T) {
 	var log activity.Log
 	log.Add(now, activity.Result{Chars: 120, Spoken: 120, Audio: 30 * time.Second})
 	log.Add(now.AddDate(0, 0, -10), activity.Result{Chars: 30})
-	log.Add(now.AddDate(0, 0, -30), activity.Result{Chars: 999})
+	log.Add(now.AddDate(0, 0, -30), activity.Result{Chars: 999, Spoken: 999, Audio: time.Minute})
 	state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{
 		Activity: log, ActivityRead: true, Now: now,
 	})
 	want := []homeActivityStatViewState{
-		{Value: "120", Label: "Today"},
-		{Value: "150", Label: "30 days"},
-		{Value: "240", Label: "Per minute"},
-		{Value: "—", Label: "Latency"},
+		{Value: "120", Label: "characters spoken"},
+		{Value: "3 min", Label: "saved compared with typing"},
+		{Value: "240", Label: "characters a minute"},
 	}
 	if state.Activity == nil || len(state.Activity.Stats) != len(want) {
 		t.Fatalf("usage stats %+v, want %+v", state.Activity, want)
@@ -166,9 +165,9 @@ func TestHomeActivityViewState(t *testing.T) {
 	}
 	log.Add(now.AddDate(0, -9, 0), activity.Result{}) // before this page
 	tr := i18n.NewTranslator("en")
-	state := buildHomeActivityViewState(tr, log, 0, now, homeUsage{})
-	if len(state.Weeks) != homeActivityWeeks || !state.CanBack || state.CanForward || state.Levels != activity.Levels {
-		t.Fatalf("%d weeks, back %v forward %v", len(state.Weeks), state.CanBack, state.CanForward)
+	state := buildHomeActivityViewState(tr, log, now)
+	if len(state.Weeks) != homeActivityWeeks || !state.Any {
+		t.Fatalf("%d weeks, any %v", len(state.Weeks), state.Any)
 	}
 	last := state.Weeks[len(state.Weeks)-1]
 	if friday := last[5]; friday.Level != 1 || friday.Future || friday.Date != "Nov 20, 2026" || friday.Count != "1 result" {
@@ -183,29 +182,21 @@ func TestHomeActivityViewState(t *testing.T) {
 	if monday := last[1]; monday.Date != "Nov 16, 2026" || monday.Count != "No activity" {
 		t.Fatalf("an empty day: %q %q", monday.Date, monday.Count)
 	}
-	if n := len(state.Months); n < 5 || state.Months[n-1].Label != "Nov" {
-		t.Fatalf("months %+v", state.Months)
-	}
-	zh := buildHomeActivityViewState(i18n.NewTranslator("zh-Hans"), log, 0, now, homeUsage{})
-	if day := zh.Weeks[len(zh.Weeks)-1][5]; day.Date != "2026年11月20日" || day.Count != "1 次" || zh.Weekdays[1] != "一" {
-		tip := day.Date + " " + day.Count
-		t.Fatalf("zh-Hans: %q %q", tip, zh.Weekdays)
-	}
-	older := buildHomeActivityViewState(tr, log, 1, now, homeUsage{})
-	if !older.CanForward || older.Weeks[len(older.Weeks)-1][5].Date != "Jun 19, 2026" {
-		t.Fatalf("a page back: forward %v, %q", older.CanForward, older.Weeks[len(older.Weeks)-1][5].Date)
+	zh := buildHomeActivityViewState(i18n.NewTranslator("zh-Hans"), log, now)
+	if day := zh.Weeks[len(zh.Weeks)-1][5]; day.Date != "2026年11月20日" || day.Count != "1 次" {
+		t.Fatalf("zh-Hans: %+v", day)
 	}
 }
 
 // TestHomeActivityShows: Home shows the numbers, a day's square names it
-// and its results, and the arrows page.
+// and its results.
 func TestHomeActivityShows(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
 	a.act.log.Add(time.Now(), activity.Result{})
 	a.act.gen++
 	frames(tt)
-	for _, s := range []string{"Activity", "Less often", "More often"} {
+	for _, s := range []string{"Last 30 days", "Share"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
@@ -214,16 +205,6 @@ func TestHomeActivityShows(t *testing.T) {
 	today := homeActivityDate(tr, time.Now()) + " " + homeActivityCount(tr, 1)
 	if _, ok := tt.Find(today); !ok {
 		t.Fatalf("no square for today (%q)", today)
-	}
-	a.act.log.Add(time.Now().AddDate(-1, 0, 0), activity.Result{})
-	a.act.gen++
-	click(t, tt, "Earlier weeks")
-	if a.act.page != 1 {
-		t.Fatalf("page %d", a.act.page)
-	}
-	click(t, tt, "Later weeks")
-	if a.act.page != 0 {
-		t.Fatalf("back to today: page %d", a.act.page)
 	}
 }
 

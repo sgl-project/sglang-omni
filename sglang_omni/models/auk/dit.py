@@ -30,7 +30,7 @@ class Rope(NamedTuple):
 
 
 def attention_bias(key_mask: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Additive SDPA bias ``[B, 1, 1, K]`` from a boolean key-padding mask ``[B, K]``."""
+    """Additive SDPA bias [B, 1, 1, K] from a boolean key-padding mask [B, K]."""
     # -inf is safe: every request has at least one valid text token and audio
     # frame, so no softmax row is fully masked.
     bias = torch.zeros(key_mask.shape, dtype=dtype, device=key_mask.device)
@@ -221,7 +221,7 @@ class Attention(nn.Module):
 
     @staticmethod
     def attend(q, k, v, bias: torch.Tensor | None):
-        """SDPA with an optional additive key bias ``[B, 1, 1, K]``, then merge heads."""
+        """SDPA with an optional additive key bias [B, 1, 1, K], then merge heads."""
         batch = q.shape[0]
         out = F.scaled_dot_product_attention(
             q, k, v, attn_mask=bias, dropout_p=0.0, is_causal=False

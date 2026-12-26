@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -88,11 +89,11 @@ func TestLegacyCodexLeftOut(t *testing.T) {
 		want                   []string
 		absent                 []string
 	}{
-		{"setup only", codexSetup, "", []string{"Codex setup: sign in to ChatGPT (Codex) in Settings → Language models"}, []string{"used by", "not available"}},
+		{"setup only", codexSetup, "", []string{"Codex setup: sign in to ChatGPT (Codex) in Settings › Models"}, []string{"used by", "not available"}},
 		{"all features", codexSetup, `{"transcription":{"llmEnabled":true,"llmSelectionID":"remote-llm:codex"},"translation":{"modelSelectionID":"remote-llm:codex"},"rewrite":{"llmSelectionID":"remote-llm:codex"}}`,
-			[]string{"Codex (used by Transcribe, Translate, Rewrite): sign in to ChatGPT (Codex) or choose another language model"}, []string{"Codex setup", "not available"}},
+			[]string{"Codex (used by Transcribe, Translate, Ask): sign in to ChatGPT (Codex) or choose another language model"}, []string{"Codex setup", "not available"}},
 		{"Transcribe had clean-up off", codexSetup, `{"transcription":{"llmEnabled":false,"llmSelectionID":"remote-llm:codex"},"rewrite":{"llmSelectionID":"remote-llm:codex"}}`,
-			[]string{"used by Rewrite"}, []string{"Transcribe"}},
+			[]string{"used by Ask"}, []string{"Transcribe"}},
 		{"no Codex", openAISetup, "", nil, []string{"Codex"}},
 	} {
 		fakeLegacyPlutil(t, map[string]string{"remoteLLMProviderConfigurations": c.setups, "featureSettings": c.features})
@@ -202,7 +203,12 @@ func TestLegacyPreferencesUnreadable(t *testing.T) {
 		t.Helper()
 		fakeLegacyPlutil(t, nil)
 		script := filepath.Join(t.TempDir(), "plutil")
-		if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		body := "#!/bin/sh\nexit 1\n"
+		if runtime.GOOS == "windows" {
+			script += ".bat"
+			body = "@exit /b 1\r\n"
+		}
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		legacyPlutil = script
