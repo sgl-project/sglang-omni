@@ -573,11 +573,14 @@ def test_append_uses_the_logical_end_of_the_field(
     monkeypatch: pytest.MonkeyPatch, field: str, command: str, expected: str
 ) -> None:
     """ArrowRight put the appended text before the existing right-to-left text."""
-    content = field + """<script>
+    content = (
+        field
+        + """<script>
     const field = document.querySelector("input,textarea");
     field.focus();
     field.oninput = () => window.edited = field.value;
     </script>"""
+    )
 
     async def check(
         page: Page, runner: Executor, answer: str | None, texts: list[str]
