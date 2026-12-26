@@ -37,7 +37,7 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
-from gateway.session.front import REQUEST_ID, valid_request_id
+from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
 from gateway.session.options import (
@@ -101,6 +101,11 @@ class Routing:
     task_progress: TaskProgress | None
     current_progress: CurrentProgress
     track_progress: bool
+    conversation_generation: int
+
+    def is_same_conversation(self) -> bool:
+        generation = CONVERSATION_GENERATION.get()
+        return generation is None or generation == self.conversation_generation
 
     def start_text(
         self,
@@ -157,6 +162,7 @@ class Routing:
                 question_id=self.current_question_id(),
                 request_id=request_id,
                 answer_only=answer_only,
+                conversation_generation=self.conversation_generation,
             )
         )
         if request_id is not None:
@@ -183,7 +189,10 @@ class Routing:
             assert self.utterance_final is not None
             self.pending = asyncio.create_task(
                 self.handle_utterance(
-                    self.pending_text, self.pending_text_received, self.utterance_final
+                    self.pending_text,
+                    self.pending_text_received,
+                    self.utterance_final,
+                    conversation_generation=self.conversation_generation,
                 )
             )
 
@@ -318,6 +327,7 @@ class Routing:
                         self.utterance_final,
                         self.carried_bytes,
                         question_id=self.speech_question_id,
+                        conversation_generation=self.conversation_generation,
                     )
                 )
 
@@ -546,12 +556,15 @@ class Routing:
                 raise asyncio.CancelledError
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
-        if self.offer is not None and self.offer is not self.speech_offer:
-            # The task ended while the user spoke, so they had not been asked yet.
-            self.waiting.appendleft(self.offer[0])
+        if self.is_same_conversation():
+            if self.offer is not None and self.offer is not self.speech_offer:
+                # The task ended while the user spoke, so they had not been asked yet.
+                self.waiting.appendleft(self.offer[0])
+            else:
+                pass
+            self.offer = None
         else:
             pass
-        self.offer = None
         self.task_words, self.task_actions = [], []
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
@@ -585,8 +598,14 @@ class Routing:
         question_id: int | None = None,
         request_id: str | None = None,
         answer_only: bool = False,
+        conversation_generation: int | None = None,
     ) -> None:
         REQUEST_ID.set(request_id)
+        CONVERSATION_GENERATION.set(
+            self.conversation_generation
+            if conversation_generation is None
+            else conversation_generation
+        )
         is_recognizing = isinstance(utterance, bytes)
         try:
             from_text = isinstance(utterance, str)
@@ -834,9 +853,13 @@ class Routing:
         )
         if verdict in ("change", "other") and not resume_question:
             await final.wait()
-            if locked.done() and self.pending is asyncio.current_task():
+            if (
+                locked.done()
+                and self.pending is asyncio.current_task()
+                and self.is_same_conversation()
+            ):
                 # The task ended while the user spoke, so the words are a request of their own.
-                return await route_request(
+                route = await route_request(
                     self.http,
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
@@ -847,6 +870,10 @@ class Routing:
                     EXECUTOR_REASONING,
                     self.is_typed_window(),
                 )
+                if not self.is_same_conversation():
+                    return {"action": "other"}
+                else:
+                    return route
             else:
                 pass
         else:
@@ -1030,12 +1057,21 @@ class Routing:
         else:
             pass
         is_offered = False
-        if self.offer is not None:
+        from_offer = False
+        if self.offer is not None and self.is_same_conversation():
             await final.wait()
             if self.pending is not asyncio.current_task():
                 return
-            is_offered = self.offer is self.speech_offer
-            text = self.accepted_offer(text) or text
+            if self.is_same_conversation():
+                is_offered = self.offer is self.speech_offer
+                accepted = self.accepted_offer(text)
+                if accepted is not None:
+                    from_offer = True
+                    text = accepted
+                else:
+                    pass
+            else:
+                pass
         else:
             pass
         if answer_only or not await self.dictate(
@@ -1183,6 +1219,14 @@ class Routing:
                     return
                 else:
                     pass
+                if (
+                    (from_offer or locked is not None)
+                    and route["action"] != "stop"
+                    and not self.is_same_conversation()
+                ):
+                    return
+                else:
+                    pass
                 if route["action"] == "progress":
                     if self.paused_change and self.locked_task() is not None:
                         await self.broadcast(
@@ -1221,6 +1265,18 @@ class Routing:
                         )
                     return
                 elif route["action"] == "stop":
+                    if (
+                        not self.is_same_conversation()
+                        and locked is not None
+                        and self.task is not locked
+                        and (
+                            self.held_change is None
+                            or self.held_change.planning is not locked
+                        )
+                    ):
+                        return
+                    else:
+                        pass
                     if not from_text:
                         self.mark_speech_consumed("Task stopped (voice).")
                     else:
@@ -1228,6 +1284,10 @@ class Routing:
                     await self.stop("voice", since)
                     return
                 elif route["action"] == "other":
+                    if not self.is_same_conversation():
+                        return
+                    else:
+                        pass
                     self.waiting.append(text)
                     chinese = bool(CJK_CHARACTER.search(text))
                     message = (
@@ -1251,7 +1311,11 @@ class Routing:
                 elif route["action"] == "ignore":
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
-                    if is_offered and self.offer is None:
+                    if (
+                        is_offered
+                        and self.offer is None
+                        and self.is_same_conversation()
+                    ):
                         await self.ask_about_waiting()
                     else:
                         pass
@@ -1477,7 +1541,11 @@ class Routing:
                         pass
                 else:
                     await self.fast(route, route_ms)
-                    if is_offered and self.offer is None:
+                    if (
+                        is_offered
+                        and self.offer is None
+                        and self.is_same_conversation()
+                    ):
                         await self.ask_about_waiting()
                     else:
                         pass

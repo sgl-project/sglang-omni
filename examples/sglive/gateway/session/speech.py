@@ -97,6 +97,7 @@ class Speech:
 
     current_progress: CurrentProgress
     input_generation: int
+    conversation_generation: int
     is_unheard: bool
     paused_change: bool
 
@@ -538,6 +539,7 @@ class Speech:
                         self.utterance_final,
                         self.carried_bytes,
                         question_id=self.speech_question_id,
+                        conversation_generation=self.conversation_generation,
                     )
                 )
             if self.silence_s >= VAD_SILENCE_S:
