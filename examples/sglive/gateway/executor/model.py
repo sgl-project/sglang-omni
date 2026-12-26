@@ -86,19 +86,17 @@ def before_tool_call(reply: str, writing: bool) -> str:
     if command in ("type_json", "append_json", "done"):
         return reply
     for marker in re.finditer(TOOL_CALL_START, line):
-        before = line[: marker.start()]
-        in_text = writing and not is_command(before, in_text=True)
-        # Note (Runtong Zhong): Qwen4 can append a bare opening tag to a label, or repeat a type command in XML.
-        literal = in_text or command in ("type", "append", "note")
-        if literal and "</tool_call>" in line[marker.end() :]:
-            continue
-        attached = not before.endswith((" ", "\t")) and (
-            not line[marker.end() :].strip() or command in ("click", "double")
-        )
-        if (attached and not literal) or TOOL_BODY.match(reply, marker.end()):
-            # Cutting a malformed verb must not turn it into Enter or an empty replacement.
-            if in_text or (is_command(line) and " " in before.strip()):
-                return before
+        prefix, suffix = line[: marker.start()], line[marker.end() :]
+        continuation = writing and not is_command(prefix, in_text=True)
+        boundary = TOOL_BODY.match(reply, marker.end()) is not None
+        if continuation or command in ("type", "append", "note"):
+            boundary = boundary and "</tool_call>" not in suffix
+        elif not prefix.endswith((" ", "\t")):
+            boundary = boundary or not suffix.strip() or command in ("click", "double")
+        if boundary:
+            # Never turn a malformed verb into Enter or an empty replacement.
+            if continuation or (is_command(line) and " " in prefix.strip()):
+                return prefix
             return ""
     return reply
 

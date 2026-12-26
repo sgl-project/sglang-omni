@@ -3279,6 +3279,10 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         ("select 1 2 <tool_call>\nkey a", ["select 1 2 <tool_call>", "key a"]),
         ("click 1 2 Box<tool_call>type ready<tool_call>type ready", ["click 1 2 Box"]),
         (
+            "click 1 2 Box<tool_call><function=type>ready</function></tool_call>",
+            ["click 1 2 Box"],
+        ),
+        (
             "click 769 223 Month<tool_call>results]\nclick 734 531 July[/results]\n",
             ["click 769 223 Month"],
         ),
@@ -3305,6 +3309,8 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         ("append 268<tool_call>\n<function>\nenter\n</function>", ["append 268"]),
         ("type <tool_call>\n<function=type>\nkey a", []),
         ("enter<tool_call>\n<function=click>\nkey Tab", []),
+        ("enter<tool_call><function=x></function></tool_call>\nkey b", []),
+        ("done<tool_call>\n<function=scroll>", []),
         (
             "type Write <tool_call>\non its own line",
             ["type Write <tool_call>\non its own line"],
