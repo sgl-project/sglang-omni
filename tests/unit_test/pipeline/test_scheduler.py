@@ -27,6 +27,7 @@ import pytest
 import sglang.srt.managers.scheduler as sglang_scheduler_module
 import sglang.srt.managers.scheduler_components.batch_result_processor as batch_result_processor_module
 import sglang.srt.managers.scheduler_components.request_retirer as request_retirer_module
+import sglang.srt.observability.metrics_collector as metrics_collector_module
 import torch
 from prometheus_client import CollectorRegistry, Histogram
 from sglang.srt.disaggregation.mode import DisaggregationMode
@@ -67,11 +68,8 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
-from sglang.srt.observability.metrics_collector import (
-    QueueCount,
-    SchedulerMetricsCollector,
-    SchedulerStats,
-)
+from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
+from sglang.srt.observability.req_time_stats import SchedulerReqTimeStats
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -1382,34 +1380,8 @@ def admission_req(rid: str, token_ids: list[int]) -> SimpleNamespace:
         output_ids=[],
         origin_input_ids=array("q", token_ids),
         origin_input_ids_unpadded=array("q", token_ids),
-        time_stats=SimpleNamespace(
-            wait_queue_entry_time=0.0,
-            trace_ctx=SimpleNamespace(abort=lambda *, abort_info: None),
-        ),
+        time_stats=SchedulerReqTimeStats(),
     )
-
-
-def test_enqueue_built_request_honors_max_queued_requests(monkeypatch) -> None:
-    scheduler, events, aborts = enqueue_limit_scheduler(monkeypatch)
-
-    first, second = admission_req("req-ok", [1]), admission_req("req-reject", [1])
-    for req in (first, second):
-        OmniScheduler.enqueue_built_request(
-            scheduler,
-            SimpleNamespace(request_id=req.rid),
-            False,
-            SimpleNamespace(req=req, enforce_request_limits=False, beam_search=None),
-        )
-
-    assert [req.rid for req in scheduler.waiting_queue] == ["req-ok"]
-    assert first.priority is not None
-    assert second.priority is not None
-    assert events.count("scheduler_queue_enter") == 1
-    reject = scheduler.outbox.get_nowait()
-    assert reject.request_id == "req-reject"
-    assert reject.type == "error"
-    assert "queue is full" in str(reject.data)
-    assert aborts == ["req-reject"]
 
 
 def test_single_row_request_records_phase_latencies(
@@ -1418,7 +1390,8 @@ def test_single_row_request_records_phase_latencies(
     """A completed single-row prefill exports processing and forward latencies."""
     scheduler, _, _ = enqueue_limit_scheduler(monkeypatch)
     registry = CollectorRegistry()
-    collector = SchedulerMetricsCollector.__new__(SchedulerMetricsCollector)
+    collector_type = metrics_collector_module.SchedulerMetricsCollector
+    collector = collector_type.__new__(collector_type)
     collector.labels = {"omni_stage": "asr"}
     collector.queue_time = Histogram(
         "sglang:queue_time_seconds",
@@ -1470,6 +1443,29 @@ def test_single_row_request_records_phase_latencies(
     assert registry.get_sample_value(
         "sglang:queue_time_seconds_sum", {"omni_stage": "asr"}
     ) == pytest.approx(0.002)
+
+
+def test_enqueue_built_request_honors_max_queued_requests(monkeypatch) -> None:
+    scheduler, events, aborts = enqueue_limit_scheduler(monkeypatch)
+
+    first, second = admission_req("req-ok", [1]), admission_req("req-reject", [1])
+    for req in (first, second):
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            SimpleNamespace(request_id=req.rid),
+            False,
+            SimpleNamespace(req=req, enforce_request_limits=False, beam_search=None),
+        )
+
+    assert [req.rid for req in scheduler.waiting_queue] == ["req-ok"]
+    assert first.priority is not None
+    assert second.priority is not None
+    assert events.count("scheduler_queue_enter") == 1
+    reject = scheduler.outbox.get_nowait()
+    assert reject.request_id == "req-reject"
+    assert reject.type == "error"
+    assert "queue is full" in str(reject.data)
+    assert aborts == ["req-reject"]
 
 
 def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> None:
@@ -5424,6 +5420,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
 
     req = SimpleNamespace(
         rid="req-delayed",
+        time_stats=SchedulerReqTimeStats(),
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
@@ -5489,6 +5486,7 @@ def scheduler_with_build_pool(monkeypatch, builder) -> OmniScheduler:
 def built_request(request_id: str) -> SimpleNamespace:
     req = SimpleNamespace(
         rid=request_id,
+        time_stats=SchedulerReqTimeStats(),
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
@@ -7236,6 +7234,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
     sampling_params = SimpleNamespace(max_new_tokens=10, min_new_tokens=0)
     req = SimpleNamespace(
         rid="req-ok",
+        time_stats=SchedulerReqTimeStats(),
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
         sampling_params=sampling_params,
@@ -7283,6 +7282,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
     )
     req = SimpleNamespace(
         rid="req-near-capacity",
+        time_stats=SchedulerReqTimeStats(),
         origin_input_ids=[1] * 9,
         origin_input_ids_unpadded=[1] * 9,
         sampling_params=sampling_params,
@@ -7470,6 +7470,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
     sampling_params = SimpleNamespace(max_new_tokens=3, min_new_tokens=0)
     req = SimpleNamespace(
         rid="req-original",
+        time_stats=SchedulerReqTimeStats(),
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
         sampling_params=sampling_params,
