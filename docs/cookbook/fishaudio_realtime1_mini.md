@@ -4,10 +4,19 @@ Realtime1-Mini answers spoken questions over the `/v1/realtime` WebSocket. By de
 
 ## Install and download checkpoints
 
-On Linux, [install SGLang-Omni from source](../get_started/installation.md#from-source) using a checkout that contains `examples/fish_realtime/session.yaml`. Activate the same environment in each terminal and run the commands from the repository root. You need access to all three Hugging Face repositories.
+Use a checkout that contains `examples/fish_realtime/session.yaml`. Activate the same environment in each terminal and run the commands from the repository root. You need access to all three Hugging Face repositories.
+
+On Ascend, follow the [NPU installation guide](../other_platforms/installation_npu.md#install-sglang-omni). Install the two Descript packages separately because `descript-audiotools` pins `protobuf<3.20`, which conflicts with SGLang.
 
 ```bash
-uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp
+python -m pip install --no-deps descript-audiotools==0.7.2 descript-audio-codec==1.0.0
+python -m pip install aiohttp argbind einops ffmpy flatten-dict hydra-core importlib-resources \
+  julius markdown2 matplotlib pyloudnorm pystoi randomname rich tensorboard torch-stoi
+```
+
+On other Linux systems, [install SGLang-Omni from source](../get_started/installation.md#from-source) and run `uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp`.
+
+```bash
 hf download fishaudio/realtime1-mini-atd --revision 86d58f08907d3c9f304eff936109f586516fb2d2 --local-dir checkpoints/realtime1-mini-atd
 hf download fishaudio/realtime1-mini-thinker --revision ef956067ef3ec89fc59d9391719b5472854d8a59 --local-dir checkpoints/realtime1-mini-thinker
 hf download fishaudio/s2-pro --revision 1de9996b6be38b745688de084d87a5633f714e4e --local-dir checkpoints/s2-pro
@@ -19,7 +28,7 @@ Review the checkpoint code before enabling `trust_checkpoint_code`. Both ATD and
 
 The Thinker loads its BF16 text backbone from the original checkpoint in memory. There is no export step and nothing is written to disk; keep the original Thinker checkpoint because the audio encoder and ATD read from it directly. The voice profile skips extended reasoning so the caller can hear a reply before the next turn. To enable reasoning, add `--thinker.factory.enable_thinking true`.
 
-In BF16 the services need roughly: Thinker ~70 GB, S2-Pro ~27 GB (its smallest KV pool) and the ATD session ~10 GB, about 107 GB together. Two layouts fit this budget. `mem_fraction_static` is a fraction of each card's total memory; if the engine reports that the weights leave no room for the KV cache, raise it, and if a co-located service cannot start, lower it.
+In BF16 the services need roughly: Thinker ~70 GB, S2-Pro ~27 GB (its smallest KV pool) and the ATD session ~10 GB, about 107 GB together. The two CUDA layouts below fit this budget. `mem_fraction_static` is a fraction of each card's total memory; if the engine reports that the weights leave no room for the KV cache, raise it, and if a co-located service cannot start, lower it.
 
 For Intel GPUs, follow the [Realtime1-Mini XPU recipe](../other_platforms/installation_xpu.md#fish-audio-realtime1-mini-turn-based-voice-agent-six-xpus): 24 GB cards need six of them.
 
@@ -80,6 +89,40 @@ CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 sgl-omni serve \
   --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
   --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
   --fish_atd.factory.trust_checkpoint_code true --enable-realtime --host 127.0.0.1 --port 8000
+```
+
+### Option C — two Ascend NPUs (64 GiB each)
+
+Tested on two Ascend910_9362 NPUs with CANN 9.1.0 and SGLang 1.0.0.
+
+Expose the same two NPUs as logical devices 0 and 1 in each terminal. Start the Thinker first with both NPUs free. Wait for `/v1/models` on port 8003 to return HTTP 200 before starting S2-Pro.
+
+Unset `PER_STREAM_QUEUE` for Thinker graph capture and use BF16 recurrent state instead of the FP32 default to match the update kernel.
+
+```bash
+# Thinker on both NPUs
+env -u PER_STREAM_QUEUE OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.runtime_gpu_ids '[0,1]' --thinker.engine.mem_fraction_static 0.92 \
+  --thinker.engine.dtype bfloat16 --thinker.engine.mamba_ssm_dtype bfloat16 \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# S2-Pro on NPU 1
+PER_STREAM_QUEUE=1 OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/configs/s2pro_tts.yaml \
+  --model-path "$PWD/checkpoints/s2-pro" --model-name fishaudio/s2-pro \
+  --preprocessing.gpu 1 --tts_engine.gpu 1 --vocoder.gpu 1 \
+  --tts_engine.engine.mem_fraction_static 0.60 --tts_engine.engine.max_total_tokens 8192 \
+  --host 127.0.0.1 --port 8005
+
+# Session with ATD on NPU 0
+PER_STREAM_QUEUE=1 OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/session.yaml \
+  --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
+  --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
+  --fish_atd.factory.trust_checkpoint_code true \
+  --enable-realtime --host 127.0.0.1 --port 8000
 ```
 
 ## Talk to the server
