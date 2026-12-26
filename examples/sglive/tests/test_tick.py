@@ -399,16 +399,12 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
     [
         ("嗯", None, ["Answer the call"]),
         ("I will be with you in a minute", "ignore", ["Answer the call"]),
-        ("Hang up", "look", ["Answer the call", "Hang up"]),
-        (
-            "Press Enter",
-            "press_key><parameter=key>Enter</parameter",
-            ["Answer the call", "Press Enter"],
-        ),
+        ("What is the weather tomorrow", "other", ["Answer the call"]),
+        ("Hang up", "change", ["Answer the call", "Hang up"]),
         ("Hang up", None, ["Answer the call", "Hang up"]),
     ],
 )
-def test_only_a_request_replaces_the_running_task(
+def test_only_a_change_replaces_the_running_task(
     words: str, route: str | None, tasks: list[str]
 ) -> None:
     """Any words during a task, a hum included, used to end it and become the next one."""
@@ -424,6 +420,7 @@ def test_only_a_request_replaces_the_running_task(
                 await asyncio.sleep(0)
             assert not gateway.task.done() and gateway.executor.may_act.is_set()
             assert [event["text"] for event in client.of("task")] == tasks
+            assert list(gateway.waiting) == ([words] if route == "other" else [])
             await gateway.stop("button")
 
     asyncio.run(run())

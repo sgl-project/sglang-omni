@@ -16,7 +16,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patch_all, patched
+from patching import judge_by, patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -186,6 +186,7 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
                 "session", "Executor", scripted("click 500 500 Save", gate, started)
             ),
             patch.object(routing, "route_request", route),
+            patch.object(routing, "judge_for_task", judge_by(route)),
         ):
             await speak(g)
             for _ in range(300):
@@ -252,6 +253,7 @@ def test_native_typed_correction_wins_over_background_audio(
         session.desktop_connected = True
         route = AsyncMock(return_value={"action": "look"})
         monkeypatch.setattr(routing, "route_request", route)
+        monkeypatch.setattr(routing, "judge_for_task", judge_by(route))
         line = "click 500 500 11am"
         patch_all(monkeypatch, "session", "Executor", scripted(line, gate, started))
         async with session.http:
@@ -328,6 +330,7 @@ def test_ignored_text_during_speech_returns_the_bar_to_the_running_task(
         session, bar = native_session(desktop, panel)
         route = AsyncMock(side_effect=[{"action": "look"}, {"action": "ignore"}])
         monkeypatch.setattr(routing, "route_request", route)
+        monkeypatch.setattr(routing, "judge_for_task", judge_by(route))
         executor = scripted("click 500 500 Save", gate, started)
         patch_all(monkeypatch, "session", "Executor", executor)
         async with session.http:
@@ -390,6 +393,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
         follow_up = "look" if source == "command" else "progress"
         route = AsyncMock(side_effect=[{"action": "look"}, {"action": follow_up}])
         monkeypatch.setattr(routing, "route_request", route)
+        monkeypatch.setattr(routing, "judge_for_task", judge_by(route))
         line = "done Saved" if finish_during_input else "click 500 500 Save"
         patch_all(monkeypatch, "session", "Executor", scripted(line, gate, started))
         async with session.http:
@@ -442,12 +446,10 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 if call.args[0].get("requested")
             ]
             view = panel.view()
-            assert not route.await_args_list[0].kwargs.get("allow_progress")
             if stopping:
                 route.assert_awaited_once()
             else:
                 assert route.await_count == 2
-                assert route.await_args.kwargs["allow_progress"] is True
             if source == "command":
                 assert session.task_text == transcript and not replies
             elif finish_during_input:
