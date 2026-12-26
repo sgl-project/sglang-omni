@@ -309,6 +309,7 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
                                  const std::atomic<bool> &cancel) const {
   ChunkPrompt prompt = EncodePrompt(samples, options);
   ChunkOutput output;
+  output.sample_count = static_cast<int>(samples.size());
   output.reused_prompt_token_count = prompt.caches[0].offset();
   const auto commit = [&](int token_id) {
     return text_.Commit(output, token_id, options, max_new_tokens);
@@ -325,8 +326,7 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
     model_.decoder().DecodePlain(sequence.first_token, sequence.caches, 1.0f,
                                  commit, cancel);
   }
-  return text_.ChunkResult(output, static_cast<int>(samples.size()),
-                           offset_seconds, draft_statistics);
+  return text_.ChunkResult(output, offset_seconds, draft_statistics);
 }
 
 TranscriptionResult
@@ -455,6 +455,7 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
       }
       ChunkPrompt prompt = EncodePrompt(rows[i].samples, *rows[i].options);
       ChunkOutput output;
+      output.sample_count = static_cast<int>(rows[i].samples.size());
       output.reused_prompt_token_count = prompt.caches[0].offset();
       if (draft_.has_value()) {
         draft_sequences.push_back(PrefillWithDraft(
@@ -486,11 +487,10 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
           sequence_rows[index],
           {std::nullopt, std::make_exception_ptr(GenerationCancelled())});
     } else {
-      on_finished(sequence_rows[index],
-                  {text_.ChunkResult(outputs[index],
-                                     static_cast<int>(row.samples.size()),
-                                     row.offset_seconds, statistics),
-                   nullptr});
+      on_finished(
+          sequence_rows[index],
+          {text_.ChunkResult(outputs[index], row.offset_seconds, statistics),
+           nullptr});
     }
   };
   if (draft_.has_value()) {

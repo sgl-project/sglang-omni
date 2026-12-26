@@ -51,6 +51,8 @@ struct MossOptions {
 // Generated ids of a chunk, why decoding stopped, and how much of its prompt
 // was prefilled ahead.
 struct ChunkOutput {
+  // Of the chunk's audio.
+  int sample_count = 0;
   std::vector<int> output_ids;
   omni_common::FinishReason finish_reason = omni_common::FinishReason::kLength;
   int reused_prompt_token_count = 0;
@@ -69,14 +71,16 @@ public:
   bool Commit(ChunkOutput &output, int token_id, const MossOptions &options,
               int max_new_tokens) const;
   omni_common::TranscriptionResult
-  ChunkResult(const ChunkOutput &output, int sample_count,
-              double offset_seconds,
+  ChunkResult(const ChunkOutput &output, double offset_seconds,
               const omni_common::DraftStatistics &draft_statistics) const;
 
 private:
   // Whether the last kTagLoopTokens decode to tags alone, checked every
   // kTagLoopCheckTokens.
   bool IsTagLoop(const std::vector<int> &output_ids) const;
+  // The number of ids through the first of the copies at the end, or all of
+  // them if the end does not repeat.
+  size_t CountWithoutRepeats(std::vector<int> output_ids) const;
   std::vector<int> AudioSpanIds(int audio_token_count) const;
 
   int audio_token_id_;

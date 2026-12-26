@@ -42,6 +42,10 @@ constexpr int kDefaultExtraTokens = 64;
 // About eight empty segments. A transcript has words well inside that.
 constexpr size_t kTagLoopTokens = 128;
 constexpr size_t kTagLoopCheckTokens = 16;
+// Speech has at most 8 tokens a second, timestamps included.
+constexpr size_t kFastestTokensPerSecond = 12;
+constexpr size_t kLeastCopies = 3;
+constexpr size_t kLeastRepeatedTokens = 24;
 constexpr int kDefaultMinTokens = 256;
 constexpr int kDefaultMaxTokens = 8192;
 // Note (XXXXRT666): with independent_chunks, a final pass longer than 65 s is
@@ -393,6 +397,30 @@ bool MossText::IsTagLoop(const std::vector<int> &output_ids) const {
       true));
 }
 
+// note (XXXXRT): copies can differ in their digits, because repeated sentences
+// can have timestamps or count up.
+size_t MossText::CountWithoutRepeats(std::vector<int> output_ids) const {
+  std::replace_if(
+      output_ids.begin(), output_ids.end(),
+      [&](int token_id) {
+        return std::find(digit_token_ids_.begin(), digit_token_ids_.end(),
+                         token_id) != digit_token_ids_.end();
+      },
+      digit_token_ids_.front());
+  const size_t count = output_ids.size();
+  for (size_t unit = 1; kLeastCopies * unit <= count; ++unit) {
+    size_t start = count - unit;
+    while (start > 0 && output_ids[start - 1] == output_ids[start - 1 + unit]) {
+      --start;
+    }
+    if (count - start >= std::max(kLeastRepeatedTokens, kLeastCopies * unit)) {
+      return start + unit;
+    } else {
+    }
+  }
+  return count;
+}
+
 bool MossText::Commit(ChunkOutput &output, int token_id,
                       const MossOptions &options, int max_new_tokens) const {
   if (token_id == im_end_id_ ||
@@ -407,21 +435,35 @@ bool MossText::Commit(ChunkOutput &output, int token_id,
     output.finish_reason = FinishReason::kStop;
     return true;
   } else {
-    return static_cast<int>(output.output_ids.size()) >= max_new_tokens;
   }
+  // note (XXXXRT): the model can repeat a sentence to the budget, mostly on
+  // silence. A person who repeats one does not speak that fast.
+  const bool is_faster_than_speech =
+      output.output_ids.size() * kSampleRate >
+      kFastestTokensPerSecond * static_cast<size_t>(output.sample_count);
+  if (options.stop_on_token_loop && is_faster_than_speech) {
+    const size_t count = CountWithoutRepeats(output.output_ids);
+    if (count < output.output_ids.size()) {
+      output.output_ids.resize(count);
+      output.finish_reason = FinishReason::kStop;
+      return true;
+    } else {
+    }
+  } else {
+  }
+  return static_cast<int>(output.output_ids.size()) >= max_new_tokens;
 }
 
 TranscriptionResult
-MossText::ChunkResult(const ChunkOutput &output, int sample_count,
-                      double offset_seconds,
+MossText::ChunkResult(const ChunkOutput &output, double offset_seconds,
                       const DraftStatistics &draft_statistics) const {
   const std::string raw_text =
       StripUnicodeWhitespace(tokenizer_.Decode(output.output_ids, true));
   TranscriptionResult result;
   result.text = OffsetTimestampTags(raw_text, offset_seconds);
-  result.segments =
-      ParseSegments(raw_text, static_cast<double>(sample_count) / kSampleRate,
-                    offset_seconds);
+  result.segments = ParseSegments(
+      raw_text, static_cast<double>(output.sample_count) / kSampleRate,
+      offset_seconds);
   result.generated_token_count = static_cast<int>(output.output_ids.size());
   result.finish_reason = output.finish_reason;
   result.draft_statistics = draft_statistics;
