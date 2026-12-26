@@ -226,6 +226,24 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+def test_send_rechecks_the_address_after_confirmation() -> None:
+    """A confirmation for the original recipient allowed sending to a different one."""
+
+    async def check(page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert "a@b.c" in question["target"]
+            await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(MAIL, check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
@@ -635,7 +653,7 @@ def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
     run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
 
 
-@pytest.mark.parametrize("option", ["B", "missing"])
+@pytest.mark.parametrize("option", ["B", "missing", "C"])
 def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
     """The open picker covered the next checkbox when the model retried a selection."""
 
@@ -653,12 +671,71 @@ def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) ->
             with pytest.raises(PlaywrightError, match="no option"):
                 await runner.execute(action)
             assert await dropdown.input_value() == "A"
+        elif option == "C":
+            with pytest.raises(PlaywrightError, match="greyed out"):
+                await runner.execute(action)
+            assert await dropdown.input_value() == "A"
         else:
             await runner.execute(action)
             assert await dropdown.input_value() == option
         assert not await dropdown.evaluate("e=>e.matches(':open')")
 
-    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>B<option disabled>C</select>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("closes", ["popup.hidden = true", "popup.remove()"])
+def test_select_in_a_popup_that_closes_when_the_focus_leaves(closes: str) -> None:
+    """Closing the picker takes the focus away for a moment, and such a popup was gone before the option was chosen."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.title() == "B"
+
+    run_on_page(
+        f'<div id=popup><select style="{PLACE}"><option>A<option>B</select></div>'
+        "<script>popup.onchange = event => document.title = event.target.value;"
+        f"popup.addEventListener('focusout', () => {{ {closes} }})</script>",
+        check,
+    )
+
+
+def test_select_of_an_option_that_opens_another_page() -> None:
+    """The page that had the picker is gone by then, and there is nothing left to close."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        await page.route(
+            "http://jump.test/*",
+            lambda route: route.fulfill(
+                content_type="text/html", body="<title>there</title>"
+            ),
+        )
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        await page.wait_for_url("http://jump.test/b")
+
+    run_on_page(
+        f'<select style="{PLACE}" onchange="location=this.value">'
+        "<option value=http://jump.test/a>A<option value=http://jump.test/b>B</select>",
+        check,
+    )
 
 
 def test_select_leaves_a_closed_picker_alone() -> None:

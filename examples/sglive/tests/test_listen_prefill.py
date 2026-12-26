@@ -5,8 +5,6 @@ import io
 import itertools
 import json
 import os
-import subprocess
-import sys
 import unittest
 from array import array
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +15,7 @@ from gateway.executor.requests import data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import options, routing, speech
 from gateway.session.gateway import Gateway
+from gateway.session.listen_ahead import AsrPartials, ListenAhead
 from gateway.session.memory import EventKind
 from patching import judge_by, patched
 from PIL import Image
@@ -157,7 +156,16 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         left = asyncio.all_tasks() - self.tasks_before - {asyncio.current_task()}
         self.assertEqual(left, set())
 
+    def enable_listen_ahead(self) -> ListenAhead:
+        self.patch("session", "LISTEN_AHEAD", True)
+        planner = ListenAhead(self.gateway)
+        self.gateway.listen_ahead = planner
+        self.gateway.partials = AsrPartials(self.gateway, planner)
+        return planner
+
     async def test_speech_start_warms_the_screen_and_step_0_shares_it(self) -> None:
+        self.enable_listen_ahead()
+        self.patch("executor", "EVENT_DRIVEN", True)
         self.gates[0] = asyncio.Event()
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: self.warm)
@@ -174,19 +182,38 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.uploads(), ["start", "end"] * 2)
         await self.finish()
         step = self.steps[0]
+        self.assertTrue(self.gateway.executor.adaptive_wait_enabled())
         self.assertTrue(text_of(step).startswith(text_of(self.warm[0]) + self.heard))
         self.assertEqual(image_of(step), image_of(self.warm[0]))
-        self.assertEqual(step["messages"][0], self.warm[0]["messages"][0])
+        self.assertIn(executor.WAIT_INSTRUCTION, step["messages"][0]["content"])
+        for warm in self.warm:
+            self.assertEqual(step["messages"][0], warm["messages"][0])
         self.assertEqual(self.prefilled(), [True])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_drafting_does_not_write_replies_while_the_user_speaks(self) -> None:
+        self.patch("executor", "EVENT_DRIVEN", True)
         self.patch("executor", "DRAFT_STEPS", True)
         await self.gateway.on_mic(LOUD)
+        self.assertFalse(self.gateway.screen.drafts)
         await self.until(lambda: "end 1" in self.log or self.steps)
         self.assertEqual(self.steps, [])
+        self.assertEqual(
+            [text_of(body) for body in self.warm], [EMPTY_HEAD, EMPTY_HEAD + "-"]
+        )
         await self.finish()
+        self.assertTrue(self.gateway.executor.adaptive_wait_enabled())
         self.assertEqual(self.prefilled(), [True])
+        self.assertEqual(len(self.steps), 2)
+        self.page.keyboard.type.assert_awaited_once_with("hello")
+        self.assertEqual(
+            [
+                call.args[0]["answer"]
+                for call in self.gateway.broadcast.await_args_list
+                if call.args[0]["type"] == "done"
+            ],
+            ["ok"],
+        )
 
     async def test_head_carries_a_stopped_request_and_follows_it(self) -> None:
         memory = self.gateway.memory
@@ -285,6 +312,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.prefilled(), [True])
 
     async def test_a_different_screen_at_step_0_is_not_reused(self) -> None:
+        self.patch("executor", "EVENT_DRIVEN", True)
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log)
         await self.silence(2)
@@ -292,6 +320,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.page.screenshot.return_value = fresh
         await self.finish()
         self.assertEqual(self.prefilled(), [False])
+        self.assertEqual(len(self.steps), 2)
         self.assertEqual(image_of(self.steps[0]), data_url(fresh))
 
     async def test_nothing_is_sent_while_a_request_is_pending(self) -> None:
@@ -596,16 +625,49 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
                 await self.gateway.stop("button")
                 self.gateway.memory.reset()
 
-    def test_the_gateway_does_not_start_together_with_listen_ahead(self) -> None:
-        started = subprocess.run(
-            [sys.executable, "-c", "import gateway.server"],
-            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            env={**os.environ, "LISTEN_PREFILL": "1", "LISTEN_AHEAD": "1"},
-            capture_output=True,
-            text=True,
-        )
-        self.assertNotEqual(started.returncode, 0)
-        self.assertIn("cannot be used together", started.stderr)
+    async def test_listen_ahead_takes_over_screen_prefill(self) -> None:
+        self.patch("executor", "EVENT_DRIVEN", True)
+        planner = self.enable_listen_ahead()
+        self.gates[0] = asyncio.Event()
+        self.step_gate.clear()
+        self.replies = iter(["progress planning", "type hello", "done ok"])
+
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: self.running == 1)
+        screen, capture = self.gateway.screen, self.gateway.screen_task
+        (prefill,) = screen.inflight.values()
+
+        await planner.hear("fi", False)
+        self.assertIsNone(planner.job)
+        self.assertIs(self.gateway.screen, screen)
+        self.assertIs(self.gateway.screen_task, capture)
+        self.assertFalse(prefill.done())
+
+        await planner.hear("fill the name", False)
+        self.assertIsNone(self.gateway.screen)
+        self.assertIsNone(self.gateway.screen_task)
+        await self.until(lambda: self.steps)
+        self.assertIn("fill the name", text_of(self.steps[0]))
+        self.assertEqual(self.steps[0]["messages"][0], self.warm[0]["messages"][0])
+        await asyncio.gather(capture, prefill, return_exceptions=True)
+        self.assertTrue(capture.cancelled())
+        self.assertTrue(prefill.cancelled())
+        self.assertEqual(self.running, 0)
+
+        self.step_gate.set()
+        await asyncio.wait_for(planner.job, 5)
+        await self.gateway.on_mic(LOUD)
+        self.assertIsNone(self.gateway.screen_task)
+        await self.finish()
+        self.assertEqual(self.prefilled(), [None])
+        self.assertEqual(len(self.warm), 1)
+
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: "end 2" in self.log)
+        self.assertIsNotNone(self.gateway.screen)
+        self.assertIsNot(self.gateway.screen, screen)
+        await self.gateway.stop("button")
+        await self.assert_no_leak()
 
     async def test_flag_off_sends_only_the_steps(self) -> None:
         with patch.object(speech, "LISTEN_PREFILL", False):

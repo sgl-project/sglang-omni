@@ -571,6 +571,10 @@ def test_type_replaces_and_append_adds_at_the_end(
         ("<input maxlength=3 value=Old>", 'append_json "\\ud83d"'),
         ("<textarea maxlength=4>Old</textarea>", "append AB"),
         ("<input maxlength=0 value=Old>", "type A"),
+        (
+            "<input maxlength=4 value=Old><input maxlength=2><input maxlength=2>",
+            "type 20260201",
+        ),
     ],
 )
 def test_maxlength_stops_typing_before_selection_and_the_next_key(
@@ -594,6 +598,143 @@ def test_maxlength_stops_typing_before_selection_and_the_next_key(
         assert "key Tab" not in texts[1] and "Old" not in texts[1]
 
     run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "command,fields,expected",
+    [
+        (
+            "type 01022026",
+            ["maxlength=2", "maxlength=2 type=tel", "maxlength=4"],
+            ["01", "02", "2026"],
+        ),
+        (
+            'append_json "20260201"',
+            ["maxlength=4", "maxlength=2", "maxlength=2"],
+            ["2026", "02", "01"],
+        ),
+        (
+            "append 0123456789",
+            ["maxlength=3 type=tel", "maxlength=3", "maxlength=4"],
+            ["012", "345", "6789"],
+        ),
+        ('type_json "AZ34BCD9"', ["maxlength=4", "maxlength=4"], ["AZ34", "BCD9"]),
+        ('type_json "A😀BC"', ["maxlength=3", "maxlength=2"], ["A😀", "BC"]),
+        ("type 123", ["maxlength=1 value=9", ""], ["1", "23"]),
+        (
+            "append 12",
+            ["maxlength=1 type=password", "maxlength=1 type=password"],
+            ["1", "2"],
+        ),
+    ],
+)
+def test_maxlength_follows_the_page_across_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    fields: list[str],
+    expected: list[str],
+) -> None:
+    """The first field's limit blocked a full date, phone number or serial key."""
+    boxes = "-".join(f"<label><input {field}></label>" for field in fields)
+    content = f"""{boxes}<button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    fields.forEach((field, index) => field.addEventListener(field.type === 'tel' ? 'keyup' : 'input', () => {{
+        if (field.value.length === field.maxLength) fields[index + 1]?.focus();
+    }}));
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == expected
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "advance", ["setTimeout(go, 0)", "requestAnimationFrame(go)", "setTimeout(go, 30)"]
+)
+def test_maxlength_waits_for_the_page_to_advance(
+    monkeypatch: pytest.MonkeyPatch, advance: str
+) -> None:
+    """Typing stopped after the day when a date form moved focus on a later turn."""
+    content = f"""<input maxlength=2>/<input maxlength=2>/<input maxlength=4>
+    <button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    for (const field of [fields[0], fields[1]]) field.oninput = () => {{
+        if (field.value.length !== field.maxLength) return;
+        const go = () => field.nextElementSibling.focus();
+        {advance};
+    }};
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["12", "03", "2026"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, ["type 12032026\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "first,second,move,expected,progress",
+    [
+        (1, "", "", ["1", ""], "1 of 5"),
+        (2, "", "next.focus()", ["12", "34"], "4 of 5"),
+        (2, "value=Keep", "next.focus()", ["12", "Keep"], "2 of 5"),
+        (2, "type=password", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "readonly", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "", "this.blur()", ["12", ""], "2 of 5"),
+        (3, "", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "form=other", "next.focus()", ["12", ""], "2 of 5"),
+    ],
+)
+def test_maxlength_stops_at_a_partial_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    first: int,
+    second: str,
+    move: str,
+    expected: list[str],
+    progress: str,
+) -> None:
+    """A truncated code was reported as complete and the next key still ran."""
+    content = f"""<input id=start maxlength={first}><input id=next maxlength=2 {second}>
+    <form id=other></form><script>
+    start.focus();
+    start.oninput = function() {{
+        if (this.value.length === 2) {{ {move} }}
+    }};
+    </script>"""
+    events = []
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == expected
+        assert "FAILED:" in texts[1] and progress in texts[1]
+        assert "key Tab" not in texts[1] and "Keep" not in texts[1]
+        actions = [event for event in events if event["type"] == "action"]
+        assert [event["status"] for event in actions] == ["failed"]
+        assert progress in actions[0]["message"]
+
+    run_script(
+        monkeypatch, ["type 12345\nkey Tab\n", "done"], check, content, events=events
+    )
 
 
 @pytest.mark.parametrize("command", ["type abcd", 'append_json "abcd"'])

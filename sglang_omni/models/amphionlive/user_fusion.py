@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 
@@ -75,6 +78,7 @@ class BandedWindowLayer(nn.Module):
             pass
         self.attention_head_count: int = attention_head_count
         self.lookback: int = lookback_frames
+        self.avoid_cudnn: bool = False
         self.norm1: nn.LayerNorm = nn.LayerNorm(model_dimension)
         self.qkv: nn.Linear = nn.Linear(model_dimension, 3 * model_dimension)
         self.out_proj: nn.Linear = nn.Linear(model_dimension, model_dimension)
@@ -143,12 +147,19 @@ class BandedWindowLayer(nn.Module):
             )
         else:
             pass
-        attention_output = F.scaled_dot_product_attention(
-            attention_queries,
-            attention_keys,
-            attention_values,
-            attn_mask=attention_mask,
+        # note (wangzihao): cuDNN can build a new attention plan for each history length as the audio window fills.
+        attention_backend = (
+            sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
+            if self.avoid_cudnn
+            else nullcontext()
         )
+        with attention_backend:
+            attention_output = F.scaled_dot_product_attention(
+                attention_queries,
+                attention_keys,
+                attention_values,
+                attn_mask=attention_mask,
+            )
         if query_length < sequence_length:
             residual_features = sequence_features[:, -query_length:]
         else:
