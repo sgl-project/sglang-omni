@@ -97,7 +97,7 @@ It listens on 127.0.0.1 only and takes 16 kHz mono WAV files of up to 115 second
 curl -F file=@recording.wav http://127.0.0.1:8000/v1/audio/transcriptions
 ```
 
-The server is made for one user who dictates. It remembers the last recording, and if the next one starts with the same samples, it continues from there. So a client gets previews by sending the recording so far with the field `preview=true`, and the final text by sending the whole recording. A new request stops a preview that still runs. It has not been built on Windows yet.
+The server is made for one user who dictates. It remembers the last recording, and if the next one starts with the same samples, it continues from there. So a client gets previews by sending the recording so far with the field `preview=true`, and the final text by sending the whole recording. A new request stops a preview that still runs. The models sometimes repeat a sentence until the token limit, mostly on silence. The server stops them once the text ends in three copies and has more than 12 tokens for each second of audio, which is faster than anyone speaks, and keeps one copy. It has not been built on Windows yet.
 
 ### Compare it with MLX
 

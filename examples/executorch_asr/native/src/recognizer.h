@@ -127,6 +127,7 @@ private:
   std::optional<Program> decoder_;
   Vocabulary vocabulary_;
   std::vector<int64_t> stop_tokens_;
+  std::vector<int64_t> digit_tokens_;
   std::vector<int64_t> prompt_start_;
   std::vector<int64_t> prompt_end_;
   std::optional<LogMel> log_mel_;

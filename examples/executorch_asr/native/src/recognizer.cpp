@@ -27,6 +27,10 @@ using executorch::extension::TensorPtr;
 constexpr size_t kLeastSamples = kSampleRate / 10;
 // The prefill takes 1500 audio rows, and Qwen3-ASR has 13 for each second.
 constexpr int kMostSeconds = 115;
+// Speech in the test corpus has at most 8 tokens for each second.
+constexpr size_t kMostTokensPerSecond = 12;
+constexpr size_t kLeastCopies = 3;
+constexpr size_t kLeastRepeatedTokens = 24;
 constexpr int kMaxProposedTokens = 32;
 constexpr int kGuessSearchTokens = 16;
 constexpr int kPrefillStepRows = 32;
@@ -82,6 +86,30 @@ DeviceMemory OnDevice(const std::vector<Value> &values) {
   CopyToDevice(memory.get(), values.data(), values.size() * sizeof(Value));
   WaitForDevice();
   return memory;
+}
+
+// The number of tokens through the first of the copies at the end, or all of
+// them if the end does not repeat. Copies can differ in their digits, because
+// repeated sentences can have timestamps or count up.
+size_t CountWithoutRepeats(std::vector<int64_t> tokens,
+                           const std::vector<int64_t> &digits) {
+  std::replace_if(
+      tokens.begin(), tokens.end(),
+      [&](int64_t token) {
+        return std::find(digits.begin(), digits.end(), token) != digits.end();
+      },
+      digits.front());
+  for (size_t unit = 1; kLeastCopies * unit <= tokens.size(); ++unit) {
+    size_t start = tokens.size() - unit;
+    while (start > 0 && tokens[start - 1] == tokens[start - 1 + unit]) {
+      --start;
+    }
+    if (tokens.size() - start >=
+        std::max(kLeastRepeatedTokens, kLeastCopies * unit)) {
+      return start + unit;
+    }
+  }
+  return tokens.size();
 }
 
 // The words after the language that Qwen3-ASR names first, with single spaces.
@@ -205,6 +233,8 @@ Recognizer::Recognizer(const std::filesystem::path &folder,
   }
 
   stop_tokens_ = vocabulary_.Ids({"<|im_end|>", "<|endoftext|>"});
+  digit_tokens_ =
+      vocabulary_.Ids({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
   std::vector<std::string> prompt_start = {"<|im_start|>", "system", "\n"};
   std::vector<std::string> prompt_end = {"<|audio_end|>"};
   if (is_moss_) {
@@ -655,6 +685,15 @@ Transcription Recognizer::Transcribe(const std::vector<float> &samples,
     ++result.round_count;
     for (int i = 0; i <= accepted && !IsStop(tokens.back()); ++i) {
       tokens.push_back(predicted[i]);
+    }
+    // note (XXXXRT): the models can repeat a sentence until the limit, mostly
+    // on silence. A person who repeats one does not speak that fast.
+    if (tokens.size() * kSampleRate > kMostTokensPerSecond * samples.size()) {
+      const size_t count = CountWithoutRepeats(tokens, digit_tokens_);
+      if (count < tokens.size()) {
+        tokens.resize(count);
+        break;
+      }
     }
   }
   result.encode_ms = MsBetween(started, encoded);
