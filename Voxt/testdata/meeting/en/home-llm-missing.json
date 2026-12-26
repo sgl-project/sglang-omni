@@ -889,7 +889,7 @@
         "id": "home-llm",
         "role": "Polishes, translates and writes",
         "name": "No AI service yet",
-        "state": "Translate and Ask need one",
+        "state": "Translate and Rewrite need one",
         "status": "warning",
         "action": "Set up…",
         "fix": "language-models"
@@ -899,7 +899,7 @@
       {
         "id": "ai",
         "title": "Set up AI polish",
-        "text": "Removes ums and repeats. Translate and Ask need it too",
+        "text": "Removes ums and repeats. Translate and Rewrite need it too",
         "action": "Set up…"
       },
       {

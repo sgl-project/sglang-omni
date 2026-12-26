@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "改写",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -127,7 +127,7 @@
           {
             "id": "mouseMiddle",
             "title": "鼠标中键 + fn ⇧",
-            "about": "鼠标中键 + fn ⇧：单击滚轮转录，fn ⌃ 提问。鼠标快捷键需要辅助功能权限。"
+            "about": "鼠标中键 + fn ⇧：单击滚轮转录，fn ⌃ 改写。鼠标快捷键需要辅助功能权限。"
           },
           {
             "id": "",
@@ -222,7 +222,7 @@
           "feature": "rewrite",
           "index": 0,
           "while_recording": false,
-          "title": "提问",
+          "title": "改写",
           "icon": "rewrite",
           "key_text": "A",
           "trigger_text": "点按",
@@ -230,12 +230,12 @@
           "triggers": true,
           "key": {
             "id": "rewrite/0",
-            "label": "提问",
+            "label": "改写",
             "text": "A"
           },
           "second": {
             "id": "rewrite/0/second",
-            "label": "快捷键 1: 提问",
+            "label": "快捷键 1: 改写",
             "text": "A"
           },
           "has_shortcut": true,
@@ -367,7 +367,7 @@
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",
-          "label": "提问",
+          "label": "改写",
           "text": ""
         },
         "transcribe": {

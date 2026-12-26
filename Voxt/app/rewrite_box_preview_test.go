@@ -177,7 +177,7 @@ func TestBoxTwoPastedBlocksKeepTrailingEditorVisible(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, ok := tt.Find("More text for Ask")
+	editor, ok := tt.Find("More text for the rewrite")
 	if !ok || editor.H <= 0 || editor.Y < 0 || editor.Y+editor.H > boxWinH {
 		t.Fatalf("the trailing editor is clipped: bounds %+v, present %v, window height %d", editor, ok, boxWinH)
 	}
@@ -193,7 +193,7 @@ func TestBoxLimitStaysVisibleWithEarlierInputs(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, editorOK := tt.Find("More text for Ask")
+	editor, editorOK := tt.Find("More text for the rewrite")
 	limit, limitOK := tt.Find("At most 4 images")
 	if !editorOK || !limitOK || limit.Y < 0 || limit.Y+limit.H > editor.Y {
 		t.Fatalf("the image limit is clipped: limit %+v (present %v), editor %+v (present %v)", limit, limitOK, editor, editorOK)

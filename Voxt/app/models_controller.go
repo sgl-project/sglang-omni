@@ -346,10 +346,39 @@ func (a *app) assignmentStateInput() *modelAssignmentStateInput {
 		return nil
 	}
 	_, remote := a.setupOf(assign.kind, assign.id)
+	unready := map[string]string{}
+	for _, feature := range assignmentFeatures {
+		id := assignmentModelID(&a.prefs, assign.kind, feature)
+		unready[id] = a.unreadyModelText(assign.kind, id)
+	}
 	return &modelAssignmentStateInput{
 		Kind: assign.kind, ID: assign.id, Installed: a.installed(assign.kind), Settings: a.prefs,
-		Selected: assign.selected, Remote: remote,
+		Selected: assign.selected, Remote: remote, Unready: unready,
 	}
+}
+
+// unreadyModelText is a model's name and what it lacks, for one that is
+// chosen but cannot be used now.
+func (a *app) unreadyModelText(kind local.Kind, id string) string {
+	translator := i18n.CurrentTranslator()
+	name := uitext.ModelNameFor(translator, id)
+	if _, ok := models.Lookup(id); ok && !a.modelStatus[id].Installed {
+		return uitext.JoinFor(translator, name, translator.T("Not downloaded"))
+	}
+	service := lookupService(kind, id)
+	if name != id || service.name == id {
+		return name
+	}
+	setup, configured := a.setupOf(kind, id)
+	missing := ""
+	if configured {
+		missing = a.setupMissing(kind, setup)
+	}
+	card := buildRemoteProviderCardState(translator, remoteServiceStateInput{Service: service, Setup: setup, Configured: configured, Missing: missing})
+	if configured && missing == "" {
+		return card.Name
+	}
+	return uitext.JoinFor(translator, card.Name, card.StatusText)
 }
 
 type speechContextState struct {

@@ -67,7 +67,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 		{name: "assign unsupported", fixture: "en/models-assign-llm", wantText: "This model does not support this feature."},
 		{name: "assign cleanup off", fixture: "en/models-assign-cleanup-off", wantText: "Clean-up is off. This model will be used when you turn it on."},
 		{name: "assign unavailable", fixture: "en/models-assign-unavailable", wantText: "This model is no longer available. Close this dialog and set it up again."},
-		{name: "assign toggle disables apply", fixture: "en/models-assign-asr", steps: historySteps("Apply model to Transcribe", "Apply model to Ask"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "assign toggle disables apply", fixture: "en/models-assign-asr", steps: historySteps("Apply model to Transcribe", "Apply model to Rewrite"), check: func(t *testing.T, host *meetingDemoHost) {
 			state := host.modelsViewState()
 			if state.Assignment == nil || state.Assignment.CanApply {
 				t.Fatal("Apply stays enabled with nothing checked")
@@ -76,7 +76,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 				t.Fatal("disabled Apply accepted a click")
 			}
 		}},
-		{name: "assign toggle enables apply", fixture: "en/models-assign-asr", steps: historySteps("Apply model to Transcribe", "Apply model to Ask", "Apply model to Transcribe"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "assign toggle enables apply", fixture: "en/models-assign-asr", steps: historySteps("Apply model to Transcribe", "Apply model to Rewrite", "Apply model to Transcribe"), check: func(t *testing.T, host *meetingDemoHost) {
 			state := host.modelsViewState()
 			if state.Assignment == nil || !state.Assignment.CanApply {
 				t.Fatal("Apply stays disabled with Transcribe checked again")

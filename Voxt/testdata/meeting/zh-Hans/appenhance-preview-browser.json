@@ -33,7 +33,7 @@
         },
         {
           "id": "rewrite",
-          "label": "提问",
+          "label": "改写",
           "checked": true
         }
       ],
@@ -88,7 +88,7 @@
       "transcribe_cleanup": "default",
       "title": "Browser work",
       "where": "Google Chrome",
-      "use": "转录、提问",
+      "use": "转录、改写",
       "facts": [
         {
           "name": "指令",
@@ -96,7 +96,7 @@
         },
         {
           "name": "用于",
-          "text": "转录、提问"
+          "text": "转录、改写"
         },
         {
           "name": "AI 整理",

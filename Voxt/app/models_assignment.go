@@ -5,6 +5,7 @@ package main
 // drawing is in models_assignment_dialog.go.
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -62,6 +63,8 @@ type modelAssignmentStateInput struct {
 	Settings  settings.Settings
 	Selected  [4]bool
 	Remote    bool
+	// Unready names the chosen models that cannot be used now, by id.
+	Unready map[string]string
 }
 
 func buildModelAssignmentViewState(translator *i18n.Translator, input modelAssignmentStateInput) modelAssignmentViewState {
@@ -108,7 +111,7 @@ func assignmentRowViewState(translator *i18n.Translator, input modelAssignmentSt
 }
 
 // assignmentCurrentLabel is the model a feature uses now: its name, the
-// automatic choice, or the id of a model that is gone.
+// automatic choice, or what is wrong with one that cannot be used.
 func assignmentCurrentLabel(translator *i18n.Translator, input modelAssignmentStateInput, feature string) string {
 	ready := local.ForFeature(input.Installed, feature)
 	_, automatic := modelOptionsFor(translator, ready, ready)
@@ -119,7 +122,7 @@ func assignmentCurrentLabel(translator *i18n.Translator, input modelAssignmentSt
 	case found:
 		return model.Name
 	default:
-		return translator.T("Unavailable: %s", current)
+		return translator.T("Unavailable: %s", cmp.Or(input.Unready[current], current))
 	}
 }
 
