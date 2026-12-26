@@ -477,9 +477,12 @@ def synthetic_run(
     root: Path,
     case: ReplayCase,
     judgements: dict[str, dict[str, object]] | None = None,
+    findings: list[Finding] | None = None,
 ) -> Path:
-    """A saved run of one complete review of the port and flag findings, as replay writes it, with no repository or model."""
-    report = complete_report(case, [PORT_FINDING, FLAG_FINDING])
+    """A saved run of one complete review of the port and flag findings, or of these findings, as replay writes it, with no repository or model."""
+    report = complete_report(
+        case, findings if findings is not None else [PORT_FINDING, FLAG_FINDING]
+    )
     (root / case.sample_id).mkdir(parents=True)
     (root / case.sample_id / "report.json").write_text(
         report.model_dump_json(indent=2), encoding="utf-8"
@@ -940,6 +943,53 @@ def test_a_stale_question_offers_only_replacing_labels_the_case_scores(
         )
         assert answered.results[0].stale_match_decisions() == []
         assert answered.results[0].undecided == []
+
+
+@pytest.mark.parametrize(
+    ("finding", "replacing_note", "shown"),
+    [
+        pytest.param(
+            FLAG_FINDING,
+            FLAG_NOTE,
+            ["flag-new"],
+            id="a replacing label the finding is a candidate for",
+        ),
+        pytest.param(
+            claimed(5, "This sentence uses the passive voice twice."),
+            OTHER_NOTE,
+            ["port", "flag-new"],
+            id="a candidate and a replacing label",
+        ),
+    ],
+)
+def test_a_stale_question_shows_its_candidates_then_the_replacing_labels_once(
+    tmp_path: Path, finding: Finding, replacing_note: str, shown: list[str]
+) -> None:
+    """The question about a decision on a retired label shows the labels the finding is a candidate for, then the labels that replaced the retired one and that it is not a candidate for already, so each label appears once and the candidates come first."""
+    case = make_case("a" * 40, "b" * 40, defects=FLAG_DEFECT)
+    run = synthetic_run(tmp_path / "run", case, findings=[finding])
+    replacing = flag_label("flag-new", note=replacing_note, replaces=["flag"])
+    replaced = case.model_copy(update={"labeled_defects": [*PORT_ONLY, replacing]})
+
+    rescore_run(
+        [replaced],
+        run,
+        tmp_path / "asked",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions={
+            (case.sample_id, case.head_commit_sha): {finding_key(finding): "flag"}
+        },
+    )
+
+    questions = read_json(tmp_path / "asked/undecided.json")
+    assert isinstance(questions, list)
+    [question] = questions
+    assert (question["ambiguity"], question["stale_decision"]) == (
+        "stale_decision",
+        "flag",
+    )
+    assert [label["defect_id"] for label in question["labels"]] == shown
 
 
 # A person's decision outranks a judge verdict on the same finding, also once
