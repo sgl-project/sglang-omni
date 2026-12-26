@@ -789,18 +789,27 @@ class FunCosyVoice3StreamingVocoderScheduler(
         else:
             pass
         frame_count = 0
+        # The prompts this step adds to the pool: the first stream of each solves it for the others.
+        new_prompts: set[bytes | None] = set()
         for index, (_, state) in enumerate(ranked):
-            if state.next_decode() == "leftover":
-                token_count = len(state.tokens) - state.token_offset
-            else:
-                token_count = state.hop_len
+            is_final = state.next_decode() == "leftover"
+            token_count = int(state.prompt_token.shape[1]) + (
+                len(state.tokens) if is_final else state.token_offset + state.hop_len
+            )
             if state.flow_cache is not None:
-                pass
-            elif state.prompt_key in flow.prefix_pool.prompts:
-                token_count += self.token_hop_len
+                cached_frames = state.flow_cache[0].committed_frames
+            elif (
+                state.prompt_key in flow.prefix_pool.prompts
+                or state.prompt_key in new_prompts
+            ):
+                cached_frames = self.shared_prompt_frames(state, is_final)
             else:
-                token_count += int(state.prompt_token.shape[1])
-            frame_count += token_count * flow.token_mel_ratio
+                cached_frames = 0
+                if is_final:
+                    pass
+                else:
+                    new_prompts.add(state.prompt_key)
+            frame_count += token_count * flow.token_mel_ratio - cached_frames
             if frame_count > STEP_FRAME_LIMIT and index > 0:
                 return ranked[:index]
             else:

@@ -13,6 +13,7 @@ import torch
 from sglang_omni.models.fun_cosyvoice3 import stages, streaming_vocoder
 from sglang_omni.models.fun_cosyvoice3.model_runner import FunCosyVoice3ModelRunner
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
+from sglang_omni.models.fun_cosyvoice3.prefix_cache import BLOCK_FRAMES, PrefixCacheRow
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
     CosyVoice3SGLangRequestData,
 )
@@ -28,6 +29,7 @@ from sglang_omni.models.fun_cosyvoice3.streaming import (
     tokens_needed_for_causal_chunk,
 )
 from sglang_omni.models.fun_cosyvoice3.streaming_vocoder import (
+    CosyVoice3StreamState,
     FunCosyVoice3StreamingVocoderScheduler,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
@@ -1125,7 +1127,11 @@ def test_a_step_starts_new_streams_before_buffered_ones_up_to_its_frame_limit(
     states["buffered"].speech_offset = 10 * scheduler.sample_rate
     states["behind"].speech_offset = 0
     for request_id in ("buffered", "behind"):
-        states[request_id].flow_cache = object()
+        # The prompt and the hop already served.
+        cache_row = PrefixCacheRow(
+            committed_frames=2 * TOKEN_HOP_LEN * scheduler.vocoder.flow.token_mel_ratio
+        )
+        states[request_id].flow_cache = (cache_row, cache_row)
 
     def step() -> list[str]:
         return [request_id for request_id, _ in scheduler.select_step_participants()]
@@ -1145,12 +1151,51 @@ def test_a_step_starts_new_streams_before_buffered_ones_up_to_its_frame_limit(
     ):
         monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
         assert step() == order[:count]
-    # A prompt the cache already holds leaves only its last chunk to solve.
-    scheduler.vocoder.flow.prefix_pool.prompts[None] = object()
-    monkeypatch.setattr(
-        streaming_vocoder, "STEP_FRAME_LIMIT", hop_frames + 4 * TOKEN_HOP_LEN * ratio
+
+
+def test_the_frame_limit_counts_the_frames_a_flow_step_solves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, scheduler = make_scheduler()
+    flow = scheduler.vocoder.flow
+    flow.prefix_pool = SimpleNamespace(prompts={b"known": object()})
+    flow.packed_estimator = SimpleNamespace(chunk_size=BLOCK_FRAMES)
+    # 150 prompt frames, of which streams share the first 100.
+    prompt_token = torch.zeros(1, 75, dtype=torch.int32)
+    # 180 frames served, of which the cache keeps the whole blocks; the hop ends at 260.
+    cache_row = PrefixCacheRow(committed_frames=150)
+    ongoing = CosyVoice3StreamState(
+        tokens=[0] * 58,
+        token_offset=15,
+        hop_len=40,
+        prompt_token=prompt_token,
+        prompt_key=b"known",
+        flow_cache=(cache_row, cache_row),
     )
-    assert step() == order[:3]
+    without_cache = dataclasses.replace(ongoing, flow_cache=None)
+    first_and_last = CosyVoice3StreamState(
+        tokens=[0] * 20, prompt_token=prompt_token, prompt_key=b"known", done=True
+    )
+    first_of_a_prompt, second_of_a_prompt = (
+        CosyVoice3StreamState(
+            tokens=[0] * 28, prompt_token=prompt_token, prompt_key=b"new"
+        )
+        for _ in range(2)
+    )
+    rows = [
+        (ongoing, 260 - 150),
+        (without_cache, 260 - 100),
+        (first_and_last, 190),
+        (first_of_a_prompt, 200),
+        (second_of_a_prompt, 200 - 100),
+    ]
+    ranked = [(str(index), state) for index, (state, _) in enumerate(rows)]
+    frame_count = 0
+    for index, (_, frames) in enumerate(rows):
+        frame_count += frames
+        for limit, count in ((frame_count, index + 1), (frame_count - 1, index)):
+            monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
+            assert len(scheduler.limit_step(ranked)) == max(count, 1)
 
 
 def test_a_wide_row_shares_one_step_with_short_rows_at_their_own_lengths() -> None:
