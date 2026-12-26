@@ -269,7 +269,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 					}
 					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
 				} else if browserProblem != "" {
-					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Warn: true, Progress: -1}
+					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Button: i18n.T("Task settings"), Action: taskFixBrowser, Warn: true, Progress: -1}
 				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
