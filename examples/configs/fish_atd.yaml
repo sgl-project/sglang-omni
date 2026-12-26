@@ -1,0 +1,10 @@
+config_cls: FishAtdPipelineConfig
+name: fish-atd
+model_path: fishaudio/realtime1-mini-atd
+unit_ms: 40
+
+stages:
+  fish_atd:
+    factory:
+      attn_implementation: sdpa
+      preroll_chunks: 4

@@ -29,6 +29,7 @@ from sglang_omni.utils.json import JsonValue
 
 _CONFIG_MODEL_TYPE_TO_ARCH = {
     "index_echo_s2tt": "IndexEchoS2TT",
+    "fish_atd": "FishAtdForConditionalGeneration",
     "fish_qwen3_omni": "FishQwen3OmniForCausalLM",
     "moss_tts_delay": "MossTTSDelayModel",
     "moss_tts_delay_with_codec": "MossTTSDelayWithCodec",
