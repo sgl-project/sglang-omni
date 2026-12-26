@@ -1129,12 +1129,27 @@ def test_new_input_during_unaccepted_change_cannot_release_the_old_task(
 
 
 @pytest.mark.parametrize(
-    "reply", ["yes", "no", "continue", "yeah", "继续吧", "leave it stopped"]
+    "reply,resume,needs_judge",
+    [
+        ("yes", True, False),
+        ("no", False, False),
+        ("繼續", True, False),
+        ("繼續原任務", True, False),
+        ("繼續剛才的任務。", True, False),
+        ("不繼續", False, False),
+        ("continue", True, True),
+        ("yeah", True, True),
+        ("继续吧", True, True),
+        ("繼續吧", True, True),
+        ("leave it stopped", False, True),
+    ],
 )
 def test_recovery_question_reply_is_bound_to_the_original_request(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     reply: str,
+    resume: bool,
+    needs_judge: bool,
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
@@ -1148,7 +1163,6 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
-            resume = reply not in ("no", "leave it stopped")
             judge = AsyncMock(return_value="resume" if resume else "stop")
             patch_all(monkeypatch, "session", "judge_for_task", judge)
             session.steps.release()
@@ -1164,11 +1178,11 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
             assert socket.of("question_answered")[-1]["request"] == "original"
             assert gateway.pending_question is None
             assert socket.of("question_answered")[-1]["text"] == reply
-            if reply in ("yes", "no"):
-                judge.assert_not_awaited()
-            else:
+            if needs_judge:
                 assert judge.await_args.kwargs["resume_question"]
                 assert judge.await_args.args[3] == reply
+            else:
+                judge.assert_not_awaited()
             if resume:
                 await until(lambda: session.acted == ["work"])
                 assert "original" not in socket.ended()
