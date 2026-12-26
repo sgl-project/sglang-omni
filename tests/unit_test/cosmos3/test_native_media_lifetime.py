@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from sglang_omni.client.client import Client
+from sglang_omni.client.types import GenerateRequest
 from sglang_omni.native_generation.stage import NativeGenerationScheduler
 from sglang_omni.pipeline.control_plane import PushSocket, StageControlPlane
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -143,6 +144,55 @@ def test_delivered_media_belongs_to_whoever_receives_the_completion(tmp_path, or
             assert Path(chunk.media[0]["path"]) == path
             assert path.read_bytes() == b"native result"
         assert keep.read_text() == "keep"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel", ["during_abort", "after_completion", None])
+def test_completion_releases_undelivered_media_on_cancellation(tmp_path, cancel):
+    async def run():
+        scheduler, stage, path, keep = queued_result(tmp_path)
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="generation",
+            terminal_stages=["generation"],
+        )
+        control = BlockingAbortControlPlane()
+        coordinator.control_plane = control
+        coordinator.register_stage("generation", "inproc://generation")
+        request = GenerateRequest(prompt="image", stream=False)
+        caller = asyncio.create_task(
+            Client(coordinator).completion(request, request_id="request")
+        )
+        await asyncio.wait_for(stage.drain_outbox(), 2)
+        message = stage.control_plane.completions[0]
+        assert "request" in coordinator.completion_futures
+        assert path.exists()
+
+        if cancel == "during_abort":
+            caller.cancel()
+            await asyncio.wait_for(control.abort_started.wait(), 2)
+        else:
+            pass
+        await coordinator.handle_completion(message)
+        if cancel == "after_completion":
+            # The result is ready, but the caller has not resumed yet.
+            caller.cancel()
+        else:
+            pass
+        control.release_abort.set()
+        if cancel is None:
+            result = await caller
+            assert Path(result.media[0]["path"]) == path
+            assert path.read_bytes() == b"native result"
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+            assert not path.exists()
+        assert keep.read_text() == "keep"
+        assert not coordinator.request_id_is_reserved("request")
+        scheduler.stop()
 
     asyncio.run(run())
 
