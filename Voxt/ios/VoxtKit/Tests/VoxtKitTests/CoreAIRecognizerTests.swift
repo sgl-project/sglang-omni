@@ -32,7 +32,7 @@ import Testing
     }
 
     #if canImport(CoreAI)
-    @Test func theEncoderReadsEachWindowAndMasksThePadding() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func theEncoderReadsEachWindowAndMasksThePadding() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         let at = try Self.folder()
         defer { try? FileManager.default.removeItem(at: at.deletingLastPathComponent()) }
@@ -49,7 +49,7 @@ import Testing
         }
     }
 
-    @Test func theLogitsAreThoseAfterTheLastRow() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func theLogitsAreThoseAfterTheLastRow() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         CoreAIDecoderTests.loading.lock()
         defer { CoreAIDecoderTests.loading.unlock() }
