@@ -98,8 +98,12 @@ func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 // speaker labels MTD after the others, so it is opened only when it is
 // the one model that knows the language.
 func (a *app) meetingAutomaticASR(installed []local.Model) []local.Model {
-	gated := automaticSpeechFor(a.meetingLang(), installed)
-	if a.prefs.Features.Meeting.Speakers {
+	return automaticMeetingSpeech(a.prefs, installed)
+}
+
+func automaticMeetingSpeech(prefs settings.Settings, installed []local.Model) []local.Model {
+	gated := automaticSpeechFor(meetingLanguage(prefs), installed)
+	if prefs.Features.Meeting.Speakers {
 		return gated
 	}
 	var others, mtd []local.Model
@@ -136,7 +140,11 @@ func meetingSpoken(terms []store.Term) func(string) string {
 // meetingLang is the language a meeting is spoken in: its own setting,
 // else the main language's hint (#3387).
 func (a *app) meetingLang() string {
-	return cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale()))
+	return meetingLanguage(a.prefs)
+}
+
+func meetingLanguage(prefs settings.Settings) string {
+	return cmp.Or(prefs.Features.Meeting.Lang, session.SpeechLang(prefs, i18n.Locale()))
 }
 
 func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {

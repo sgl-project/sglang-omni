@@ -141,6 +141,9 @@ func chooseFeatureModel(prefs settings.Settings, installed []local.Model, kind l
 	want = strings.TrimSpace(want)
 	ready := local.ForFeature(installed, feature)
 	if kind == local.ASR && want == "" {
+		if feature == hotkey.Meeting {
+			return local.Choose(automaticMeetingSpeech(prefs, installed), "")
+		}
 		ready = automaticSpeech(prefs, ready)
 	}
 	selected, ok := local.Choose(ready, want)
