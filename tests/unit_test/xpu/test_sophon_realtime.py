@@ -15,6 +15,7 @@ from sglang_omni import platforms
 from sglang_omni.config.schema import ProcessConfig
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.qwen3_tts import streaming_vocoder
 from sglang_omni.models.sophon_realtime import model_runner
 from sglang_omni.models.sophon_realtime.config import (
     XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS,
@@ -225,3 +226,47 @@ def test_packed_audio_chunks_embed_on_xpu_as_each_chunk_alone() -> None:
     torch.testing.assert_close(
         packed_embeddings, torch.cat(chunk_embeddings), rtol=0, atol=1e-3
     )
+
+
+@pytest.mark.parametrize(
+    ("device", "async_decode", "expected_widths"),
+    [
+        ("xpu", False, list(range(1, 17))),
+        ("xpu", True, []),
+        ("cpu", False, []),
+        ("cuda", False, []),
+    ],
+)
+def test_vocoder_builds_every_chunk_width_before_serving(
+    monkeypatch: pytest.MonkeyPatch,
+    device: str,
+    async_decode: bool,
+    expected_widths: list[int],
+) -> None:
+    widths: list[int] = []
+    codec_states = set()
+
+    def decode(codes, codec_state):
+        assert codes.shape[:2] == (1, 16)
+        widths.append(codes.shape[2])
+        codec_states.add(id(codec_state))
+
+    monkeypatch.setattr(
+        streaming_vocoder.torch,
+        "zeros",
+        lambda shape, **kwargs: torch.empty(shape, device="meta"),
+    )
+    scheduler = object.__new__(streaming_vocoder.Qwen3TTSStreamingVocoderScheduler)
+    scheduler.device = torch.device(device)
+    scheduler.async_decode = async_decode
+    scheduler.incremental_decoder = SimpleNamespace(decode=decode)
+    scheduler.decoder = SimpleNamespace(config=SimpleNamespace(num_quantizers=16))
+    scheduler.stream_stride = 16
+    scheduler.default_initial_chunk_frames = 1
+    scheduler.followup_stride_ramp = (2, 4)
+    scheduler.stream_followup_stride = 8
+
+    scheduler.warm_up_serving_thread()
+
+    assert widths == expected_widths
+    assert len(codec_states) == bool(expected_widths)
