@@ -674,15 +674,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
         var changed = false
-        let fallbackModel = "fun-asr-realtime"
         if speech.engine == .remote,
            SavedProviderProfile.canonicalPreset(for: speech.preset) == "aliyun" {
             let trimmed = speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
             if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
                 speech.model = replacement
-                changed = true
-            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
-                speech.model = fallbackModel
                 changed = true
             }
         }
@@ -694,16 +690,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
             let trimmed = savedSpeechServices[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
             if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
                 savedSpeechServices[idx].model = replacement
-                changed = true
-            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
-                savedSpeechServices[idx].model = fallbackModel
-                changed = true
-            }
-        }
-        for idx in providerAccounts.indices where providerAccounts[idx].providerID == "aliyun" {
-            let enabled = providerAccounts[idx].enabledModels
-            if enabled.count >= 50 && !enabled.contains(fallbackModel) {
-                providerAccounts[idx].enabledModels = []
                 changed = true
             }
         }
@@ -921,13 +907,21 @@ public extension AppSettings {
     @discardableResult
     mutating func selectSpeechPreset(_ preset: String) -> SavedProviderProfile {
         let normalizedID = preset.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetID = normalizedID.isEmpty ? "openai" : normalizedID
+        guard !normalizedID.isEmpty else {
+            snapshotCurrentSpeechIfConfigured()
+            activeSpeechServiceID = ""
+            speech.preset = ""
+            speech.endpoint = ""
+            speech.model = ""
+            speech.appID = ""
+            return SavedProviderProfile(id: "")
+        }
         snapshotCurrentSpeechIfConfigured()
-        if let existing = savedSpeechServices.first(where: { $0.id == targetID }) {
+        if let existing = savedSpeechServices.first(where: { $0.id == normalizedID }) {
             applyActiveSpeechProfile(existing)
             return existing
         }
-        let created = SavedProviderProfile(id: targetID)
+        let created = SavedProviderProfile(id: normalizedID)
         savedSpeechServices.append(created)
         applyActiveSpeechProfile(created)
         return created
@@ -1030,13 +1024,18 @@ public extension AppSettings {
     @discardableResult
     mutating func selectLanguageModelPreset(_ preset: String) -> SavedProviderProfile {
         let normalizedID = preset.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetID = normalizedID.isEmpty ? "openai" : normalizedID
+        guard !normalizedID.isEmpty else {
+            snapshotCurrentLanguageModelIfConfigured()
+            activeLanguageModelID = ""
+            languageModel = LanguageModel(preset: "")
+            return SavedProviderProfile(id: "")
+        }
         snapshotCurrentLanguageModelIfConfigured()
-        if let existing = savedLanguageModels.first(where: { $0.id == targetID }) {
+        if let existing = savedLanguageModels.first(where: { $0.id == normalizedID }) {
             applyActiveLanguageModelProfile(existing)
             return existing
         }
-        let created = SavedProviderProfile(id: targetID)
+        let created = SavedProviderProfile(id: normalizedID)
         savedLanguageModels.append(created)
         applyActiveLanguageModelProfile(created)
         return created
@@ -1098,6 +1097,7 @@ public extension AppSettings {
         let saved = savedLanguageModels.first(where: { $0.id == trimmedSlot })
         let account = accountID.flatMap { aid in providerAccounts.first(where: { $0.id == aid }) }
             ?? providerAccounts.first(where: { $0.id == trimmedSlot })
+        guard account != nil || saved != nil else { return nil }
         let canonical = saved?.preset.isEmpty == false
             ? saved!.preset
             : SavedProviderProfile.canonicalPreset(for: trimmedSlot)
@@ -1131,19 +1131,20 @@ public extension AppSettings {
     }
 
     /// Resolves the language model used for meeting summaries and follow-up Q&A (`llm.reasoning` role).
-    /// Inherits primary `languageModel` whenever `summaryLLMOverride` is `nil`.
-    func resolvedLLMForSummary(keys: KeyStore) -> (provider: CoreProvider, keyAccount: String, modelLabel: String) {
-        if let override = summaryLLMOverride,
-           let resolved = resolvedLanguageProvider(
-               slotID: override.slotID,
-               accountID: override.accountID,
-               modelOverride: override.model,
-               keys: keys
-           ) {
-            return resolved
+    /// Returns `nil` when an explicit override is stale/invalid (never silently bills primary).
+    func resolvedLLMForSummary(keys: KeyStore) -> (provider: CoreProvider, keyAccount: String, modelLabel: String)? {
+        if let override = summaryLLMOverride {
+            return resolvedLanguageProvider(
+                slotID: override.slotID,
+                accountID: override.accountID,
+                modelOverride: override.model,
+                keys: keys
+            )
         }
+        let presetID = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !presetID.isEmpty else { return nil }
         let primary = languageModel.provider(keys: keys)
-        let keyAccount = KeyAccount.languageModel(languageModel.preset)
+        let keyAccount = KeyAccount.languageModel(presetID)
         let modelRaw = languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = modelRaw.isEmpty ? primary.preset : modelRaw
         return (primary, keyAccount, label)
@@ -1178,8 +1179,8 @@ public extension AppSettings {
     }
 
     /// Resolves the speech configuration for long / Main App recordings (`speech.long` role).
-    /// Inherits primary `speech` whenever `speechLongOverride` is `nil`.
-    func resolvedSpeechForLongSession() -> AppSettings.Speech {
+    /// Returns `nil` when an explicit `.remote` override is malformed/stale (never silently falls back to primary).
+    func resolvedSpeechForLongSession() -> AppSettings.Speech? {
         guard let override = speechLongOverride else { return speech }
         var resolved = speech
         resolved.engine = override.engine
@@ -1188,9 +1189,10 @@ public extension AppSettings {
             return resolved
         }
         let slotID = override.slotID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !slotID.isEmpty else { return speech }
+        guard !slotID.isEmpty else { return nil }
         let saved = savedSpeechServices.first(where: { $0.id == slotID })
         let account = providerAccounts.first(where: { $0.id == override.accountID })
+        guard account != nil || saved != nil else { return nil }
         resolved.preset = slotID
         if let ep = account?.speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
             resolved.endpoint = ep

@@ -45,7 +45,7 @@ final class ScreenAwakeCoordinator {
 
 private final class CodexRotationBridge: @unchecked Sendable {
     private let lock = NSLock()
-    private var activePreset: String = "codex"
+    private var activePreset: String?
     private weak var modelRef: AppModel?
 
     func bind(model: AppModel, preset: String) {
@@ -65,14 +65,15 @@ private final class CodexRotationBridge: @unchecked Sendable {
         let trimmed = rotated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let (slot, model) = lock.withLock { (activePreset, modelRef) }
+        guard let slot else { return }
         try? keys.setKey(trimmed, for: KeyAccount.languageModel(slot))
         Task { @MainActor in
             model?.persistRotatedLanguageModelKey(trimmed, preset: slot)
         }
     }
 
-    private static func resolvedCodexSlot(for preset: String) -> String {
-        SavedProviderProfile.canonicalPreset(for: preset) == "codex" ? preset : "codex"
+    private static func resolvedCodexSlot(for preset: String) -> String? {
+        SavedProviderProfile.canonicalPreset(for: preset) == "codex" ? preset : nil
     }
 }
 
@@ -2342,8 +2343,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let wireNotes = existingNotes.map(CoreSessionNote.init(from:))
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2439,8 +2442,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let totalSeconds = surviving.reduce(0.0) { $0 + max(0, $1.seconds) }
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2532,7 +2537,9 @@ public final class AppModel: ObservableObject {
         question: String,
         history: [MeetingFollowUpMessage] = []
     ) async throws -> MeetingFollowUpResult {
-        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        guard let resolved = settings.resolvedLLMForSummary(keys: keys) else {
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
+        }
         let surviving = artifact.sourceRecordingIDs.compactMap { historyStore.entry(id: $0) }
         let single = surviving.count == 1 ? surviving[0] : nil
         let segments = single?.meeting?.segments ?? []
@@ -2567,7 +2574,9 @@ public final class AppModel: ObservableObject {
         question: String,
         history: [MeetingFollowUpMessage] = []
     ) async throws -> MeetingFollowUpResult {
-        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        guard let resolved = settings.resolvedLLMForSummary(keys: keys) else {
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
+        }
         let segments = entry.meeting?.segments ?? []
         let fallback = entry.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? entry.speech
@@ -2615,8 +2624,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let totalSeconds = chronological.reduce(0.0) { $0 + max(0, $1.seconds) }
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2723,8 +2734,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let hasOverlap: Bool = {
             var seen = Set<UUID>()
@@ -3881,7 +3894,7 @@ public final class AppModel: ObservableObject {
         guard settings.speech.engine == .remote, isActiveSpeechModelConfigured else { return false }
         let sp = speechPreset
         let resolvedEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
+            ? (sp?.endpoint ?? "")
             : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let probe = ExperimentalKeyboardMicConfig(
             enabled: true,
@@ -4065,22 +4078,29 @@ public final class AppModel: ObservableObject {
         let sp = speechPreset
         let lp = preset
         let speechConfigured = isActiveSpeechModelConfigured
+        let llmConfigured = isActiveLanguageModelConfigured
+        let speechCanonical = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
+        let llmCanonical = SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset)
         let resolvedSpeechEndpoint: String = speechConfigured
             ? (settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
+                ? (sp?.endpoint ?? "")
                 : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
         let resolvedSpeechModel: String = speechConfigured
             ? (settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "gpt-4o-mini-transcribe" : ""))
+                ? (sp?.defaultModel ?? "")
                 : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
-        let resolvedLLMBase = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (lp?.baseURL ?? (settings.languageModel.preset == "openai" ? "https://api.openai.com/v1" : ""))
-            : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedLLMModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (lp?.defaultModel ?? (settings.languageModel.preset == "openai" ? "gpt-4.1-mini" : ""))
-            : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLLMBase: String = llmConfigured
+            ? (settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (lp?.baseURL ?? "")
+                : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
+        let resolvedLLMModel: String = llmConfigured
+            ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (lp?.defaultModel ?? "")
+                : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
         let aliases = settings.activeTerms.compactMap { entry -> DictionaryAliasEntry? in
@@ -4090,20 +4110,33 @@ public final class AppModel: ObservableObject {
         let transcribeOverride = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let translateOverride = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = channel.experimentalMicConfig()
+        let keepExistingASRPlan: ResolvedASRPlan? = {
+            guard speechConfigured, let plan = existing?.asrPlan else { return nil }
+            guard plan.preset == speechCanonical, plan.model == resolvedSpeechModel else { return nil }
+            if !resolvedSpeechEndpoint.isEmpty && plan.endpoint != resolvedSpeechEndpoint {
+                return nil
+            }
+            return plan
+        }()
+        let keepExistingLLMPlan: ResolvedLLMPlan? = {
+            guard llmConfigured, let plan = existing?.llmPlan else { return nil }
+            guard plan.preset == llmCanonical, plan.model == resolvedLLMModel else { return nil }
+            return plan
+        }()
 
         let cfg = ExperimentalKeyboardMicConfig(
             enabled: settings.developer.experimentalInKeyboardMic && speechConfigured,
             speechEngine: settings.speech.engine.rawValue,
-            speechPreset: settings.speech.preset,
+            speechPreset: speechConfigured ? settings.speech.preset : "",
             speechEndpoint: resolvedSpeechEndpoint,
             speechModel: resolvedSpeechModel,
-            speechKeyAccount: KeyAccount.speech(settings.speech.preset),
+            speechKeyAccount: speechConfigured ? KeyAccount.speech(settings.speech.preset) : "",
             speechKeyOptional: sp?.keyOptional ?? false,
             speechLanguage: speechLang,
-            llmPreset: settings.languageModel.preset,
+            llmPreset: llmConfigured ? settings.languageModel.preset : "",
             llmBaseURL: resolvedLLMBase,
             llmModel: resolvedLLMModel,
-            llmKeyAccount: KeyAccount.languageModel(settings.languageModel.preset),
+            llmKeyAccount: llmConfigured ? KeyAccount.languageModel(settings.languageModel.preset) : "",
             llmKeyOptional: lp?.keyOptional ?? false,
             transcribeCleanup: settings.transcribe.cleanup,
             transcribeStructure: settings.transcribe.structure,
@@ -4127,8 +4160,8 @@ public final class AppModel: ObservableObject {
             transcribeSystemPromptEN: transcribeOverride.isEmpty ? (existing?.transcribeSystemPromptEN ?? "") : transcribeOverride,
             translateSystemPromptZH: translateOverride.isEmpty ? (existing?.translateSystemPromptZH ?? "") : translateOverride,
             translateSystemPromptEN: translateOverride.isEmpty ? (existing?.translateSystemPromptEN ?? "") : translateOverride,
-            asrPlan: existing?.asrPlan,
-            llmPlan: existing?.llmPlan?.preset == settings.languageModel.preset ? existing?.llmPlan : nil
+            asrPlan: keepExistingASRPlan,
+            llmPlan: keepExistingLLMPlan
         )
         try? channel.setExperimentalMicConfig(cfg)
 
@@ -4136,9 +4169,9 @@ public final class AppModel: ObservableObject {
         // (<1 ms local cgo calls) so the zero-Go keyboard stays 100% byte-for-byte identical
         // to desktop/Route A templates and wire protocols.
         let snapshotCfg = cfg
-        let planRequest: SpeechPlanRequest? = settings.speech.engine == .remote
+        let planRequest: SpeechPlanRequest? = (settings.speech.engine == .remote && speechConfigured && !speechCanonical.isEmpty)
             ? SpeechPlanRequest(
-                preset: SavedProviderProfile.canonicalPreset(for: settings.speech.preset),
+                preset: speechCanonical,
                 endpoint: resolvedSpeechEndpoint,
                 model: resolvedSpeechModel,
                 appID: settings.speech.appID.isEmpty ? nil : settings.speech.appID,
@@ -4148,11 +4181,13 @@ public final class AppModel: ObservableObject {
                 terms: settings.activeTerms
             )
             : nil
-        let llmPlanRequest = LLMPlanRequest(
-            preset: SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset),
-            baseURL: resolvedLLMBase.isEmpty ? nil : resolvedLLMBase,
-            model: resolvedLLMModel.isEmpty ? nil : resolvedLLMModel
-        )
+        let llmPlanRequest: LLMPlanRequest? = (llmConfigured && !llmCanonical.isEmpty)
+            ? LLMPlanRequest(
+                preset: llmCanonical,
+                baseURL: resolvedLLMBase.isEmpty ? nil : resolvedLLMBase,
+                model: resolvedLLMModel.isEmpty ? nil : resolvedLLMModel
+            )
+            : nil
         keyboardMicSyncTask?.cancel()
         keyboardMicSyncTask = Task { [weak self] in
             guard let self else { return }
@@ -4165,7 +4200,12 @@ public final class AppModel: ObservableObject {
                 resolvedPlan = nil
             }
             guard !Task.isCancelled else { return }
-            let resolvedLLMPlan = try? await self.core.resolveLLMPlan(llmPlanRequest)
+            let resolvedLLMPlan: ResolvedLLMPlan?
+            if let llmPlanRequest {
+                resolvedLLMPlan = try? await self.core.resolveLLMPlan(llmPlanRequest)
+            } else {
+                resolvedLLMPlan = nil
+            }
             guard !Task.isCancelled else { return }
             let hasPrompts = !rendered.transcribeZH.isEmpty || !rendered.transcribeEN.isEmpty
             guard hasPrompts || resolvedPlan != nil || resolvedLLMPlan != nil else { return }
@@ -4193,7 +4233,7 @@ public final class AppModel: ObservableObject {
     /// Short display label for the currently selected language model service.
     var llmDisplayName: String {
         let raw = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty || (settings.transcribe.cleanup && !settings.speech.localCleanup && !isActiveLanguageModelConfigured) {
+        if raw.isEmpty || (settings.transcribe.cleanup && !settings.speech.hasLocalCleanupActive && !isActiveLanguageModelConfigured) {
             return L("Not configured")
         }
         let activeLabel = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4210,8 +4250,10 @@ public final class AppModel: ObservableObject {
 
     /// True when the active language model either needs no key or has one saved in Keychain.
     var llmReady: Bool {
+        let raw = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
         if preset?.keyOptional == true { return true }
-        let key = keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? ""
+        let key = keys.key(KeyAccount.languageModel(raw)) ?? ""
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -4223,7 +4265,14 @@ public final class AppModel: ObservableObject {
             if settings.speech.engine == .local {
                 return settings.speech.localCleanup ? settings.speech.localCleanupModel.name : L("Raw")
             }
+            if settings.speech.hasLocalCleanupActive {
+                return settings.speech.localCleanupModel.name
+            }
+            if settings.speech.engine == .localANE {
+                return isActiveLanguageModelConfigured ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? llmDisplayName : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)) : L("Not configured")
+            }
         }
+        guard isActiveLanguageModelConfigured else { return L("Not configured") }
         let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
         return id.isEmpty ? llmDisplayName : id
     }
@@ -4580,8 +4629,8 @@ public final class AppModel: ObservableObject {
         let profile = VoxtProvisioningProfile(
             llmBaseURL: llmURL.isEmpty ? nil : llmURL,
             llmModel: llmModel.isEmpty ? nil : llmModel,
-            llmPreset: settings.languageModel.preset,
-            speechPreset: settings.speech.engine == .remote ? settings.speech.preset : nil,
+            llmPreset: isActiveLanguageModelConfigured ? settings.languageModel.preset : nil,
+            speechPreset: (settings.speech.engine == .remote && isActiveSpeechModelConfigured) ? settings.speech.preset : nil,
             speechBaseURL: speechURL.isEmpty ? nil : speechURL,
             speechModel: speechModel.isEmpty ? nil : speechModel,
             dictionaryTerms: terms.isEmpty ? nil : terms,

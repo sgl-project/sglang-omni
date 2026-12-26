@@ -303,7 +303,7 @@ struct SingleSourceOfTruthEvalTests {
         let found2 = try await app.discoverModelsForAccount(accountID: acct.id, tokenOverride: "sk-new-2", forceRefresh: true, session: session)
         #expect(found2 == MockAliyunDiscoveryProtocol.models)
         let savedSpeech = app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model ?? ""
-        #expect(savedSpeech == "fun-asr-realtime")
+        #expect(savedSpeech == "")
     }
 
     @Test @MainActor
@@ -325,9 +325,9 @@ struct SingleSourceOfTruthEvalTests {
         try SettingsStore(directory: dir).save(bad)
 
         let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
-        #expect(app.settings.speech.model == "fun-asr-realtime")
-        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
-        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.isEmpty == true)
+        #expect(app.settings.speech.model == "qwen-audio-3.1-realtime-flash")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "qwen-audio-3.1-realtime-flash")
+        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.count == 60)
     }
 
     @Test func speechModelFilterRejectsNonRealtimeAliyunModels() {
@@ -366,9 +366,9 @@ struct SingleSourceOfTruthEvalTests {
         try SettingsStore(directory: dir).save(bad)
 
         let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
-        #expect(app.settings.speech.model == "fun-asr-realtime")
-        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
-        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.isEmpty == true)
+        #expect(app.settings.speech.model == "fun-asr-flash-2026-06-15")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-flash-2026-06-15")
+        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.count == 60)
     }
 
     @Test @MainActor
@@ -392,15 +392,17 @@ struct SingleSourceOfTruthEvalTests {
         app.activateSpeechModel(account: acct, model: "qwen3-asr-flash-realtime")
         app.activateLanguageModel(account: acct, model: "qwen-plus")
 
-        // Disabling active speech model must fall back to another speech model, never an LLM.
+        // Disabling active speech model must clear selection and request reselection (never silently swap).
         app.setModelEnabled(false, modelID: "qwen3-asr-flash-realtime", accountID: acct.id)
-        #expect(app.settings.speech.model == "fun-asr-realtime")
-        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
+        #expect(app.settings.speech.model == "")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "")
+        #expect(app.pendingModelReselection == .speech)
 
-        // Disabling active language model must fall back to another language model, never an ASR model.
+        // Disabling active language model must clear selection and request reselection (never silently swap).
         app.setModelEnabled(false, modelID: "qwen-plus", accountID: acct.id)
-        #expect(app.settings.languageModel.model == "qwen-max")
-        #expect(app.settings.savedLanguageModels.first(where: { $0.id == "dashscope" })?.model == "qwen-max")
+        #expect(app.settings.languageModel.model == "")
+        #expect(app.settings.savedLanguageModels.first(where: { $0.id == "dashscope" })?.model == "")
+        #expect(app.pendingModelReselection == .language)
     }
 
     @Test @MainActor
@@ -1088,5 +1090,85 @@ struct SingleSourceOfTruthEvalTests {
         let n4 = ProviderAccountDetailView.postSaveNudgeTargets(for: dual, model: app)
         #expect(n4.speech == .switchAvailable)
         #expect(n4.language == .unconfigured)
+    }
+
+    @Test @MainActor
+    func freshInstallLocalCleanupBlindSpotAndEmptyKeyAccountNeverInventOpenAI() async throws {
+        // KeyAccount.speech("") must NOT alias OpenAI's "asr.remote", while explicit "openai" keeps macOS compat.
+        #expect(KeyAccount.speech("") == "")
+        #expect(KeyAccount.speech("openai") == "asr.remote")
+
+        // selectSpeechPreset("") / selectLanguageModelPreset("") must clear active slot, never coerce to "openai".
+        var s = AppSettings()
+        let emptySpeech = s.selectSpeechPreset("")
+        #expect(emptySpeech.id == "")
+        #expect(s.speech.preset == "")
+        #expect(s.activeSpeechServiceID == "")
+        let emptyLLM = s.selectLanguageModelPreset("")
+        #expect(emptyLLM.id == "")
+        #expect(s.languageModel.preset == "")
+        #expect(s.activeLanguageModelID == "")
+
+        // Stale explicit overrides must return nil instead of silently falling back to primary.
+        var staleOv = AppSettings()
+        staleOv.summaryLLMOverride = AppSettings.LanguageRoleOverride(accountID: "gone", slotID: "openai", model: "gpt-4.1-mini")
+        #expect(staleOv.resolvedLLMForSummary(keys: MemoryKeyStore()) == nil)
+        staleOv.speechLongOverride = AppSettings.SpeechRoleOverride(engine: .remote, localModel: .appleSpeech, accountID: "gone", slotID: "", model: "whisper-1")
+        #expect(staleOv.resolvedSpeechForLongSession() == nil)
+
+        // Fresh install: engine == .onDevice, localCleanup == true, transcribe.cleanup == true, zero providers.
+        let dir = scratchDirectory()
+        let suite = "voxt.fresh.blindspot.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        app.settings.speech.engine = .onDevice
+        app.settings.speech.localCleanup = true
+        app.settings.transcribe.cleanup = true
+        app.syncProviderStore()
+        #expect(app.isActiveLanguageModelConfigured == false)
+        #expect(app.llmDisplayName == L("Not configured"))
+        #expect(app.pipelineLanguageName(.transcribe) == L("Not configured"))
+    }
+
+    @Test @MainActor
+    func disablingModelsNeverResurrectsPrefix2OrLiesWithCount1OrMutatesActive() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.no.resurrect.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        let openAI = try #require(AIProviderCatalog.entry(id: "openai"))
+        var (acct, err) = app.createProviderAccount(for: openAI, apiKey: "sk-dual")
+        #expect(err == nil)
+        // Explicitly enable ONLY a language model -> speech enabled list must be empty (no prefix(2) resurrection).
+        acct.enabledModels = ["gpt-4.1-mini"]
+        _ = app.saveProviderAccount(acct)
+        let fresh = try #require(app.configuredProviderAccounts.first(where: { $0.id == acct.id }))
+        #expect(app.enabledSpeechModels(for: fresh).isEmpty)
+
+        // Activate gpt-4.1-mini, then disable it -> must clear model to "" and request reselection (not swap to .first).
+        app.activateLanguageModel(account: fresh, model: "gpt-4.1-mini")
+        app.setModelEnabled(false, modelID: "gpt-4.1-mini", accountID: fresh.id)
+        #expect(app.settings.languageModel.model == "")
+        #expect(app.pendingModelReselection == .language)
+
+        // addCustomModelID must NOT overwrite an already-active language model.
+        app.activateLanguageModel(account: fresh, model: "gpt-4.1-mini")
+        app.addCustomModelID("my-other-model", to: fresh.id)
+        #expect(app.settings.languageModel.model == "gpt-4.1-mini")
+
+        // OAuth sign-in on ChatGPT must NOT hijack an already-configured LLM.
+        _ = app.applyCodexAuthResult(CodexAuthResult(item: "tok", email: "user@test.com", accountID: "acct-1"))
+        #expect(app.settings.languageModel.preset == "openai")
     }
 }

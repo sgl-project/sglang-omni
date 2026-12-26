@@ -120,7 +120,7 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         let email = try await model.exchangeOpenAICallback("http://localhost:1455/auth/callback?code=abc&state=s1")
         XCTAssertEqual(email, "alex@example.com")
         XCTAssertTrue(model.codexSignedIn)
-        XCTAssertEqual(model.settings.languageModel.preset, "codex")
+        XCTAssertEqual(model.pendingModelReselection, .language)
         XCTAssertEqual(keys.key(KeyAccount.languageModel("codex")), "encoded_codex_item_v1")
 
         model.persistRotatedLanguageModelKey("encoded_codex_item_v2", preset: "codex")

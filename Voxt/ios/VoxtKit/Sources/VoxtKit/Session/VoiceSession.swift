@@ -601,7 +601,16 @@ public final class VoiceSession: ObservableObject {
     private func effectiveSettingsSnapshot() -> AppSettings {
         var snapshot = settings()
         if env.useLongSessionSpeechOverride {
-            snapshot.speech = snapshot.resolvedSpeechForLongSession()
+            if let longSpeech = snapshot.resolvedSpeechForLongSession() {
+                snapshot.speech = longSpeech
+            } else if snapshot.speechLongOverride != nil {
+                var empty = AppSettings.Speech()
+                empty.engine = .remote
+                empty.preset = ""
+                empty.endpoint = ""
+                empty.model = ""
+                snapshot.speech = empty
+            }
         }
         return snapshot
     }
@@ -2198,6 +2207,8 @@ public final class VoiceSession: ObservableObject {
                 }
                 await polisher.appendRaw(text)
                 let polished = await polisher.finish(retryFailed: true)
+                let snapshots = await polisher.snapshots()
+                let failedBlocks = snapshots.filter(\.failed)
                 let formatted = TranscribeTextFormatter.format(
                     polished.isEmpty ? text : polished,
                     omitTrailingPeriod: settings.transcribe.omitTrailingPeriod,
@@ -2205,7 +2216,23 @@ public final class VoiceSession: ObservableObject {
                 )
                 let elapsedMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                                     + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-                answer = ProcessResult(text: formatted, latencyMillis: elapsedMs)
+                let polishWarning: String?
+                if failedBlocks.isEmpty {
+                    polishWarning = nil
+                } else {
+                    let firstReason = failedBlocks.compactMap { $0.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+                    if let firstReason {
+                        polishWarning = "\(failedBlocks.count)/\(snapshots.count) blocks kept raw: \(firstReason)"
+                    } else {
+                        polishWarning = "\(failedBlocks.count)/\(snapshots.count) blocks kept raw"
+                    }
+                }
+                answer = ProcessResult(
+                    text: formatted,
+                    degraded: failedBlocks.isEmpty ? nil : true,
+                    warning: polishWarning,
+                    latencyMillis: elapsedMs
+                )
             } else if let speculative, feature == .transcribe, settings.transcribe.cleanup,
                let precomputed = await speculative.resolve(finalText: text) {
                 answer = precomputed
@@ -2772,7 +2799,9 @@ public final class VoiceSession: ObservableObject {
         history: [MeetingFollowUpMessage] = []
     ) async throws -> MeetingFollowUpResult {
         let snapshot = settings()
-        let resolved = snapshot.resolvedLLMForSummary(keys: env.keys)
+        guard let resolved = snapshot.resolvedLLMForSummary(keys: env.keys) else {
+            throw CoreError(code: CoreError.config, message: "No language model is configured.")
+        }
         let segments = meetingSummary?.segments ?? KotoAdaptiveTimeline.coalesce(liveSegments)
         let fallback = result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speech : result
         let req = MeetingFollowUpRequest(
@@ -2828,8 +2857,14 @@ public final class VoiceSession: ObservableObject {
                keys: env.keys
            ) {
             resolved = custom
+        } else if let fallback = snapshot.resolvedLLMForSummary(keys: env.keys) {
+            resolved = fallback
         } else {
-            resolved = snapshot.resolvedLLMForSummary(keys: env.keys)
+            if lastSavedEntryID == entryID {
+                isGeneratingSummary = false
+                summaryError = "No language model is configured."
+            }
+            return Task {}
         }
         let wireNotes = notes.map(CoreSessionNote.init(from:))
         let cleanTemplate = templateID.trimmingCharacters(in: .whitespacesAndNewlines)

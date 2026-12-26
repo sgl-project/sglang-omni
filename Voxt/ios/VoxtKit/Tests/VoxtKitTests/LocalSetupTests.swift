@@ -688,7 +688,9 @@ extension LocalEnginesTests {
 
 @MainActor @Test func theVoiceScreenNamesTheModelThatGetsTheText() {
     let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+    app.settings.languageModel.preset = "openai"
     app.settings.languageModel.model = "cloud-model"
+    _ = app.saveKey("sk-test", for: KeyAccount.languageModel("openai"))
     #expect(app.pipelineLanguageName(.transcribe) == "cloud-model")
     app.settings.speech.engine = .local
     app.settings.speech.localCleanupModel = .qwen35_08B

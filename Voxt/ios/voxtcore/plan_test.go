@@ -339,3 +339,9 @@ func TestTranscribeAcceptsM4AFileDirectly(t *testing.T) {
 		t.Fatalf("uploaded content-type = %q", gotContentType)
 	}
 }
+
+func TestResolveASRPlanRejectsEmptyPreset(t *testing.T) {
+	if _, err := ResolveASRPlan(ASRPlanRequest{}); err == nil {
+		t.Fatalf("expected error for empty ASR preset")
+	}
+}

@@ -383,6 +383,8 @@ import VoxtBridge
         _ = model.saveKey("sk-test-openai", for: KeyAccount.speech("openai"))
         model.settings.speech.engine = .remote
         model.settings.speech.preset = "openai"
+        model.settings.speech.endpoint = "https://api.openai.com/v1/audio/transcriptions"
+        model.settings.speech.model = "gpt-4o-mini-transcribe"
         model.settings.keyboard.ready = true
         #expect(model.shouldShowInKeyboardMicPrompt)
 
@@ -406,6 +408,8 @@ import VoxtBridge
         _ = model2.saveKey("sk-test-openai", for: KeyAccount.speech("openai"))
         model2.settings.speech.engine = .remote
         model2.settings.speech.preset = "openai"
+        model2.settings.speech.endpoint = "https://api.openai.com/v1/audio/transcriptions"
+        model2.settings.speech.model = "gpt-4o-mini-transcribe"
         #expect(model2.shouldShowInKeyboardMicPrompt)
         model2.dismissInKeyboardMicPrompt()
         #expect(!model2.settings.developer.experimentalInKeyboardMic)

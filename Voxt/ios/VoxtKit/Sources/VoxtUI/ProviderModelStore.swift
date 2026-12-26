@@ -42,7 +42,7 @@ public final class ProviderModelStore {
     public private(set) var validRecentSpeechRefs: [String] = []
     public private(set) var validRecentLanguageRefs: [String] = []
     public private(set) var isActiveSpeechConfigured: Bool = true
-    public private(set) var isActiveLanguageConfigured: Bool = true
+    public private(set) var isActiveLanguageConfigured: Bool = false
     public private(set) var activeSpeechDisplayName: String = ""
     public private(set) var activeLanguageDisplayName: String = ""
     public private(set) var speechLongOverrideLabel: String = ""

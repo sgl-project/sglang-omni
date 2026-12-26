@@ -414,4 +414,45 @@ struct UniversalLLMExecutorTests {
         let clean = UniversalLLMExecutor.extractHTTPErrorDetail(from: raw)
         #expect(clean == "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).")
     }
+
+    @Test func unknownWireAPIAndAuthKindFailExplicitly() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+
+        let badWire = ResolvedLLMPlan(
+            preset: "test",
+            model: "m",
+            wireAPI: "bogus_wire",
+            endpoint: "https://example.test/v1/bogus",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        do {
+            _ = try await executor.execute(plan: badWire, secret: "sk", system: "s", user: "u", session: session)
+            Issue.record("Expected unsupportedWireAPI error")
+        } catch let err as UniversalLLMError {
+            guard case .unsupportedWireAPI(let got) = err else {
+                Issue.record("Wrong error: \(err)")
+                return
+            }
+            #expect(got == "bogus_wire")
+        }
+
+        let badAuth = ResolvedLLMPlan(
+            preset: "test",
+            model: "m",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "magic_auth")
+        )
+        do {
+            _ = try await executor.execute(plan: badAuth, secret: "sk", system: "s", user: "u", session: session)
+            Issue.record("Expected unsupportedAuthKind error")
+        } catch let err as UniversalLLMError {
+            guard case .unsupportedAuthKind(let got) = err else {
+                Issue.record("Wrong error: \(err)")
+                return
+            }
+            #expect(got == "magic_auth")
+        }
+    }
 }

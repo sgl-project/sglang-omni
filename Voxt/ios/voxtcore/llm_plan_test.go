@@ -196,4 +196,13 @@ func TestResolveLLMPlan_AllDialectsAndSecretFree(t *testing.T) {
 			t.Fatalf("SIWC refresh token leaked into plan: %s", string(encoded))
 		}
 	})
+
+	t.Run("empty_preset_and_empty_custom_model_fail_explicitly", func(t *testing.T) {
+		if _, err := ResolveLLMPlan(LLMPlanRequest{}); err == nil {
+			t.Fatalf("expected error for empty LLM preset")
+		}
+		if _, err := ResolveLLMPlan(LLMPlanRequest{Preset: "custom", BaseURL: "https://example.test/v1"}); err == nil {
+			t.Fatalf("expected error for custom LLM preset without model")
+		}
+	})
 }
