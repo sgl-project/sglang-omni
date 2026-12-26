@@ -46,7 +46,7 @@ def runtime_limits_for_pipeline(
     pipeline_config: PipelineConfig | None,
     runtime_limits: RuntimeLimits | None = None,
 ) -> RuntimeLimits:
-    """Apply pipeline timeouts without changing other runtime limits."""
+    """Apply the pipeline's timeouts and listening settings to a deployment."""
     resolved_limits = RuntimeLimits() if runtime_limits is None else runtime_limits
     if pipeline_config is None:
         return resolved_limits
@@ -55,6 +55,8 @@ def runtime_limits_for_pipeline(
             resolved_limits,
             session_update_timeout_s=pipeline_config.realtime_session_update_timeout_s,
             idle_timeout_s=pipeline_config.realtime_idle_timeout_s,
+            is_listening_event_enabled=pipeline_config.realtime_listening_event_enabled,
+            listening_event_grace_s=pipeline_config.realtime_listening_event_grace_s,
         )
 
 
