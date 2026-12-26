@@ -1,4 +1,3 @@
-import Carbon
 import CoreGraphics
 import Foundation
 import VoxtNewHelperKit
@@ -47,16 +46,15 @@ enum TaskPaste {
     }
 
     /// Never retry a failed directed paste through the global keyboard.
-    static func post(to pid: pid_t) -> Bool {
-        let events = events()
+    static func post(to pid: pid_t, key: UInt16) -> Bool {
+        let events = events(key: key)
         for event in events { event.postToPid(pid) }
         return !events.isEmpty
     }
 
-    /// ⌘V down and up; empty when macOS made none.
-    static func events() -> [CGEvent] {
+    /// ⌘V down and up, V at key; empty when macOS made none.
+    static func events(key: UInt16) -> [CGEvent] {
         let source = CGEventSource(stateID: .hidSystemState)
-        let key = CGKeyCode(kVK_ANSI_V)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return [] }
         for event in [down, up] {
