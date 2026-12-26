@@ -25,6 +25,7 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang_omni.comm import KVBufferRegion, KVPageDestination, KVPool
 from sglang_omni.proto import KVTransferPrepareMessage, StagePayload
 from sglang_omni.proto.session import find_session_operation
+from sglang_omni.scheduling.pd_tp import DecodeBarrier
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 logger = logging.getLogger(__name__)
@@ -488,13 +489,16 @@ class DecodeKVReceiver:
         admissions: queue.SimpleQueue[DecodeAdmission],
         resume_schema: str,
         lifecycle_lock: _thread.RLock | None = None,
+        barrier: DecodeBarrier | None = None,
     ) -> None:
+        self.barrier = barrier
         self.pool_id = pool_id
         self.allocator = allocator
         self.admissions = admissions
         self.resume_schema = resume_schema
         self.lock = lifecycle_lock or threading.RLock()
         self.reservations: dict[str, DecodeAdmission] = {}
+        self.tp_prepares: dict[str, KVTransferPrepareMessage] = {}
         self.transfer_tombstones: dict[str, None] = {}
         self.accepting_reservations = True
         self.closed = False
@@ -568,6 +572,18 @@ class DecodeKVReceiver:
                 raise RuntimeError(f"duplicate KV transfer {request.transfer_id!r}")
             else:
                 pass
+            if self.barrier is not None:
+                if continuation.stage_payload.get("request_id") != request.request_id:
+                    raise ValueError("TP2 stage payload belongs to another request")
+                else:
+                    pass
+                normalized = dataclasses.replace(
+                    continuation, transfer_id=request.metadata.get("pd_handoff")
+                ).encode()
+                self.barrier.begin(request, normalized)
+                self.tp_prepares[request.transfer_id] = request
+            else:
+                pass
             if int(self.allocator.available_size()) < count:
                 raise RuntimeError(
                     f"decode KV pool exhausted: need {count}, "
@@ -596,6 +612,15 @@ class DecodeKVReceiver:
         destination: KVPageDestination,
     ) -> None:
         with self.lock:
+            if self.barrier is not None and (
+                not self.barrier.matches(request)
+                or self.tp_prepares.get(request.transfer_id) != request
+            ):
+                raise RuntimeError("stale TP2 KV commit")
+            elif self.barrier is not None:
+                self.tp_prepares.pop(request.transfer_id)
+            else:
+                pass
             reservation = self.reservations.pop(request.transfer_id, None)
             if reservation is None:
                 raise RuntimeError(
@@ -612,7 +637,16 @@ class DecodeKVReceiver:
                 or reservation.allocation.page_indices != destination.page_indices
             ):
                 self.allocator.free(reservation.allocation.slots)
-                raise RuntimeError("KV commit does not match a live reservation")
+                error = RuntimeError("KV commit does not match a live reservation")
+                if self.barrier is not None:
+                    self.barrier.fail(request.request_id, error)
+                else:
+                    pass
+                raise error
+            else:
+                pass
+            if self.barrier is not None:
+                self.barrier.votes[request.request_id].phase = "copied"
             else:
                 pass
             self.admissions.put(reservation)
@@ -623,8 +657,29 @@ class DecodeKVReceiver:
         destination: KVPageDestination | None,
         error: BaseException,
     ) -> None:
-        del destination
         with self.lock:
+            if self.barrier is not None:
+                live = self.reservations.get(request.transfer_id)
+                if self.tp_prepares.get(request.transfer_id) != request:
+                    return
+                elif live is not None and (
+                    live.continuation.request_id != request.request_id
+                    or (
+                        destination is not None
+                        and destination.page_indices != live.allocation.page_indices
+                    )
+                ):
+                    return
+                elif (
+                    self.barrier.matches(request)
+                    and self.barrier.votes[request.request_id].phase == "copying"
+                ):
+                    self.barrier.fail(request.request_id, error)
+                else:
+                    pass
+                self.tp_prepares.pop(request.transfer_id)
+            else:
+                pass
             reservation = self.reservations.pop(request.transfer_id, None)
             if reservation is not None:
                 self.remember_finished_transfer(request.transfer_id)

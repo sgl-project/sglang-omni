@@ -24,12 +24,20 @@ from sglang.srt.mem_cache.allocator.swa import (
     PureSWATokenToKVPoolAllocator,
     SWATokenToKVPoolAllocator,
 )
+from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 
 from sglang_omni.comm import KVPageTransfer
-from sglang_omni.scheduling.message import OutgoingMessage, put_messages
+from sglang_omni.comm.engine import CommEngine
+from sglang_omni.scheduling.message import (
+    IncomingMessage,
+    OutgoingMessage,
+    put_messages,
+)
 from sglang_omni.scheduling.omni_scheduler import AdminActionResult, OmniScheduler
+from sglang_omni.scheduling.pd_tp import DecodeBarrier, validate_pair
 from sglang_omni.scheduling.pd_utils import (
+    DecodeAdmission,
     DecodeKVReceiver,
     DecodeRequestPoolExhausted,
     SGLangKVLease,
@@ -48,10 +56,30 @@ logger = logging.getLogger(__name__)
 class PDKVLifecycle(OmniScheduler):
     """Own PD-only KV state that upstream scheduler lifecycle checks cannot see."""
 
+    pd_tp_partner: str | None = None
+    pd_barrier: DecodeBarrier | None = None
+
+    def bind_pd_comm(self, comm: CommEngine) -> None:
+        assert self.pd_tp_partner is not None
+        validate_pair(comm, self.pd_stage_name, self.pd_tp_partner, self.tp_rank)
+        if self.pd_barrier is not None:
+            self.pd_barrier.timeout_seconds = comm.ack_timeout_s
+        else:
+            pass
+
     def __init__(self, *args, **kwargs) -> None:
         self.pd_due_releases: queue.SimpleQueue = queue.SimpleQueue()
         self.pd_outstanding_releases: set[str] = set()
         super().__init__(*args, **kwargs)
+
+    def stop(self) -> None:
+        # All TP ranks must leave the planning loop on the same scheduler tick.
+        if self.pd_tp_partner is None or self.scheduler_thread_id is None:
+            super().stop()
+        elif self.is_entry_rank:
+            self.inbox.put(IncomingMessage(request_id="", type="stop"))
+        else:
+            pass
 
     def pd_holds_kv(self) -> bool:
         return bool(self.pd_outstanding_releases)
@@ -145,6 +173,16 @@ class OmniPrefillScheduler(PDKVLifecycle):
         validate_pd_runtime(self)
 
         self.pd_stage_name = stage_name
+        if self.tp_size == 2:
+            self.pd_tp_partner = partner_stage
+            self.pd_routes: dict[str, tuple[str, int, dict[str, int]]] = {}
+            self.pd_source_errors: queue.SimpleQueue[tuple[str, int, str]] = (
+                queue.SimpleQueue()
+            )
+            self.pd_local_releases: dict[str, Req] = {}
+            self.pd_acks: queue.SimpleQueue[Req] = queue.SimpleQueue()
+        else:
+            pass
         self.pd_partner_stage = partner_stage
         self.pd_state_builder = state_builder
         self.pd_pool_id = f"{stage_name}:kv"
@@ -154,7 +192,81 @@ class OmniPrefillScheduler(PDKVLifecycle):
         )
         self.kv_registrations = ((pool, None),)
 
+    def recv_scheduler_messages(self) -> list[IncomingMessage]:
+        messages = super().recv_scheduler_messages()
+        if self.pd_tp_partner is None:
+            return messages
+        else:
+            pass
+        for message in messages:
+            request_id = message.request_id
+            if (
+                message.type == "new_request"
+                and request_id not in self.aborted_request_ids
+            ):
+                if (
+                    not message.pd_handoff
+                    or request_id in self.pd_routes
+                    or request_id in self.pd_outstanding_releases
+                ):
+                    raise RuntimeError("missing or overlapping TP2 PD request identity")
+                else:
+                    self.pd_routes[request_id] = (
+                        message.pd_handoff,
+                        message.generation,
+                        message.replica_bindings or {},
+                    )
+            elif message.type == "abort":
+                self.pd_routes.pop(request_id, None)
+            else:
+                pass
+        return messages
+
+    def lease_pd_kv(self, req: Req) -> SGLangKVLease:
+        if self.pd_tp_partner is None:
+            return super().lease_pd_kv(req)
+        else:
+            self.pd_outstanding_releases.add(req.rid)
+            return SGLangKVLease(req, self.pd_acks)
+
+    def emit_request_error(self, request_id: str, error: Exception) -> None:
+        if self.pd_tp_partner is not None:
+            self.pd_routes.pop(request_id, None)
+        else:
+            pass
+        super().emit_request_error(request_id, error)
+
+    def synchronize_prefill(self) -> None:
+        while not self.pd_acks.empty():
+            request = self.pd_acks.get_nowait()
+            self.pd_local_releases[request.rid] = request
+        errors = []
+        while not self.pd_source_errors.empty():
+            errors.append(self.pd_source_errors.get_nowait())
+        # Local ACK timing must not change the next Prefill batch on one rank.
+        leader, follower = self.tp_all_gather_objects(
+            (tuple(self.pd_local_releases), errors)
+        )
+        for request_id in sorted(set(leader[0]).intersection(follower[0])):
+            self.pd_due_releases.put(self.pd_local_releases.pop(request_id))
+        if self.is_entry_rank:
+            for request_id, generation, error in leader[1] + follower[1]:
+                self.outbox.put(
+                    OutgoingMessage(
+                        request_id,
+                        "pd_failure",
+                        error,
+                        metadata={"generation": generation},
+                    )
+                )
+        else:
+            pass
+
     def get_next_batch_to_run(self):
+        if self.pd_tp_partner is not None:
+            self.synchronize_prefill()
+        else:
+            pass
         self.drain_due_releases()
         if (
             self.running_batch.is_empty()
@@ -217,29 +329,55 @@ class OmniPrefillScheduler(PDKVLifecycle):
             else:
                 pass
             if req.finished():
+                if self.pd_tp_partner is not None:
+                    self.pd_routes.pop(req.rid, None)
+                else:
+                    pass
                 # Abort and invalid-token failures still terminalize locally.
                 continue
             else:
                 pass
-            try:
+            if self.pd_tp_partner is not None:
+                handoff, generation, bindings = self.pd_routes.pop(req.rid)
+                transfer_id = f"{handoff}:{self.tp_rank}"
+            else:
                 transfer_id = f"{req.rid}:pd:{uuid4().hex}"
+            try:
                 continuation = continuation_from_req(
                     req, transfer_id, self.pd_state_builder
                 )
                 source_page_indices = request_page_indices(self.req_to_token_pool, req)
                 metadata = {"decode_continuation": continuation.encode()}
+                if self.pd_tp_partner is not None:
+                    metadata.update(
+                        pd_handoff=handoff,
+                        pd_rank=self.tp_rank,
+                        generation=generation,
+                        replica_bindings=bindings,
+                    )
+                else:
+                    pass
             except Exception as exc:
-                terminal_error, _ = self.finalize_prefill_request(
+                terminal_error, abort_cleanup_needed = self.finalize_prefill_request(
                     req, terminal_error=exc
                 )
-                self.request_retirer.release(req, checkpoint=False)
-                self.emit_request_error(req.rid, terminal_error)
-                continue
-
-            terminal_error, abort_cleanup_needed = self.finalize_prefill_request(req)
+            else:
+                terminal_error, abort_cleanup_needed = self.finalize_prefill_request(
+                    req
+                )
             if terminal_error is not None or abort_cleanup_needed:
-                self.request_retirer.release(req, checkpoint=False)
-                if terminal_error is not None:
+                if self.pd_tp_partner is not None:
+                    move([req], self.disagg_prefill_transfer_queue)
+                    self.lease_pd_kv(req).release()
+                    if terminal_error is not None:
+                        self.pd_source_errors.put(
+                            (req.rid, generation, str(terminal_error))
+                        )
+                    else:
+                        pass
+                else:
+                    self.request_retirer.release(req, checkpoint=False)
+                if terminal_error is not None and self.pd_tp_partner is None:
                     self.emit_request_error(req.rid, terminal_error)
                 else:
                     pass
@@ -311,6 +449,7 @@ class OmniDecodeScheduler(PDKVLifecycle):
         state_restorer: Callable,
         resume_schema: str,
         emit_transferred_token: bool = False,
+        partner_stage: str | None = None,
         **kwargs,
     ) -> None:
         self.pd_admissions = queue.SimpleQueue()
@@ -320,6 +459,17 @@ class OmniDecodeScheduler(PDKVLifecycle):
         self.emit_transferred_token = emit_transferred_token
         super().__init__(*args, **kwargs)
         validate_pd_runtime(self)
+        self.pd_stage_name = stage_name
+        if self.tp_size == 2:
+            if not partner_stage:
+                raise ValueError("TP2 Decode requires the Prefill partner_stage")
+            else:
+                self.pd_tp_partner = partner_stage
+                self.pd_barrier = DecodeBarrier(stage_name, partner_stage, self.tp_rank)
+                self.pd_copied: dict[str, DecodeAdmission] = {}
+                self.pd_prepared: dict[str, Req] = {}
+        else:
+            pass
         serialize_kv_allocator(
             self.token_to_kv_pool_allocator,
             lock=self.pd_lifecycle_lock,
@@ -336,6 +486,7 @@ class OmniDecodeScheduler(PDKVLifecycle):
             admissions=self.pd_admissions,
             resume_schema=resume_schema,
             lifecycle_lock=self.pd_lifecycle_lock,
+            barrier=self.pd_barrier,
         )
         self.pd_receiver = receiver
         self.kv_registrations = ((pool, receiver),)
@@ -369,7 +520,8 @@ class OmniDecodeScheduler(PDKVLifecycle):
     def pd_holds_kv(self) -> bool:
         with self.pd_lifecycle_lock:
             return (
-                self.pd_deferred_admission is not None
+                (self.pd_barrier is not None and bool(self.pd_barrier.votes))
+                or self.pd_deferred_admission is not None
                 or not self.pd_admissions.empty()
                 or self.pd_receiver.has_reservations()
                 or super().pd_holds_kv()
@@ -396,12 +548,24 @@ class OmniDecodeScheduler(PDKVLifecycle):
     def get_next_batch_to_run(self):
         with self.pd_lifecycle_lock:
             self.drain_due_releases()
-            self.drain_decode_admissions()
-            # Do not let a new transfer consume the space between the decode
-            # memory check and allocation.
-            plan = _Upstream.get_next_disagg_decode_batch_to_run(
-                self, self.running_batch
-            )
+            allocator = self.token_to_kv_pool_allocator
+            available = allocator.available_size
+            if self.pd_barrier is None:
+                self.drain_decode_admissions()
+            else:
+                # Rank-local copies can leave different numbers of free pages during the same decode step.
+                common_pages = self.synchronize_decode()
+                surplus = available() - common_pages
+                allocator.available_size = lambda: available() - surplus
+            try:
+                plan = _Upstream.get_next_disagg_decode_batch_to_run(
+                    self, self.running_batch
+                )
+            finally:
+                if self.pd_barrier is not None:
+                    allocator.available_size = available
+                else:
+                    pass
             self.running_batch = plan.running_batch
             return plan.batch_to_run
 
@@ -421,7 +585,75 @@ class OmniDecodeScheduler(PDKVLifecycle):
             )
             self.abort(payload.request_id)
 
+    def release_unadmitted(self, request_id: str) -> None:
+        request = self.pd_prepared.pop(request_id, None)
+        if request is not None:
+            self.req_to_token_pool.free(request)
+        else:
+            pass
+        admission = self.pd_copied.pop(request_id, None)
+        if admission is not None:
+            self.token_to_kv_pool_allocator.free(admission.allocation.slots)
+        else:
+            pass
+
+    def synchronize_decode(self) -> int:
+        barrier = self.pd_barrier
+        assert barrier is not None
+        while not self.pd_admissions.empty():
+            admission = self.pd_admissions.get_nowait()
+            self.pd_copied[admission.continuation.request_id] = admission
+        tick = barrier.snapshot(
+            self.req_to_token_pool.available_size(),
+            self.token_to_kv_pool_allocator.available_size(),
+            self.aborted_request_ids,
+        )
+        plan = barrier.decide(self.tp_all_gather_objects(tick))
+        for request_id, (generation, error) in plan.discard.items():
+            self.release_unadmitted(request_id)
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id,
+                    "pd_failure",
+                    error,
+                    metadata={"generation": generation},
+                )
+            )
+        for request_id in plan.admit:
+            admission = self.pd_copied.pop(request_id)
+            request = self.pd_prepared.pop(request_id)
+            move([request], self.waiting_queue)
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id,
+                    "admitted",
+                    metadata={
+                        "generation": admission.generation,
+                        "replica_bindings": admission.replica_bindings,
+                    },
+                )
+            )
+        for request_id in plan.prepare:
+            admission = self.pd_copied[request_id]
+            try:
+                request = req_from_continuation(
+                    admission.continuation,
+                    admission.allocation,
+                    req_to_token_pool=self.req_to_token_pool,
+                    state_restorer=self.pd_state_restorer,
+                )
+            except Exception as error:
+                barrier.fail(request_id, error)
+            else:
+                self.pd_prepared[request_id] = request
+                barrier.votes[request_id].phase = "prepared"
+        return plan.free_pages
+
     def drain_decode_admissions(self) -> None:
+        if self.pd_barrier is not None:
+            raise RuntimeError("TP2 admissions require a common scheduling tick")
+        else:
+            pass
         with self.pd_lifecycle_lock:
             while True:
                 admission = self.pd_deferred_admission
@@ -518,6 +750,13 @@ class OmniDecodeScheduler(PDKVLifecycle):
         super().discard_pending_request_admissions()
         self.pd_receiver.close()
         with self.pd_lifecycle_lock:
+            if self.pd_barrier is not None:
+                for request_id in tuple(self.pd_copied):
+                    self.release_unadmitted(request_id)
+                self.pd_barrier.votes.clear()
+                self.pd_barrier.deadlines.clear()
+            else:
+                pass
             admission = self.pd_deferred_admission
             self.pd_deferred_admission = None
             if admission is not None:
@@ -533,6 +772,10 @@ class OmniDecodeScheduler(PDKVLifecycle):
 
     def abort(self, request_id: str, *, defer_running_cleanup: bool = True) -> None:
         with self.pd_lifecycle_lock:
+            if self.pd_barrier is not None and request_id in self.pd_barrier.votes:
+                self.pd_barrier.fail(request_id, RuntimeError("request cancelled"))
+            else:
+                pass
             super().abort(
                 request_id,
                 defer_running_cleanup=defer_running_cleanup,
@@ -563,8 +806,24 @@ def validate_pd_runtime(scheduler: OmniScheduler) -> None:
         raise NotImplementedError("PD does not transfer sliding-window KV ownership")
     else:
         pass
-    if scheduler.tp_size != 1:
-        raise NotImplementedError("PD currently requires tp_size == 1")
+    if scheduler.tp_size not in (1, 2):
+        raise NotImplementedError("PD supports only TP1 or symmetric TP2")
+    elif scheduler.tp_size == 2 and (
+        scheduler.tp_rank not in (0, 1)
+        or scheduler.tp_cpu_group is None
+        or scheduler.attn_tp_size != 2
+        or scheduler.attn_tp_rank != scheduler.tp_rank
+        or scheduler.is_entry_rank != (scheduler.tp_rank == 0)
+        or scheduler.enable_async_decode
+        or scheduler.attn_cp_size != 1
+        or scheduler.pp_size != 1
+        or scheduler.attn_dp_size != 1
+        or type(scheduler.token_to_kv_pool_allocator) is not TokenToKVPoolAllocator
+    ):
+        raise NotImplementedError(
+            "TP2 PD requires synchronous scheduling, matching attention ranks, "
+            "one CPU group and a regular token allocator"
+        )
     else:
         pass
     if scheduler.page_size != 1:

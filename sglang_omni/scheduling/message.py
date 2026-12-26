@@ -19,6 +19,8 @@ class IncomingMessage:
     type: IncomingMessageType
     data: object = None
     generation: int = 0
+    pd_handoff: str | None = None
+    replica_bindings: dict[str, int] | None = None
 
 
 class StreamSentCallback(Protocol):
@@ -30,7 +32,9 @@ class StreamSentCallback(Protocol):
 @dataclass
 class OutgoingMessage:
     request_id: str
-    type: Literal["result", "stream", "error", "kv_transfer", "admitted", "wakeup"]
+    type: Literal[
+        "result", "stream", "error", "kv_transfer", "pd_failure", "admitted", "wakeup"
+    ]
     data: object = None
     target: str | None = None
     metadata: dict[str, object] | None = None
