@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Intel CPU execution of the Nemotron VoiceChat engines."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+import torch
+from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstream name
+    _init_amx_conv_state,
+)
+
+if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
+    pytest.skip(
+        "SGLang picks its CPU layer kernels from SGLANG_USE_CPU_ENGINE at import time",
+        allow_module_level=True,
+    )
+else:
+    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
+        SCAN_CHUNK_TOKENS,
+        VoiceChatCPUMamba2Backend,
+    )
+
+HEADS = 4
+HEAD_DIM = 16
+STATE_DIM = 8
+GROUPS = 2
+CHANNELS = HEADS * HEAD_DIM
+CONV_DIM = CHANNELS + 2 * GROUPS * STATE_DIM
+CONV_WIDTH = 4
+HIDDEN = 32
+STATE_SLOTS = 3
+
+
+def mamba_reference(
+    *,
+    hidden_TH: torch.Tensor,
+    projection: torch.Tensor,
+    conv_weight: torch.Tensor,
+    conv_bias: torch.Tensor,
+    decay_rates: torch.Tensor,
+    skip_weights: torch.Tensor,
+    time_step_bias: torch.Tensor,
+) -> torch.Tensor:
+    gate, conv_input, time_steps = (
+        (hidden_TH @ projection).float().split([CHANNELS, CONV_DIM, HEADS], dim=-1)
+    )
+    convolved = torch.nn.functional.conv1d(
+        conv_input.T[None],
+        conv_weight.float()[:, None],
+        conv_bias,
+        padding=CONV_WIDTH - 1,
+        groups=CONV_DIM,
+    )[0, :, : hidden_TH.shape[0]].T
+    inputs, input_projection, output_projection = torch.nn.functional.silu(
+        convolved
+    ).split([CHANNELS, GROUPS * STATE_DIM, GROUPS * STATE_DIM], dim=-1)
+    time_steps = torch.log1p(torch.exp(time_steps + time_step_bias))
+    outputs = torch.empty_like(inputs)
+    for head in range(HEADS):
+        channels = slice(head * HEAD_DIM, (head + 1) * HEAD_DIM)
+        group = head // (HEADS // GROUPS)
+        states = slice(group * STATE_DIM, (group + 1) * STATE_DIM)
+        state = torch.zeros(HEAD_DIM, STATE_DIM)
+        for token in range(hidden_TH.shape[0]):
+            step = time_steps[token, head]
+            state = state * torch.exp(step * decay_rates[head]) + step * torch.outer(
+                inputs[token, channels], input_projection[token, states]
+            )
+            outputs[token, channels] = (
+                state @ output_projection[token, states]
+                + skip_weights[head] * inputs[token, channels]
+            )
+    return outputs + gate
+
+
+def test_mamba_steps_follow_the_recurrence() -> None:
+    torch.manual_seed(0)
+    projection = (torch.randn(HIDDEN, CHANNELS + CONV_DIM + HEADS) / HIDDEN**0.5).to(
+        torch.bfloat16
+    )
+    conv_weight = torch.randn(CONV_DIM, CONV_WIDTH, dtype=torch.bfloat16)
+    conv_bias = torch.randn(CONV_DIM)
+    decay_rates = -torch.linspace(0.5, 2.0, HEADS)
+    skip_weights = torch.linspace(0.25, 1.0, HEADS)
+    time_step_bias = torch.linspace(-3.0, -1.0, HEADS)
+    mixer = SimpleNamespace(
+        num_heads=HEADS,
+        head_dim=HEAD_DIM,
+        ssm_state_size=STATE_DIM,
+        n_groups=GROUPS,
+        groups_ssm_state_size=GROUPS * STATE_DIM,
+        intermediate_size=CHANNELS,
+        conv_dim=CONV_DIM,
+        activation="silu",
+        in_proj=lambda hidden: (hidden @ projection, None),
+        conv1d=SimpleNamespace(
+            weight=torch.ops.sgl_kernel.causal_conv1d_weight_pack(conv_weight),
+            bias=conv_bias,
+        ),
+        A=decay_rates,
+        D=skip_weights,
+        dt_bias=time_step_bias,
+        norm=lambda mixed, gate: mixed.float() + gate.float(),
+        out_proj=lambda mixed: (mixed, None),
+    )
+    # Each row is (sequence, slot, tokens); sequences 2 and 3 take over the slots 0 and 1 left.
+    schedule: list[tuple[bool, list[tuple[int, int, int]]]] = [
+        (True, [(0, 2, SCAN_CHUNK_TOKENS + 5), (1, 0, 3)]),
+        (False, [(0, 2, 1), (1, 0, 1)]),
+        (True, [(2, 2, 1), (3, 0, 2)]),
+        (False, [(3, 0, 1), (2, 2, 1)]),
+    ]
+    sequences = [
+        torch.randn(
+            sum(n for _, rows in schedule for row, _, n in rows if row == sequence),
+            HIDDEN,
+            dtype=torch.bfloat16,
+        )
+        for sequence in range(4)
+    ]
+    outputs_by_sequence: list[list[torch.Tensor]] = [[], [], [], []]
+    consumed = [0, 0, 0, 0]
+    conv_state = _init_amx_conv_state(
+        [torch.randn(1, STATE_SLOTS, CONV_DIM, CONV_WIDTH - 1, dtype=torch.bfloat16)]
+    )[0]
+    scan_state = torch.randn(STATE_SLOTS, HEADS, HEAD_DIM, STATE_DIM)
+    unused_slot = scan_state[1].clone()
+    backend = VoiceChatCPUMamba2Backend.__new__(VoiceChatCPUMamba2Backend)
+    backend.state_layer_cache = lambda layer_id: SimpleNamespace(
+        conv=conv_state, temporal=scan_state
+    )
+    forward_batch = SimpleNamespace(mamba_track_mask=None)
+    for is_prefill, rows in schedule:
+        lengths = [length for _, _, length in rows]
+        has_state = [consumed[sequence] > 0 for sequence, _, _ in rows]
+        tokens = torch.cat(
+            [
+                sequences[sequence][consumed[sequence] :][:length]
+                for sequence, _, length in rows
+            ]
+        )
+        backend.forward_metadata = SimpleNamespace(
+            num_prefills=len(rows) if is_prefill else 0,
+            num_decodes=0 if is_prefill else len(rows),
+            mamba_cache_indices=torch.tensor(
+                [slot for _, slot, _ in rows], dtype=torch.int32
+            ),
+            mixed_metadata=SimpleNamespace(
+                has_initial_states=torch.tensor(has_state),
+                extend_seq_lens_cpu=lengths,
+            ),
+        )
+        outputs = backend.forward(mixer, tokens, None, 0, forward_batch).split(lengths)
+        for (sequence, _, length), row_outputs in zip(rows, outputs, strict=True):
+            outputs_by_sequence[sequence].append(row_outputs)
+            consumed[sequence] += length
+
+    for sequence, row_outputs in zip(sequences, outputs_by_sequence, strict=True):
+        actual = torch.cat(row_outputs)
+        expected = mamba_reference(
+            hidden_TH=sequence,
+            projection=projection,
+            conv_weight=conv_weight,
+            conv_bias=conv_bias,
+            decay_rates=decay_rates,
+            skip_weights=skip_weights,
+            time_step_bias=time_step_bias,
+        )
+        torch.testing.assert_close(actual, expected, atol=0.05, rtol=0.02)
+    assert torch.equal(scan_state[1], unused_slot)
