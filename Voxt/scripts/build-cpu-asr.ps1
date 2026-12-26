@@ -11,6 +11,13 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
+function Invoke-Native {
+  & $args[0] @($args[1..($args.Count - 1)])
+  if ($LASTEXITCODE -ne 0) {
+    throw "$($args[0]) failed with exit code $LASTEXITCODE"
+  }
+}
+
 $VoxtDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $SrcDir = Join-Path $VoxtDir "cpu-asr"
 $BuildDir = Join-Path $VoxtDir "build\cpu-asr"
@@ -30,7 +37,7 @@ if ([string]::IsNullOrWhiteSpace($SherpaRoot)) {
     $ArchivePath = Join-Path $DlDir $ArchiveName
     if (-not (Test-Path $ArchivePath)) {
       Write-Host "Downloading $Url"
-      curl.exe -fsSL -L -o $ArchivePath $Url
+      Invoke-Native curl.exe -fsSL -L -o $ArchivePath $Url
     }
     if ($SherpaVersion -eq "v2.0.4") {
       $WantArchiveSha = "1499cb2ef70798fec2cd9061ef7d632b4cd437bb6505d253d19f8fa4156bba24"
@@ -40,7 +47,11 @@ if ([string]::IsNullOrWhiteSpace($SherpaRoot)) {
         throw "SHA-256 mismatch for ${ArchivePath}: got $GotArchiveSha, want $WantArchiveSha"
       }
     }
-    tar -xf $ArchivePath -C $CacheDir
+    $TarExe = Join-Path $env:SystemRoot "System32\tar.exe"
+    if (-not (Test-Path $TarExe)) {
+      $TarExe = "tar"
+    }
+    Invoke-Native $TarExe -xf $ArchivePath -C $CacheDir
     $Capi = Get-ChildItem -Path $CacheDir -Recurse -Filter "c-api.h" | Select-Object -First 1
   }
   if (-not $Capi) {
@@ -49,11 +60,11 @@ if ([string]::IsNullOrWhiteSpace($SherpaRoot)) {
   $SherpaRoot = $Capi.Directory.Parent.Parent.Parent.FullName
 }
 
-cmake -S $SrcDir -B $BuildDir -DSHERPA_ONNX_ROOT="$SherpaRoot"
-cmake --build $BuildDir --config Release
+Invoke-Native cmake -S $SrcDir -B $BuildDir -DSHERPA_ONNX_ROOT="$SherpaRoot"
+Invoke-Native cmake --build $BuildDir --config Release
 
 if (-not $SkipTests) {
-  ctest --test-dir $BuildDir -C Release --output-on-failure
+  Invoke-Native ctest --test-dir $BuildDir -C Release --output-on-failure
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
@@ -74,7 +85,7 @@ if (-not $SkipVad) {
     if (-not (Test-Path $SileroVadPath)) {
       $VadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx"
       Write-Host "Downloading $VadUrl"
-      curl.exe -fsSL -L -o $SileroVadPath $VadUrl
+      Invoke-Native curl.exe -fsSL -L -o $SileroVadPath $VadUrl
     }
     $WantVadSha = "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
     $GotVadSha = (Get-FileHash -LiteralPath $SileroVadPath -Algorithm SHA256).Hash.ToLowerInvariant()
