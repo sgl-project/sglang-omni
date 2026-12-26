@@ -28,20 +28,20 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
 - **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
 - **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
-- **The Ask card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
+- **The Rewrite card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
 - **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
 - **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
-- **One voice panel** (#5577): the recording's bar, the result card and Ask share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Ask and did not send is there when you open it again. With the cursor in Ask, Transcribe writes into its field. With history off, the last result stays in memory until you quit: Paste the last result brings it back.
+- **One voice panel** (#5577): the recording's bar, the result card and Rewrite share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Rewrite and did not send is there when you open it again. With the cursor in Rewrite, Transcribe writes into its field. With history off, the last result stays in memory until you quit: Paste the last result brings it back.
 - **A new main window** (#5577): Home, Saved, History, Notes, Meetings, Tasks, Dictionary, Snippets and Settings in one sidebar. Settings also holds the instructions, models and experiments, and tries your saved instructions on your own text. History shows one line per entry. The whole app uses one set of colours.
 - **Fewer settings** (#5577): Words as you speak is on or off. The sidebar's layout, After you speak, Return finishes recording, and when and how long a meeting's summary is written are no longer in Settings; the settings file still has them, and [docs/settings.md](docs/settings.md#settings-without-a-control) lists every one.
 - **A long result unfolds** (#5577) from the recording bar like a sheet of paper. Nothing is shown after a normal insert. A result that had no text field to go to is copied and stays in the card.
 - **A language picked on the bar or the card** (#5577) holds for that one translation. The next goes back to the one in Settings.
 - **Silence is explained** (#5577): near silence says “Didn’t hear anything” and leaves nothing in History; a muted microphone says so. When there was sound but no words were found, History keeps the recording, and Retry sends all of it to the speech model.
-- **One key, one feature** (#5577): a shortcut that another feature, macOS or an ActNow app has is refused while you record it, with its name. If two features had the same keys, the first of Transcribe, Translate, Ask, Notes and Meetings keeps them and the other has none; its page asks for one.
+- **One key, one feature** (#5577): a shortcut that another feature, macOS or an ActNow app has is refused while you record it, with its name. If two features had the same keys, the first of Transcribe, Translate, Rewrite, Notes and Meetings keeps them and the other has none; its page asks for one.
 - **Meeting card** (#5577): a meeting, subtitles and a voice memo each have a card of their own shape. Subtitles show a line as it is heard and add its translation when it is ready. Ending a meeting saves it at once, and for a moment you can keep recording. Fold and move are in the ⋯ menu. A video that plays no longer brings up an offer of captions; start them from the meeting card.
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
@@ -51,6 +51,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Fixed
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
+- **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
+- **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
+- **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Dictionary settings has it under the same name. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
 - **A larger box for rules**: a feature’s rules open in a box of 700 by 400 points instead of 516 by 160.
 - **About the speech is only for hearing you**: correcting a meeting no longer reads it as what that meeting is about. The context you write for a meeting is still used.
@@ -112,20 +115,20 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **实时文字只往后接**：说话时，录音浮窗不再显示句末的标点。模型会先猜一个标点，等后面的字出来又改掉，看起来像原地改写。
 - **结果卡片前不再空一秒**：没有可以输入的地方时，录音浮窗会一直留到结果卡片接上，不再先消失约一秒。
 - **录音浮窗的高度跟着文字走**：拖出来的大小是上限，录一句短话不再打开一个又高又空的浮窗。文字超出后按整行滚动，第一行不再被切掉一半。
-- **调整 Ask 卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
+- **调整改写卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
 - **会议卡片可以调整大小**：和其他卡片一样，拖边或角即可。拉高后能看到更多说过的话，下次开会沿用这个大小。
 - **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
 - **录音条默认回到屏幕底部**：居中，离底部 96 点，也恢复了原来的半透明，能看到后面的内容。卡片从那里向上展开。你拖动过或在设置里选过的位置不变。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
 - **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。
-- **只有一个语音面板**（#5577）：录音条、结果卡片和提问共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。提问里没发送的内容，下次打开时还在。光标在提问里时，转录会写进它的输入框。历史关闭时，最后一条结果只留在内存里，退出前可以用“粘贴上次结果”找回。
+- **只有一个语音面板**（#5577）：录音条、结果卡片和改写共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。改写里没发送的内容，下次打开时还在。光标在改写里时，转录会写进它的输入框。历史关闭时，最后一条结果只留在内存里，退出前可以用“粘贴上次结果”找回。
 - **新的主窗口**（#5577）：侧边栏里是首页、已保存、历史、笔记、会议、任务、词典、片段和设置。提示词、模型和实验功能也在设置里，还可以用自己的文字试用保存的提示词。历史每条占一行。整个 App 使用同一套颜色。
 - **设置更少**（#5577）：「边说边出字」只有开和关。侧边栏布局、说完之后、按 Return 键结束录音，以及会议总结的时机和长度不再出现在设置里，设置文件里仍可更改，完整清单见 [docs/settings.md](docs/settings.md#settings-without-a-control)。
 - **长结果会展开**（#5577）：从录音条像纸一样展开。正常插入后不再提示。没有输入框可放的结果会复制，并留在卡片里。
 - **在录音条或卡片上选的语言**（#5577）只对这一次翻译有效，下一次回到设置里的语言。
 - **没听到声音时说明原因**（#5577）：几乎无声时提示“没听到声音”，历史里不留记录；麦克风静音时会直接说明。有声音但没识别出文字时，历史会保留录音，点“重试”会把整段录音重新识别。
-- **一个快捷键只属于一个功能**（#5577）：录制快捷键时，已被其他功能、macOS 或 ActNow 系列应用占用的会被拒绝，并说明被谁占用。如果升级前两个功能用了同一个键，按转录、翻译、提问、笔记、会议的顺序，由前面的保留，后面的变为未设置，在它的页面里可以重新选。
+- **一个快捷键只属于一个功能**（#5577）：录制快捷键时，已被其他功能、macOS 或 ActNow 系列应用占用的会被拒绝，并说明被谁占用。如果升级前两个功能用了同一个键，按转录、翻译、改写、笔记、会议的顺序，由前面的保留，后面的变为未设置，在它的页面里可以重新选。
 - **会议卡片**（#5577）：会议、字幕和语音备忘各有自己的卡片形状。字幕先显示听到的原文，译好后加上译文。结束会议会立即保存，短时间内还可以继续录。收起和移动放进 ⋯ 菜单。播放视频不再弹出字幕提示，需要时从会议卡片开启。
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
@@ -135,6 +138,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 修复
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
+- **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
+- **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
+- **词典给语音识别用的开关写清了发送什么**：哪些功能共用，以及个人词典不会发送。“词典设置”里的同一个开关也改用这个名字。Meta Muse 现在只收最近改过的词条，约 100 个英文单词或汉字，以前会收到全部。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
 - **规则编辑框变大**：从 516 × 160 点改为约 700 × 400 点。
 - **“关于说话内容”只用于语音识别**：校对会议时不再把它当成这场会议的内容。你给某场会议写的背景仍会用到。
