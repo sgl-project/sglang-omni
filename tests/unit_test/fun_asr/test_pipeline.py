@@ -21,10 +21,18 @@ import sglang_omni.scheduling.sglang_backend as sglang_backend
 from sglang_omni.models.fun_asr import request_builders
 from sglang_omni.models.fun_asr.config import FunASRPipelineConfig
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.speculative.dflash_draft import (
     DRAFT_ARCHITECTURE,
     ReducedVocabularyDFlashWorker,
 )
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 def test_fun_asr_config_uses_batched_stage_with_64_running_requests() -> None:
@@ -360,6 +368,11 @@ def capture_builder(monkeypatch, **stage_kwargs) -> fun_asr_builder.FunASREngine
     return captured[0]
 
 
+@pytest.fixture
+def cuda_platform(monkeypatch) -> None:
+    monkeypatch.setattr(fun_asr_builder, "current_platform", CUDAOmniPlatform())
+
+
 def write_speculators_config(directory: Path) -> None:
     (directory / "config.json").write_text(
         json.dumps(
@@ -378,12 +391,12 @@ def write_speculators_config(directory: Path) -> None:
     )
 
 
+@pytest.mark.usefixtures("cuda_platform")
 def test_a_full_length_request_fits_the_engine_context_under_a_draft(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A 30 s clip at the full budget was refused under a draft, while requests keep the
     limit they have without one."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     builder = capture_builder(monkeypatch)
     builder.context_length = 286
@@ -399,7 +412,7 @@ def test_a_full_length_request_fits_the_engine_context_under_a_draft(
     draft_config = json.loads((draft_dir / "config.json").read_text())
     assert draft_config["architectures"] == [DRAFT_ARCHITECTURE]
     assert overrides["speculative_draft_model_revision"] is None
-    monkeypatch.setattr(omni_scheduler, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: 16)
     # The scheduler sets max_req_len to one token below the model context.
     scheduler = SimpleNamespace(
         draft_worker=object(),
@@ -427,12 +440,12 @@ def test_a_full_length_request_fits_the_engine_context_under_a_draft(
     builder.draft_checkpoint.cleanup()
 
 
+@pytest.mark.usefixtures("cuda_platform")
 def test_the_context_reserve_must_match_the_scheduler(
     monkeypatch, tmp_path: Path
 ) -> None:
     """The reserve is sized before the server args resolve; a mismatch with what the
     scheduler later reserves would refuse full-length requests at runtime instead."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     builder = capture_builder(monkeypatch)
     builder.adjust_overrides(
@@ -443,9 +456,9 @@ def test_the_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(fun_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(fun_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 
@@ -459,6 +472,7 @@ def test_the_context_reserve_must_match_the_scheduler(
         ({"speculative_dflash_block_size": 4, "speculative_num_draft_tokens": 4}, 4),
     ],
 )
+@pytest.mark.usefixtures("cuda_platform")
 def test_the_context_reserve_follows_the_served_draft_width(
     monkeypatch,
     tmp_path: Path,
@@ -467,7 +481,6 @@ def test_the_context_reserve_follows_the_served_draft_width(
 ) -> None:
     """A width below the block-8 draft's refused to start the server: the context was
     padded for 8 tokens while SGLang reserves for the width it serves."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     builder = capture_builder(monkeypatch)
     builder.context_length = 286
@@ -503,11 +516,11 @@ def test_the_context_reserve_follows_the_served_draft_width(
 
 
 @pytest.mark.parametrize("with_draft", [False, True])
+@pytest.mark.usefixtures("cuda_platform")
 def test_torch_compile_is_turned_off_only_under_the_draft(
     monkeypatch, tmp_path: Path, with_draft: bool
 ) -> None:
-    """On SGLang 0.5.23 compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
+    """Compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
     write_speculators_config(tmp_path)
     overrides: dict[str, object] = {"enable_torch_compile": True}
     if with_draft:
@@ -526,6 +539,7 @@ def test_torch_compile_is_turned_off_only_under_the_draft(
         pass
 
 
+@pytest.mark.usefixtures("cuda_platform")
 def test_without_a_draft_the_context_and_async_decode_are_unchanged(
     monkeypatch,
 ) -> None:
@@ -549,6 +563,7 @@ def test_without_a_draft_the_context_and_async_decode_are_unchanged(
         (True, False, True),
     ],
 )
+@pytest.mark.usefixtures("cuda_platform")
 def test_early_request_builds_default_on_only_with_a_draft(
     monkeypatch,
     tmp_path: Path,
@@ -557,7 +572,6 @@ def test_early_request_builds_default_on_only_with_a_draft(
     expected: bool,
 ) -> None:
     """By default a build starts on arrival only under the draft; an explicit setting reaches the scheduler unchanged."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     builder = capture_builder(monkeypatch, early_request_builds=requested)
     overrides: dict[str, object] = (
@@ -587,6 +601,7 @@ def test_early_request_builds_default_on_only_with_a_draft(
         (False, False, False),
     ],
 )
+@pytest.mark.usefixtures("cuda_platform")
 def test_prefill_hold_during_decode_defaults_off_with_a_draft(
     monkeypatch,
     tmp_path: Path,
@@ -595,7 +610,6 @@ def test_prefill_hold_during_decode_defaults_off_with_a_draft(
     expected: bool,
 ) -> None:
     """By default a prefill is held during decode only without a draft; an explicit setting reaches the scheduler unchanged."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     builder = capture_builder(
         monkeypatch, prefill_coalesce_after_builds_during_decode=requested
@@ -621,13 +635,18 @@ def test_prefill_hold_during_decode_defaults_off_with_a_draft(
         pass
 
 
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_stage_releases_the_draft_copy_after_the_build(
-    monkeypatch, tmp_path: Path, fails: bool
+    monkeypatch, tmp_path: Path, fails: bool, platform: str
 ) -> None:
     """Every start, and every failed start, would otherwise leave a copy in the temp
     directory."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        fun_asr_builder,
+        "current_platform",
+        CUDAOmniPlatform() if platform == "cuda" else XPUOmniPlatform(),
+    )
     write_speculators_config(tmp_path)
     draft_paths: list[Path] = []
 
@@ -695,11 +714,20 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
     message: str,
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: is_cuda)
+    platform = CUDAOmniPlatform() if is_cuda else CPUOmniPlatform()
+    monkeypatch.setattr(fun_asr_builder, "current_platform", platform)
+    monkeypatch.setattr(
+        fun_asr_builder, "srt_platforms", SimpleNamespace(current_platform=platform)
+    )
     builder = capture_builder(monkeypatch)
+    builder.device = "cuda:0" if is_cuda else "cpu"
+    normalized_overrides = build_generation_batch_overrides(
+        server_args_overrides=dict(overrides),
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
 
     with pytest.raises(ValueError, match=message):
-        builder.adjust_overrides(dict(overrides))
+        builder.adjust_overrides(normalized_overrides)
 
 
 def test_dflash_worker_reaches_the_decoder_through_the_outer_model() -> None:
@@ -723,12 +751,17 @@ def test_dflash_worker_reaches_the_decoder_through_the_outer_model() -> None:
     assert captured_layer_ids == [[1, 13, 24]]
 
 
-@pytest.mark.parametrize("is_cuda", [False, True])
+@pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])
 def test_verify_applies_repetition_penalty_where_the_draft_runs(
-    monkeypatch, is_cuda: bool
+    monkeypatch, platform: str
 ) -> None:
-    """Realtime requests set repetition_penalty once a session carries a transcript prefix, so the draft must not refuse it on CUDA."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: is_cuda)
+    """Realtime requests set repetition_penalty once a session carries a transcript prefix, so the draft must not refuse it on CUDA or XPU."""
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
@@ -740,5 +773,47 @@ def test_verify_applies_repetition_penalty_where_the_draft_runs(
     )
 
     assert model_runner.speculative_repetition_penalty_owner == (
-        "verify_logits" if is_cuda else None
+        "verify_logits" if platform in ("cuda", "xpu") else None
     )
+
+
+def test_fun_asr_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fun-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(
+        fun_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = capture_builder(monkeypatch)
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]

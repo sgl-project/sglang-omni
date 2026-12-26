@@ -61,7 +61,7 @@ Tap **right ⌥ Option**. What you say is typed where your cursor is. The text s
 
 - **App enhancement**: groups of apps and websites with their own prompt and a key pressed after inserting, such as a casual tone in chats and Return to send.
 - **Dictionary**: names and jargon that the speech model expects and the language model writes as you spell them. Voxt suggests new terms from your history and from the corrections you make.
-- **Meetings**: choose Start meeting in the menu bar menu or on the Meetings page. Voxt records your microphone, the other side's audio, or both, and shows live captions. With MOSS-Transcribe-Diarize installed, the finished transcript labels the other side as Speaker 1–4 while your lines stay Me. After the meeting, a language model corrects the transcript with your dictionary and writes a summary you can ask follow-up questions about. Recording the other side needs System Audio Recording permission.
+- **Meetings**: choose Start meeting in the menu bar menu or on the Meetings page. Voxt records your microphone, the other side's audio, or both, and shows live captions. Live speaker labels can distinguish up to eight remote voices. With speaker labels enabled and MOSS-Transcribe-Diarize installed, Voxt can number remote speakers after the meeting. Your microphone stays labelled Me. After the meeting, a language model corrects the transcript with your dictionary and writes a summary you can ask follow-up questions about. Recording the other side needs System Audio Recording permission.
 - **Notes**: tap right ⌘, speak, and Voxt saves what you said as a note instead of typing it.
 - **History**: every result, with search, **Retry** from the recording, and export.
 
@@ -71,7 +71,7 @@ Every shortcut can be changed on its feature's page, and Settings → Shortcuts 
 
 ### New to Voxt
 
-1. **Download** [`Voxt-2.1.3-arm64.dmg`][download], open it and drag **Voxt** to **Applications**.
+1. **Download** [`Voxt-2.2.0-arm64.dmg`][download], open it and drag **Voxt** to **Applications**.
 
 2. **Open Voxt and follow the setup guide**: allow the microphone and Accessibility, download the recommended speech model (Qwen3-ASR 1.7B (8bit) with its Faster transcription draft, 3.2 GB), and set up a language model for clean-up, Translate and Rewrite.
 3. **Tap the right Option key** in any app, speak, and tap it again.
@@ -116,7 +116,7 @@ Speech is recognised **on your Mac** by the [SGLang-Omni MLX runtime](../sglang_
 - **More local models**: Nemotron 3.5 ASR 0.6B (28 languages, live text), Qwen3-ASR 1.7B (6bit), Whisper Large v3 Turbo, Large v3 and Small (about 100 languages), Parakeet TDT 0.6B v3 (25 European languages), SenseVoice Small (Chinese, Cantonese, English, Japanese, Korean) and Cohere Transcribe 03-2026 (14 languages). macOS's own System dictation is there too, with nothing to download.
 - **Qwen3-ASR** knows 30 languages and 22 Chinese dialects, and uses your dictionary; the other models you download do not.
 - **Speed-up model** is available on the Qwen3-ASR 1.7B (8bit and 6bit), Qwen3-ASR 0.6B (4bit), MOSS-Transcribe-Diarize, and Whisper Large v3 cards. Turn on the switch to download the DFlash draft for Qwen3-ASR (726 MB, downloaded once for the 1.7B's 8bit and 6bit; 262 MB for the 0.6B) or MOSS (262 MB), or the Distil draft for Whisper (1.5 GB). Turning off the switch resumes ordinary decoding and keeps the draft on disk.
-- **Cloud speech APIs**, if you prefer one: OpenAI Transcribe, Doubao (Volcengine), Zhipu GLM-ASR, Aliyun Bailian, StepFun, Xiaomi MiMo and Google Gemini.
+- **Cloud speech APIs**, if you prefer one: OpenAI Transcribe, Doubao (Volcengine), Zhipu GLM-ASR, Aliyun Bailian, StepFun, Xiaomi MiMo, Google Gemini and [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text).
 
 ### Language models
 
@@ -137,8 +137,10 @@ A model on your Mac and an external API are two paths for your data. You choose 
 | **Speech recognition** | Your recordings are recognised on your Mac and stay there. This is the default. | The feature sends its recordings to that speech service. When the feature and model support them, Voxt can also send your speech context and recognition prompt. With Speech hints on, supported services can get enabled dictionary terms, not aliases. |
 | **Language model** (clean-up, Translate, Rewrite, meeting correction and summaries) | Requests to a server on your Mac (Ollama, LM Studio, oMLX, SGLang MLX) stay on your Mac. | The provider handling each request gets its contents. Depending on the feature and your settings, a request can include recognised, selected or typed text, meeting transcripts and earlier conversation content, your speech context, your rules and enabled dictionary content, and the app name from a matching app enhancement rule. Transcribe, Translate and Rewrite can include the target window's screenshot when Send a screenshot is on. Rewrite can include a copied image instead when Send a copied image is on. Both switches are off by default. If Translate uses your fallback model, or Switch models when one fails picks another configured model, that provider gets the same request too. |
 
-- **Audio is never sent to a language model.** It gets text, and images only with the two switches above.
-- **API keys stay in the macOS Keychain**, never in Voxt's settings or logs.
+- **Audio is never sent to a language model.** It gets text, and images only with the two switches above or in SGLive.
+- **SGLive sends pictures of your screen.** It is off until you turn it on in Settings → SGLive. It sends the model that you choose what you say to it or type, and during a task pictures of the whole screen and the names of buttons, windows and apps. If you transcribe with an online speech service, everything the open microphone hears goes there. Voxt asks for your consent to each of the two first. [How it works](docs/sglive.md#the-sglive-in-voxt).
+- **So does the SGLive experiment with a gateway of your own.** It is off unless you start Voxt with `VOXTNEW_SGLIVE`. If its gateway runs with `--client-screen`, then while a task runs, Voxt sends that gateway on your Mac pictures of the whole display without Voxt's own windows, and the names of the app, the window and its controls. The gateway sends them to the model address that you set for it, which can be an external API. Anything else visible on that display is in the pictures too. [How it works](docs/sglive.md).
+- **Voxt stores API keys in the macOS Keychain** and leaves them out of library exports by default. If you select **Include API keys** in Settings → Storage → Export library, the file contains them in plain text. Transfer it only to your own devices and delete it after import. Use **Import library** on the destination Mac to add missing keys for services already configured with the same address. Existing keys are preserved.
 - **No account and no analytics.** Voxt has no server that receives your audio or your text. Otherwise it goes online only to download the models you choose, to read Voxt's announcements and to ask GitHub for the newest version, requests that send nothing about you but Voxt's version.
 - **Your data is in two folders**: the history, its optional recordings, the dictionary and the settings in `~/Library/Application Support/VoxtNew/`, and the models in `~/Library/Application Support/SGLang Omni/models`.
 
@@ -150,7 +152,7 @@ A model on your Mac and an external API are two paths for your data. You choose 
 - **For your own scripts and agents**: [read your dictation history](docs/history-access.md) from other programs on your Mac. It is off by default.
 - **Change settings with a script or an agent**: [every setting, where it is stored and how to edit it safely](docs/settings.md).
 - **Transcribe recordings and videos to subtitles**: [`Voxt transcribe`](docs/transcribe.md) turns a local audio or video file into SRT or text with your speech model.
-- **Import dictionary terms from a script**: [`Voxt dictionary import`](docs/dictionary-import.md) merges a CSV, text or Voxt 1.x file into your dictionary, as Dictionary → Import… does, with `--dry-run` to see the counts first.
+- **Import dictionary terms from a script**: [`Voxt dictionary import`](docs/dictionary-import.md) merges a CSV, text or Voxt 1.x file into your dictionary, as Dictionary → Import… does, with `--dry-run` to see the counts first. `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it, both while Voxt runs.
 
 ## For developers
 
@@ -169,7 +171,7 @@ Apache License 2.0 ([LICENSE](LICENSE)), as the rest of this repository. Copyrig
 
 [![Back to top][back-to-top]](#readme-top)
 
-[download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.1.3/Voxt-2.1.3-arm64.dmg
+[download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.2.0/Voxt-2.2.0-arm64.dmg
 [beta-download]: https://github.com/sgl-project/sglang-omni/actions/runs/42954481839/artifacts/13825829109
 [beta-run]: https://github.com/sgl-project/sglang-omni/actions/runs/42954481839#artifacts
 [beta-workflow]: https://github.com/sgl-project/sglang-omni/actions/workflows/voxt-beta.yaml

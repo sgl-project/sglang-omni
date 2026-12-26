@@ -13,15 +13,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 712.8 MB",
+            "status_text": "未下载",
             "languages": "30 种语言和 22 种中文方言，包括中文、英语、粤语、日语和韩语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.fast",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Qwen3-ASR 0.6B (4bit)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.fast",
@@ -71,25 +65,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "自动",
-        "只用 Hugging Face",
-        "只用 hf-mirror.com"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

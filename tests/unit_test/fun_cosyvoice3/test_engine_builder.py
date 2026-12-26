@@ -24,6 +24,10 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 
@@ -70,6 +74,13 @@ def test_operator_max_total_tokens_is_kept() -> None:
     _, overrides = cuda_overrides(max_total_tokens=5000)
 
     assert overrides["max_total_tokens"] == 5000
+
+
+def test_kv_byte_budget_is_not_capped_in_tokens() -> None:
+    with stage_kv_cache_budget("tts_engine", 2 << 30):
+        _, overrides = cuda_overrides()
+        consume_stage_kv_cache_bytes()
+    assert "max_total_tokens" not in overrides
 
 
 def resolved_cuda_server_args(

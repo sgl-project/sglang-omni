@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -44,23 +46,26 @@ func SpeechHints(s settings.Settings, terms []store.Term) []string {
 // speech context on the Speech models page, then the active remote
 // service's recognition prompt template when the session uses one.
 func (r *run) speechContext() string {
-	global := strings.TrimSpace(r.settings.Dictionary.SpeechContext)
-	tpl := r.remoteRecognitionPrompt()
-	main := MainLanguage(r.settings, r.m.cfg.Locale())
-	return asr.BuildSpeechPrompt(global, tpl, main, r.settings.General.OtherLanguages, r.hints())
+	return SpeechContext(r.settings, r.m.cfg.Locale(), r.svc.ASRInfo.ID, r.hints())
 }
 
-func (r *run) remoteRecognitionPrompt() string {
-	id := strings.TrimSpace(r.svc.ASRInfo.ID)
-	if id == "" {
-		return ""
-	}
-	for _, p := range r.settings.Providers.ASR {
-		if p.ID == id {
-			return p.RecognitionPrompt
+// SpeechContext applies the same global context and provider template to
+// ordinary dictation, meeting tracks and subtitles.
+func SpeechContext(s settings.Settings, locale, id string, hints []string) string {
+	id = strings.TrimSpace(id)
+	var tpl string
+	for _, p := range s.Providers.ASR {
+		if id != "" && p.ID == id {
+			tpl = p.RecognitionPrompt
+			break
 		}
 	}
-	return ""
+	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
+}
+
+// fileRequest asks the speech model for the text of prepared audio (prepare).
+func (r *run) fileRequest(upload []byte) asr.FileRequest {
+	return asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
 }
 
 func (r *run) speechLang() string {
@@ -130,6 +135,9 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 		for {
 			chunk, closed, err := r.pcm.next(r.ctx, off)
 			if err != nil {
+				if r.ctx.Err() == nil {
+					sendErr <- err
+				}
 				return
 			}
 			if len(chunk) > 0 {
@@ -174,7 +182,8 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 				}
 				if gate != nil {
 					r.noteGate(gate)
-					if !gate.Open() {
+					// A gate opened by MaxHoldMS alone is silent too: silence can echo the speech context.
+					if !gate.Open() || !gate.Heard() {
 						end <- streamEnd{silent: true}
 						return
 					}
@@ -222,7 +231,7 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 			if len(pendingPieces) == 0 && !piecesBroken {
 				return
 			}
-			if r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
+			if r.kindNow() == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
 				if piecesBroken {
 					r.earlyCleanup().stop()
 				} else {
@@ -376,6 +385,17 @@ func (r *run) stopStreamReader(stream asr.Stream) bool {
 	}
 }
 
+// salvage is the text a stream whose Final failed had (asr.Salvager:
+// its pieces or its preview), else the preview the snapshot shows.
+func (r *run) salvage(st asr.Stream) string {
+	if sv, ok := st.(asr.Salvager); ok {
+		if text := strings.TrimSpace(sv.Salvage()); text != "" {
+			return text
+		}
+	}
+	return strings.TrimSpace(r.m.snapshot(r).Partial)
+}
+
 // vadParams are the local voice activity detection's parameters, and
 // false when the settings turn it off (settings.VAD).
 func (r *run) vadParams() (vad.Params, bool) {
@@ -489,7 +509,60 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 	return hp, lev
 }
 
+// The loudest sample of a recording from a muted input, and from one that
+// was silent all the way through.
+const (
+	mutedPeak  = 2   // -84 dBFS: digital silence, but for a rounding
+	silentPeak = 100 // -50 dBFS
+)
+
+// silence is why the recording has nothing in it: a muted input, or near
+// silence throughout; nil when it has sound.
+func (r *run) silence() *Problem {
+	pcm, err := r.pcm.bytes()
+	if err != nil || len(pcm) < 2 {
+		return nil
+	}
+	peak := 0
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		peak = max(peak, v, -v)
+	}
+	switch {
+	case peak <= mutedPeak:
+		return &Problem{Code: ProblemMicMuted}
+	case peak <= silentPeak:
+		return &Problem{Code: ProblemNoSpeech}
+	}
+	return nil
+}
+
+// endWordless ends a recording without words. Silence leaves no trace. A
+// recording with sound in it is kept in the history, for Retry: the voice
+// activity detection or the model may be wrong.
+func (r *run) endWordless() {
+	problem := r.silence()
+	if problem == nil && pcmDuration(r.pcm.size()) >= r.m.cfg.MinRecording {
+		r.recognitionFailed = true
+		r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
+		return
+	}
+	if problem == nil {
+		problem = &Problem{Code: ProblemNoSpeech}
+	}
+	r.logf("info", "nothing heard: %s", problem.Code)
+	total := r.now().Sub(r.m.snapshot(r).StartedAt)
+	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
+}
+
 // pcmDuration is how long n bytes of the recording's PCM play.
 func pcmDuration(n int) time.Duration {
 	return time.Duration(n/2) * time.Second / asr.SampleRate
+}
+
+// isCancelled reports whether a capture error is the end of a job that
+// Stop discarded (cancelled after Config.StopGrace).
+func isCancelled(err error, stopped bool) bool {
+	var pe *proto.Error
+	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }

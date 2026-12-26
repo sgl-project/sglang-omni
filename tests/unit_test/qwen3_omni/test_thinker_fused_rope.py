@@ -7,6 +7,7 @@ video tokens as text, so these pin the premise and the gate that enforces it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -48,15 +49,21 @@ def pin_xpu(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(thinker_fused_rope.current_platform, "is_xpu", lambda: True)
 
 
-def extend_batch(*, mm_inputs) -> SimpleNamespace:
-    return SimpleNamespace(
+@dataclass
+class FakeForwardBatch:
+    mm_inputs: list | None
+    forward_mode: SimpleNamespace
+
+
+def extend_batch(*, mm_inputs) -> FakeForwardBatch:
+    return FakeForwardBatch(
         mm_inputs=mm_inputs,
         forward_mode=SimpleNamespace(is_extend=lambda: True),
     )
 
 
-def decode_batch() -> SimpleNamespace:
-    return SimpleNamespace(
+def decode_batch() -> FakeForwardBatch:
+    return FakeForwardBatch(
         mm_inputs=None,
         forward_mode=SimpleNamespace(is_extend=lambda: False),
     )
@@ -167,7 +174,7 @@ def test_installing_twice_leaves_one_wrapper_and_no_recursion(
 
     assert first is not None
     assert second is None
-    assert attn.apply_qk_norm_rope(None, None, None) == "unfused"
+    assert attn.apply_qk_norm_rope(None, None, decode_batch()) == "unfused"
     assert calls == ["original"]
 
 
@@ -212,12 +219,11 @@ def test_the_installed_wrapper_hands_the_kernel_views_of_the_packed_qkv(
         prefill_graph_enabled=False,
     )
     positions = make_positions(rows_equal=True, tokens=tokens)
-    gate.evaluate(positions, extend_batch(mm_inputs=None))
 
     qkv = torch.randn(tokens, (heads + 2 * kv_heads) * dim, dtype=torch.bfloat16)
     v_before = qkv[:, (heads + kv_heads) * dim :].clone()
 
-    q, k, v = attn.apply_qk_norm_rope(qkv, positions, None)
+    q, k, v = attn.apply_qk_norm_rope(qkv, positions, extend_batch(mm_inputs=None))
 
     assert seen["q"].shape == (tokens, heads, dim)
     assert seen["k"].shape == (tokens, kv_heads, dim)
@@ -241,8 +247,48 @@ def test_the_installed_wrapper_hands_the_kernel_views_of_the_packed_qkv(
         attn._used_fused_qk_norm_rope_last_call is True
     )  # noqa: leading-underscore  # production name
 
-    gate.evaluate(positions, decode_batch())
-    assert attn.apply_qk_norm_rope(qkv, positions, None) == "unfused"
+    assert attn.apply_qk_norm_rope(qkv, positions, decode_batch()) == "unfused"
+
+
+def test_a_batch_that_skips_the_thinker_forward_gets_its_own_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An image prefill straight after a text prefill or verify reused that batch's fused decision and positions, so the kernel failed with positions size must match flattened q/k tokens, or rotated the image as text."""
+    pin_xpu(monkeypatch)
+    heads, kv_heads, dim = 2, 1, 128
+    kernel_positions: list[torch.Tensor] = []
+    attn = fake_attn(
+        apply_qk_norm_rope=lambda *a: "unfused",
+        head_dim=dim,
+        num_heads=heads,
+        num_kv_heads=kv_heads,
+        q_size=heads * dim,
+        kv_size=kv_heads * dim,
+        q_norm=SimpleNamespace(weight=torch.ones(dim), variance_epsilon=1e-6),
+        k_norm=SimpleNamespace(weight=torch.ones(dim)),
+        rotary_emb=SimpleNamespace(
+            cos_sin_cache=torch.zeros(64, dim), is_neox_style=True
+        ),
+    )
+    gate = install_thinker_fused_rope(
+        SimpleNamespace(layers=[SimpleNamespace(self_attn=attn)]),
+        kernel_provider=lambda: lambda *a: kernel_positions.append(a[5]),
+        prefill_graph_enabled=False,
+    )
+    width = (heads + 2 * kv_heads) * dim
+    text_batch = extend_batch(mm_inputs=None)
+    text_positions = make_positions(rows_equal=True, tokens=8)
+    gate.evaluate(text_positions, text_batch)
+    attn.apply_qk_norm_rope(
+        torch.zeros(8, width, dtype=torch.bfloat16), text_positions, text_batch
+    )
+
+    image_qkv = torch.zeros(5, width, dtype=torch.bfloat16)
+    image_positions = make_positions(rows_equal=False, tokens=5)
+    image_batch = extend_batch(mm_inputs=[object()])
+
+    assert attn.apply_qk_norm_rope(image_qkv, image_positions, image_batch) == "unfused"
+    assert [len(positions) for positions in kernel_positions] == [8]
 
 
 def test_gate_refuses_decode_so_no_graph_can_freeze_the_decision() -> None:

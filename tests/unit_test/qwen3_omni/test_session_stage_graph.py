@@ -292,7 +292,7 @@ async def say(
     sequence: int,
     start_ms: float,
 ) -> tuple[int, float]:
-    """Append `pcm` as client audio and commit it as one turn; returns the next input seq and the audio end."""
+    """Append pcm as client audio and commit it as one turn; returns the next input seq and the audio end."""
     for offset in range(0, len(pcm), CLIENT_CHUNK_BYTES):
         piece = pcm[offset : offset + CLIENT_CHUNK_BYTES]
         duration_ms = len(piece) / PCM16_BYTES_PER_MS
@@ -310,7 +310,7 @@ async def say(
 
 
 def unit_bytes(pcm: bytes, end_ms: float) -> int:
-    """The wire size of the dialog's unit for a first turn of `pcm` ending at `end_ms`, as the model node admits it."""
+    """The wire size of the dialog's unit for a first turn of pcm ending at end_ms, as the model node admits it."""
     unit = TimedChunk(
         CONTROL,
         end_ms,
