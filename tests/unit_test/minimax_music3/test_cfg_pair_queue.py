@@ -25,6 +25,7 @@ from sglang_omni.models.minimax_music3.sglang_request_builder import (
     build_sglang_minimax_request,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, UpstreamAbortSender
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
@@ -220,7 +221,15 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
 def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch, tp_size: int
 ) -> None:
-    """Real enqueue left both timestamps at zero and waiting timeouts skipped them."""
+    """A queued CFG pair could miss its timeout or report two timeout errors under tensor parallelism."""
+
+    def broadcast_from_entry_rank(
+        messages: list[IncomingMessage], rank: int, dist_group: None, *, src: int
+    ) -> list[IncomingMessage]:
+        assert rank == src == 0
+        assert dist_group is None
+        return messages
+
     scheduler.enable_priority_scheduling = True
     scheduler.schedule_low_priority_values_first = False
     requests = paired_requests([128, 128], 10)
@@ -262,7 +271,7 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     scheduler.tp_cpu_group = None
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.broadcast_pyobj",
-        lambda messages, *args, **kwargs: messages,
+        broadcast_from_entry_rank,
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
@@ -280,6 +289,7 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
 def test_running_timeout_aborts_each_cfg_pair_once(
     scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A running request with two expired CFG rows produced two aborts."""
     requests = paired_requests([128, 128], 10)
     for row in requests:
         row.time_stats.forward_entry_time = 100.0
