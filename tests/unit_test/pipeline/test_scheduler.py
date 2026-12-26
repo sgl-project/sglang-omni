@@ -28,6 +28,7 @@ import sglang.srt.managers.scheduler as sglang_scheduler_module
 import sglang.srt.managers.scheduler_components.batch_result_processor as batch_result_processor_module
 import sglang.srt.managers.scheduler_components.request_retirer as request_retirer_module
 import torch
+from prometheus_client import CollectorRegistry, Histogram
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
@@ -66,7 +67,11 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
-from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
+from sglang.srt.observability.metrics_collector import (
+    QueueCount,
+    SchedulerMetricsCollector,
+    SchedulerStats,
+)
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -1405,6 +1410,66 @@ def test_enqueue_built_request_honors_max_queued_requests(monkeypatch) -> None:
     assert reject.type == "error"
     assert "queue is full" in str(reject.data)
     assert aborts == ["req-reject"]
+
+
+def test_single_row_request_records_phase_latencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed single-row prefill exports processing and forward latencies."""
+    scheduler, _, _ = enqueue_limit_scheduler(monkeypatch)
+    registry = CollectorRegistry()
+    collector = SchedulerMetricsCollector.__new__(SchedulerMetricsCollector)
+    collector.labels = {"omni_stage": "asr"}
+    collector.queue_time = Histogram(
+        "sglang:queue_time_seconds",
+        "Waiting time",
+        labelnames=("omni_stage",),
+        registry=registry,
+    )
+    collector.per_stage_req_latency_seconds = Histogram(
+        "sglang:per_stage_req_latency_seconds",
+        "Request phase latency",
+        labelnames=("omni_stage", "stage"),
+        registry=registry,
+    )
+    scheduler.metrics_collector = collector
+    payload = StagePayload(
+        request_id="asr-request", request=OmniRequest(inputs={}), data={}
+    )
+    request = Req(
+        rid=payload.request_id,
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(max_new_tokens=3),
+        vocab_size=128,
+    )
+    request_data = SGLangARRequestData(req=request, enforce_request_limits=False)
+    time_stats = request.time_stats
+    received_seconds = time_stats.scheduler_recv_time
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "perf_counter", lambda: received_seconds + 0.001)
+        scheduler.enqueue_built_request(payload, False, request_data)
+    assert list(scheduler.waiting_queue) == [request]
+    time_stats.set_forward_entry_time(received_seconds + 0.003)
+    time_stats.set_prefill_finished_time(received_seconds + 0.009)
+
+    assert (
+        registry.get_sample_value(
+            "sglang:per_stage_req_latency_seconds_count",
+            {"omni_stage": "asr", "stage": "request_process"},
+        )
+        == 1
+    )
+    assert (
+        registry.get_sample_value(
+            "sglang:per_stage_req_latency_seconds_count",
+            {"omni_stage": "asr", "stage": "prefill_forward"},
+        )
+        == 1
+    )
+    assert registry.get_sample_value(
+        "sglang:queue_time_seconds_sum", {"omni_stage": "asr"}
+    ) == pytest.approx(0.002)
 
 
 def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> None:

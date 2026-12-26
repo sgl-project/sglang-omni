@@ -90,7 +90,10 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
-from sglang.srt.observability.metrics_collector import DPCooperationInfo
+from sglang.srt.observability.metrics_collector import (
+    DPCooperationInfo,
+    SchedulerMetricsCollector,
+)
 from sglang.srt.runtime_context import (
     get_device,
     get_model,
@@ -519,6 +522,7 @@ class OmniScheduler(Generic[RequestDataT]):
     """
 
     model_runner: ModelRunner[RequestDataT] | None = None
+    metrics_collector: SchedulerMetricsCollector | None = None
     session_bridge: ARSessionBridge | None = None
     scheduler_thread_id: int | None = None
     result_executor: ThreadPoolExecutor | None = None
@@ -1067,7 +1071,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.is_entry_rank = self.tp_rank == 0
 
         # Misc
-        self.metrics_collector = None
         self.pad_input_ids_func = None
         self.decode_mem_cache_buf_multiplier = 0
         self.decode_offload_manager = None
@@ -2636,6 +2639,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 event_name="scheduler_queue_enter",
             )
             enqueue_seconds = time.perf_counter()
+            metrics_collector = self.metrics_collector
+            if metrics_collector is not None:
+                req.time_stats.set_metrics_collector(metrics_collector)
+            else:
+                pass
             for row_data in request_rows:
                 row = row_data.req
                 if row is not req:
@@ -2643,7 +2651,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     row.priority = req.priority
                 else:
                     pass
-                if len(request_rows) > 1:
+                if metrics_collector is not None or len(request_rows) > 1:
                     row.time_stats.set_wait_queue_entry_time(enqueue_seconds)
                 else:
                     pass
