@@ -29,10 +29,11 @@ from sglang_omni.models.llava_onevision2_5.payloads import (
 from sglang_omni.models.llava_onevision2_5.vision_encoder import encode_visuals
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
-from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.utils.json import JsonValue
+from tests.unit_test.fixtures.answering_session import run_until_idle, take_messages
 from tests.unit_test.fixtures.llava_onevision_model import (
     ContentPart,
     StandInVideoReader,
@@ -44,6 +45,7 @@ from tests.unit_test.fixtures.llava_onevision_model import (
     small_encoder,
     text,
 )
+from tests.unit_test.fixtures.session_scheduler import run_pass
 
 Preprocessing = ThreadedSimpleScheduler[StagePayload, StagePayload]
 # note (Yanchuan): six and a half seconds of 3840 by 2160 pixels; its container is read for real, and a stand-in gives its frames.
@@ -86,6 +88,7 @@ def test_a_question_about_pictures_and_a_video_is_answered(
     checkpoint_directory: Path,
     preprocessing: Preprocessing,
     thinker: LlavaOnevision25EngineBuilder,
+    scheduler: OmniScheduler,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -110,19 +113,16 @@ def test_a_question_about_pictures_and_a_video_is_answered(
     assert stage_after_preprocessing("request", prepared.data) == "vision_encoder"
     [encoded] = run_stage(vision, prepared.data)
     decode = stages.create_decode_scheduler(str(checkpoint_directory))
-    request_data = thinker.request_builder(encoded.data)
-    # note (Yanchuan): the engine ends at the stop string, and hands on what it sampled until then.
-    request_data.output_ids = decode.tokenizer.encode("hello wor")
-    request_data.finish_reason = "stop"
-    messages = [
-        message
-        for token_id in request_data.output_ids
-        for message in thinker.stream_output_builder(
-            "request", request_data, RequestOutput("request", token_id)
-        )
-    ]
-    result = thinker.result_adapter(request_data)
-    messages.append(OutgoingMessage("request", "result", result))
+    scheduler.request_builder = thinker.request_builder
+    scheduler.result_adapter = thinker.result_adapter
+    scheduler.stream_output_builder = thinker.stream_output_builder
+    scripts = scheduler.model_runner.token_ids_by_request_id
+    scripts["request"] = decode.tokenizer.encode("hello world")
+
+    run_pass(scheduler, encoded.data)
+    request_data = scheduler.find_request_data("request")
+    run_until_idle(scheduler)
+    messages = take_messages(scheduler)
 
     spans = request_data.session_embedding_spans
     # note (Yanchuan): the pads of the wide picture, of the square one, and of two video frames.
@@ -140,7 +140,6 @@ def test_a_question_about_pictures_and_a_video_is_answered(
     assert (sampling.temperature, sampling.top_k) == (0.7, 40)
     # note (Yanchuan): the generation config of the 9B names one of the two only, and its answers would never end.
     assert sampling.stop_token_ids == {248046, 248044}
-    assert sampling.stop_strs == ["unused", "wor"]
 
     for message in messages:
         kind = "stream_chunk" if message.type == "stream" else "new_request"

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The language model of LLaVA-OneVision-2.5: its weights, and what a prefill runs on."""
+"""The language model of LLaVA-OneVision-2.5: its weights, and what a step runs on and may sample."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.models import qwen3_5
 from sglang.srt.runtime_context import get_context, get_parallel
 from torch import nn
@@ -26,12 +27,16 @@ from sglang_omni.models.llava_onevision2_5.language_model_runner import (
     LlavaOnevision25ModelRunner,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.proto.session import TimedChunk
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     splice_embedding_spans,
 )
 from sglang_omni.scheduling.types import SchedulerRequest
+from tests.unit_test.fixtures.llava_onevision_model import CONTROL_TOKEN_IDS
+from tests.unit_test.fixtures.llava_onevision_session import IDENTITY, live_step
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "unexpected"])
@@ -113,7 +118,7 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> LlavaOnevision25ModelRunner:
 def test_a_prefill_takes_the_frames_in_its_window_and_looks_at_no_others(
     runner: LlavaOnevision25ModelRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cached prefix of a prompt can end inside a frame, and most of its frames can lie before that."""
+    """A step carries the frames of its whole history, and its cached prefix can end inside one."""
     frame_count, pad = 1024, 9
     frames = torch.randn(frame_count, 3, 4)
     history = [
@@ -141,3 +146,28 @@ def test_a_prefill_takes_the_frames_in_its_window_and_looks_at_no_others(
     rows = get_omni_prefill_inputs(forward_batch).input_embeds
     assert torch.equal(rows, torch.cat(expected).bfloat16())
     assert [len(call.args[2]) for call in splice.call_args_list] == [2, 0]
+
+
+def test_a_control_step_can_sample_its_controls_only(
+    runner: LlavaOnevision25ModelRunner, scheduler: OmniScheduler
+) -> None:
+    """Steps as the adapter builds them on both sides of an answer in one batch."""
+    controls = list(CONTROL_TOKEN_IDS.values())
+    adapter, chunk = scheduler.session_bridge.adapter, TimedChunk("video", 0, 0, 0, {})
+    payload = live_step(scheduler, 0, "silence")
+    adapter.prepare_unit(IDENTITY, chunk, payload)
+    step = adapter.build(IDENTITY, chunk, payload)
+    batch = [
+        SchedulerRequest(request_id="request", data=data)
+        for data in (step, SimpleNamespace(allowed_token_ids=()), step)
+    ]
+    logits = torch.randn(3, 248320)
+    output = LogitsProcessorOutput(next_token_logits=logits.clone())
+
+    runner.process_sampling_logits(output, batch)
+
+    masked = output.next_token_logits
+    for row in (0, 2):
+        assert masked[row].isfinite().nonzero().flatten().tolist() == controls
+        assert torch.equal(masked[row, controls], logits[row, controls])
+    assert torch.equal(masked[1], logits[1])
