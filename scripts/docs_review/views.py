@@ -28,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as target_invalid there. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as target_invalid there. left_out_reaches_view says whether answers to the questions about findings model_only leaves out could make rescore ask about one of its own; the gate lets those questions hold a verdict back only on a case some compared run marks so. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -41,11 +41,13 @@ deterministic and its findings are in the report either way.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -59,11 +61,13 @@ from scripts.docs_review.evaluate import (
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
+    NO_LABEL,
     MatchQuestion,
     MatchRecord,
     ReplacedDecision,
     ScoringProtocol,
     finding_key,
+    label_replacements,
 )
 from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
@@ -136,6 +140,10 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
     "audit_undecided",
     "audit_stale_judgement",
 )
+# The kinds of a question about a finding model_only leaves out: an answer to one never moves its counts itself, so the gate lets it hold a verdict back only on a case where some run says answers to such questions could reach one of the view's findings.
+LEFT_OUT_KINDS: tuple[PendingKind, ...] = ("audit_undecided", "audit_stale_judgement")
+# The most sets of answers about left-out findings a case is scored with; a case that would need more is taken as one they reach.
+MAXIMUM_ANSWER_SETS = 4096
 # Written beside views.json while anything waits: one question per waiting finding of model_only, as undecided.json asks them.
 MODEL_ONLY_QUESTIONS = "model_only_undecided.json"
 
@@ -329,6 +337,8 @@ class ViewCase:
     fired_rules: set[str] = field(default_factory=set)
     # model_only only: a question for each finding that still waits for a person; empty when nothing does.
     waiting: list[PendingQuestion] = field(default_factory=list)
+    # model_only only: whether some answers about the findings it leaves out could make rescore ask about one of its own.
+    left_out_reaches_view: bool = False
 
     @property
     def pending(self) -> dict[PendingKind, int]:
@@ -498,18 +508,96 @@ def score_view_case(
     view_case.result = result
     view_case.merged = dropped
     if view == "model_only" and scoring == EVIDENCE_V2:
-        view_case.waiting = pending_adjudication(
+
+        def waiting_under(every_finding: CaseResult) -> list[PendingQuestion]:
+            return pending_adjudication(
+                case, kept, unmerged, result, dropped, judgements or {}, every_finding
+            )
+
+        def scored_with(answers: dict[str, str]) -> CaseResult:
+            """Every finding of the report scored with these answers added to the decisions."""
+            return score_report(
+                case, report, scoring, require_rule, {**(decisions or {}), **answers}
+            )
+
+        every_finding = scored_with({})
+        view_case.waiting = waiting_under(every_finding)
+        view_case.left_out_reaches_view = left_out_answers_reach_view(
             case,
-            kept,
-            unmerged,
-            result,
-            dropped,
+            {finding_key(finding) for finding in kept},
+            {*view_case.out_of_scope, *view_case.pending_scope},
+            every_finding,
+            view_case.waiting,
             judgements or {},
-            score_report(case, report, scoring, require_rule, decisions),
+            lambda answers: waiting_under(scored_with(answers)),
         )
     else:
         pass
     return view_case
+
+
+def left_out_answers_reach_view(
+    case: ReplayCase,
+    own: set[str],
+    left_out: set[str],
+    every_finding: CaseResult,
+    waiting: list[PendingQuestion],
+    judgements: dict[str, Judgement],
+    waiting_under: Callable[[dict[str, str]], list[PendingQuestion]],
+) -> bool:
+    """Whether answers about the findings model_only leaves out can make rescore ask about one of its own findings that does not wait yet, whose answer could then move its counts.
+
+    own are the ids of the view's findings, left_out those of the findings it leaves out, every_finding scores every finding of the report with the decisions given, and waiting_under says what waits with answers added to them. Each finding the view leaves out, the audit's or the model's under a process rule, that could take or give up a label is left as it is or given an answer its question would offer: no label, a label it is a candidate for, or one that replaced the label of its stale decision or of its saved verdict. The case is scored once per set of such answers, so a chain of answers through several of them is covered; a decision applies in every run that holds the finding, so the gate reads this from every compared run. A finding left out with the id of one of the view's own shares its decisions, so it reaches the view.
+    """
+    if own & left_out:
+        return True
+    else:
+        replaced_by = label_replacements(case.labeled_defects)
+    scored_labels = {
+        label.defect_id
+        for label in case.labeled_defects
+        if label.kind in ("defect", "nit")
+    }
+    choices: dict[str, list[str]] = {}
+    for record in every_finding.match_records:
+        verdict = judgements.get(record.finding_id)
+        retired = [record.stale_decision or ""]
+        if record.finding_id not in left_out or record.outcome == "ignored":
+            continue
+        elif verdict is not None and verdict.verdict == "same_defect":
+            retired.append(verdict.defect_id or "")
+        else:
+            pass
+        labels = {candidate.defect_id for candidate in record.candidates} | {
+            label_id
+            for retired_id in retired
+            for label_id in replaced_by.get(retired_id, [])
+            if label_id in scored_labels
+        }
+        if labels or record.basis == "person" or record.stale_decision is not None:
+            # Left as it is (the empty answer), or each answer its question would offer.
+            choices[record.finding_id] = ["", NO_LABEL, *sorted(labels)]
+        else:
+            pass
+    if math.prod(len(answers) for answers in choices.values()) > MAXIMUM_ANSWER_SETS:
+        # Too many to score: taken as reaching the view, which only keeps the questions waiting.
+        return True
+    else:
+        before = {question.finding_id for question in waiting}
+    for answers in itertools.product(*choices.values()):
+        given = {
+            finding_id: answer
+            for finding_id, answer in zip(choices, answers, strict=True)
+            if answer
+        }
+        if given and any(
+            question.finding_id in own and question.finding_id not in before
+            for question in waiting_under(given)
+        ):
+            return True
+        else:
+            pass
+    return False
 
 
 def pending_adjudication(
@@ -1214,6 +1302,16 @@ def score_views(
                             },
                         }
                         if view_case.waiting
+                        else {}
+                    ),
+                    # Written where it is true or where a question about a left-out finding waits, so the gate tells "no" from a row that never said.
+                    **(
+                        {"left_out_reaches_view": view_case.left_out_reaches_view}
+                        if view_case.left_out_reaches_view
+                        or any(
+                            question.pending_kind in LEFT_OUT_KINDS
+                            for question in view_case.waiting
+                        )
                         else {}
                     ),
                 }

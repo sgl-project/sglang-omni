@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import json
 import zlib
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1890,6 +1891,312 @@ def test_no_answer_moves_a_case_with_nothing_waiting_on_every_small_case(
     assert seen == set(PENDING_KINDS)
     # Some cases have nothing waiting before any answer, others only after one, two or three.
     assert settled_after == {0, 1, 2, 3}
+
+
+def answers_of(question: PendingQuestion) -> list[str]:
+    """The answers a question offers: no label, or a label it shows."""
+    return ["none", *dict.fromkeys(label.defect_id for label in question.labels)]
+
+
+def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_can_reach_on_every_small_case(
+    remembered_wording: None,
+) -> None:
+    """Every question about a finding model_only leaves out held the gate back, also where no answer could carry to a model finding in any compared run; answered once, it changed nothing.
+
+    Exhaustive over two runs of one case that share up to two of the audit's findings, as the audit is deterministic, and hold up to one model finding each, under the gate's rule: what waits on the model's findings always holds back, and a question about a left-out finding only where some run marks left_out_reaches_view. A case that rule settles is followed through every sequence of up to three answers, each to a finding either run asks about, with no label or a label its question shows, and applied to both runs, as one decision file is: no reached state changes either run's counts. Some cases settle only because of the rule, and on every case some run marks, a reached state changes some run's counts or makes one of its findings wait.
+    """
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
+    model_pool = {
+        name: PENDING_FINDINGS[name] for name in ("caught", "on the flag line")
+    } | AUDIT_SHAPED_FINDINGS
+    audit_findings = AUDIT_FINDINGS | CHAINED_AUDIT_FINDINGS
+    ids = {name: finding_key(f) for name, f in (model_pool | audit_findings).items()}
+    decided = {ids["audit decided as a retired label"]: "flag-old"}
+    judgements = {
+        ids["audit with a stale verdict"]: Judgement(
+            verdict="same_defect", defect_id="anchor", reason="the same anchor"
+        )
+    }
+    left_out_kinds = ("audit_undecided", "audit_stale_judgement")
+    outcome = Counter()
+    for audit_size in range(3):
+        for audit in itertools.combinations(audit_findings, audit_size):
+            shared = [audit_findings[name] for name in audit]
+            # The rule reads every run alike, so each pair of runs is taken once.
+            for first, second in itertools.combinations_with_replacement(
+                [None, *model_pool], 2
+            ):
+                reports = [
+                    make_report([*shared, *([model_pool[name]] if name else [])])
+                    for name in (first, second)
+                ]
+
+                def scored(decisions: dict[str, str]) -> list[ViewCase]:
+                    return [
+                        model_only_counts(case, report, decisions, [], judgements)[1]
+                        for report in reports
+                    ]
+
+                def counts(runs: list[ViewCase]) -> list[tuple[int, int, int, int]]:
+                    return [
+                        (
+                            len(run.result.matched),
+                            len(run.result.extra),
+                            run.result.matched_if_credited_count,
+                            run.result.extra_if_credited_count,
+                        )
+                        for run in runs
+                        if run.result is not None
+                    ]
+
+                runs = scored(decided)
+                reached = any(run.left_out_reaches_view for run in runs)
+                own = [
+                    q
+                    for run in runs
+                    for q in run.waiting
+                    if q.pending_kind not in left_out_kinds
+                ]
+                left_out = [
+                    q
+                    for run in runs
+                    for q in run.waiting
+                    if q.pending_kind in left_out_kinds
+                ]
+                settled = not own and not (left_out and reached)
+                if not settled and not reached:
+                    continue
+                else:
+                    initial = counts(runs)
+                # Breadth first: one decision applies to both runs.
+                frontier = [decided]
+                visited: set[frozenset[tuple[str, str]]] = set()
+                moved = False
+                for answer_count in range(4):
+                    following: list[dict[str, str]] = []
+                    for decisions in frontier:
+                        if frozenset(decisions.items()) in visited:
+                            continue
+                        else:
+                            visited.add(frozenset(decisions.items()))
+                        now = scored(decisions)
+                        own_now = {
+                            q.finding_id
+                            for run in now
+                            for q in run.waiting
+                            if q.pending_kind not in left_out_kinds
+                        }
+                        moved = moved or counts(now) != initial or bool(own_now)
+                        assert not (settled and counts(now) != initial), (
+                            audit,
+                            first,
+                            second,
+                            decisions,
+                        )
+                        if answer_count < 3:
+                            following.extend(
+                                decisions | {q.finding_id: answer}
+                                for q in {
+                                    q.finding_id: q for run in now for q in run.waiting
+                                }.values()
+                                for answer in answers_of(q)
+                            )
+                        else:
+                            pass
+                    frontier = following
+                if settled:
+                    outcome["settled only by the rule" if left_out else "settled"] += 1
+                else:
+                    # A marked case: some answers do reach the view.
+                    assert moved, (audit, first, second)
+                    outcome["marked"] += 1
+    assert outcome["settled only by the rule"] > 0
+    assert outcome["marked"] > 0
+
+
+def model_only_scoring(
+    case: ReplayCase,
+    report: Report,
+    decisions: dict[str, str],
+    groups: list[DuplicateGroup],
+    judgements: dict[str, Judgement],
+    natives: list[str | None] | None = None,
+) -> tuple[object, ...] | str:
+    """What model_only makes of a case: every finding's record, the caught, missed and false-positive findings, the credited counts and the merged findings; or why it leaves the case out."""
+    scored = score_view_case(
+        "model_only",
+        case,
+        report,
+        source_module.recover_sources(
+            report.findings, natives or [None] * len(report.findings)  # type: ignore[arg-type]
+        ),
+        EVIDENCE_V2,
+        decisions,
+        groups,
+        judgements=judgements,
+    )
+    if scored.result is None:
+        return scored.excluded
+    else:
+        return (
+            [record.model_dump() for record in scored.result.match_records],
+            scored.result.matched,
+            scored.result.missed,
+            [finding_key(f) for f in scored.result.extra],
+            scored.result.matched_if_credited_count,
+            scored.result.extra_if_credited_count,
+            scored.merged,
+        )
+
+
+def confirmed(*finding_ids: str) -> DuplicateGroup:
+    return DuplicateGroup(
+        group_id="+".join(finding_ids),
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=list(finding_ids),
+        status="confirmed",
+        decided_by="maintainer",
+    )
+
+
+def test_model_only_never_depends_on_the_audit_on_every_small_case(
+    remembered_wording: None,
+) -> None:
+    """Exhaustive over cases of one or two model findings, with and without a confirmed group of the two, and up to two of the audit's: with the model's findings held fixed, one more audit finding, a decision on an audit finding (no label, any label of the case, the retired flag-old), a saved verdict on one, the audit's findings in the other order, and a confirmed group that adds an audit member to the model's findings change nothing model_only scores, while an audit finding whose source becomes unknown, or that follows the model's findings, still leaves the case out of model_only as a whole."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
+    model_findings = {
+        name: PENDING_FINDINGS[name] for name in ("caught", "on the flag line")
+    } | AUDIT_SHAPED_FINDINGS
+    audit_findings = AUDIT_FINDINGS | CHAINED_AUDIT_FINDINGS
+    answers = ["none", *(label.defect_id for label in case.labeled_defects), "flag-old"]
+    verdicts = [
+        Judgement(verdict="same_defect", defect_id=label, reason="the same")
+        for label in ("anchor", "flag-old")
+    ]
+    unknown = "unknown source"
+    compared = 0
+    for size in (1, 2):
+        for present in itertools.combinations(model_findings, size):
+            model_part = [model_findings[name] for name in present]
+            model_ids = [finding_key(f) for f in model_part]
+            groupings = [[], [confirmed(*model_ids)]] if size == 2 else [[]]
+            for groups, audit_size in itertools.product(groupings, (0, 1, 2)):
+                for audit in itertools.combinations(audit_findings, audit_size):
+                    audit_part = [audit_findings[name] for name in audit]
+                    report = make_report([*audit_part, *model_part])
+                    before = model_only_scoring(case, report, {}, groups, {})
+                    after = [
+                        model_only_scoring(
+                            case,
+                            make_report([*audit_part, f, *model_part]),
+                            {},
+                            groups,
+                            {},
+                        )
+                        for name, f in audit_findings.items()
+                        if name not in audit and audit_size < 2
+                    ]
+                    for f in audit_part:
+                        audit_id = finding_key(f)
+                        after += [
+                            model_only_scoring(case, report, {audit_id: a}, groups, {})
+                            for a in answers
+                        ]
+                        after += [
+                            model_only_scoring(case, report, {}, groups, {audit_id: v})
+                            for v in verdicts
+                        ]
+                        after.append(
+                            model_only_scoring(
+                                case,
+                                report,
+                                {},
+                                [*groups, confirmed(audit_id, model_ids[0])],
+                                {},
+                            )
+                        )
+                        if size == 2:
+                            # Against the same group without the audit's member.
+                            assert model_only_scoring(
+                                case, report, {}, [confirmed(audit_id, *model_ids)], {}
+                            ) == model_only_scoring(
+                                case, report, {}, [confirmed(*model_ids)], {}
+                            ), (
+                                present,
+                                audit,
+                            )
+                            compared += 1
+                        else:
+                            pass
+                    if audit_size == 2:
+                        after.append(
+                            model_only_scoring(
+                                case,
+                                make_report([*reversed(audit_part), *model_part]),
+                                {},
+                                groups,
+                                {},
+                            )
+                        )
+                    else:
+                        pass
+                    assert isinstance(before, tuple), (present, audit)
+                    assert all(scored == before for scored in after), (present, audit)
+                    compared += len(after)
+                    for index in range(audit_size):
+                        natives: list[str | None] = [None] * len(report.findings)
+                        natives[index] = "unknown"
+                        # A native source other than the audit's also ends the audit's leading run, so a later audit finding is unknown too.
+                        assert str(
+                            model_only_scoring(case, report, {}, groups, {}, natives)
+                        ).startswith(unknown)
+                    if audit_part:
+                        assert (
+                            model_only_scoring(
+                                case,
+                                make_report([*model_part, *audit_part]),
+                                {},
+                                groups,
+                                {},
+                            )
+                            == f"{unknown}: {audit_size} findings could not be attributed"
+                        )
+                    else:
+                        pass
+    assert compared == 7000
+
+
+@pytest.mark.parametrize("recorded", ["failed", "not_executed", "skipped"])
+def test_the_audits_execution_record_never_moves_model_only(
+    tmp_path: Path, recorded: str
+) -> None:
+    """A report's record of how the audit ran changes what audit_only can score and nothing model_only scores or waits on, the audit's findings still in the report."""
+    case = make_case("e", labels=[port_label(), FLAG_LABEL])
+    # The model's finding on the port line, worded unlike port, waits in model_only whatever the audit did.
+    report = make_report(
+        [
+            AUDIT_FINDINGS["audit on the flag line"],
+            AUDIT_SHAPED_FINDINGS["spanning port and flag"],
+            PENDING_FINDINGS["on the port line"],
+        ]
+    )
+    raw = json.loads(report.model_dump_json())
+    raw["audit_execution"] = recorded
+    plain = score_views(
+        [case], write_run(tmp_path / "plain", [(case, report)]), THRESHOLDS, EVIDENCE_V2
+    )
+    with_record = score_views(
+        [case], write_run(tmp_path / "recorded", [(case, raw)]), THRESHOLDS, EVIDENCE_V2
+    )
+
+    assert (
+        with_record.cases[0]["views"]["model_only"]  # type: ignore[index]
+        == plain.cases[0]["views"]["model_only"]  # type: ignore[index]
+    )
+    assert "pending_findings" in plain.cases[0]["views"]["model_only"]  # type: ignore[index, operator]
+    assert plain.audit_execution == {"executed_with_findings": 1}
+    assert with_record.audit_execution != plain.audit_execution
 
 
 @pytest.mark.parametrize(

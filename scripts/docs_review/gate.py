@@ -30,7 +30,7 @@ from pydantic import (
 
 from scripts.docs_review.matching import ScoringProtocol
 from scripts.docs_review.replay import ReplayCase, Split, dataset_fingerprint
-from scripts.docs_review.views import MODEL_ONLY_QUESTIONS, VIEWS_SCHEMA
+from scripts.docs_review.views import LEFT_OUT_KINDS, MODEL_ONLY_QUESTIONS, VIEWS_SCHEMA
 
 # One-sided 5%: how often noise alone would look like a gain if it is normally distributed.
 DEFAULT_NOISE_MULTIPLIER = 1.645
@@ -92,11 +92,23 @@ class ScoredCase(BaseModel):
     excluded_reason: str = ""
     # The findings that still wait for a person, as views counts them in model_only; None in a rescored run's cases.json, which records only the undecided matches.
     pending_adjudication_count: int | None = None
+    # Of those, the questions about findings model_only leaves out (LEFT_OUT_KINDS).
+    left_out_pending_count: int = 0
+    # Whether answers to such questions could make rescore ask about a finding model_only scores in this run; None where views did not say.
+    left_out_reaches_view: bool | None = None
 
     @property
     def pending_count(self) -> int:
         """The findings of the case that still wait for a person, never fewer than its undecided matches."""
         return max(self.undecided_count, self.pending_adjudication_count or 0)
+
+    @property
+    def own_pending_count(self) -> int:
+        """The findings that wait whatever the other runs say: all but the questions about findings the view leaves out."""
+        return max(
+            self.undecided_count,
+            (self.pending_adjudication_count or 0) - self.left_out_pending_count,
+        )
 
 
 class DatasetRecord(BaseModel):
@@ -428,6 +440,11 @@ def load_view_run(directory: Path) -> ScoredRun:
                         if "pending_adjudication" in scored
                         else None
                     ),
+                    "left_out_pending_count": sum(
+                        scored.get("pending_adjudication", {}).get(kind, 0)
+                        for kind in LEFT_OUT_KINDS
+                    ),
+                    "left_out_reaches_view": scored.get("left_out_reaches_view"),
                 }
             # A case the view did not score has no counts; the gate never reads them.
             rows.append(
@@ -611,7 +628,7 @@ def decide_gate(
 ) -> GateReport:
     """The verdict on the cases every run completed, under the configuration's noise multiplier and fixed limits.
 
-    While any of those cases still has a finding that waits for a person, in any run, the result goes to a person: deciding it can move the counts, and with them the noise, beyond any scenario. With nothing waiting, every scenario of SCENARIO_CREDIT counts the same, and the strict one must pass the noise test and the limits. The scenarios are reported either way, as what each way of counting the undecided matches gives. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
+    While any of those cases still has a finding that waits for a person, in any run, the result goes to a person: deciding it can move the counts, and with them the noise, beyond any scenario. A question about a finding the view leaves out waits only on a case where some run says answers to such questions could make rescore ask about one of the view's findings, or a run with such a question does not say: a decision applies in every run that holds the finding, and elsewhere no answer to it can move the counts. With nothing waiting, every scenario of SCENARIO_CREDIT counts the same, and the strict one must pass the noise test and the limits. The scenarios are reported either way, as what each way of counting the undecided matches gives. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
     """
     settings = config if config is not None else GateConfig()
     if settings.minimum_paired_coverage is not None and split_case_count is None:
@@ -746,13 +763,42 @@ def decide_gate(
     strict = scenarios["strict"]
     _, smallest_passing_gain = measure("caught", False, False)
     undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
+    # A decision applies in every run that holds the finding, so a question about a finding the view leaves out holds the verdict back wherever some run says answers to such questions could reach the view's findings, or did not say.
+    reached = {
+        i
+        for i in paired
+        if any(
+            run.cases[i].left_out_reaches_view
+            or (
+                run.cases[i].left_out_pending_count
+                and run.cases[i].left_out_reaches_view is None
+            )
+            for run in runs
+        )
+    }
+
+    def waiting_in(group: list[ScoredRun]) -> int:
+        return sum(
+            (
+                run.cases[i].pending_count
+                if i in reached
+                else run.cases[i].own_pending_count
+            )
+            for run in group
+            for i in paired
+        )
+
     pending: dict[Literal["baseline", "candidate"], int] = {
-        "baseline": sum(run.cases[i].pending_count for run in baseline for i in paired),
-        "candidate": sum(
-            run.cases[i].pending_count for run in candidate for i in paired
-        ),
+        "baseline": waiting_in(baseline),
+        "candidate": waiting_in(candidate),
     }
     waiting = pending["baseline"] + pending["candidate"]
+    set_aside = sum(
+        run.cases[i].left_out_pending_count
+        for run in runs
+        for i in paired
+        if i not in reached
+    )
     if waiting:
         again = (
             f"answer the questions in each run's {MODEL_ONLY_QUESTIONS} and run views "
@@ -811,6 +857,16 @@ def decide_gate(
         for role, group in (("baseline", baseline), ("candidate", candidate))
         if len({run.configuration.reviewer_commit_sha for run in group}) > 1
     ]
+    if set_aside:
+        notes.append(
+            f"{set_aside} questions about findings the {runs[0].view} view leaves out "
+            f"still wait in the runs' {MODEL_ONLY_QUESTIONS}, on cases where no run "
+            "says that answers to them could make rescore ask about a finding the "
+            "view scores; they cannot move its counts, so they do not hold the "
+            "verdict back."
+        )
+    else:
+        pass
     excluded_by_view: dict[str, dict[str, str]] = {}
     for run in runs:
         by_case = {

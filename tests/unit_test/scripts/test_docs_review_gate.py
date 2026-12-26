@@ -3858,6 +3858,343 @@ def test_a_stale_decision_on_an_audit_finding_waits_in_model_only(
     assert [asked(directory) for directory in scored] == [[], [], []]
 
 
+def test_a_question_about_the_audits_finding_waits_where_another_run_could_lose_a_label(
+    tmp_path: Path,
+) -> None:
+    """The audit's findings are the same in every run and one decision applies to every run that holds the finding, so whether an answer about the audit's finding can take a label from a model finding depends on the other compared runs: waiting only where the run that asks holds such a model finding gave a definite failure here, which the answers then turned into a pass."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    # Worded as flag's defect on no label's line: a plain false positive where a model finding holds flag, asked about where flag is missed.
+    worded_like_flag = review_finding(
+        "PERFORMANCE_EVIDENCE", 44, f"{FLAG_CLAIM}.", relation="introduced"
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            # On the port and the flag lines, worded like flag: it holds flag by the rule while port is missed.
+            flag = review_finding(
+                "DOCS_MATCH_CODE", 5, f"{FLAG_CLAIM} ({name} {i})."
+            ).model_copy(update={"line_end": 12})
+            if i >= 2:
+                findings[i] = [port]
+            elif name == "c1":
+                findings[i] = [worded_like_flag, port]
+            else:
+                findings[i] = [worded_like_flag, flag]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(0, 2)],
+    )
+    # Only the candidate's run asks about the audit's finding, and no model finding of that run holds flag.
+    assert [[q["pending_kind"] for q in asked(d)] for d in scored] == [
+        [],
+        [],
+        ["audit_undecided", "audit_undecided"],
+    ]
+    first = answer_all(asked(scored[2]), "flag", tmp_path / "audit-answers.json")
+    scored = [
+        views_of(tmp_path, name, f"{name}-first", "--match-decisions", str(first))
+        for name in RUNS
+    ]
+    saved = gate_of(tmp_path, scored)
+    # The answer took flag from the current version's model findings, which now wait in their runs.
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(4, 0)],
+    )
+    assert [[q["pending_kind"] for q in asked(d)] for d in scored] == [
+        ["legacy_undecided", "legacy_undecided"],
+        ["legacy_undecided", "legacy_undecided"],
+        [],
+    ]
+    second = answer_all(
+        [q for d in scored for q in asked(d)], "none", tmp_path / "model-answers.json"
+    )
+    both = ("--match-decisions", str(first), "--match-decisions", str(second))
+    scored = [views_of(tmp_path, name, f"{name}-settled", *both) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == ("pass", [])
+    assert saved["caught_defects"]["baseline_counts"] == [18, 18]  # type: ignore[index]
+
+
+def test_a_question_about_the_audits_finding_no_answer_can_carry_holds_no_verdict_back(
+    tmp_path: Path,
+) -> None:
+    """The audit anchors its findings on the first line of a file, worded from a template; on a label's line rescore asks about it in every run, though no answer to it can take a label from a model finding in any run. The question stays in every run's question file, the views say no answer about it reaches model_only, and the gate decides as if it were not there; answered either way, every count and the verdict stay as they were."""
+    title = PORT_LABEL.model_copy(
+        update={
+            "defect_id": "title",
+            "line_start": 1,
+            "line_end": 1,
+            "note": "The page title still names the old product.",
+        }
+    )
+    replay_cases(tmp_path, labels=[PORT_LABEL, title])
+    on_title = review_finding(
+        "PERFORMANCE_EVIDENCE",
+        1,
+        "Performance claim is missing comparable evidence: Hardware.",
+        relation="introduced",
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            if i >= 2:
+                findings[i] = [port]
+            elif name == "c1":
+                findings[i] = [on_title, port]
+            else:
+                findings[i] = [on_title]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == ("pass", [])
+    assert saved["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+    # Each run still asks the same two questions, one per case, and says no answer to them reaches model_only.
+    assert [[q["pending_kind"] for q in asked(d)] for d in scored] == [
+        ["audit_undecided", "audit_undecided"]
+    ] * 3
+    assert {q["finding_id"] for d in scored for q in asked(d)} == {
+        finding_key(on_title)
+    }
+    for directory in scored:
+        rows = json.loads((directory / "views.json").read_text(encoding="utf-8"))
+        flags = [
+            row["views"]["model_only"].get("left_out_reaches_view")
+            for row in rows["cases"]
+        ]
+        assert flags == [False, False] + [None] * (CASE_COUNT - 2)
+    assert (
+        f"6 questions about findings the model_only view leaves out still wait in the "
+        f"runs' {QUESTIONS}, on cases where no run says that answers to them could "
+        "make rescore ask about a finding the view scores; they cannot move its "
+        "counts, so they do not hold the verdict back."
+    ) in saved[
+        "notes"
+    ]  # type: ignore[operator]
+    for answer in ("title", "none"):
+        answers = answer_all(asked(scored[0]), answer, tmp_path / f"{answer}.json")
+        decided = gate_of(
+            tmp_path,
+            [
+                views_of(
+                    tmp_path,
+                    name,
+                    f"{name}-{answer}",
+                    "--match-decisions",
+                    str(answers),
+                )
+                for name in RUNS
+            ],
+        )
+        assert (decided["verdict"], decided["reasons"]) == ("pass", [])
+        assert decided["caught_defects"] == saved["caught_defects"]
+        assert decided["false_positives"] == saved["false_positives"]
+
+
+# Audit-side changes that no answer can carry to a model finding: the label they sit on is one no model finding of any run is near.
+UNRELATED_AUDIT_SIDE = (
+    "no audit finding",
+    "an audit finding on a label",
+    "the same, decided as that label",
+    "the same, decided as no label",
+    "the same, with a decision on a deleted label",
+    "an audit finding on no label, with a verdict on a deleted label",
+    "two audit findings",
+    "the same two in the other order",
+    "a confirmed group of it and a model finding",
+    "the candidate's audit adds findings on the label",
+    "the report records that the audit failed",
+)
+
+
+def unrelated_audit_side_run(root: Path, change: str) -> list[Path]:
+    """Three runs, the first two of the current version, under one audit-side change; returns their views outputs.
+
+    Cases 0 and 1 hold the change; the current version misses port there and the candidate catches it, elsewhere every run catches port.
+    """
+    title = PORT_LABEL.model_copy(
+        update={
+            "defect_id": "title",
+            "line_start": 1,
+            "line_end": 1,
+            "note": "The page title still names the old product.",
+        }
+    )
+    replay_cases(root, labels=[PORT_LABEL, title])
+    on_title = [
+        review_finding(
+            "PERFORMANCE_EVIDENCE",
+            1,
+            f"Performance claim is missing comparable evidence: {what}.",
+            relation="introduced",
+        )
+        for what in ("Hardware", "Batch size")
+    ]
+    # On no label's line: a false positive in the scoring of every finding, so only a stale verdict on it is asked about.
+    off_label = review_finding(
+        "PERFORMANCE_EVIDENCE",
+        41,
+        "Performance claim is missing comparable evidence: Driver.",
+        relation="introduced",
+    )
+    if change == "no audit finding":
+        audit: list[Finding] = []
+    elif change.endswith("a verdict on a deleted label"):
+        audit = [off_label]
+    elif change.startswith("two") or change.startswith("the same two"):
+        audit = on_title if change.startswith("two") else on_title[::-1]
+    else:
+        audit = on_title[:1]
+    judgements = (
+        {
+            i: {
+                finding_key(off_label): {
+                    "verdict": "same_defect",
+                    "defect_id": "gone",
+                    "reason": "the same title",
+                }
+            }
+            for i in (0, 1)
+        }
+        if change.endswith("a verdict on a deleted label")
+        else None
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            if i >= 2:
+                findings[i] = [port]
+            elif name == "c1" and change.startswith("the candidate's audit"):
+                findings[i] = [*audit, *on_title[1:], port]
+            elif name == "c1":
+                findings[i] = [*audit, port]
+            else:
+                findings[i] = list(audit)
+        write_findings_run(root, name, prompt, findings, judgements)
+        if change == "the report records that the audit failed":
+            for path in (root / name).glob("*/report.json"):
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                path.write_text(
+                    json.dumps({**raw, "audit_execution": "failed"}), encoding="utf-8"
+                )
+        else:
+            pass
+    extra: list[str] = []
+    decision = {
+        "the same, decided as that label": "title",
+        "the same, decided as no label": "none",
+        "the same, with a decision on a deleted label": "gone",
+    }.get(change)
+    if decision is not None:
+        decisions = root / "decisions.json"
+        decisions.write_text(
+            json.dumps(
+                [
+                    {
+                        **question(i, on_title[0], decision, [title]),
+                        "decided_by": "annotator-a",
+                    }
+                    for i in (0, 1)
+                ]
+            ),
+            encoding="utf-8",
+        )
+        extra += ["--match-decisions", str(decisions)]
+    elif change.startswith("a confirmed group"):
+        groups = root / "groups.json"
+        groups.write_text(
+            json.dumps(
+                [
+                    {
+                        "group_id": f"g{i}",
+                        "sample_id": f"case-{i:02d}",
+                        "head_commit_sha": "b" * 40,
+                        "finding_ids": [
+                            finding_key(on_title[0]),
+                            finding_key(
+                                review_finding(
+                                    "DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} (c1 {i})."
+                                )
+                            ),
+                        ],
+                        "status": "confirmed",
+                        "decided_by": "maintainer",
+                    }
+                    for i in (0, 1)
+                ]
+            ),
+            encoding="utf-8",
+        )
+        extra += ["--duplicates", str(groups)]
+    else:
+        pass
+    return [views_of(root, name, f"{name}-views", *extra) for name in RUNS]
+
+
+def model_only_figures(directory: Path) -> list[dict[str, object]]:
+    """What views reports for model_only on the held-out split: the counts, rates and effective cases."""
+    views = json.loads((directory / "views.json").read_text(encoding="utf-8"))
+    names = (
+        "true_positive_count",
+        "false_positive_count",
+        "false_negative_count",
+        "recall",
+        "false_positives_per_case",
+        "effective_case_count",
+        "effective_coverage",
+        "excluded_by_reason",
+    )
+    return [
+        {name: figures[name] for name in names}
+        for figures in views["figures"]
+        if figures["view"] == "model_only" and figures["split"] == "held_out"
+    ]
+
+
+@pytest.mark.parametrize("change", UNRELATED_AUDIT_SIDE[1:])
+def test_an_audit_side_change_no_answer_can_carry_leaves_the_formal_gate_as_it_was(
+    tmp_path: Path, change: str
+) -> None:
+    """With the model's findings held fixed, an audit-side change on a label no model finding of any run is near leaves every model_only figure, the noise inputs, the coverage and the gate's verdict as they were without the audit's findings; only the input fingerprints the change is part of, and a note on the questions that do not hold the verdict back, differ."""
+    without = unrelated_audit_side_run(tmp_path / "without", "no audit finding")
+    with_change = unrelated_audit_side_run(tmp_path / "with", change)
+    base = gate_of(tmp_path / "without", without)
+    changed = gate_of(tmp_path / "with", with_change)
+
+    assert (base["verdict"], base["reasons"]) == ("pass", [])
+    for name in (
+        "verdict",
+        "reasons",
+        "caught_defects",
+        "false_positives",
+        "scenarios",
+        "pending_adjudication",
+        "paired_case_count",
+        "paired_coverage",
+        "labeled_defect_count",
+        "undecided_count",
+        "excluded_cases",
+        "excluded_by_view",
+        "smallest_passing_gain_by_run_count",
+    ):
+        assert changed[name] == base[name], name
+    assert [model_only_figures(d) for d in with_change] == [
+        model_only_figures(d) for d in without
+    ]
+    added = [n for n in changed["notes"] if n not in base["notes"]]  # type: ignore[union-attr]
+    assert all("do not hold the verdict back" in n for n in added), added
+    asked_somewhere = any(asked(d) for d in with_change)
+    assert bool(added) == asked_somewhere, change
+
+
 def two_open_questions(root: Path) -> Path:
     """A run whose two cases each leave one undecided match, scored by views into root/out; returns that directory."""
     replay_cases(root, 2, labels=[PORT_LABEL, FLAG_LABEL])
