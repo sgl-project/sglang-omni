@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 
 import torch
 
-from sglang_omni.models.gpt_sovits.model_runner import TextToSemanticState
 from sglang_omni.models.gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
     V5_FEATURE_FRAME_STRIDE,
@@ -41,6 +40,25 @@ class HandoffEvents:
         event = events[slot]
         event.record(stream)
         return event
+
+
+@dataclass(kw_only=True)
+class TextToSemanticState:
+    """One sentence of a speech request, with its own sampling history and stop condition.
+
+    phone_ids [phones] are the prompt text's phones then the target text's. bert_features [bert_feature_size, phones] retain BERT's dtype. prompt_semantic_ids [codes] are the reference clip's semantic ids. The engine fills semantic_ids [codes] and finish_reason.
+    """
+
+    phone_ids: torch.Tensor
+    bert_features: torch.Tensor
+    prompt_semantic_ids: torch.Tensor
+    top_k: int
+    top_p: float
+    temperature: float
+    repetition_penalty: float
+    seed: int | None
+    semantic_ids: torch.Tensor | None = None
+    finish_reason: str | None = None
 
 
 class VocoderBacklog:

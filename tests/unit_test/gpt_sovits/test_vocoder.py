@@ -20,10 +20,10 @@ from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.models.gpt_sovits import stages
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSVocoderFactoryArgs, ModelDtype
-from sglang_omni.models.gpt_sovits.model_runner import TextToSemanticState
 from sglang_omni.models.gpt_sovits.payload_types import (
     GPTSoVITSState,
     SentenceStream,
+    TextToSemanticState,
     VocoderBacklog,
 )
 from sglang_omni.models.gpt_sovits.sovits.config import (

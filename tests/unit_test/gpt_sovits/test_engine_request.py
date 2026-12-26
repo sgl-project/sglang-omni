@@ -59,12 +59,12 @@ from sglang_omni.models.gpt_sovits.hf_config import ARCHITECTURE, GPTSoVITSConfi
 from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSModelRunner,
     GPTSoVITSRequestData,
-    TextToSemanticState,
 )
 from sglang_omni.models.gpt_sovits.payload_types import (
     GPTSoVITSState,
     HandoffEvents,
     SentenceStream,
+    TextToSemanticState,
 )
 from sglang_omni.models.gpt_sovits.scheduler import (
     WAV_REFILL_ROWS,
