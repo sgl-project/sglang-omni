@@ -152,6 +152,21 @@ def test_a_backchannel_over_a_reply_resumes_it() -> None:
     assert policy.reply is resumed[1] and not policy.in_utt
 
 
+def test_resumed_speech_rechecks_a_pending_barge_in() -> None:
+    """A pause while the side check was pending left the assistant talking over the user."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    original = first(run(policy, clock, voice(0.6)), "ask_side")
+    run(policy, clock, quiet(0.08))
+    actions = run(policy, clock, voice(0.6))
+    assert kinds(actions).count("ask_side") == 1
+    resumed = first(actions, "ask_side")
+    assert "stop" not in kinds(actions)
+
+    # A late side-talk verdict for the earlier audio cannot suppress the interruption.
+    assert policy.answer_side(0.1, 0.9, original[1]) == []
+    assert ("stop", record, "barge_in") in policy.answer_side(0.9, 0.05, resumed[1])
+
+
 def test_side_talk_over_a_reply_does_not_stop_it() -> None:
     policy, clock, record = playing_reply(TurnConfig(side_gate=True))
     ask = first(run(policy, clock, voice(0.6)), "ask_side")

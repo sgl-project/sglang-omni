@@ -211,6 +211,9 @@ class TurnPolicy:
         c = self.c
         if self.sil_ms > 0:
             self.gen += 1
+            # The pending side check now belongs to an older generation.
+            self.side_asked = False
+            self.side_wait = False
             if self.reply is not None and not self.reply.get("released"):
                 self.stop(out, "resumed")
             else:
