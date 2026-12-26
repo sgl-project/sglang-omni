@@ -217,7 +217,7 @@ def ordinary_settle_ready(
 
 
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    """Detect structural change beyond locally coherent luminance shifts."""
+    """Detect localized structural or chromatic visual progress."""
     if before.data == after.data:
         return False
     elif localized_visual_change(before, after):
@@ -226,7 +226,26 @@ def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
         pass
 
     residual = structural_residual(before, after)
-    return structural_change(residual)
+    if structural_change(residual):
+        return True
+    else:
+        pass
+
+    # A meaningful local color transition may be obscured by unrelated luminance changes.
+    a = before.pacing_thumbnail.convert("YCbCr")
+    b = after.pacing_thumbnail.convert("YCbCr")
+    difference = ImageChops.lighter(
+        ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
+        ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
+    )
+    mean = ImageStat.Stat(difference).mean[0]
+    bounds = difference.getbbox()
+    return (
+        mean >= STRONG_RGB_CHANGE
+        and bounds is not None
+        and ImageStat.Stat(difference.crop(bounds)).mean[0]
+        >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
+    )
 
 
 def sequence_feedback(

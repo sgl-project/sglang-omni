@@ -131,6 +131,35 @@ def structured_loading_frame(phase: int, *, nonrepeating: bool) -> ScreenSample:
     return jpeg_frame(image)
 
 
+def structured_chroma_frame(
+    phase: int,
+    *,
+    nonrepeating: bool,
+    ready: bool = False,
+    colored: bool = False,
+) -> ScreenSample:
+    image = Image.new("RGB", (1280, 800))
+    draw = ImageDraw.Draw(image)
+    seed = ((phase + 1) * 2654435761) & 0xFFFFFFFF
+    for x in range(8):
+        for y in range(5):
+            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+            shade = 25 + 40 * (seed >> 30 if nonrepeating else (x + y + phase) % 4)
+            fill = (
+                (
+                    shade,
+                    (shade + 40 + 20 * (phase % 3)) % 256,
+                    (shade + 80 + 30 * (phase % 3)) % 256,
+                )
+                if colored
+                else (shade,) * 3
+            )
+            draw.rectangle((x * 160, y * 160, x * 160 + 159, y * 160 + 159), fill=fill)
+    draw.rectangle((346, 216, 934, 584), fill=(18, 109, 50) if ready else (30,) * 3)
+    draw.rectangle((530, 474, 750, 554), fill=(0, 255, 0) if ready else (101,) * 3)
+    return jpeg_frame(image)
+
+
 def ready_control_frame(phase: int) -> ScreenSample:
     image = Image.open(
         io.BytesIO(structured_loading_frame(phase, nonrepeating=True).data)
@@ -1639,5 +1668,103 @@ def test_weak_wake_coalesces_only_with_a_provisional_mixed_effect(
         assert pacing.last_wake_change is VisualChange.WEAK
         assert pacing.pressure == 1
         assert pacing.episode_saved_wait_s == pytest.approx(debt_s + 1.5 - now())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("nonrepeating", "ready_s", "colored"),
+    [
+        (False, 2.58, False),
+        (True, 2.58, False),
+        (False, None, False),
+        (True, None, False),
+        (False, None, True),
+        (True, None, True),
+    ],
+    ids=[
+        "periodic-ready",
+        "random-ready",
+        "periodic-pending",
+        "random-pending",
+        "colored-periodic-pending",
+        "colored-random-pending",
+    ],
+)
+def test_protected_wait_confirms_chroma_progress(
+    virtual_clock, monkeypatch, nonrepeating, ready_s, colored
+):
+    now, _ = virtual_clock
+    frames = [
+        structured_chroma_frame(phase, nonrepeating=nonrepeating, colored=colored)
+        for phase in range(14)
+    ]
+    origin, baseline, *ambient = frames
+    ready = structured_chroma_frame(
+        2, nonrepeating=nonrepeating, ready=True, colored=colored
+    )
+
+    assert all(not spatial_visual_change(baseline, frame) for frame in ambient)
+
+    if ready_s is not None:
+        assert classify_wait_change(baseline, ready) is VisualChange.STRONG
+        assert not screen.localized_visual_change(baseline, ready)
+        assert not screen.structural_change(screen.structural_residual(baseline, ready))
+        assert spatial_visual_change(baseline, ready)
+    else:
+        pass
+
+    if not nonrepeating and ready_s is None and not colored:
+        image = Image.open(io.BytesIO(ambient[0].data)).convert("RGB")
+        ImageDraw.Draw(image).rectangle((20, 20, 59, 59), fill=(255, 0, 0))
+        assert not spatial_visual_change(baseline, jpeg_frame(image))
+        white = jpeg_frame(Image.new("RGB", (1280, 800), "white"))
+        yellow = jpeg_frame(Image.new("RGB", (1280, 800), "yellow"))
+        assert not spatial_visual_change(white, yellow)
+    else:
+        pass
+
+    async def run():
+        pacing = wait.WaitPace(episode_saved_wait_s=0.74, saved_wait_s=0.5)
+        pacing.decision("tab", origin, remaining_steps=2)
+        pacing.action_succeeded((0.46, 0.58, 0.54, 0.70), origin=origin, surface="tab")
+        pacing.decision("tab", baseline, remaining_steps=2)
+
+        assert pacing.action_effect_sample is baseline
+        assert pacing.effect_needs_spatial_change
+        assert not pacing.progress_credit
+
+        reset_times = []
+        start_episode = pacing._start_episode
+
+        def observed_reset():
+            reset_times.append(now())
+            start_episode()
+
+        monkeypatch.setattr(pacing, "_start_episode", observed_reset)
+
+        async def capture(deadline):
+            assert now() < deadline
+            assert pacing.episode_saved_wait_s == pytest.approx(0.74)
+            if ready_s is not None and now() >= ready_s:
+                return ready
+            else:
+                return ambient[int(now() / 0.22) % len(ambient)]
+
+        released = await pacing.wait(capture)
+
+        if ready_s is not None:
+            assert released is ready
+            assert now() == pytest.approx(2.72)
+            assert reset_times == pytest.approx([2.72])
+            assert pacing.last_wake_change is VisualChange.STRONG
+        else:
+            assert released is None
+            assert now() == pytest.approx(3.5)
+            assert not reset_times
+
+        assert pacing.episode_saved_wait_s == pytest.approx(0)
+        assert not pacing.progress_credit
+        assert not pacing.late_wake_used
 
     asyncio.run(run())
