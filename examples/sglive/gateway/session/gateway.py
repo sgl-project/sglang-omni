@@ -572,7 +572,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         ]
         for task in interrupted:
             task.cancel()
-        if active in interrupted:
+        if active in interrupted and reason != "disconnect":
             # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
