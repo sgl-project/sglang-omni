@@ -103,7 +103,7 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 			actions.navigate("/settings/models")
 		}
 	}, func() {
-		groupCard(c).Row().Wrap().Padding(px(t, sp1)).Children(func() {
+		groupCard(c).Row().Wrap().AlignItems(ui.Stretch).Padding(px(t, sp1)).Children(func() {
 			for _, model := range state.Models {
 				ic, path := icons.LineMicrophone, "/settings/models"
 				if model.ID == "home-llm" {
@@ -116,12 +116,13 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 				case "danger":
 					col = k.Danger
 				}
-				cell := ui.Row(c.Key(model.ID)).Grow(1).Basis(px(t, 250)).MinWidth(0).Padding(px(t, 10), px(t, sp3)).Gap(px(t, sp3)).AlignItems(ui.Center).Radius(px(t, 7))
+				// The button goes under the text when both do not fit on a line, and its label wraps when the cell is narrower still.
+				cell := ui.Row(c.Key(model.ID)).Wrap().Grow(1).Basis(px(t, 250)).MinWidth(0).Padding(px(t, 10), px(t, sp3)).Gap(px(t, sp3)).AlignItems(ui.Center).Radius(px(t, 7))
 				if cell.Hovered() {
 					cell.Background(k.Hover)
 				}
 				cell.Children(func() {
-					open := ui.ButtonBase(c.Key("open")).Grow(1).MinWidth(0).Gap(px(t, sp3)).Justify(ui.Start).AlignItems(ui.Center).Label(model.Role + ": " + model.Name)
+					open := ui.ButtonBase(c.Key("open")).Grow(1).Shrink(1).Basis(px(t, 148)).MinWidth(0).Gap(px(t, sp3)).Justify(ui.Start).AlignItems(ui.Center).Label(model.Role + ": " + model.Name)
 					open.Children(func() {
 						ui.Box(c).Size(px(t, 30), px(t, 30)).Radius(px(t, 8)).Background(k.AccentSoft).Center().Shrink(0).Children(func() {
 							ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.AccentInk)
@@ -138,7 +139,11 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 					if open.Clicked() {
 						actions.navigate(path)
 					}
-					if model.Action != "" && ui.Button(c.Key("fix"), model.Action).Label(model.Role+": "+model.Action).Shrink(0).Clicked() {
+					if model.Action == "" {
+						return
+					}
+					fix := ui.Button(c.Key("fix"), "").Label(model.Role + ": " + model.Action).Shrink(1).MinWidth(0).Children(func() { ui.Text(c, model.Action).TextAlign(ui.Center) })
+					if fix.Clicked() {
 						actions.fixHomeReadiness(model.Fix)
 					}
 				})
