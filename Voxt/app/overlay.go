@@ -115,7 +115,9 @@ func sessionOverlayView(
 	onReveal func(),
 ) {
 	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
-	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
+	if state.Mode == ovAnswer {
+		theme.Scrollbar = ui.Transparent // long answers fade at the foot (cardFade)
+	}
 	context.SetTheme(theme)
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
@@ -134,6 +136,7 @@ func sessionOverlayView(
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	look.linesW, look.linesH = linesRoom(&state.Pill, layoutState.Width, layoutState.Height)
+	local.Overlay.face.liveLines = layoutState.LiveLines && (state.Mode == ovRecording || state.Mode == ovWorking)
 	root := ui.Column(context).Fill().Padding(layout.Pad)
 	if local.Overlay.face.up = !layoutState.Top; !layoutState.Top {
 		root.Justify(ui.End)
@@ -160,7 +163,7 @@ func sessionOverlayView(
 			}
 			face.Children(func() {
 				overlayPill(context, state, look, actions)
-				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) { // the row alone has no lines to make room for
+				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) {
 					cardResizeEdges(context, cardEdgesAll, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 				}
 			})

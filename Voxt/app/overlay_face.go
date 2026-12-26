@@ -69,7 +69,7 @@ type pillLook struct {
 	linesW, linesH float32
 }
 
-// linesRoom is that room in a face of w by h: ten lines, or the whole lines
+// linesRoom is that room in a face of w by h: eight lines, or the whole lines
 // that the size the user dragged the bar to leaves.
 func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 	lines := layout.LinesMax
@@ -84,7 +84,7 @@ func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 // hint, the selection's quote or Translate's language; at the right what it
 // does once the recording ends, and × and the end key. Under it, from the
 // first word, the text (look.lines: up to layout.LinesMax lines, then it
-// scrolls in the bar); with no text the bar is the row alone. The thin line
+// scrolls in the bar). The first line is reserved before speech. The thin line
 // lies on its bottom edge.
 func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	if state.Mode != ovRecording {
@@ -171,9 +171,16 @@ func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLo
 	pill := &state.Pill
 	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Clip().Children(func() {
 		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
+			cancel := pill.Slow && actions != nil
+			if pill.Kind == "transcribe" || pill.Kind == "translate" {
+				if cancel {
+					ui.Box(c).Width(layout.CtrlBtn).Shrink(0) // balance Cancel on the right
+				}
+				ui.Box(c).Grow(1).MinWidth(0)
+			}
 			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
 			ui.Box(c).Grow(1).MinWidth(0)
-			if pill.Slow && actions != nil {
+			if cancel {
 				pillControls(c, false, pill.CancelTip, actions)
 			}
 		})
@@ -221,7 +228,10 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, loo
 	if l.follow {
 		l.st.Y = math.MaxFloat32 // the end, wherever the new words put it
 	}
-	ui.Scroll(c).Width(look.linesW).MaxHeight(look.linesH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
+	// Keep the thumb in the right padding, clear of the text and resize edge.
+	const gutter = layout.LivePadX - cardEdgeBand + 2
+	ui.Scroll(c).Width(look.linesW+gutter).MaxHeight(look.linesH).Shrink(0).
+		Margin(0, -gutter, 0, 0).Padding(0, gutter, 0, 0).TrackScroll(&l.st).Label(text).Children(func() {
 		color := ovInk(c, ovLiveAlpha)
 		if preview {
 			color = ovInk(c, ovPreviewAlpha)
