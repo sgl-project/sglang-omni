@@ -98,6 +98,8 @@ def overlap_add_by_shifts(frames: torch.Tensor, *, hop_length: int) -> torch.Ten
 
 
 class NPUOmniPlatform(NPUDeviceMixin, OmniPlatform):
+    mooncake_host_protocols = frozenset({"tcp"})
+
     def _get_device_graph_backend(self) -> DeviceGraphBackend:
         from sglang_omni.platforms.device_graph import NpuDeviceGraphBackend
 

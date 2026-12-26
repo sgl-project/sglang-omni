@@ -8,6 +8,7 @@ import sglang_omni.platforms as platforms
 from sglang_omni.comm import router as router_module
 from sglang_omni.comm.data_ref import TransportKind
 from sglang_omni.comm.router import CommRouter
+from sglang_omni.platforms.npu import NPUOmniPlatform
 
 
 @pytest.fixture(autouse=True)
@@ -157,11 +158,21 @@ def test_comm_router_still_routes_remote_edges_over_mooncake(monkeypatch) -> Non
     assert router.inbound("remote_decode") is TransportKind.MOONCAKE
 
 
+def test_npu_mooncake_requires_explicit_tcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    router = xpu_router(monkeypatch, remote_stage_names={"remote_decode"})
+    monkeypatch.setattr(router_module, "current_platform", NPUOmniPlatform())
+    monkeypatch.setattr(router_module, "create_relay", lambda kind, **kwargs: kwargs)
+
+    with pytest.raises(NotImplementedError, match="rdma"):
+        router.relay(TransportKind.MOONCAKE)
+    router.comm_config["mooncake_protocol"] = "tcp"
+    kind, relay = router.relay_for("remote_decode")
+    assert kind is TransportKind.MOONCAKE
+    assert relay["device"] == "cpu"
+    assert relay["protocol"] == "tcp"
+
+
 def test_a_mooncake_relay_is_refused_on_a_non_cuda_accelerator(monkeypatch) -> None:
-    """Selecting the transport is a topology decision, but the relay itself is built
-    on a literal cuda device, so an accelerator edge must fail loudly here instead of
-    allocating on CUDA at the first transfer.
-    """
     router = xpu_router(monkeypatch, remote_stage_names={"remote_decode"})
 
     with pytest.raises(NotImplementedError, match="not supported yet"):
