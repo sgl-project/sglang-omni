@@ -25,6 +25,7 @@ from sglang_omni.models.qwen3_omni.components.audio_layer_graph import (
 from sglang_omni.models.qwen3_omni.components.common import load_thinker_config
 from sglang_omni.models.qwen3_omni.components.packed_attention import (
     PackedAttention,
+    PackedAttentionBackend,
     resolve_packed_attention,
 )
 from sglang_omni.models.weight_loader import load_module, resolve_dtype
@@ -208,6 +209,7 @@ class PackedAudioEncoder(nn.Module):
         torch_dtype: torch.dtype | None,
         enable_layer_cuda_graph: bool,
         keep_output_padding: bool = False,
+        mm_attention_backend: PackedAttentionBackend | None = None,
     ) -> None:
         super().__init__()
         self.device = torch.device(device)
@@ -218,7 +220,7 @@ class PackedAudioEncoder(nn.Module):
         self.segment_splits = SegmentSplits()
         # note (ratish): one attention kernel for a clip whether or not its batch fits a layer graph.
         self.packed_attention: PackedAttention | None = resolve_packed_attention(
-            self.device, torch_dtype
+            self.device, torch_dtype, mm_attention_backend=mm_attention_backend
         )
         if self.packed_attention is not None:
             for layer in self.audio_tower.layers:
@@ -361,6 +363,7 @@ class Qwen3OmniAudioEncoder(PackedAudioEncoder):
         device: str = "cuda",
         dtype: str | torch.dtype | None = None,
         enable_layer_cuda_graph: bool = False,
+        mm_attention_backend: PackedAttentionBackend | None = None,
     ) -> None:
         torch_dtype = resolve_dtype(dtype)
         thinker_cfg = load_thinker_config(model_path)
@@ -375,4 +378,5 @@ class Qwen3OmniAudioEncoder(PackedAudioEncoder):
             device=device,
             torch_dtype=torch_dtype,
             enable_layer_cuda_graph=enable_layer_cuda_graph,
+            mm_attention_backend=mm_attention_backend,
         )
