@@ -68,7 +68,7 @@ extension AppModel {
         guard self.downloader == nil else { return }  // the launch task may run again
         self.downloader = downloader
         self.models = models
-        downloader.choose(settings.speech.localCleanupModel)
+        downloader.choose(settings.speech.localCleanupModel, wanted: settings.speech.localCleanup)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         download = downloader.state
         Task { [weak self] in
@@ -112,10 +112,10 @@ extension AppModel {
         return speech.engine == .local && settings.transcribe.cleanup && speech.localCleanup ? speech.localCleanupModel : nil
     }
 
-    /// Another clean-up model was chosen: a download the user accepted before goes on, a new one waits for their tap.
+    /// Another clean-up model was chosen, or cleanup turned on or off: a download the user accepted before goes on, a new one waits for their tap.
     func cleanupModelChanged() {
         guard let downloader, let models else { return }
-        downloader.choose(settings.speech.localCleanupModel)
+        downloader.choose(settings.speech.localCleanupModel, wanted: settings.speech.localCleanup)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         if downloader.wasStarted, !modelsInstalled { downloader.start() }
     }

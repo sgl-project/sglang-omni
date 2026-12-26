@@ -60,6 +60,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Everything this build lists, both clean-up models included.
     private let full: ModelCatalog
     private let asksForCleanup: Bool
+    private var wantsCleanup = true
     /// The build's base URL, then its mirrors. A transfer that fails moves on to the next one; every chunk is checked
     /// against its SHA-256 whichever host served it.
     private let baseURLs: [URL]
@@ -259,10 +260,16 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
 
-    /// The clean-up model in use. Another one than before ends the transfers in progress and forgets what this run read of
+    /// The clean-up model in use; `wanted` false (Recognition only): a first download leaves it out until addCleanup, one
+    /// that began keeps what the user accepted. Another model than before ends the transfers in progress and forgets what this run read of
     /// the staging, as after a launch: the caller then starts what is missing. Main thread.
-    public func choose(_ choice: LocalCleanupChoice) {
+    public func choose(_ choice: LocalCleanupChoice, wanted: Bool = true) {
         queue.sync {
+            if wanted != wantsCleanup {
+                wantsCleanup = wanted
+                scope()
+                publish()
+            }
             guard choice != current.cleanupModel else { return }
             current.cleanupModel = choice
             cancelTransfers()
@@ -277,7 +284,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Whether the user asked for `choice`: with the first download unless the app asks apart, or later (addCleanup).
     private func accepted(_ choice: LocalCleanupChoice) -> Bool {
         if let cleanups = settings.cleanups { return cleanups.contains(choice.rawValue) }
-        return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : !asksForCleanup
+        return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : wantsCleanup && !asksForCleanup
     }
 
     /// `catalog` and the state's sizes, from the clean-up model in use and what the user accepted.

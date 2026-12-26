@@ -462,6 +462,32 @@ extension LocalEnginesTests {
         try await require { !app.keepsScreenAwake }
     }
 
+    /// "Recognition only" chosen before the first download: neither the offer nor the download has the clean-up; turned on
+    /// later, it is offered with its own size.
+    @MainActor @Test func recognitionOnlyDownloadsRecognitionOnly() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.factory = nil }
+        LocalEngines.factory = fakeLoader(cleanup: nil)
+        let fixture = try makeModelsFixture(dir, files: sampleModels), whole = fixture.catalog.files.reduce(0) { $0 + $1.bytes }
+        let recognition = fixture.catalog.recognitionOnly.files.reduce(0) { $0 + $1.bytes }
+        let m = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                         saveDelay: .zero, microphoneAllowed: { true })
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        m.attach(downloader, models: dir.appendingPathComponent("Models"))
+        #expect(downloader.snapshot.bytesTotal == whole)
+        m.chooseLocalCleanup(nil)
+        #expect(downloader.snapshot.bytesTotal == recognition)
+        m.chooseLocalCleanup(.qwen3_4B)
+        #expect(downloader.snapshot.bytesTotal == whole, "changed their mind before the download")
+        m.chooseLocalCleanup(nil)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.snapshot.phase == .ready && downloader.snapshot.bytesDone == recognition)
+        #expect(!FileManager.default.fileExists(atPath: downloader.readyFolder.appendingPathComponent("coreml-4b-am").path))
+        m.chooseLocalCleanup(.qwen3_4B)
+        #expect(downloader.snapshot.bytesTotal == recognition && downloader.snapshot.cleanupBytes == whole - recognition, "offered, not started")
+    }
+
     /// Old users keep their choices: a launch neither switches the engine nor continues a download the user left for
     /// another engine (it only offers Resume), nor one whose version Models has; a download the user began goes on.
     @MainActor @Test func aLaunchKeepsTheUsersChoices() async throws {
