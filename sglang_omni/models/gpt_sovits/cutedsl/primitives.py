@@ -98,6 +98,30 @@ def pack_halves(low: cutlass.Float32, high: cutlass.Float32) -> cutlass.Uint32:
     )
 
 
+def round_words(values: list[cutlass.Float32]) -> list[cutlass.Uint32]:
+    """Pairs of values as words of two FP16 channels."""
+    return [
+        pack_halves(low, high)
+        for low, high in zip(values[::2], values[1::2], strict=True)
+    ]
+
+
+def leaky(value: cutlass.Float32, slope: cutlass.Float32) -> cutlass.Float32:
+    return cutlass.select_(value < 0.0, value * slope, value)
+
+
+def exponential(value: cutlass.Float32) -> cutlass.Float32:
+    return cute.arch.exp2(value * NATURAL_TO_BINARY)
+
+
+def hyperbolic_tangent(value: cutlass.Float32) -> cutlass.Float32:
+    bounded = cute.arch.fmax(
+        cute.arch.fmin(value, cutlass.Float32(20.0)), cutlass.Float32(-20.0)
+    )
+    power = exponential(2.0 * bounded)
+    return (power - 1.0) / (power + 1.0)
+
+
 def store_words(address: cutlass.Pointer, words: Sequence[cutlass.Uint32]) -> None:
     address.store(
         cutlass.Vector.from_elements(tuple(words), dtype=cutlass.Uint32), alignment=16

@@ -10,6 +10,8 @@ import torch
 HAS_CUTE_DSL = find_spec("cutlass") is not None
 # note (XXXXRT666): the block layouts are measured up to this many rows on an H200, a 4090 and a 5090; larger batches take the Triton path.
 MAX_DECODE_ROWS = 128
+# note (XXXXRT666): the generator kernels average the outputs of this many residual blocks.
+RESIDUAL_BRANCHES = 3
 
 
 @dataclass(frozen=True)

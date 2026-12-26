@@ -15,12 +15,17 @@ from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
 )
 
 if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.convolution import Shape
     from sglang_omni.models.gpt_sovits.cutedsl.decode import (
         WARPS,
         attention_bytes,
         logits_bytes,
     )
     from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import Layout, layout
+    from sglang_omni.models.gpt_sovits.cutedsl.generator import warp_window
+    from sglang_omni.models.gpt_sovits.cutedsl.residual import PairShape
+    from sglang_omni.models.gpt_sovits.cutedsl.strips import STRIP_CHANNELS
+    from sglang_omni.models.gpt_sovits.cutedsl.warp_tile import WarpTile
 else:
     pass
 
@@ -30,6 +35,7 @@ SMALL, LARGE = 99 * 1024, 227 * 1024
 H200 = BlockLimits(processors=132, shared_memory=LARGE)
 # note (XXXXRT666): from an RTX 4060 to two dies of a B200 and beyond.
 PROCESSORS = (20, 24, 28, 36, 46, 60, 68, 82, 108, 114, 128, 132, 148, 170, 200)
+MOST_THREADS = 1024
 
 
 @pytest.mark.parametrize("shared_memory", [SMALL, LARGE])
@@ -128,3 +134,31 @@ def test_decode_blocks_on_geforce_gpus_are_the_measured_ones() -> None:
         (4, 0, 2, 64, 1),
         *[(8, 0, 2, 64, 2)] * 3,
     ]
+
+
+@pytest.mark.parametrize("major", [8, 12])
+@pytest.mark.parametrize("taps", [1, 3, 7, 11])
+def test_warp_tiles_fit_and_hold_every_channel_once(taps: int, major: int) -> None:
+    for outputs in (1, 16, 24, 32, 48, 64, 96, 100, 128, 192, 256, 384, 512, 768):
+        for inputs in (outputs, 2 * outputs, 192):
+            # note (XXXXRT666): the generators have no wider inputs, and dilate up to 384 channels.
+            reach = 5 if inputs <= 384 else 1
+            tile = WarpTile.for_shape(outputs, min(inputs, 768), KERNEL_TARGETS[major])
+            strips = math.ceil(min(inputs, 768) / STRIP_CHANNELS)
+            shape = Shape(STRIP_CHANNELS * strips, taps, tile, reach)
+            blocks = math.ceil(outputs / tile.channels)
+            assert (blocks - 1) * tile.channels < outputs <= blocks * tile.channels
+            assert tile.threads <= MOST_THREADS
+            assert 4 * shape.shared_words <= SMALL
+
+
+@pytest.mark.parametrize("major", [8, 12])
+@pytest.mark.parametrize("taps", [3, 7, 11])
+def test_residual_windows_fit_and_hold_every_channel(taps: int, major: int) -> None:
+    for channels in (16, 24, 32, 48, 64, 96, 128, 192):
+        window = warp_window(channels, KERNEL_TARGETS[major])
+        shape = PairShape(channels, taps, window, reach=5)
+        assert window.channels >= channels
+        assert window.threads <= MOST_THREADS
+        assert shape.frames > 0
+        assert 4 * shape.shared_words <= SMALL

@@ -255,8 +255,11 @@ def test_waveform_replay_keeps_earlier_clips_and_ignores_stale_padding(
     other_bias = torch.cat([bias, -bias]) if bias is not None else None
     expected_shorter = generator(shorter, other_bias)
     generator.capture_waveforms((48, 64), max_batch_size=2 if conditioned else 1)
-    for graphs in generator.waveform_graphs.values():
-        assert [graph.latent.shape[-1] for graph in graphs] == [48, 64]
+    assert [tuple(graph.latent.shape[::2]) for graph in generator.waveform_graphs] == [
+        (rows, frames)
+        for rows in range(1, 3 if conditioned else 2)
+        for frames in (48, 64)
+    ]
     outputs = [generator(*args) for args in inputs]
     for actual, single in zip(outputs, expected, strict=True):
         torch.testing.assert_close(actual, single, rtol=0.005, atol=0.002)
