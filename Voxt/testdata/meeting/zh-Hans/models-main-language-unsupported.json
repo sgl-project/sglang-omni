@@ -272,7 +272,7 @@
           "installed": false,
           "size_text": "macOS 自带",
           "status_text": "就绪",
-          "used": "用于转录、翻译、提问、会议",
+          "used": "用于转录、翻译、改写、会议",
           "languages": "这台 Mac 可在本机识别的 macOS 听写语言（系统设置 → 键盘 → 听写）",
           "actions": [
             {

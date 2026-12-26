@@ -55,7 +55,7 @@ func (r legacyReport) text() string {
 // it had none.
 func (l legacySettings) codexLeftOut() string {
 	var used []string
-	for i, name := range []string{i18n.T("Transcribe"), i18n.T("Translate"), i18n.X("voice feature", "Ask")} {
+	for i, name := range []string{i18n.T("Transcribe"), i18n.T("Translate"), i18n.T("Rewrite")} {
 		if l.codexFeatures[i] {
 			used = append(used, name)
 		}

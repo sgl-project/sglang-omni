@@ -38,7 +38,7 @@
     "card": {
       "id": "session-problem",
       "kind": "rewrite",
-      "title": "Ask",
+      "title": "Rewrite",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "Ask about this R",

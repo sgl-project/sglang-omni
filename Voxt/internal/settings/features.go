@@ -147,6 +147,18 @@ func (f Features) ShowsCard(kind string) bool {
 	return false
 }
 
+// SetShowsCard turns kind's card switch on or off.
+func (f *Features) SetShowsCard(kind string, on bool) {
+	switch kind {
+	case "transcribe":
+		f.Transcribe.ShowCard = on
+	case "translate":
+		f.Translate.ShowCard = on
+	case "rewrite":
+		f.Rewrite.ShowCard = on
+	}
+}
+
 // Feature is what every feature has: its shortcuts, the models it uses
 // (internal/local's Model.ID: a local model's, or LLM a remote one's,
 // Provider.ID; "" = the first one installed, the recommended one) and the
