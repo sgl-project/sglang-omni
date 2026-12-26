@@ -1234,10 +1234,14 @@ struct ProviderAccountDetailView: View {
                         ProviderModelCatalogView(model: model, accountID: account.id)
                     } label: {
                         let enabled = model.enabledModelCount(for: account)
-                        let total = max(model.totalCatalogModelCount(for: account), enabled)
+                        let verifiedTotal = model.totalCatalogModelCount(for: account)
+                        let visibleTotal = max(model.totalVisibleCatalogModelCount(for: account), enabled)
+                        let hasUnclassified = !model.unclassifiedModels(for: account).isEmpty
                         VoxtSettingRow(
                             title: L("Manage models"),
-                            value: L("%d / %d enabled", enabled, total)
+                            value: hasUnclassified
+                                ? L("%d enabled, %d total", enabled, visibleTotal)
+                                : L("%d / %d enabled", enabled, max(verifiedTotal, enabled))
                         )
                     }
                     .accessibilityIdentifier("providers.manageModels")
@@ -1577,15 +1581,17 @@ struct ProviderAccountDetailView: View {
                     tokenOverride: cleanKey.isEmpty ? nil : cleanKey
                 )
                 statusIsError = false
-                statusMessage = L("Found %d models", found.count)
-                if let acct = model.configuredProviderAccounts.first(where: { $0.id == accountID }),
-                   isCustom,
-                   defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let resolved = model.resolvedTestLanguageModelID(for: acct)
-                    if !resolved.isEmpty {
-                        defaultModelID = resolved
-                        initialSavedModelID = resolved
+                if let acct = model.configuredProviderAccounts.first(where: { $0.id == accountID }) {
+                    statusMessage = model.discoverySummaryMessage(for: acct, rawDiscoveredCount: found.count)
+                    if isCustom, defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let resolved = model.resolvedTestLanguageModelID(for: acct)
+                        if !resolved.isEmpty {
+                            defaultModelID = resolved
+                            initialSavedModelID = resolved
+                        }
                     }
+                } else {
+                    statusMessage = "\(found.count)"
                 }
             } catch {
                 statusIsError = true
@@ -1620,7 +1626,7 @@ struct ProviderAccountDetailView: View {
                     initialSavedModelID = resolved
                 }
                 statusIsError = false
-                statusMessage = L("Found %d models", res.discoveredModels.count)
+                statusMessage = model.discoverySummaryMessage(for: res.account, rawDiscoveredCount: res.discoveredModels.count)
             } catch {
                 if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
                     statusIsError = true
@@ -1660,7 +1666,7 @@ struct ProviderAccountDetailView: View {
                     initialSavedModelID = resolved
                 }
                 statusIsError = false
-                statusMessage = L("Found %d models", res.discoveredModels.count)
+                statusMessage = model.discoverySummaryMessage(for: res.account, rawDiscoveredCount: res.discoveredModels.count)
             } catch {
                 if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
                     statusIsError = true

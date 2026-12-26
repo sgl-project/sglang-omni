@@ -24,6 +24,8 @@ struct ProviderModelCatalogView: View {
     @State private var search = ""
     @State private var filter: CatalogFilter = .all
     @State private var collapsedVendors: Set<String> = []
+    @State private var showUnclassifiedModels = false
+    @State private var pendingUnclassifiedModelID: String? = nil
     @State private var customModelDraft = ""
     @State private var showingAddCustomModel = false
     @State private var refreshingLiveModels = false
@@ -44,6 +46,7 @@ struct ProviderModelCatalogView: View {
         let modelID: String
         let supportsSpeech: Bool
         let supportsLanguage: Bool
+        var isUnclassified: Bool = false
         var id: String { modelID }
 
         var vendorGroup: String {
@@ -54,6 +57,9 @@ struct ProviderModelCatalogView: View {
         }
 
         var capabilityLabel: String {
+            if isUnclassified {
+                return L("Uncategorized")
+            }
             switch (supportsSpeech, supportsLanguage) {
             case (true, true): return L("Speech & Language")
             case (true, false): return L("Speech")
@@ -77,6 +83,7 @@ struct ProviderModelCatalogView: View {
         let entries: [ModelEntry]
         let speechEntries: [ModelEntry]
         let languageEntries: [ModelEntry]
+        let unclassifiedEntries: [ModelEntry]
         let vendors: [(name: String, items: [ModelEntry])]
         let enabledSet: Set<String>
         let enabledCount: Int
@@ -102,6 +109,7 @@ struct ProviderModelCatalogView: View {
     private func makeSnapshot(for account: ProviderAccount) -> CatalogSnapshot {
         let speechModels = account.supportsSpeech ? model.suggestedSpeechModels(for: account) : []
         let languageModels = account.supportsLanguage ? model.suggestedLanguageModels(for: account) : []
+        let unclassifiedIDs = model.unclassifiedModels(for: account)
         let enabledSet = model.enabledModelIDSet(
             for: account,
             speechModels: speechModels,
@@ -121,10 +129,9 @@ struct ProviderModelCatalogView: View {
             map[m] = (cur.speech, true)
         }
 
-        let enabledInCatalog = order.reduce(into: 0) { count, id in
+        let enabledCount = Set(order + unclassifiedIDs).reduce(into: 0) { count, id in
             if enabledSet.contains(id) { count += 1 }
         }
-        let enabledCount = max(enabledInCatalog, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
 
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filteredEntries: [ModelEntry] = order.compactMap { id in
@@ -141,6 +148,23 @@ struct ProviderModelCatalogView: View {
             return ModelEntry(modelID: id, supportsSpeech: flags.speech, supportsLanguage: flags.language)
         }
 
+        let unclassifiedEntries: [ModelEntry] = unclassifiedIDs.compactMap { id in
+            switch filter {
+            case .all: break
+            case .enabled: if !enabledSet.contains(id) { return nil }
+            case .speech, .language: return nil
+            }
+            if !q.isEmpty && !id.lowercased().contains(q) {
+                return nil
+            }
+            return ModelEntry(
+                modelID: id,
+                supportsSpeech: account.supportsSpeech,
+                supportsLanguage: account.supportsLanguage,
+                isUnclassified: true
+            )
+        }
+
         let speechEntries = filteredEntries.filter(\.supportsSpeech)
         let languageEntries = filteredEntries.filter { !$0.supportsSpeech && $0.supportsLanguage }
 
@@ -148,6 +172,7 @@ struct ProviderModelCatalogView: View {
             entries: filteredEntries,
             speechEntries: speechEntries,
             languageEntries: languageEntries,
+            unclassifiedEntries: unclassifiedEntries,
             vendors: groupedVendors(for: filteredEntries),
             enabledSet: enabledSet,
             enabledCount: enabledCount
@@ -176,7 +201,7 @@ struct ProviderModelCatalogView: View {
                             .listRowBackground(Color.clear)
                     }
 
-                    if items.isEmpty {
+                    if items.isEmpty && snapshot.unclassifiedEntries.isEmpty {
                         Section {
                             Text(L("No matching models."))
                                 .voxtText(.callout)
@@ -254,7 +279,7 @@ struct ProviderModelCatalogView: View {
                             VoxtSectionHeader(L("Language models"))
                                 .textCase(nil)
                         }
-                    } else {
+                    } else if !items.isEmpty {
                         Section {
                             ForEach(items) { entry in
                                 ModelCatalogToggleRow(
@@ -265,6 +290,65 @@ struct ProviderModelCatalogView: View {
                                     model.setModelEnabled(newValue, modelID: entry.modelID, accountID: account.id)
                                 }
                                 .equatable()
+                            }
+                        } header: {
+                            if !snapshot.unclassifiedEntries.isEmpty {
+                                VoxtSectionHeader(L("Verified models"))
+                                    .textCase(nil)
+                            }
+                        }
+                    }
+
+                    if !snapshot.unclassifiedEntries.isEmpty {
+                        let isExpanded = showUnclassifiedModels
+                            || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || filter == .enabled
+                        Section {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showUnclassifiedModels.toggle()
+                                }
+                            } label: {
+                                HStack(alignment: .center, spacing: VoxtSpacing.sp2) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(L("Other models from provider (%d)", snapshot.unclassifiedEntries.count))
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                        Text(L("Provider did not declare usage"))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    Spacer()
+                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("providers.catalog.unclassifiedToggle")
+
+                            if isExpanded {
+                                ForEach(snapshot.unclassifiedEntries) { entry in
+                                    ModelCatalogToggleRow(
+                                        modelID: entry.modelID,
+                                        capabilityLabel: entry.capabilityLabel,
+                                        isEnabled: enabledSet.contains(entry.modelID)
+                                    ) { newValue in
+                                        if newValue {
+                                            pendingUnclassifiedModelID = entry.modelID
+                                        } else {
+                                            model.setModelEnabled(false, modelID: entry.modelID, accountID: account.id)
+                                        }
+                                    }
+                                    .equatable()
+                                }
+                            }
+                        } footer: {
+                            if isExpanded {
+                                Text(L("These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion."))
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
                             }
                         }
                     }
@@ -337,6 +421,24 @@ struct ProviderModelCatalogView: View {
                     Button(L("OK"), role: .cancel) { refreshErrorMessage = nil }
                 } message: {
                     Text(refreshErrorMessage ?? "")
+                }
+                .alert(
+                    L("Enable uncategorized model?"),
+                    isPresented: Binding(
+                        get: { pendingUnclassifiedModelID != nil },
+                        set: { if !$0 { pendingUnclassifiedModelID = nil } }
+                    ),
+                    presenting: pendingUnclassifiedModelID
+                ) { modelID in
+                    Button(L("Cancel"), role: .cancel) {
+                        pendingUnclassifiedModelID = nil
+                    }
+                    Button(L("Enable anyway")) {
+                        model.setModelEnabled(true, modelID: modelID, accountID: account.id)
+                        pendingUnclassifiedModelID = nil
+                    }
+                } message: { modelID in
+                    Text(L("Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion.", modelID))
                 }
             } else {
                 Text(L("Account not found."))
