@@ -16,10 +16,19 @@ import Testing
     /// Held by each test that loads `folder`: a cache entry in use cannot be deleted.
     static let loading = NSLock()
 
+    static var hasNeuralEngine: Bool {
+        #if canImport(CoreAI)
+        guard #available(iOS 27.0, macOS 27.0, *) else { return false }
+        return ComputeUnitKind.availableKinds.contains(.neuralEngine)
+        #else
+        return false
+        #endif
+    }
+
     struct Expected: Decodable { let ids: [Int], next: [Int], margin: [Double] }
 
     #if canImport(CoreAI)
-    @Test func theTokensArePyTorchsHoweverTheRowsAreSplit() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func theTokensArePyTorchsHoweverTheRowsAreSplit() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         Self.loading.lock()
         defer { Self.loading.unlock() }
@@ -58,7 +67,7 @@ import Testing
         #expect(throws: (any Error).self) { try d.prefill(rows[...], start: 20) }
     }
 
-    @Test func theCompiledModelStaysOutOfBackups() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func theCompiledModelStaysOutOfBackups() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         Self.loading.lock()
         defer { Self.loading.unlock() }
@@ -73,7 +82,7 @@ import Testing
     }
 
     /// iOS can drop a compiled model and keep its cache entry. An emptied entry stands in for that.
-    @Test func aBrokenCacheEntryIsCompiledAgain() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func aBrokenCacheEntryIsCompiledAgain() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         Self.loading.lock()
         defer { Self.loading.unlock() }
