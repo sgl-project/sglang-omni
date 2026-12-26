@@ -56,6 +56,8 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
+SCROLL_WAIT_S = 10
 
 
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:
@@ -161,8 +163,63 @@ def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     )
 
 
+def structural_residual(before: ScreenSample, after: ScreenSample) -> Image.Image:
+    x, y = before.thumbnail, after.thumbnail
+    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
+    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
+    residual = ImageChops.difference(signed, local_median)
+    residual = residual.point(lambda level: min(255, 2 * level))
+    return ImageChops.darker(residual, ImageChops.difference(x, y))
+
+
+def structural_change(residual: Image.Image) -> bool:
+    mean = ImageStat.Stat(residual).mean[0]
+    if mean >= MIN_ACTION_CHANGE:
+        return True
+    else:
+        pass
+    bounds = residual.getbbox()
+    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def ordinary_settle_ready(
+    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+) -> bool:
+    if classify_wait_change(before, after, strong_only=True) is not VisualChange.STRONG:
+        return False
+    else:
+        pass
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    elif region is not None:
+        left, top, right, bottom = region
+        width, height = residual.size
+        bounds = (
+            floor(left * width),
+            floor(top * height),
+            ceil(right * width),
+            ceil(bottom * height),
+        )
+        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return False
+        elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
+            return True
+        else:
+            difference = ImageChops.difference(
+                before.pacing_thumbnail, after.pacing_thumbnail
+            )
+            return rgb_mean_difference(
+                difference.crop(bounds)
+            ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
+    else:
+        return False
+
+
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    """Detect structural change beyond locally coherent luminance shifts."""
+    """Detect localized structural or chromatic visual progress."""
     if before.data == after.data:
         return False
     elif localized_visual_change(before, after):
@@ -170,22 +227,26 @@ def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     else:
         pass
 
-    x = before.thumbnail
-    y = after.thumbnail
-    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
-    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
-    residual = ImageChops.difference(signed, local_median)
-    residual = residual.point(lambda level: min(255, 2 * level))
-    residual = ImageChops.darker(residual, ImageChops.difference(x, y))
-    mean = ImageStat.Stat(residual).mean[0]
-    if mean >= MIN_ACTION_CHANGE:
+    residual = structural_residual(before, after)
+    if structural_change(residual):
         return True
     else:
         pass
 
-    bounds = residual.getbbox()
-    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
-        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    # A meaningful local color transition may be obscured by unrelated luminance changes.
+    a = before.pacing_thumbnail.convert("YCbCr")
+    b = after.pacing_thumbnail.convert("YCbCr")
+    difference = ImageChops.lighter(
+        ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
+        ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
+    )
+    mean = ImageStat.Stat(difference).mean[0]
+    bounds = difference.getbbox()
+    return (
+        mean >= STRONG_RGB_CHANGE
+        and bounds is not None
+        and ImageStat.Stat(difference.crop(bounds)).mean[0]
+        >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
     )
 
 

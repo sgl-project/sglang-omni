@@ -84,6 +84,31 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         ):
             await server.client_socket(socket)
 
+    async def test_only_the_last_browser_leaving_drops_quiet_audio(self) -> None:
+        """The next browser's first transcription included quiet audio from the previous visitor."""
+        gateway = self.gateway
+        first, last = AsyncMock(headers={}), AsyncMock(headers={})
+        gateway.clients.add(last)
+        quiet = array("h", [100] * 2048).tobytes()
+        loud = array("h", [2000] * 2048).tobytes()
+        transcribe = AsyncMock(return_value="")
+        with (
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
+            patch.object(server, "gateway", gateway),
+            patch.object(gateway, "transcribe", transcribe),
+        ):
+            for client, prefix in ((first, quiet + loud), (last, loud)):
+                await gateway.on_mic(quiet)
+                client.receive.return_value = {"type": "websocket.disconnect"}
+                await server.client_socket(client)
+                await gateway.on_mic(loud)
+                for _ in range(5):
+                    await gateway.on_mic(bytes(4096))
+                await gateway.pending
+                self.assertTrue(transcribe.await_args.args[0].startswith(prefix))
+                transcribe.reset_mock()
+
     async def test_only_the_last_browser_client_leaving_ends_dictation(self) -> None:
         """A new browser client's first command could be typed into the page."""
         gateway = self.gateway
@@ -369,6 +394,48 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         self.page.keyboard.type.assert_not_awaited()
         router.assert_awaited_once()
+        self.assertEqual(router.await_args.args[4], [])
+
+    async def test_reconnect_during_speech_cleanup_starts_with_fresh_memory(
+        self,
+    ) -> None:
+        """A new browser saw the previous visitor's words and then lost its own during TTS cleanup."""
+        gateway = self.gateway
+        gateway.tts = AsyncMock()
+        route = AsyncMock(return_value={"action": "look"})
+
+        async def reconnect(reason: str, **options: bool) -> None:
+            if reason == "disconnect":
+                gateway.start_text("Check the weather", 0.0)
+                await gateway.pending
+            else:
+                pass
+
+        async def answer(task: str) -> str:
+            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+            return "Sunny"
+
+        gateway.tts.cancel.side_effect = reconnect
+        with (
+            patched("session", "DESKTOP", False),
+            patch.object(routing, "route_request", route),
+            patch.object(routing.Executor, "run", side_effect=answer),
+        ):
+            for confirming in (False, True):
+                gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
+                if confirming:
+                    gateway.task = asyncio.create_task(asyncio.Event().wait())
+                    gateway.pending_confirm = asyncio.get_running_loop().create_future()
+                else:
+                    pass
+                await self.send({"type": "hello"})
+                route.assert_awaited_once()
+                self.assertEqual(route.await_args.args[4], [])
+                self.assertEqual(
+                    gateway.memory.lines(),
+                    ['User: "Check the weather"', "  you: done Sunny"],
+                )
+                route.reset_mock()
 
     async def test_latency_summary_preserves_sample_order(self) -> None:
         self.assertIsNone(self.gateway.summary()["route_ms"])
