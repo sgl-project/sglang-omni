@@ -463,3 +463,20 @@ func hoverText(t *testing.T, tt *ui.Tester, s string) {
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	frames(tt)
 }
+
+// TestDictionarySearchBesideSwitch: each view's search is on the row of the
+// switch, over the list or the box it searches.
+func TestDictionarySearchBesideSwitch(t *testing.T) {
+	a, tt := dictTester(t)
+	seedTerms(t, a)
+	a.loadDict()
+	for tab, label := range map[int]string{dictTermsTab: "Search dictionary", dictNotesTab: "Search personal dictionary"} {
+		a.dictUI.tab = tab
+		frames(tt)
+		tabs, _ := tt.Find("Dictionary view")
+		field, ok := tt.Find(label)
+		if middle := field.Y + field.H/2; !ok || field.W < 200 || middle < tabs.Y || middle > tabs.Y+tabs.H {
+			t.Errorf("%s is at %+v, the switch at %+v", label, field, tabs)
+		}
+	}
+}
