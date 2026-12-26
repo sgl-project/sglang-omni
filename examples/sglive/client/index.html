@@ -875,7 +875,7 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
     if (stoppedSpeechId < activeSpeechId) return;
     // Note (Zihao Wang): At the same sample rate, closing the shared context would also cut off the front.
-    if (e.reason === "speech_started" && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
+    if (["speech_started", "other conversation"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
       for (const source of ttsSources) source.stop();
       ttsSources.clear();
       playAt = frontAudioEndSeconds;

@@ -5,7 +5,7 @@
     "status": "SGLive 已停止",
     "problem": "Fixture: the service refused the key.",
     "fix": {
-      "label": "打开 AI 与语音",
+      "label": "打开模型",
       "action": "language"
     },
     "key": {

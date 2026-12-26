@@ -17,6 +17,7 @@ from gateway.executor.actions import (
     presses_enter,
     presses_focused,
 )
+from gateway.executor.browser import LEAVE_ASKS, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -30,6 +31,12 @@ from gateway.executor.page_scripts import (
     SNAP_JS,
     SUBMITS,
     TEXT_INPUTS,
+)
+from gateway.executor.screen import (
+    ScreenSample,
+    VisualChange,
+    classify_wait_change,
+    spatial_visual_change,
 )
 from gateway.executor.targets import (
     changed_under,
@@ -115,6 +122,20 @@ class PageChecks:
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
 
+    async def leaving_loses(self, key: str) -> bool:
+        """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
+        try:
+            move = await page_move(self.page, key)
+            if move is None:
+                return False
+            elif move == "reload" and self.page in self.tabs.posted:
+                return True
+            else:
+                return await self.page.evaluate(LEAVE_ASKS)
+        except PlaywrightError:
+            # A page in the middle of a navigation cannot be read; asking is the safe answer.
+            return True
+
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
         key_risky = is_risky_key(key)
@@ -127,6 +148,8 @@ class PageChecks:
             key_risky = False
         elif is_backspace(key):
             key_risky = await self.deletes_an_item(focus)
+        elif key and not key_risky:
+            key_risky = await self.leaving_loses(key)
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             action.get("ask")
@@ -366,6 +389,12 @@ class PageChecks:
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
+        # A person takes seconds to confirm, and the field can belong to another conversation by then.
+        accept_rebuilt_field = not sensitive and action["action"] in (
+            "type",
+            "type_text",
+            "enter",
+        )
         if (
             MACOS
             and (
@@ -374,7 +403,13 @@ class PageChecks:
                 in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
-                self.page.focus(target) != focus
+                (
+                    (current_focus := self.page.focus(target)) != focus
+                    and not (
+                        accept_rebuilt_field
+                        and self.page.is_rebuilt_focus(focus, current_focus)
+                    )
+                )
                 or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
@@ -382,6 +417,7 @@ class PageChecks:
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
         self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
@@ -486,21 +522,30 @@ class PageChecks:
         return await self.held(LAYOUT_JS)
 
     async def place(
-        self, layout: JSHandle | None, points: list, again: bool, acted: bool
-    ) -> bool | None:
+        self,
+        layout: JSHandle | None,
+        points: list,
+        again: bool,
+        acted: bool,
+        *,
+        check_context: bool = False,
+    ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
-            return None
+            return None, False
         try:
-            return await self.answered(
-                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
+            result = await self.answered(
+                self.page.evaluate(
+                    IN_PLACE_JS, [layout, points, again or acted, again, check_context]
+                )
             )
+            return result if check_context else (result, False)
         except PlaywrightError:
             # Navigation invalidates the saved layout. A different page can have
             # an identical button at the same pixels, so take another look.
-            return False
+            return False, False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
@@ -522,10 +567,22 @@ class PageChecks:
         return bool(self.page.in_place(target, control, action))
 
     async def moved_on(
-        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
+        self,
+        shot: bytes,
+        action: dict,
+        target,
+        focused,
+        layout,
+        aim,
+        again,
+        acted,
+        *,
+        check_context: bool = False,
+        dispatch_screenshots: list[bytes] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
+        check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
@@ -533,6 +590,7 @@ class PageChecks:
         # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
         box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
         while True:
+            fresh = None
             if not points:
                 moved = await self.left_field(focused)
                 if not moved and "inserted" in action and "typed" not in action:
@@ -545,16 +603,35 @@ class PageChecks:
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
                 changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                strong = spatial = context_changed = False
+                if check_context:
+                    before, after = ScreenSample(shot), ScreenSample(fresh)
+                    strong = (
+                        classify_wait_change(before, after, strong_only=True)
+                        is VisualChange.STRONG
+                    )
+                    spatial = strong and spatial_visual_change(before, after)
                 if MACOS:
                     place = self.listed_place(action, target)
                 else:
-                    place = await self.place(
-                        layout, list(zip([aim, *points[1:]], points)), again, acted
+                    place, context_changed = await self.place(
+                        layout,
+                        list(zip([aim, *points[1:]], points)),
+                        again,
+                        acted,
+                        check_context=strong and not spatial and (not changed or again),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                moved = place is False or (changed and not (again and place))
+                target_moved = place is False or (changed and not (again and place))
+                moved = target_moved or (
+                    check_context and strong and (spatial or context_changed)
+                )
             if self.may_act.is_set():
+                if dispatch_screenshots is not None and fresh is not None and not moved:
+                    dispatch_screenshots.append(fresh)
+                else:
+                    pass
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.
             await self.may_act.wait()

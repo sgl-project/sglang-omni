@@ -53,6 +53,7 @@ ENDINGS = ("done", "declined", "ignored", "stopped", "error")
 UNMEASURED = {
     "ok": False,
     "state_ok": None,
+    "identical_resubmits": None,
     "note": "",
     "check_raised": None,
     "error": None,
@@ -380,6 +381,7 @@ async def run_once(
     return measured(task, client, events, calls, ended, error == "timeout") | {
         "ok": state_ok and error is None,
         "state_ok": state_ok,
+        "identical_resubmits": env.identical_resubmits,
         "note": note,
         "check_raised": check_raised,
         "error": error,
@@ -403,6 +405,31 @@ def action_line(event: dict) -> str:
     return " ".join(values) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
+
+
+def action_lines(events: list[tuple[float, dict]]) -> list[str]:
+    """Keep one line per action and the original events for timing."""
+    lines = []
+    current = None
+    for _, event in events:
+        if event["type"] == "action":
+            current = event
+            lines.append(action_line(event))
+        elif (
+            event["type"] == "action_text"
+            and current is not None
+            and current.get("action_id") == event["action_id"]
+        ):
+            lines[-1] = action_line(current | {"action": event["action"]})
+        elif event["type"] == "action_feedback" and event["status"] in (
+            "failed",
+            "skipped",
+        ):
+            lines.append(action_line(event))
+            current = None
+        else:
+            pass
+    return lines
 
 
 def measured(
@@ -453,13 +480,7 @@ def measured(
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),
         "action_count": len(acted),
-        "actions": [
-            action_line(event)
-            for _, event in events
-            if event["type"] == "action"
-            or event["type"] == "action_feedback"
-            and event["status"] in ("failed", "skipped")
-        ],
+        "actions": action_lines(events),
         "router_ms": [
             call.get("total_ms") for call in calls if call["kind"] == "router"
         ],

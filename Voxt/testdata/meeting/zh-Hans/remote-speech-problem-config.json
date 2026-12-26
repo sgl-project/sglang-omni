@@ -30,9 +30,9 @@
       "state": "failure",
       "code": "config",
       "text": "失败",
-      "long_text": "语音识别模型设置有误，请到“设置 › AI 与语音”里检查",
-      "tooltip": "语音识别模型设置有误，请到“设置 › AI 与语音”里检查\n\nredacted fixture detail",
-      "long_tooltip": "语音识别模型设置有误，请到“设置 › AI 与语音”里检查\n\nredacted fixture detail"
+      "long_text": "语音识别模型设置有误，请到“设置 › 模型”里检查",
+      "tooltip": "语音识别模型设置有误，请到“设置 › 模型”里检查\n\nredacted fixture detail",
+      "long_tooltip": "语音识别模型设置有误，请到“设置 › 模型”里检查\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

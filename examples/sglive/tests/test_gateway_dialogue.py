@@ -130,6 +130,34 @@ def test_asking_for_progress_keeps_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("is_tracked", [True, False])
+def test_the_router_can_stop_the_task(
+    monkeypatch: pytest.MonkeyPatch, source: str, is_tracked: bool
+) -> None:
+    """Words that is_stop does not know reached the router, which had no way to end the task."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            if not is_tracked:
+                gateway.task_progress = None
+            else:
+                pass
+            router.return_value = {"action": "stop"}
+            task = gateway.task = asyncio.create_task(asyncio.sleep(60))
+            executor = gateway.executor
+            await asyncio.wait_for(submit_reply(gateway, source, "剩下的我自己来"), 1)
+            assert task.cancelled() and gateway.task is None
+            assert executor.stopped.is_set()
+            assert router.await_args.kwargs["allow_stop"] is True
+            events = [
+                call.args[0]["type"] for call in gateway.broadcast.await_args_list
+            ]
+            assert "stopped" in events and "task" not in events
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("change", ["confirmation", "finished", "replacement", "none"])
 def test_progress_waits_for_final_and_stays_with_the_original_task(
     monkeypatch: pytest.MonkeyPatch, change: str

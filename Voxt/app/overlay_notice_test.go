@@ -70,7 +70,7 @@ func TestMutedMicrophoneNotice(t *testing.T) {
 	}
 	muted("s2")
 	a.noticeAction(actionSound)
-	if a.notice != nil || len(*opened) != 1 || (*opened)[0] != soundInputURL {
+	if a.notice != nil || len(*opened) != 1 || (*opened)[0] != systemSettingsURL(soundInputURL) {
 		t.Fatalf("Sound settings… opened %q, notice %+v", *opened, a.notice)
 	}
 }

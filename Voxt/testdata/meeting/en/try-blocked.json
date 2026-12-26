@@ -68,7 +68,7 @@
           "text": "No speech model is installed.",
           "more": "fixture blocker detail",
           "action": "models",
-          "action_label": "Open AI and speech"
+          "action_label": "Open Models"
         },
         "failure_text": "",
         "show_result": false,

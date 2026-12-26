@@ -7,7 +7,7 @@
       "severity": "warning",
       "title": "No speech model",
       "body": "Transcribe, Translate and Ask need one to hear you.",
-      "action_label": "Open AI and speech"
+      "action_label": "Open Models"
     }
   ]
 }

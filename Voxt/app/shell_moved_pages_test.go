@@ -18,9 +18,14 @@ func TestMovedPages(t *testing.T) {
 		"/transcribe":      "/settings/transcribe",
 		"/translate":       "/settings/translate",
 		"/rewrite":         "/settings/rewrite",
-		"/app-enhancement": "/app-enhancement",
-		"/settings/tasks":  labTasksPath,
-		"/lab-tasks":       labTasksPath,
+		"/app-enhancement": "/settings/app-enhancement",
+		"/lab":             "/settings/how-it-works",
+		"/lab-transcribe":  "/settings/transcribe",
+		"/lab-translate":   "/settings/translate",
+		"/lab-rewrite":     "/settings/rewrite",
+		"/lab-meetings":    "/settings/meetings",
+		"/lab-tasks":       "/settings/tasks",
+		"/lab-experiments": "/settings/experiments",
 	} {
 		for _, open := range []func(){
 			func() { a.navigate(old) },
@@ -34,65 +39,56 @@ func TestMovedPages(t *testing.T) {
 			}
 		}
 	}
-	a.navigate("/meetings")
-	a.navigate("/app-enhancement")
-	frames(tt)
-	if !inLab(a.router.Path()) || !has(tt, "Back to Home") {
-		t.Error("App rules is not in Lab")
-	}
-	clickControl(t, tt, "Back to Home")
-	frames(tt)
-	if got := a.shownPath(); got != "/home" {
-		t.Errorf("leaving Lab opened %s, want /home", got)
-	}
 }
 
-// TestSidebarItems: the sidebar has what was saved, what is the user's,
-// and Lab and Settings; the features are in the last two.
+// TestSidebarItems: the sidebar has the features with a page, what
+// every feature uses, and Settings, which has the features.
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "Saved", "History", "Notes", "Meetings", "Tasks", "Yours", "Dictionary", "Snippets", "Settings", "Lab"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}
 	}
 	a.navigate("/history")
-	for _, name := range []string{"Transcribe", "Translate", "Ask", "App rules", "Logs"} {
+	for _, name := range []string{"Transcribe", "Translate", "Ask", "App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {
 			t.Errorf("the sidebar has %s at %+v", name, r)
 		}
 	}
 }
 
-// TestSettingsAndLabLinks: a feature's settings lead to its instructions
-// in Lab, and those back to its settings.
-func TestSettingsAndLabLinks(t *testing.T) {
+// TestSettingsHoldLab: what Lab had is in the sections of Settings, and
+// searching them finds it.
+func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
-	for _, page := range labFeaturePages {
-		id := strings.TrimPrefix(page.path, "/lab-")
-		if page.path == labTasksPath { // its settings are General's one row
-			continue
-		}
-		a.navigate("/settings/" + id)
-		link := "Instructions, words and app rules"
-		if id == "meetings" {
-			link = "Change how summaries are written"
-		}
-		click(t, tt, link)
-		if a.shownPath() != page.path {
-			t.Fatalf("%s: went to %s", id, a.shownPath())
-		}
-		clickControl(t, tt, "Open Settings › "+pageTitle("/"+id))
-		if a.shownPath() != "/settings/"+id {
-			t.Fatalf("%s: back at %s", id, a.shownPath())
+	tt.SetSize(windowWidth, 3000)
+	for section, names := range map[string][]string{
+		"transcribe":      {"AI polish", "When it polishes", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"translate":       {"Translate into", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"rewrite":         {"Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"meetings":        {"Offer to record", "Use your dictionary as hints", "Correction", "Summary", "Show the full text", "Test"},
+		"tasks":           {"Task folder", "Ask before changing other files", "Use your dictionary as hints"},
+		"how-it-works":    {"Every feature also reads", "Everything is on Voxt’s defaults"},
+		"app-enhancement": {"No app rules yet", "Browsers for website rules"},
+		"experiments":     {"Sessions", "Tell us how they work for you"},
+	} {
+		a.navigate("/settings/" + section)
+		frames(tt)
+		for _, name := range names {
+			if !hasExact(tt, name) {
+				t.Errorf("%s: no %q in %q", section, name, tt.Texts())
+			}
 		}
 	}
-	// With Lab hidden, nothing leads there.
-	a.updateSettings(func(s *settings.Settings) { s.Appearance.HideLab = true })
-	if a.navigate("/settings/translate"); has(tt, "Instructions, words and app rules") {
-		t.Error("a link to the hidden Lab")
+	for query, section := range map[string]string{"full text": "transcribe", "dictionary as hints": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
+		a.navigate("/settings/" + section)
+		a.settingsForm.search = query
+		frames(tt)
+		if has(tt, "Nothing in this section matches your search.") {
+			t.Errorf("%s: searching %q finds nothing", section, query)
+		}
 	}
 }
 
@@ -108,5 +104,30 @@ func TestOldHiddenFeatures(t *testing.T) {
 	}
 	if !slices.ContainsFunc(a.hotkeyPlan().Bindings, func(b proto.HotkeyBinding) bool { return strings.HasPrefix(b.ID, hotkey.Translate+"/") }) {
 		t.Error("Translate has no shortcut")
+	}
+}
+
+// TestLabHasNoPagesLeft: ⌘K and the sheet of shortcuts name the sections,
+// not Lab, and Tasks' section goes with its feature.
+func TestLabHasNoPagesLeft(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	frames(tt)
+	ids := map[string]bool{}
+	for _, cmd := range a.commandList() {
+		if cmd.title == "Lab" || cmd.group == "Lab" {
+			t.Errorf("a command of Lab: %q in %q", cmd.title, cmd.group)
+		}
+		ids[cmd.title] = true
+	}
+	for _, name := range []string{"How it works", "App rules", "Experiments"} {
+		if !ids[name] {
+			t.Errorf("no command %q", name)
+		}
+	}
+	has := func(features settings.Features) bool {
+		return slices.ContainsFunc(settingsSections(features), func(s settingsSectionCatalogEntry) bool { return s.id == labTasks })
+	}
+	if !has(a.prefs.Features) || has(settings.Features{Hidden: []string{labTasks}}) {
+		t.Error("Tasks' section does not follow the feature")
 	}
 }

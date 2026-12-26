@@ -140,6 +140,9 @@ type Request struct {
 	// VerifyMS checks the paste for up to that long (DefaultVerifyMS;
 	// 0: no check).
 	VerifyMS int
+	// Pasting (nil: none) is called right before the paste into an element
+	// that is sure to take text or, a web page's, trusted to.
+	Pasting func()
 	// Stop (nil: none) ends the insert before the paste: the focused
 	// element is read under it, and once it is done nothing is pasted
 	// (Result.Err is its error). A paste already sent is finished and
@@ -259,6 +262,9 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	}
 	if r.Stop != nil && r.Stop.Err() != nil {
 		return failed(res, r.Stop.Err())
+	}
+	if r.Pasting != nil && (res.Focus.Editable || res.Focus.Role == "AXWebArea") {
+		r.Pasting()
 	}
 	press := r.Press
 	if res.Moved(r.Target) {

@@ -312,3 +312,19 @@ def test_dubbing_replay_routes_only_the_alignment_pass(
     assert dubbing.next_stage("clip", payload) == "translate"
     payload.data = {"target_embeddings": torch.zeros((1, 3))}
     assert dubbing.next_stage("clip", payload) == "preprocessing"
+
+
+def test_vocoder_reserves_the_longest_dubbing_speech(
+    tmp_path: Path, target: dubbing.DubTarget
+) -> None:
+    pipeline = IndexEchoS2STPipelineConfig(model_path=str(tmp_path))
+    settings = resolve_stage_factory_args(pipeline.stage_named("vocoder"), pipeline)
+    processor = object.__new__(dubbing.DubbingProcessor)
+    processor.projection = Mock()
+    processor.projection.project.return_value = torch.zeros(512, 3)
+    target.hidden = torch.zeros(6, 3)
+    request = dubbing.OmniRequest(inputs={}, params={"max_new_tokens": 8192})
+    payload = dubbing.StagePayload("clip", request, target)
+    result = processor.result(dubbing.DubbingRequest(stage_payload=payload))
+    speech_tokens = result.request.params["max_new_tokens"]
+    assert speech_tokens == settings["generated_tokens_per_row"]
