@@ -22,6 +22,7 @@ from gateway.executor import browser
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
 from gateway.executor.browser import (
     BrowserActions,
+    TextTooLong,
     WaitCapture,
     changed_line,
     page_change,
@@ -202,6 +203,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
+    is_superseded: bool = field(default=False, init=False)
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
     key_variable: str = "EXECUTOR_API_KEY"
@@ -828,6 +830,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if action.get("typed"):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
+                            failure = ""
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -845,14 +848,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
+                            except TextTooLong as error:
+                                failure = f"FAILED: {error} The earlier part was already typed."
                             except PlaywrightError:
                                 moved = True
                             metric.exec_ms += (
                                 time.perf_counter() - typing_started
                             ) * 1000
-                            if moved:
+                            if failure or moved:
                                 history.append(
-                                    "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
+                                    failure
+                                    or "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
                                     "was not typed; look at where it ends and continue from there"
                                 )
                                 results.append(history[-1])
@@ -861,7 +867,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         "type": "action_feedback",
                                         "action_id": action_id,
                                         "action": metric.action,
-                                        "status": "skipped",
+                                        "status": "failed" if failure else "skipped",
                                         "message": history[-1],
                                     }
                                 )

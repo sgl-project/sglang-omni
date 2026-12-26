@@ -513,16 +513,16 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else EventKind.RESULT
             )
             self.memory.record(kind, event["answer"][:200])
+            if self.waiting and event.get("status", "completed") == "completed":
+                event = {**event, "answer": self.with_offer(event.get("answer") or "")}
+            else:
+                pass
             if self.delegate_call_id is not None:
                 await self.report_delegate_output(
                     self.delegate_call_id, event.get("answer") or "Done."
                 )
             elif event.get("answer"):
                 await self.front_inject(f"Task result: {event['answer']}")
-            if self.waiting and event.get("status", "completed") == "completed":
-                event = {**event, "answer": self.with_offer(event.get("answer") or "")}
-            else:
-                pass
         await self.hooks.on_executor_event(event)
         if event["type"] != "frame":
             await self.broadcast(event)
@@ -555,8 +555,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.silence_s = 0.0
             if self.listen_ahead:
                 self.listen_ahead.reset()
-        if self.executor:
-            self.executor.stopped.set()
+        executor, front = self.executor, self.front
+        if executor:
+            executor.stopped.set()
+        else:
+            pass
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
@@ -570,7 +573,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Mute and cancel any active front response before the first await so the old reply stops immediately
         # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
         cancel_front = False
-        if self.front and self.hooks.cancel_on_stop:
+        if front is not None and self.hooks.cancel_on_stop:
             if self.front_response_id is None:
                 self.cancel_pending = reason != "superseded"
             else:
@@ -590,7 +593,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        if cancel_front and self.front:
+        if cancel_front and self.front is front:
             await self.front_send({"type": "response.cancel"})
         if self.tts is not None:
             await self.tts.cancel(
@@ -603,8 +606,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         await asyncio.gather(*interrupted, return_exceptions=True)
         # A follow-up request may be about the page that is still opening.
-        if reason != "superseded" and self.executor and not DESKTOP:
-            await self.executor.stop_loading()
+        if (
+            reason != "superseded"
+            and not DESKTOP
+            and executor is not None
+            and self.executor is executor
+        ):
+            await executor.stop_loading()
+        else:
+            pass
         if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",
@@ -612,14 +622,24 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
-        if cancelled_call_id is not None and self.front:
+        if cancelled_call_id is not None and front is not None and self.front is front:
             outcome = (
                 "Task superseded by a new request."
                 if reason == "superseded"
                 else f"Task stopped ({reason})."
             )
             await self.send_delegate_output(cancelled_call_id, outcome)
+        else:
+            pass
+        if self.executor is not executor:
+            return
+        else:
+            pass
         await self.hooks.on_stop(reason)
+        if self.executor is not executor:
+            return
+        else:
+            pass
         await self.broadcast(
             {
                 "type": "stopped",

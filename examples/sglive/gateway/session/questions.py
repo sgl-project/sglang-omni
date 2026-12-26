@@ -39,18 +39,24 @@ class Questions:
             raise RuntimeError("A clarification reply is already pending")
         if not DESKTOP and not self.clients:
             return False
-        self.pending_confirm = asyncio.get_running_loop().create_future()
+        pending = self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
-        await self.hooks.on_confirm_request(action)
         monitor = self.input_monitor()
-        if monitor is not None:
-            # The question is answered with a click on the client's own window, which is not a takeover.
-            monitor.client_process_id = self.client_process_id
         spoken_by_front = False
         try:
+            await self.hooks.on_confirm_request(action)
+            if self.pending_confirm is not pending:
+                return False
+            elif monitor is not None:
+                # The question is answered with a click on the client's own window, which is not a takeover.
+                monitor.client_process_id = self.client_process_id
+            else:
+                pass
             spoken_by_front = await self.front_inject(
                 f"Confirmation needed before running action: {json.dumps(action, ensure_ascii=False)}. Ask the user to confirm or cancel."
             )
+            if self.pending_confirm is not pending:
+                return False
             await self.broadcast(
                 {
                     "type": "confirm_request",
@@ -59,18 +65,23 @@ class Questions:
                     "desktop": DESKTOP,
                 }
             )
-            result = await self.pending_confirm
+            result = await pending
             if result:
                 self.resume_unheard()
             else:
                 self.confirm_declined = True
             return result
         finally:
-            self.pending_confirm = None
-            if monitor is not None:
-                monitor.client_process_id = None
-            if spoken_by_front and self.front:
-                await self.front_send({"type": "response.cancel"})
+            if self.pending_confirm is pending:
+                self.pending_confirm = None
+                if monitor is not None:
+                    monitor.client_process_id = None
+                else:
+                    pass
+                if spoken_by_front and self.front:
+                    await self.front_send({"type": "response.cancel"})
+            else:
+                pass
 
     def current_question_id(self) -> int | None:
         if self.pending_question is not None and not self.pending_question.done():

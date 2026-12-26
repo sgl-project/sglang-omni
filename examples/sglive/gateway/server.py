@@ -466,6 +466,7 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
+            gateway.preroll.clear()
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
                 gateway.pending

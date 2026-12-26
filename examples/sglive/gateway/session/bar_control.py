@@ -73,6 +73,10 @@ class BarControl:
             self.observer({"type": "composing", "on": composing})
         else:
             pass
+        if composing and not self.composing:
+            self.start_connecting()
+        else:
+            pass
         self.composing = composing
         if MACOS and self.tabs and hasattr(self.tabs.page, "monitor"):
             self.tabs.page.monitor.composing = composing

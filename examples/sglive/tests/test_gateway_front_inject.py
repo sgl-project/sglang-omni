@@ -208,3 +208,31 @@ async def test_delegated_task_done_uses_function_call_output_without_duplicate_f
         "output": "Submitted.",
     }
     assert gw.delegate_call_id is None
+
+
+@pytest.mark.asyncio
+async def test_done_with_waiting_request_injects_offer_to_front() -> None:
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    front = FakeFront()
+    gw.front = front
+    gw.front_supports_inject = True
+    gw.waiting.append("open calendar")
+    broadcasts: list[dict] = []
+
+    async def capture(event: dict) -> None:
+        broadcasts.append(event)
+
+    gw.broadcast = capture
+
+    await gw.on_executor_event(
+        {"type": "done", "status": "completed", "answer": "Finished."}
+    )
+
+    assert len(front.sent) == 1
+    injected = front.sent[0]["item"]["content"][0]["text"]
+    assert "Finished." in injected
+    assert "open calendar" in injected
+    assert broadcasts[-1]["answer"].endswith("Say yes to start.")
+    assert gw.offer is not None and gw.offer[0] == "open calendar"

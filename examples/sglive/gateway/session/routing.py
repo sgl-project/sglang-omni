@@ -477,8 +477,14 @@ class Routing:
         )
         return executor
 
+    def start_connecting(self) -> None:
+        if self.connecting is None or self.connecting.done():
+            self.connecting = asyncio.create_task(self.connect_early())
+        else:
+            pass
+
     async def connect_early(self) -> None:
-        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        """Opens the connections of the router and the first step while the user is still talking or typing; listing the models costs no tokens."""
         separate = VISION_URL != EXECUTOR_URL
         servers = (
             (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
@@ -536,7 +542,12 @@ class Routing:
         self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.delegate_received_at = None
+        previous_executor = self.executor
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        if previous_executor is not None and previous_executor is not self.executor:
+            previous_executor.is_superseded = True
+        else:
+            pass
         self.executor.click_count = click_count
         if self.composing:
             self.executor.may_act.clear()
