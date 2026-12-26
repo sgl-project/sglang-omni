@@ -201,7 +201,10 @@ def run_command(argv: list[str] | None) -> int:
         type=Path,
         action="append",
         default=[],
-        help="A filled-in undecided.json of this or another run; repeat for more.",
+        help="A filled-in undecided.json of this or another run; repeat for more. "
+        "rescore never writes over an undecided.json in its --output-directory "
+        "that is given here or holds an answer, so give another "
+        "--output-directory than the one holding the file.",
     )
     rescore_parser.add_argument("--precision-minimum", type=float, default=0.5)
     rescore_parser.add_argument("--recall-minimum", type=float, default=0.5)
@@ -856,6 +859,13 @@ def judge_model(path: Path | None) -> HttpChatSender | None:
 
 
 def run_rescore_command(parsed: argparse.Namespace) -> int:
+    # Before anything is written: the same rule as views for the questions it writes.
+    check_question_file(
+        parsed.output_directory / "undecided.json",
+        parsed.match_decisions,
+        "rescore",
+        "write over it",
+    )
     cases = load_cases(parsed.cases)
     # A later file may replace a decision the current labels made stale; rescore records it.
     decisions, replaced = resolve_match_decisions(
@@ -942,14 +952,20 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
     return 0
 
 
-def run_views_command(parsed: argparse.Namespace) -> int:
-    questions_path: Path = parsed.output_directory / MODEL_ONLY_QUESTIONS
-    missing = [path for path in parsed.match_decisions if not path.is_file()]
+def check_question_file(
+    questions_path: Path, match_decisions: list[Path], command: str, overwrite: str
+) -> None:
+    """Refuse to go on when writing the questions at questions_path could lose an answer.
+
+    overwrite says what the command does to the file, for the message.
+    """
+    output_directory = questions_path.parent
+    missing = [path for path in match_decisions if not path.is_file()]
     if questions_path.exists():
         try:
             entries: object = json.loads(questions_path.read_text(encoding="utf-8-sig"))
-        except ValueError:
-            # A file views cannot read as questions may still hold answers someone typed.
+        except (OSError, ValueError):
+            # A file the command cannot read as questions may still hold answers someone typed.
             entries = None
     else:
         entries = []
@@ -962,25 +978,35 @@ def run_views_command(parsed: argparse.Namespace) -> int:
             f"an answered {MODEL_ONLY_QUESTIONS} or undecided.json"
         )
     elif questions_path.exists() and any(
-        questions_path.samefile(path) for path in parsed.match_decisions
+        questions_path.samefile(path) for path in match_decisions
     ):
         # Writing the questions again would wipe out the answers given in that very file.
-        # A copy would leave the answers in the directory, which views refuses next, so the file must move.
+        # A copy would leave the answers in the directory, which is refused next, so the file must move.
         raise ValueError(
-            f"{questions_path} is given with --match-decisions, and views would "
+            f"{questions_path} is given with --match-decisions, and {command} would "
             "write over it; move the answered file out of "
-            f"{parsed.output_directory} first and give it from there, or give "
+            f"{output_directory} first and give it from there, or give "
             "another --output-directory"
         )
     elif is_answered:
         raise ValueError(
             f"{questions_path} holds answers, or cannot be read as questions, and "
-            "views would write over it or remove it; give it with --match-decisions "
+            f"{command} would {overwrite}; give it with --match-decisions "
             "and another --output-directory, or move it out of "
-            f"{parsed.output_directory} first"
+            f"{output_directory} first"
         )
     else:
         pass
+
+
+def run_views_command(parsed: argparse.Namespace) -> int:
+    questions_path: Path = parsed.output_directory / MODEL_ONLY_QUESTIONS
+    check_question_file(
+        questions_path,
+        parsed.match_decisions,
+        "views",
+        "write over it or remove it",
+    )
     cases = load_cases(parsed.cases)
     # The same rule as rescore: a later file may replace a decision the labels made stale.
     decisions, replaced = resolve_match_decisions(

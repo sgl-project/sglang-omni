@@ -1518,3 +1518,292 @@ def test_reviewer_dirty_files_names_only_uncommitted_reviewer_files(
     assert clean == []
     assert dirty == ["scripts/docs_review/memory.md"]
     assert reviewer_dirty_files(tmp_path / "outside") is None
+
+
+# rescore never writes over a question file in its output directory that holds an answer.
+
+UNLIKE_PORT = "Something on the port line that reads unlike the port label."
+UNLIKE_FLAG = "Something on the flag line that reads unlike the flag label."
+QUESTIONS = "undecided.json"
+
+
+def asking_run(root: Path, broken: bool = False) -> tuple[Path, Path]:
+    """A cases file and a saved run with two findings that each wait for a person; broken adds a later case whose saved report cannot be read."""
+    case = make_case("a" * 40, "b" * 40, defects=labels(port="defect", flag="defect"))
+    run = synthetic_run(
+        root / "run", case, findings=[claimed(5, UNLIKE_PORT), claimed(12, UNLIKE_FLAG)]
+    )
+    cases = [case]
+    if broken:
+        other = case.model_copy(update={"sample_id": "guide-2"})
+        cases.append(other)
+        (run / other.sample_id).mkdir()
+        (run / other.sample_id / "report.json").write_text("{", encoding="utf-8")
+        rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+        rows.append({**rows[0], "sample_id": other.sample_id})
+        (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    else:
+        pass
+    cases_file = root / "cases.json"
+    cases_file.write_text(
+        json.dumps([c.model_dump(mode="json") for c in cases]), encoding="utf-8"
+    )
+    return cases_file, run
+
+
+def rescore_into(cases_file: Path, run: Path, output: Path, *decisions: Path) -> int:
+    arguments = [
+        "rescore",
+        "--cases",
+        str(cases_file),
+        "--run",
+        str(run),
+        "--scoring",
+        "evidence-v2",
+        "--output-directory",
+        str(output),
+    ]
+    for path in decisions:
+        arguments += ["--match-decisions", str(path)]
+    return main(arguments)
+
+
+def files_in(directory: Path) -> dict[str, bytes]:
+    """Every file under directory, by its relative path, with its bytes."""
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+def answered(questions: list[dict[str, object]], count: int) -> list[object]:
+    """The questions with the first count of them answered none."""
+    return [
+        {**q, "decision": "none", "decided_by": "annotator-a"} if i < count else q
+        for i, q in enumerate(questions)
+    ]
+
+
+def holds_answers(output: Path) -> str:
+    return (
+        f"{output / QUESTIONS} holds answers, or cannot be read as questions, and "
+        "rescore would write over it; give it with --match-decisions and another "
+        f"--output-directory, or move it out of {output} first\n"
+    )
+
+
+ANSWERED_FILES = {
+    "partially answered": lambda q: json.dumps(answered(q, 1), indent=2).encode(),
+    "fully answered": lambda q: json.dumps(answered(q, 2), indent=2).encode(),
+    "with a byte order mark": lambda q: b"\xef\xbb\xbf"
+    + json.dumps(answered(q, 1)).encode(),
+    "malformed": lambda q: b'[{"decision": "none"',
+    "not utf-8": lambda q: b'[{"decision": "n\xffne"}]',
+    "not a list": lambda q: json.dumps(answered(q, 2)[0]).encode(),
+    "not a list of questions": lambda q: json.dumps(["none"]).encode(),
+}
+
+
+@pytest.mark.parametrize("content", list(ANSWERED_FILES), ids=list(ANSWERED_FILES))
+def test_rescore_keeps_a_question_file_that_holds_an_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    """rescore used to write fresh questions over an undecided.json in its output directory that a person had answered, or begun to answer, where rescore wrote it, so the answers were lost without a word."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    questions = json.loads((out / QUESTIONS).read_text(encoding="utf-8"))
+    assert [q["ambiguity"] for q in questions] == ["lines_only", "lines_only"]
+    (out / QUESTIONS).write_bytes(ANSWERED_FILES[content](questions))
+    before = files_in(out)
+    capsys.readouterr()
+
+    assert rescore_into(cases_file, run, out) == 1
+
+    assert capsys.readouterr().err == holds_answers(out)
+    assert files_in(out) == before
+
+
+@pytest.mark.parametrize(
+    ("command", "name", "overwrite"),
+    [
+        ("rescore", QUESTIONS, "write over it"),
+        ("views", "model_only_undecided.json", "write over it or remove it"),
+    ],
+)
+def test_a_question_file_that_cannot_be_read_is_kept(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    name: str,
+    overwrite: str,
+) -> None:
+    """A question file that cannot be read at all, here a directory where the file should be, used to stop rescore and views with a bare system error; both now say why they keep it, as for a file that holds answers."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    (out / name).mkdir(parents=True)
+    (out / name / "answers.txt").write_text("none", encoding="utf-8")
+    before = files_in(out)
+
+    exit_code = main(
+        [
+            command,
+            "--cases",
+            str(cases_file),
+            "--run",
+            str(run),
+            "--scoring",
+            "evidence-v2",
+            "--output-directory",
+            str(out),
+        ]
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == (
+        f"{out / name} holds answers, or cannot be read as questions, and "
+        f"{command} would {overwrite}; give it with --match-decisions and another "
+        f"--output-directory, or move it out of {out} first\n"
+    )
+    assert files_in(out) == before
+
+
+def test_rescore_scores_again_where_nobody_answered_the_questions(
+    tmp_path: Path,
+) -> None:
+    """Questions nobody answered may be written over: rescoring into the same directory again gives the same output, also over an empty file and over one written before questions had a decision field."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    first = files_in(out)
+    questions = json.loads(first[QUESTIONS])
+    older = [
+        {
+            key: value
+            for key, value in q.items()
+            if key not in ("decision", "decided_by", "note")
+        }
+        for q in questions
+    ]
+
+    for content in (first[QUESTIONS], b"[]", json.dumps(older).encode()):
+        (out / QUESTIONS).write_bytes(content)
+        assert rescore_into(cases_file, run, out) == 0
+        assert files_in(out) == first
+
+
+@pytest.mark.parametrize("is_answered", [True, False], ids=["answered", "unanswered"])
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "as written",
+        "relative",
+        "with a dot",
+        "through a subdirectory",
+        "second of two",
+        "output directory with a dot",
+    ],
+)
+def test_rescore_never_writes_over_a_question_file_it_is_given(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    is_answered: bool,
+    spelling: str,
+) -> None:
+    """rescore used to read an undecided.json it was given from its own output directory and then write over it, so the decisions match_decisions_sha256 records were no longer in any file; the file is refused wherever it comes among the decision files and however its path is spelled."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    questions = json.loads((out / QUESTIONS).read_text(encoding="utf-8"))
+    (out / QUESTIONS).write_text(
+        json.dumps(answered(questions, 2 if is_answered else 0)), encoding="utf-8"
+    )
+    other = tmp_path / "other.json"
+    other.write_text("[]", encoding="utf-8")
+    (out / "sub").mkdir()
+    monkeypatch.chdir(out)
+    output, decisions = {
+        "as written": (out, [out / QUESTIONS]),
+        "relative": (out, [Path(QUESTIONS)]),
+        "with a dot": (out, [out / "." / QUESTIONS]),
+        "through a subdirectory": (out, [out / "sub" / ".." / QUESTIONS]),
+        "second of two": (out, [other, out / QUESTIONS]),
+        "output directory with a dot": (Path("."), [out / QUESTIONS]),
+    }[spelling]
+    before = files_in(out)
+    capsys.readouterr()
+
+    assert rescore_into(cases_file, run, output, *decisions) == 1
+
+    assert (
+        f"{output / QUESTIONS} is given with --match-decisions, and rescore would "
+        "write over it; move the answered file out of"
+    ) in capsys.readouterr().err
+    assert files_in(out) == before
+
+
+def test_the_advice_rescore_gives_for_an_answered_question_file_works(
+    tmp_path: Path,
+) -> None:
+    """The answered file, moved out of the output directory and given from there, is scored into that directory and left as it was, and rescoring with it again works; another file of the same name is no reason to refuse."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    questions = json.loads((out / QUESTIONS).read_text(encoding="utf-8"))
+    (out / QUESTIONS).write_text(json.dumps(answered(questions, 2)), encoding="utf-8")
+    assert rescore_into(cases_file, run, out, out / QUESTIONS) == 1
+    (tmp_path / "answers").mkdir()
+    moved = (out / QUESTIONS).rename(tmp_path / "answers" / QUESTIONS)
+    kept = moved.read_bytes()
+
+    for _ in range(2):
+        assert rescore_into(cases_file, run, out, moved) == 0
+        assert json.loads((out / QUESTIONS).read_text(encoding="utf-8")) == []
+        assert moved.read_bytes() == kept
+    baseline = json.loads((out / "baseline.json").read_text(encoding="utf-8"))
+    assert baseline["match_decisions_sha256"] is not None
+
+
+def test_rescoring_a_run_into_its_own_directory_keeps_its_answers(
+    tmp_path: Path,
+) -> None:
+    """Rescoring a run into its own directory used to write over the undecided.json a person had answered there, given or not."""
+    cases_file, run = asking_run(tmp_path)
+    assert rescore_into(cases_file, run, run) == 0
+    assert rescore_into(cases_file, run, run) == 0
+    questions = json.loads((run / QUESTIONS).read_text(encoding="utf-8"))
+    (run / QUESTIONS).write_text(json.dumps(answered(questions, 1)), encoding="utf-8")
+    before = files_in(run)
+
+    assert rescore_into(cases_file, run, run) == 1
+    assert rescore_into(cases_file, run, run, run / QUESTIONS) == 1
+
+    assert files_in(run) == before
+
+
+def test_rescore_checks_the_question_file_before_it_writes_anything(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The question file is checked before rescore writes any output: with a case whose saved report cannot be read, an answered file in the output directory is refused for itself and nothing there changes, and an answered file given from elsewhere is left as it was when the scoring fails."""
+    cases_file, run = asking_run(tmp_path / "good")
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    questions = json.loads((out / QUESTIONS).read_text(encoding="utf-8"))
+    (out / QUESTIONS).write_text(json.dumps(answered(questions, 2)), encoding="utf-8")
+    # rescore would write this case's report again before it reaches the broken one.
+    (out / "guide" / "report.md").write_text("kept", encoding="utf-8")
+    broken_cases, broken_run = asking_run(tmp_path / "broken", broken=True)
+    before = files_in(out)
+    capsys.readouterr()
+
+    assert rescore_into(broken_cases, broken_run, out) == 1
+    assert capsys.readouterr().err == holds_answers(out)
+    assert files_in(out) == before
+
+    moved = (out / QUESTIONS).rename(tmp_path / "answers.json")
+    kept = moved.read_bytes()
+    assert rescore_into(broken_cases, broken_run, out, moved) == 1
+    assert "Invalid JSON" in capsys.readouterr().err
+    assert moved.read_bytes() == kept
