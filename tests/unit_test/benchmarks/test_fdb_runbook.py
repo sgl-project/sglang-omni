@@ -22,7 +22,7 @@ from benchmarks.duplex.fdb import asr as asr_module
 from benchmarks.duplex.fdb import generate as generate_module
 from benchmarks.duplex.fdb import judge as judge_module
 from benchmarks.duplex.fdb.__main__ import build_parser, sample_selection
-from benchmarks.duplex.fdb.aggregate import render
+from benchmarks.duplex.fdb.aggregate import SEMANTIC_AXES, render
 from benchmarks.duplex.fdb.common import (
     PARAKEET_SHA256,
     Settings,
@@ -1510,6 +1510,23 @@ def test_results_of_a_v10_only_run_have_no_v15_section(tmp_path: Path) -> None:
     assert results.startswith("# FDB results: run\n")
     assert "v1.5" not in results
     assert "## FDB v1.0 official reference results" in results
+
+
+def test_results_name_the_repeats_with_semantic_scores(tmp_path: Path) -> None:
+    """Full pair coverage hid that only one repeat had semantic scores."""
+    run_root = tmp_path / "run"
+    for repeat in (1, 2):
+        write_v15_scores(run_root / f"repeat-{repeat}", 1.0)
+    semantic_dir = run_root / "repeat-2" / "semantic-qwen"
+    semantic_dir.mkdir()
+    scores = {
+        axis: {"quality_percent": 50, "coverage_percent": 100} for axis in SEMANTIC_AXES
+    }
+    (semantic_dir / "summary.json").write_text(
+        json.dumps({"categories": {"all": scores}})
+    )
+    results = render(run_root, "minicpmo", "qwen")
+    assert "v1.5 semantic cells come from repeat-2 only" in results
 
 
 def test_results_name_the_repeats_that_carry_v10(tmp_path: Path) -> None:
