@@ -67,7 +67,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
 
-MAX_REQUESTS = 140
+MAX_REQUESTS = 400
 MIN_INTERVAL_S = 6.4
 last_request = 0.0
 request_count = 0
@@ -240,6 +240,19 @@ REDIRECT_BASE = (
 )
 
 
+def request_html(label: str) -> str:
+    return (
+        "<!doctype html><meta charset=utf-8><title>Request control</title>"
+        "<style>body{margin:60px;font:24px system-ui}button{font:24px system-ui;padding:16px}</style>"
+        "<h1>Request control</h1>"
+        f"<button type=button id=request>{label}</button>"
+        "<div id=msg>Ready</div>"
+        "<script>document.getElementById('request').addEventListener('click',()=>{"
+        "document.getElementById('msg').textContent='Clicked: '+document.getElementById('request').textContent"
+        "});</script>"
+    )
+
+
 async def one(
     browser_instance, name, page_kind, steps, user_text, start=1, letter_html=LETTER
 ):
@@ -260,6 +273,12 @@ async def one(
         path = url.path
         if url.hostname != "review.test":
             return await route.abort()
+        if page_kind == "request":
+            return await route.fulfill(
+                status=200,
+                content_type="text/html; charset=utf-8",
+                body=request_html(steps[0]),
+            )
         if page_kind in ("letter", "reply"):
             return await route.fulfill(
                 status=200,
