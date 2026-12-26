@@ -37,6 +37,7 @@ class DiarizationSession:
         self.client = client
         self.model_name = model_name
         self.session_id = new_session_id()
+        self.previous_session_id: str | None = None
         self.messages: asyncio.Queue[bytes | str] = asyncio.Queue(maxsize=8)
         self.end_s = 0.0
 
@@ -61,20 +62,27 @@ class DiarizationSession:
             receiver.cancel()
             worker.cancel()
             await asyncio.gather(receiver, worker, return_exceptions=True)
-            try:
-                # note (Ryan Stewart): Close frees state even if a canceled chunk still infers.
-                await self.request("close")
-            except Exception as close_error:
-                # note (Richard Wang): A close that admission rejected already released the session.
-                if not QueueFullError.matches(close_error):
-                    logger.exception(
-                        f"Failed to close diarization session {self.session_id}"
-                    )
-                else:
-                    pass
+            await self.close_session()
+            if self.previous_session_id is not None:
+                self.session_id = self.previous_session_id
+                await self.close_session()
+            else:
+                pass
             try:
                 await self.websocket.close()
             except (WebSocketDisconnect, RuntimeError):
+                pass
+
+    async def close_session(self) -> None:
+        try:
+            # note (Ryan Stewart): Close frees state even if a canceled chunk still infers.
+            await self.request("close")
+        except Exception as close_error:
+            if not QueueFullError.matches(close_error):
+                logger.exception(
+                    f"Failed to close diarization session {self.session_id}"
+                )
+            else:
                 pass
 
     async def receive(self) -> None:
@@ -116,7 +124,8 @@ class DiarizationSession:
     ) -> DiarizationResult:
         prompt = {"session_id": self.session_id, "operation": operation, "pcm": pcm}
         if operation == "reset":
-            # note (Richard Wang): Name the replacement first, so teardown closes it if canceled.
+            # note (shichangs): Until reset is acknowledged either ID may own the worker slot.
+            self.previous_session_id = self.session_id
             self.session_id = prompt["next_session_id"] = new_session_id()
         else:
             pass
@@ -144,6 +153,8 @@ class DiarizationSession:
             raise
         if result.diarization is None:
             raise RuntimeError("Model returned no diarization result")
+        elif operation == "reset":
+            self.previous_session_id = None
         else:
             pass
         return result.diarization

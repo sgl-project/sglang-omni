@@ -191,6 +191,30 @@ def test_live_updates_precede_eof_and_reset_replaces_the_session() -> None:
     ]
 
 
+@pytest.mark.parametrize("reset_applied", [False, True])
+def test_failed_reset_releases_the_live_session(reset_applied: bool) -> None:
+    """A failed reset left a session occupying a worker slot after disconnect."""
+
+    class FailedReset(Coordinator):
+        async def submit(self, request_id: str, request: OmniRequest) -> BackendResult:
+            if request.inputs["operation"] != "reset":
+                return await super().submit(request_id, request)
+            elif reset_applied:
+                await super().submit(request_id, request)
+            else:
+                pass
+            raise RuntimeError("reset failed")
+
+    coordinator = FailedReset()
+    with connect(coordinator) as client:
+        with client.websocket_connect("/v1/audio/diarizations/stream") as websocket:
+            assert websocket.receive_json()["type"] == "session.ready"
+            websocket.send_json({"type": "session.reset"})
+            assert websocket.receive_json()["type"] == "error"
+            assert websocket.receive()["type"] == "websocket.close"
+    assert coordinator.sessions == {}
+
+
 @pytest.mark.parametrize("invalid", [b"x", b"\0" * 32002, {"type": "unknown"}])
 def test_invalid_messages_close_the_session_without_dispatching_audio(
     invalid: bytes | dict[str, str],
