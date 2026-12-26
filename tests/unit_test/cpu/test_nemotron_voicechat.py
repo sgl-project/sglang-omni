@@ -12,6 +12,8 @@ from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstrea
     _init_amx_conv_state,
 )
 
+from sglang_omni.models.nemotron_voicechat.talker import HeadRMSNorm
+
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
         "SGLang picks its CPU layer kernels from SGLANG_USE_CPU_ENGINE at import time",
@@ -174,3 +176,12 @@ def test_mamba_steps_follow_the_recurrence() -> None:
         )
         torch.testing.assert_close(actual, expected, atol=0.05, rtol=0.02)
     assert torch.equal(scan_state[1], unused_slot)
+
+
+def test_talker_head_norm_accepts_split_heads() -> None:
+    torch.manual_seed(0)
+    norm = HeadRMSNorm(72, eps=1e-6).to(torch.bfloat16)
+    norm.weight.data.normal_()
+    queries = torch.randn(5, 16, 72, dtype=torch.bfloat16)
+
+    torch.testing.assert_close(norm.forward_cpu(queries), norm.forward_native(queries))
