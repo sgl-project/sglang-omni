@@ -345,8 +345,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
-        if FRONT_WS and gateway.front_task is None:
-            gateway.front_task = asyncio.create_task(gateway.front_loop())
+        gateway.start_front()
         while True:
             message = await socket.receive()
             if (
@@ -446,6 +445,12 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.task_progress = None
         else:
             pass
+        closing_front = None
+        if not DESKTOP and not gateway.clients:
+            closing_front = gateway.front_task
+            gateway.cancel_front()
+        else:
+            pass
         if DESKTOP:
             await gateway.stop("disconnect")
             gateway.forget_conversations()
@@ -503,5 +508,10 @@ async def client_socket(socket: WebSocket) -> None:
                 pass
         if sender is not None:
             await sender.stop()
+        else:
+            pass
+        if closing_front is not None and gateway.front_task is closing_front:
+            await gateway.close_front()
+            gateway.start_front()
         else:
             pass
