@@ -42,6 +42,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    TURN_WITHDRAWN,
     YIELD_OUTPUT,
     AudioPort,
     ImagePort,
@@ -386,6 +387,8 @@ async def test_every_vocabulary_item_projects_through_the_table():
     h.client.control(SPEECH_STOPPED, t_ms=900.0)
     h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "hi you", "is_final": True})
     h.client.control(TURN_QUEUED, turn=0)
+    h.client.control(TURN_QUEUED, turn=1)
+    h.client.control(TURN_WITHDRAWN, turn=1)
     h.client.control(TURN_STARTED, turn=0)
     h.client.emit(TEXT, TEXT_DELTA, {"text": "Hello "})
     h.client.emit(AUDIO, PCM_F32, pcm_f32)

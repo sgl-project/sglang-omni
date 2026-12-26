@@ -9,6 +9,7 @@ from sglang_omni.admission import QueueFullError
 
 _BAD_REQUEST_MARKERS = (
     "Invalid Index-Translate request.",
+    "Invalid LLaVA-OneVision-2.5 request:",
     "Unsupported language:",
     "repetition_penalty must be in (0, 2]",
     "beam_width",

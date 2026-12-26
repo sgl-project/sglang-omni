@@ -16,6 +16,7 @@ Install SGLang-Omni using the [installation guide](../get_started/installation.m
 | [Ming-Omni](../cookbook/ming_omni.md) | Text, image, audio, video | Text, or text and speech | 44.1 kHz speech; thinker and talker stages |
 | [Ming-3.0-audio](../cookbook/ming3_audio.md) | Audio, with optional text | Text, or text and speech | Transcription, audio question answering, and speech synthesis |
 | [MiniCPM-o](../cookbook/minicpm_o.md) | Text, image, audio, video | Text, or text and speech | Chat here; live full-duplex calls use `/v1/realtime` |
+| [LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md) | Text, image, video | Text | 4B and 9B; no audio, except as a [voice assistant](../cookbook/llava_onevision2_5.md#voice-assistant) with separate speech models |
 
 ## General Usage
 
@@ -87,7 +88,7 @@ Media reaches the model in two ways, and a request may use either one:
 
 Media parts keep their message and their position in it across conversation turns. Any other part type is rejected with a 400. The optional `detail` field does not override the model's image preprocessing settings.
 
-Where top-level media land in the prompt depends on the model. Qwen3-Omni places them after the parts of the final user message, MiniCPM-o before that message's text, and Ming-Omni in the first user message. Use content parts when the position of each item matters.
+Where top-level media land in the prompt depends on the model. Qwen3-Omni places them after the parts of the final user message, MiniCPM-o before that message's text, LLaVA-OneVision-2.5 before the parts of the final user message, and Ming-Omni in the first user message. Use content parts when the position of each item matters.
 
 When every part of the question comes from audio, video, or image input, set `"content": ""` on the user message. Leaving a text question in `content` alongside the media makes the model read both.
 
@@ -291,10 +292,12 @@ Start the model with its realtime deployment configuration and connect to `/v1/r
 - [Qwen3-Omni standard speech pipeline](../cookbook/qwen3_omni.md#realtime-speech-with-server-side-turn-detection): turn-based conversation events and server-side turn detection.
 - [Qwen3-Omni persistent session profile](../cookbook/qwen3_omni.md#qwen3-omni-persistent-session-stages): the shared session protocol with persistent KV state.
 - [MiniCPM-o](../cookbook/minicpm_o.md): model-specific full-duplex setup and the shared session protocol.
+- [LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md#streaming-sessions): streaming video and text only, with no audio, on `/v1/session` and not on `/v1/realtime`.
+- [LLaVA-OneVision-2.5 voice assistant](../cookbook/llava_onevision2_5.md#voice-assistant): a cascade with speech in and out and camera input, on `/v1/realtime`.
 
 Where supported, audio arrives as base64 PCM16 in `input_audio_buffer.append`; client commits or server-side turn detection delimit turns. Native full-duplex deployments have their own turn controls. Setting `stream: true` on a chat request creates an SSE response, not a realtime session.
 
-Models that take camera input during a session, such as MiniCPM-o and the Qwen3-Omni session profile, receive frames in `sglang.input_image.append` events. Each event carries a base64 JPEG or PNG in `image` and the frame's position on the audio timeline in `sglang.t_ms`.
+Models that take camera input during a session, such as MiniCPM-o, the Qwen3-Omni session profile and the LLaVA-OneVision-2.5 voice assistant, receive frames in `sglang.input_image.append` events. Each event carries a base64 JPEG or PNG in `image` and the frame's position on the audio timeline in `sglang.t_ms`.
 
 ### Turn-based, streaming cascade, and native full-duplex
 
