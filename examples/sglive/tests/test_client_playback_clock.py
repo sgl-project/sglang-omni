@@ -1351,6 +1351,23 @@ async function run() {
   sendAudio(0.1);
   assert.deepEqual(contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks), [["usb"], ["usb"]]);
 
+  await start();
+  const { getUserMedia } = navigator.mediaDevices;
+  let rejectSwitch;
+  navigator.mediaDevices.getUserMedia = () => new Promise((_, reject) => { rejectSwitch = reject; });
+  const pending = choose("microphone", "busy");
+  await start();
+  await choose("microphone", "default");
+  rejectSwitch(new Error("device busy"));
+  await pending;
+  navigator.mediaDevices.getUserMedia = getUserMedia;
+  assert.equal(getElement("microphone").value, "default");
+  await start();
+  assert.equal(requested.at(-1), "default");
+  assert.equal(sandbox.localStorage.microphone, "default");
+  await start();
+  await choose("microphone", "usb");
+
   plugged.splice(1);
   requested.length = 0;
   await start();

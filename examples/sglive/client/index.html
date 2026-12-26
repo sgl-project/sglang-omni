@@ -1223,9 +1223,10 @@ $("microphone").onchange = async () => {
   try {
     stream = await openMicrophone();
   } catch (error) {
+    if (request !== micRequest) return;
     wantedMicrophoneId = previousMicrophoneId;
     log(String(error.message || error), "err");
-    if (request === micRequest) showText($("micStatus"), () => texts.newMicrophoneFailed);
+    showText($("micStatus"), () => texts.newMicrophoneFailed);
     refreshControls();
     return listDevices();
   }
