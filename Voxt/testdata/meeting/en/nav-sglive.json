@@ -28,23 +28,17 @@
             "selected": true
           },
           {
-            "path": "/sglive",
-            "title": "SGLive",
-            "badge": "Open",
+            "path": "/history",
+            "title": "History",
+            "keys": "⌘2",
             "selected": false
           }
         ]
       },
       {
-        "id": "Saved",
-        "title": "Saved",
+        "id": "Features",
+        "title": "Features",
         "pages": [
-          {
-            "path": "/history",
-            "title": "History",
-            "keys": "⌘2",
-            "selected": false
-          },
           {
             "path": "/notes",
             "title": "Notes",
@@ -55,6 +49,12 @@
             "path": "/meetings",
             "title": "Meetings",
             "keys": "⌘4",
+            "selected": false
+          },
+          {
+            "path": "/sglive",
+            "title": "SGLive",
+            "badge": "Open",
             "selected": false
           }
         ]

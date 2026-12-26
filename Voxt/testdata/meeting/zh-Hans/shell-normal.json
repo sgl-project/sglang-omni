@@ -30,19 +30,19 @@
               "title": "首页",
               "keys": "⌘1",
               "selected": true
-            }
-          ]
-        },
-        {
-          "id": "Saved",
-          "title": "已保存",
-          "pages": [
+            },
             {
               "path": "/history",
               "title": "历史",
               "keys": "⌘2",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Features",
+          "title": "功能",
+          "pages": [
             {
               "path": "/notes",
               "title": "笔记",

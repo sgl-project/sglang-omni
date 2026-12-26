@@ -107,6 +107,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	if old.Features.TasksOn != new.Features.TasksOn || !slices.Equal(old.Features.Hidden, new.Features.Hidden) {
 		a.buildMenu() // the menus follow the hidden features
+		a.leaveHiddenPage()
 	}
 	if old.General.MenuBar != new.General.MenuBar {
 		a.applyTray() // tray.go
@@ -193,6 +194,7 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.notes, f.meetings = appearance.Notes, appearance.Meetings
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage

@@ -342,6 +342,7 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 				font = state.Overlay.Font
 			}
 			textAndWindowSettings(c, *state.Appearance, font, actions, &local.Form.settingsAppearanceLocalUI)
+			sidebarSettings(c, actions, &local.Form.settingsAppearanceLocalUI)
 		case "privacy":
 			privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
 		case "storage":
