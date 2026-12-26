@@ -11,9 +11,9 @@ import (
 // labHear is what every feature hears with; last adds the feature's own.
 func labHear(c *ui.Context, lab *labViewState, actions labActions, dialogs *labLocalUI, last func()) {
 	settingGroup(c, i18n.T("Hear"), func() {
-		navRow(c, "lab-hear-about", i18n.T("About the speech"), i18n.T("Context for hearing you, not a prompt for the language model"), lab.About, func() { dialogs.sheet.edit(labAbout) })
-		hints, title := lab.Hints, i18n.T("Use your dictionary as hints")
-		settingRowNote(c, "lab-hints", title, i18n.T("The same for every feature"), func() {
+		navRow(c, "lab-hear-about", i18n.T("About the speech"), i18n.T("Shared by Transcribe, Translate, Rewrite, Meetings and Tasks. Goes to the speech model as context, not to the language model"), lab.About, func() { dialogs.sheet.edit(labAbout) })
+		hints, title := lab.Hints, i18n.T("Let speech recognition use your dictionary terms")
+		settingRowNote(c, "lab-hints", title, i18n.T("Shared by Transcribe, Translate, Rewrite, Meetings and Tasks. Terms that are on go to the speech model, the last changed first, and the model decides how many it takes. Your personal dictionary is not sent to it"), func() {
 			if toggle(c.Key("lab-hints-on"), &hints).Label(title).Changed() {
 				actions.setDictionaryASRHints(hints)
 			}

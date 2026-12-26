@@ -52,6 +52,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
+- **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
 - **A larger box for rules**: a feature’s rules open in a box of 700 by 400 points instead of 516 by 160.
 - **About the speech is only for hearing you**: correcting a meeting no longer reads it as what that meeting is about. The context you write for a meeting is still used.
@@ -136,6 +137,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
+- **词典给语音识别用的开关写清了发送什么**：哪些功能共用，以及个人词典不会发送。Meta Muse 现在只收最近改过的词条，约 100 个英文单词或汉字，以前会收到全部。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
 - **规则编辑框变大**：从 516 × 160 点改为约 700 × 400 点。
 - **“关于说话内容”只用于语音识别**：校对会议时不再把它当成这场会议的内容。你给某场会议写的背景仍会用到。

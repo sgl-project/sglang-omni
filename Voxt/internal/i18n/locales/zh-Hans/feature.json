@@ -1,4 +1,5 @@
 {
+  "Context for hearing you, not a prompt for the language model": "语音识别时参考的上下文，不是语言模型的提示词",
   "Take out ums and false starts, and add punctuation. Turn them off to send only your own rules.": "去掉语气词和说错重来的部分，补上标点。关闭后只发送你自己的规则",
   "A language model on this Mac, or a clean-up that sends a picture, always waits until you stop.": "使用本机语言模型或需要发送图片时，会等录音结束再整理",
   "Add {{TARGET_LANGUAGE}} to the prompt": "在提示词里加上 {{TARGET_LANGUAGE}}",

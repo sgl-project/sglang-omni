@@ -260,7 +260,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))
-	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/settings/transcribe", translator.T("Use your dictionary as hints"), onOff(false))
+	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/settings/transcribe", translator.T("Let speech recognition use your dictionary terms"), onOff(false))
 	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/settings/transcribe", translator.T("Personal dictionary"), onOff(false))
 	add(!prefs.AppEnhancement.Enabled, hotkey.Transcribe, "apprules", "/settings/transcribe", translator.T("App rules"), onOff(false))
 	add(!prefs.Dictionary.Glossary, hotkey.Transcribe, "glossary", "/settings/transcribe", translator.T("Dictionary in the instructions"), onOff(false))
