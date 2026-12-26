@@ -20,6 +20,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
 - **Resize the recording bar**: with live text in lines, drag its edges or corners to change its size, as with the answer card. Voxt keeps the size for the next recording.
@@ -102,6 +103,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
+- **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
 - **侧边栏新增「功能」一组**：笔记、会议、任务和 SGLive 都在这里，历史移到首页下面。设置 → 外观里可以关掉笔记和会议，以前只能改设置文件。
 - **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。
 - **录音浮窗可以拖动改大小**：实时文字分行显示时，拖动浮窗的边或角就能改变大小，和结果卡片一样。松手后会记住，下次录音沿用。

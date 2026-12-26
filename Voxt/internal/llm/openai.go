@@ -91,7 +91,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	p := o.preset
 	switch t := req.Thinking; {
-	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
+	case t != nil && t.Cap && thinksOff(p, model): // the preset's settings already think less
 	case t != nil:
 		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
 	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:
@@ -146,7 +146,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 		}
 	}
 	applyGeneration(b, p, model, stream)
-	capOutput(b, p, req, msgs, last)
+	capOutput(b, p, model, req, msgs, last)
 	switch {
 	case o.responsesAPI():
 		b = responsesBody(b, o.preset.Generation.ExtraBody)
@@ -236,7 +236,7 @@ relax:
 			streamUsage = false
 		case (sent["temperature"] != nil || sent["top_p"] != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
 			sampling = false
-		case effort && strings.Contains(detail, "reasoning_effort"):
+		case effort && sent["reasoning_effort"] != nil && mentionsEffort(detail):
 			effort = false
 		case extra && o.mentionsExtra(detail):
 			extra = false
@@ -268,7 +268,7 @@ relax:
 	}
 	out.Provider = o.preset.ID
 	out.Effort, _ = sent["reasoning_effort"].(string)
-	if out.Effort == "" && thinksOff(o.preset) && !thinks(o.preset, req) {
+	if out.Effort == "" && effort && extra && thinksOff(o.preset, model) && !thinks(o.preset, model, req) {
 		out.Effort = "off" // turned off by another field (thinking disabled, enable_thinking false)
 	}
 	out.Latency = time.Since(start)
@@ -338,6 +338,15 @@ func (o *OpenAI) withImages(text string, jpegs [][]byte, beforeInstruction bool)
 		parts = append(parts, map[string]any{"type": textType, "text": after})
 	}
 	return parts
+}
+
+// mentionsEffort reports whether a 400 detail rejects reasoning_effort or
+// Gemini's mapped thinking_level parameter.
+func mentionsEffort(detail string) bool {
+	return strings.Contains(detail, "reasoning_effort") ||
+		strings.Contains(detail, "thinking_level") ||
+		strings.Contains(detail, "thinking level") ||
+		strings.Contains(detail, "thinking mode")
 }
 
 // mentionsExtra reports whether a rejection names one of ExtraBody's keys
@@ -497,7 +506,7 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 // capOutput sets the request's output limit: one token for a warm-up,
 // else Generation.OutputPerInput times the input's tokens when that is
 // below the limit already set.
-func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int) {
+func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Message, last int) {
 	f := p.MaxTokensField
 	if f == "" {
 		f = "max_tokens"
@@ -507,7 +516,7 @@ func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int
 		return
 	}
 	r := p.Generation.OutputPerInput
-	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, req) {
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, model, req) {
 		return // a rewrite's answer outgrows its instruction; thinking counts in the output
 	}
 	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
@@ -518,9 +527,9 @@ func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int
 
 // thinks says whether req's model thinks before it answers: the request's
 // Thinking where it applies, else the service's.
-func thinks(p Preset, req Request) bool {
+func thinks(p Preset, model string, req Request) bool {
 	t := p.Generation.Thinking
-	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p)) {
+	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
 		t = *req.Thinking
 	}
 	switch t.Mode {
@@ -528,6 +537,11 @@ func thinks(p Preset, req Request) bool {
 		return true
 	case ThinkEffort:
 		return t.Effort != "none" && t.Effort != "minimal"
+	case ThinkDefault:
+		if p.ID == "gemini" {
+			e := GeminiThinking(model).MinEffort
+			return e != "" && e != "none" && e != "minimal"
+		}
 	}
 	return false
 }

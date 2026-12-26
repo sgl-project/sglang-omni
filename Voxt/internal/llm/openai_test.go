@@ -574,3 +574,27 @@ func TestOpenAIEffortSent(t *testing.T) {
 		t.Errorf("sent %v, Effort %q", got, resp.Effort)
 	}
 }
+
+// TestOpenAIRelaxGeminiThinkingLevel: Gemini's OpenAI-compatible endpoint
+// rejects unsupported reasoning_effort values with a thinking_level message;
+// relax drops reasoning_effort, retries once, and leaves Effort empty.
+func TestOpenAIRelaxGeminiThinkingLevel(t *testing.T) {
+	f := newFakeServer(t,
+		jsonReply(400, map[string]any{"error": map[string]any{"message": "Thinking level MINIMAL is not supported for this model"}}),
+		jsonReply(200, oaText("ok")),
+	)
+	p := presetAt(t, "gemini", f.srv.URL)
+	p.DefaultModel = "gemini-3.5-flash-lite"
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi")})
+	if err != nil || resp.Text != "ok" {
+		t.Fatalf("%v %+v", err, resp)
+	}
+	rs := f.requests()
+	if len(rs) != 2 || rs[0].Body["reasoning_effort"] != "minimal" || rs[1].Body["reasoning_effort"] != nil {
+		t.Fatalf("requests %+v", rs)
+	}
+	if resp.Effort != "" {
+		t.Errorf("Effort %q, want empty after relax dropped reasoning_effort", resp.Effort)
+	}
+}

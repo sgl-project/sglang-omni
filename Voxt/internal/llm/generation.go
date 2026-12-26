@@ -65,11 +65,11 @@ type Thinking struct {
 	Cap bool
 }
 
-// thinksOff says whether p's own settings turn thinking off or keep it
-// below low. The user's ExtraBody goes into every body last, so where it
-// turns thinking off that holds whatever the mode; the preset's own
-// ExtraBody counts only in Voxt's default mode, which sends it.
-func thinksOff(p Preset) bool {
+// thinksOff says whether p's own settings for model turn thinking off or
+// keep it below low. The user's ExtraBody goes into every body last, so
+// where it turns thinking off that holds whatever the mode; the preset's
+// own ExtraBody counts only in Voxt's default mode, which sends it.
+func thinksOff(p Preset, model string) bool {
 	if extraThinksOff(p.Generation.ExtraBody) {
 		return true
 	}
@@ -80,18 +80,38 @@ func thinksOff(p Preset) bool {
 		e := p.Generation.Thinking.Effort
 		return e == "none" || e == "minimal"
 	case ThinkDefault:
+		if p.ID == "gemini" {
+			e := GeminiThinking(model).MinEffort
+			return e == "none" || e == "minimal"
+		}
 		return extraThinksOff(p.ExtraBody)
 	}
 	return false
 }
 
-// extraThinksOff says whether an ExtraBody turns thinking off.
+// extraThinksOff says whether an ExtraBody turns thinking off or keeps it
+// minimal.
 func extraThinksOff(extra map[string]any) bool {
 	if t, _ := extra["thinking"].(map[string]any); t["type"] == "disabled" {
 		return true
 	}
-	if extra["reasoning_effort"] == "none" { // Gemini's
+	if e, _ := extra["reasoning_effort"].(string); e == "none" || e == "minimal" {
 		return true
+	}
+	if tc := geminiThinkingConfig(extra); tc != nil {
+		if lvl, _ := tc["thinking_level"].(string); strings.EqualFold(lvl, "minimal") {
+			return true
+		}
+		switch b := tc["thinking_budget"].(type) {
+		case int:
+			if b == 0 {
+				return true
+			}
+		case float64:
+			if b == 0 {
+				return true
+			}
+		}
 	}
 	on, ok := extra["enable_thinking"].(bool)
 	return ok && !on
@@ -168,6 +188,9 @@ func applyGeneration(b map[string]any, p Preset, model string, stream bool) {
 	}
 	if stream && g.IncludeUsage != nil && !*g.IncludeUsage {
 		delete(b, "stream_options")
+	}
+	if p.ID == "gemini" {
+		geminiClearThinkingConflict(b, g.ExtraBody)
 	}
 	mergePatch(b, g.ExtraBody)
 }
@@ -286,10 +309,18 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		claudeThinkingOff(b, model)
 	case "gemini":
 		switch t.Mode {
+		case ThinkDefault:
+			geminiDefaultEffort(b, model)
 		case ThinkOff:
-			b["reasoning_effort"] = "none"
+			if e := GeminiThinking(model).MinEffort; e != "" {
+				b["reasoning_effort"] = e
+			}
+		case ThinkEffort:
+			effort()
 		case ThinkBudget:
-			b["extra_body"] = map[string]any{"google": map[string]any{"thinking_config": map[string]any{"thinking_budget": t.Budget}}}
+			if t.Budget > 0 {
+				b["extra_body"] = map[string]any{"google": map[string]any{"thinking_config": map[string]any{"thinking_budget": t.Budget}}}
+			}
 		}
 	case "ollama":
 		switch t.Mode {
@@ -314,5 +345,82 @@ func claudeThinkingOff(b map[string]any, model string) {
 		b["thinking"] = map[string]any{"type": "between_tools"}
 	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
 		delete(b, "thinking")
+	}
+}
+
+// GeminiThinkingCaps describes the thinking choices and lowest default
+// reasoning_effort a Gemini model accepts on its OpenAI-compatible API.
+type GeminiThinkingCaps struct {
+	Modes     []string
+	Efforts   []string
+	MinEffort string
+}
+
+// GeminiThinking returns the thinking capabilities and lowest default
+// reasoning_effort for model (empty resolves to the Gemini preset's default).
+func GeminiThinking(model string) GeminiThinkingCaps {
+	m := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
+	if m == "" {
+		if p, ok := LookupPreset("gemini"); ok {
+			m = strings.ToLower(strings.TrimSpace(p.DefaultModel))
+		}
+	}
+	switch {
+	case strings.HasPrefix(m, "gemini-2.5-pro"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort, ThinkBudget}, Efforts: []string{"low", "medium", "high"}, MinEffort: "low"}
+	case strings.HasPrefix(m, "gemini-2.5-"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkOff, ThinkEffort, ThinkBudget}, Efforts: []string{"low", "medium", "high"}, MinEffort: "none"}
+	case strings.HasPrefix(m, "gemini-helium"), strings.HasPrefix(m, "gemini-4-helium"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"minimal", "low", "medium", "high", "xhigh"}, MinEffort: "minimal"}
+	case strings.HasPrefix(m, "gemini-4-neon"), strings.HasPrefix(m, "gemini-4-hydrogen"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"low", "medium", "high", "xhigh"}, MinEffort: "low"}
+	case strings.HasPrefix(m, "gemini-4"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"low", "medium", "high"}, MinEffort: "low"}
+	case strings.HasPrefix(m, "gemini-3.8-flash"), strings.HasPrefix(m, "gemini-3") && strings.Contains(m, "-pro"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"low", "medium", "high"}, MinEffort: "low"}
+	case strings.HasPrefix(m, "gemini-3"):
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"minimal", "low", "medium", "high"}, MinEffort: "minimal"}
+	case strings.HasPrefix(m, "gemini-2.0"), strings.HasPrefix(m, "gemini-1."), strings.HasPrefix(m, "gemma-"):
+		return GeminiThinkingCaps{}
+	default:
+		return GeminiThinkingCaps{Modes: []string{ThinkDefault, ThinkEffort}, Efforts: []string{"minimal", "low", "medium", "high", "xhigh"}}
+	}
+}
+
+// geminiDefaultEffort rewrites the preset's default reasoning_effort for
+// model, leaving it absent when relax dropped the preset's ExtraBody.
+func geminiDefaultEffort(b map[string]any, model string) {
+	if _, ok := b["reasoning_effort"]; !ok {
+		return
+	}
+	if effort := GeminiThinking(model).MinEffort; effort != "" {
+		b["reasoning_effort"] = effort
+	} else {
+		delete(b, "reasoning_effort")
+	}
+}
+
+func geminiThinkingConfig(m map[string]any) map[string]any {
+	eb, _ := m["extra_body"].(map[string]any)
+	g, _ := eb["google"].(map[string]any)
+	tc, _ := g["thinking_config"].(map[string]any)
+	return tc
+}
+
+// geminiClearThinkingConflict drops the generated Gemini thinking field when
+// the user's ExtraBody sets the mutually exclusive parameter
+// (reasoning_effort vs extra_body.google.thinking_config), avoiding a 400.
+func geminiClearThinkingConflict(b, extra map[string]any) {
+	if len(extra) == 0 {
+		return
+	}
+	hasEffort := extra["reasoning_effort"] != nil
+	tc := geminiThinkingConfig(extra)
+	hasConfig := tc != nil && (tc["thinking_level"] != nil || tc["thinking_budget"] != nil)
+	if hasConfig && !hasEffort {
+		delete(b, "reasoning_effort")
+	}
+	if hasEffort && !hasConfig && geminiThinkingConfig(b) != nil {
+		delete(b, "extra_body")
 	}
 }
