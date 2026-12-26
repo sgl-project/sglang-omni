@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import pickle
 import queue
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -1607,6 +1608,32 @@ def frame_message(
     return OutgoingMessage(
         request_id=request_id, type="stream", data=frame, target=target
     )
+
+
+def test_idle_stage_releases_the_last_stream_run() -> None:
+    """The stage held an entire batch of targeted chunks after delivery."""
+
+    async def run() -> None:
+        dispatcher, sender, receivers = make_local_stream_pair()
+        sender.active_requests.add("req-a")
+        messages = [frame_message("req-a", frame) for frame in range(2)]
+        references = [weakref.ref(message) for message in messages]
+        put_messages(sender.scheduler.outbox, messages)
+        del messages
+        draining = asyncio.create_task(sender.drain_outbox())
+        try:
+            inbox = receivers["vocoder"].scheduler.inbox
+            for _ in references:
+                await asyncio.to_thread(inbox.get, timeout=2)
+            assert dispatcher.chunk_batches == [
+                ("vocoder", [("req-a", 0), ("req-a", 1)])
+            ]
+            assert all(reference() is None for reference in references)
+        finally:
+            sender.end_outbox_drain()
+            await draining
+
+    asyncio.run(run())
 
 
 def test_same_process_stream_run_reaches_the_target_in_one_dispatch() -> None:
