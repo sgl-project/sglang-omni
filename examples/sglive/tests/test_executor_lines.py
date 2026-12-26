@@ -594,141 +594,32 @@ def test_maxlength_stops_typing_before_selection_and_the_next_key(
     run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
 
 
-@pytest.mark.parametrize(
-    "command,advance,expected",
-    [
-        ("type 1234", "next.focus()", ["1", "2", "3", "4"]),
-        (
-            'append_json "1234"',
-            "setTimeout(() => next.focus(), 35)",
-            ["1", "2", "3", "4"],
-        ),
-        ("append 1234", "", ["1", "", "", ""]),
-        ("type 1234", "field.blur()", ["1", "", "", ""]),
-        ('type_json "1234"', "other.focus()", ["1", "", "", ""]),
-        ("type 1234", "next.nextElementSibling.focus()", ["1", "", "", ""]),
-        ("type 1234", "next.value = '9'; next.focus()", ["1", "9", "", ""]),
-        (
-            "type 1234",
-            "const copy = next.cloneNode(); next.replaceWith(copy); copy.focus()",
-            ["1", "", "", ""],
-        ),
-    ],
-)
-def test_maxlength_follows_only_the_next_field_focused_by_the_page(
-    monkeypatch: pytest.MonkeyPatch, command: str, advance: str, expected: list[str]
+@pytest.mark.parametrize("command", ["type abcd", 'append_json "abcd"'])
+def test_maxlength_leaves_one_character_boxes_to_the_page(
+    monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """Typing the whole code at once lost digits or sent them into an unrelated field."""
+    """Checking a code against one box blocked forms that capitalize and advance it."""
     fields = "<input maxlength=1>" * 4
-    content = f"""<fieldset>{fields}</fieldset><input id=other value=Keep>
+    content = f"""<fieldset>{fields}</fieldset><button>Next</button>
     <script>
-    const fields = document.querySelectorAll('fieldset input');
-    const keys = [];
-    document.onkeydown = event => {{
-        if (event.key === 'Tab' || /^[0-9]$/.test(event.key)) keys.push(event.key);
+    for (const field of document.querySelectorAll('input')) field.oninput = () => {{
+        field.value = field.value.toUpperCase();
+        field.nextElementSibling?.focus();
     }};
-    fields[0].focus();
-    for (const field of fields) field.oninput = () => {{
-        const next = field.nextElementSibling;
-        if (next) {{ {advance} }}
-    }};
+    document.querySelector('input').focus();
     </script>"""
 
     async def check(
         page: Page, runner: Executor, answer: str | None, texts: list[str]
     ) -> None:
-        assert (
-            await page.locator("fieldset input").evaluate_all(
-                "fields => fields.map(field => field.value)"
-            )
-            == expected
-        )
-        assert await page.input_value("#other") == "Keep"
-        assert len(texts) == 2
-        if all(expected):
-            assert await page.evaluate("keys") == [*expected, "Tab"]
-            assert "FAILED:" not in texts[1] and "key Tab" in texts[1]
-            assert await page.evaluate("document.activeElement === other")
-        else:
-            assert await page.evaluate("keys") == ["1"]
-            assert "FAILED:" in texts[1] and "key Tab" not in texts[1]
-            assert "1 of 4" in texts[1]
-            assert len(runner.metrics) == 1
-
-    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
-
-
-@pytest.mark.parametrize(
-    "code,redirect", [("123", False), ("12", False), ("123", True)]
-)
-def test_maxlength_checks_where_a_key_lands_in_separately_wrapped_boxes(
-    monkeypatch: pytest.MonkeyPatch, code: str, redirect: bool
-) -> None:
-    """A keydown handler can move focus before the browser inserts the digit."""
-    fields = "<span><input maxlength=1></span>" * 3
-    content = f"""<fieldset>{fields}</fieldset><input id=other value=Keep>
-    <script>
-    const [first, second, third] = document.querySelectorAll('fieldset input');
-    first.focus();
-    first.oninput = () => second.focus();
-    if ({json.dumps(redirect)}) second.onkeydown = () => other.focus();
-    second.oninput = () => third.focus();
-    </script>"""
-
-    async def check(
-        page: Page, runner: Executor, answer: str | None, texts: list[str]
-    ) -> None:
-        assert await page.input_value("#other") == "Keep"
-        values = await page.locator("fieldset input").evaluate_all(
+        values = await page.locator("input").evaluate_all(
             "fields => fields.map(field => field.value)"
         )
-        if redirect:
-            assert values == ["1", "", ""]
-            assert "FAILED:" in texts[1] and "2 of 3" in texts[1]
-            assert "key Tab" not in texts[1]
-        else:
-            assert values == ["1", "2", code[2:]]
-            assert "key Tab" in texts[1]
-            assert await page.evaluate("document.activeElement === other")
+        assert values == ["A", "B", "C", "D"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
 
-    run_script(monkeypatch, [f"type {code}\nkey Tab\n", "done"], check, content)
-
-
-@pytest.mark.parametrize(
-    "change", ["this.parentNode.remove()", "this.previousElementSibling.value = ''"]
-)
-def test_maxlength_takes_another_look_when_the_last_digit_changes_the_form(
-    monkeypatch: pytest.MonkeyPatch, change: str
-) -> None:
-    content = f"""<fieldset><input maxlength=1 oninput="this.nextElementSibling.focus()">
-    <input maxlength=1 oninput="document.title='sent'; {change}"></fieldset>
-    <script>document.querySelector('input').focus()</script>"""
-
-    async def check(
-        page: Page, runner: Executor, answer: str | None, texts: list[str]
-    ) -> None:
-        assert await page.title() == "sent"
-        assert "UNSURE:" in texts[1] and "key Tab" not in texts[1]
-        assert len(runner.metrics) == 1
-
-    run_script(monkeypatch, ["type 12\nkey Tab\n", "done"], check, content)
-
-
-@pytest.mark.parametrize("second", ["value=9", "readonly", "type=tel", "disabled"])
-def test_maxlength_checks_all_the_fields_before_the_first_key(
-    monkeypatch: pytest.MonkeyPatch, second: str
-) -> None:
-    content = f"""<input maxlength=1 oninput="this.nextElementSibling.focus()">
-    <input maxlength=1 {second}><script>document.querySelector('input').focus()</script>"""
-
-    async def check(
-        page: Page, runner: Executor, answer: str | None, texts: list[str]
-    ) -> None:
-        assert await page.locator("input").first.input_value() == ""
-        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
-        assert len(runner.metrics) == 1
-
-    run_script(monkeypatch, ["type 12\nenter\n", "done"], check, content)
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
 
 
 @pytest.mark.parametrize(
@@ -737,7 +628,7 @@ def test_maxlength_checks_all_the_fields_before_the_first_key(
         ("<input maxlength=4 value=A>", 'append_json "😀B"', "A😀B"),
         ("<input maxlength=4 value=A>", 'append_json "B\\r\\nC\\n"', "AB C"),
         ("<textarea maxlength=4>A</textarea>", 'append_json "B\\r\\nC"', "AB\nC"),
-        ("<input type=number maxlength=1 value=1>", "append 2", "12"),
+        ("<input type=number maxlength=2 value=1>", "append 23", "123"),
         ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
         ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
         ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
