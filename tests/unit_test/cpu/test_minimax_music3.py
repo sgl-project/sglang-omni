@@ -3,13 +3,38 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 
+from sglang_omni.models.minimax_music3 import engine_builder
 from sglang_omni.models.minimax_music3.chunking import ChunkWindow
+from sglang_omni.models.minimax_music3.engine_builder import MiniMaxMusic3EngineBuilder
 from sglang_omni.models.minimax_music3.model_runner import (
     MiniMaxMusic3ARState,
     MiniMaxMusic3ModelRunner,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected_deterministic", "expected_memory_fraction"),
+    [(CPUOmniPlatform(), False, None), (CUDAOmniPlatform(), True, 0.50)],
+    ids=["cpu", "cuda"],
+)
+def test_generation_defaults_follow_the_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    expected_deterministic: bool,
+    expected_memory_fraction: float | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    builder = MiniMaxMusic3EngineBuilder(enable_async_decode=True)
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults["enable_deterministic_inference"] is expected_deterministic
+    assert defaults.get("mem_fraction_static") == expected_memory_fraction
 
 
 def test_window_is_emitted_from_cpu_hidden_states() -> None:

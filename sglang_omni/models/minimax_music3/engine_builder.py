@@ -109,7 +109,7 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
         return str(paths.language_model_dir)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -123,6 +123,13 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
             "dtype": dtype,
             "trust_remote_code": False,
         }
+        if current_platform.is_cpu():
+            # SGLang has no deterministic CPU attention backend, and the GPU colocation fraction refuses hosts whose NUMA nodes are half used.
+            defaults["enable_deterministic_inference"] = False
+            defaults.pop("mem_fraction_static")
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
