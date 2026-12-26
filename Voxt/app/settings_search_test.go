@@ -45,3 +45,23 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		t.Errorf(`storage "storage": %q`, tt.Texts())
 	}
 }
+
+// TestSettingsSearchFindsGroups: Find in settings finds a group by its title,
+// as its count of matches does, and shows the group's rows and no other.
+func TestSettingsSearchFindsGroups(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/appearance")
+	a.settingsForm.search = "侧边栏"
+	frames(tt)
+	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."),
+		i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept.")} {
+		if !has(tt, want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	if has(tt, "这一部分没有匹配的内容") || has(tt, "减弱动态效果") {
+		t.Errorf("shows %q", tt.Texts())
+	}
+}
