@@ -8,6 +8,7 @@ import pickle
 from dataclasses import dataclass, fields, is_dataclass
 from multiprocessing.reduction import ForkingPickler
 from typing import Protocol, overload
+from uuid import uuid4
 
 import torch
 
@@ -552,9 +553,10 @@ async def write_payload(
             request_id=request_id,
             receiver_id=to_stage,
         )
+    # note (shichangs): a later send can reuse the request and edge while an earlier ACK is still in flight.
     data_ref = DataRef(
         version=1,
-        object_id=f"{request_id}:payload:{from_stage or ''}:{to_stage or ''}",
+        object_id=f"{request_id}:payload:{from_stage or ''}:{to_stage or ''}:{uuid4().hex}",
         kind=DataKind.STAGE_PAYLOAD,
         transport=transport,
         layout=DataLayout.PACKED_TENSORS,
