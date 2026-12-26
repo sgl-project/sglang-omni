@@ -348,7 +348,7 @@ struct ProviderModelCatalogView: View {
                             }
                         } footer: {
                             if isExpanded {
-                                Text(L("These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion."))
+                                Text(L("These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do."))
                                     .voxtText(.footnote)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                             }
@@ -440,7 +440,7 @@ struct ProviderModelCatalogView: View {
                         pendingUnclassifiedModelID = nil
                     }
                 } message: { modelID in
-                    Text(L("Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion.", modelID))
+                    Text(L("Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does.", modelID))
                 }
             } else {
                 Text(L("Account not found."))

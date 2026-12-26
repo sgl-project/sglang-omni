@@ -254,6 +254,7 @@ struct UIContractEvalTests {
         #expect(picker.contains("Other models from provider (%d)"))
         #expect(picker.contains("Enable uncategorized model?"))
         #expect(picker.contains("Enable anyway"))
-        #expect(picker.contains("your and your provider's discretion"))
+        #expect(picker.contains("Enable it only if you know what it does."))
+        #expect(!picker.contains("provider's discretion"))
     }
 }

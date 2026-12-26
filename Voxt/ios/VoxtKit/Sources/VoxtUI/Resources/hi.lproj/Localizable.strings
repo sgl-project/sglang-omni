@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "मॉडल Voxt के इस संस्करण से मेल नहीं खाते। पुराने मॉडल फ़ोल्डर हटाएँ, फिर इस संस्करण के मॉडल कॉपी करें।";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "मॉडल पूरी तरह कॉपी नहीं हुए। उन्हें फिर से कॉपी करें और कॉपी पूरी होने तक प्रतीक्षा करें।";
 "Thermal states" = "थर्मल स्थिति";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "ये अवर्गीकृत मॉडल आपके इच्छित उपयोग के लिए उपयुक्त नहीं हो सकते हैं और काम कर भी सकते हैं या बिल्कुल नहीं भी। इनका उपयोग आपके और आपके प्रदाता के विवेक पर है।";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "ये अवर्गीकृत मॉडल आपकी ज़रूरत के अनुरूप न हों और यहाँ काम न भी करें। इन्हें तभी चालू करें जब आप जानते हों कि ये किसलिए हैं।";
 "Thinking…" = "सोच रहा है…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt के साथ परीक्षित थर्ड-पार्टी ओपन मॉडल, सीधे Hugging Face से डाउनलोड किए जाते हैं।";
 "Third-party trademarks" = "तृतीय-पक्ष ट्रेडमार्क";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "आपकी वर्तमान स्पीच सेवा (%@) सीधे कीबोर्ड में रिकॉर्डिंग का समर्थन नहीं करती। इसे चालू करने के लिए समर्थित रिमोट स्पीच सेवा पर स्विच करें।";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "सहेजी गई API कुंजी के लिए आपका मौजूदा कस्टम एंडपॉइंट सुरक्षित रहेगा और ओवरराइट नहीं होगा।";
 "Your language model stayed as-is because the Mac used a sign-in model." = "आपका भाषा मॉडल वैसा ही रहा क्योंकि Mac साइन-इन मॉडल उपयोग कर रहा था।";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "आपके प्रदाता ने घोषित नहीं किया है कि %@ किसलिए है। यह आपके इच्छित उपयोग के लिए उपयुक्त नहीं हो सकता है और काम कर भी सकता है या बिल्कुल नहीं भी। इसका उपयोग आपके और आपके प्रदाता के विवेक पर है।";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "आपके प्रदाता ने %@ का उपयोग घोषित नहीं किया है। यह आपकी ज़रूरत के अनुरूप न हो और यहाँ काम न भी करे। इसे तभी चालू करें जब आप जानते हों कि यह किसलिए है।";
 "Your rules" = "आपके नियम";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "आपकी वाक् पहचान सेटिंग वैसी ही रही क्योंकि Mac ऑन-डिवाइस मॉडल उपयोग कर रहा था।";
 "Your transcripts appear here." = "आपके ट्रांसक्रिप्ट यहाँ दिखाई देंगे।";

@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "모델이 이 Voxt 버전과 일치하지 않습니다. 기존 모델 폴드러를 삭제하고 이 버전에 맞는 모델을 복사하세요.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "모델이 완전히 복사되지 않았습니다. 다시 복사하고 복사가 완료될 때까지 기다리세요.";
 "Thermal states" = "발열 상태";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "이 미분류 모델은 사용 목적에 맞지 않을 수 있으며 작동할 수도 있고 작동하지 않을 수도 있습니다. 사용 여부는 사용자와 제공업체의 판단에 따릅니다.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "이 미분류 모델은 사용 목적에 맞지 않거나 작동하지 않을 수 있습니다. 모델의 용도를 이해한 뒤 직접 판단해 활성화하세요.";
 "Thinking…" = "생각 중…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt에서 테스트된 서드파티 오픈 모델이며 Hugging Face에서 직접 다운로드됩니다.";
 "Third-party trademarks" = "타사 상표";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "현재 음성 인식 서비스(%@)는 키보드 직접 녹음을 지원하지 않습니다. 켜려면 지원하는 원격 음성 인식 서비스로 전환하세요.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "저장된 API 키에 설정된 기존 사용자 지정 엔드포인트는 보호되며 덮어쓰이지 않습니다.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Mac에서 로그인 방식 모델을 사용했기 때문에 언어 모델 설정은 그대로 유지되었습니다.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "제공업체가 %@의 용도를 명시하지 않았습니다. 사용 목적에 맞지 않을 수 있으며 작동할 수도 있고 작동하지 않을 수도 있습니다. 사용 여부는 사용자와 제공업체의 판단에 따릅니다.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "제공업체가 %@의 용도를 명시하지 않았습니다. 사용 목적에 맞지 않거나 작동하지 않을 수 있습니다. 용도를 이해한 뒤 직접 판단해 활성화하세요.";
 "Your rules" = "사용자 규칙";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Mac에서 온디바이스 모델을 사용했기 때문에 음성 인식 설정은 그대로 유지되었습니다.";
 "Your transcripts appear here." = "받아쓴 기록이 여기에 표시됩니다.";

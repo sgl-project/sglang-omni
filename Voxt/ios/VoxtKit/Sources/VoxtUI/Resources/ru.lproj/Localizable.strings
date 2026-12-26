@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Модели не соответствуют этой версии Voxt. Удалите старые папки моделей, затем скопируйте модели для этой версии.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Модели скопированы не полностью. Скопируйте их ещё раз и дождитесь завершения копирования.";
 "Thermal states" = "Тепловые состояния";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "Эти некатегоризированные модели могут не подходить для вашей задачи и могут работать или не работать вовсе. Их использование остается на усмотрение вас и провайдера.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Эти модели без категории могут не подойти для вашей задачи и могут не работать здесь. Включайте их, только если знаете их назначение.";
 "Thinking…" = "Думает…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Сторонние открытые модели, проверенные с Voxt. Загружаются напрямую с Hugging Face.";
 "Third-party trademarks" = "Товарные знаки третьих лиц";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Текущий сервис распознавания речи (%@) не поддерживает прямую запись в клавиатуре. Переключитесь на поддерживаемый удалённый сервис, чтобы включить эту опцию.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "Ваш текущий пользовательский адрес для сохранённого ключа API защищён и не будет перезаписан.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Языковая модель осталась прежней, так как на Mac использовалась модель со входом.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "Провайдер не указал назначение модели %@. Она может не подходить для вашей задачи и может работать или не работать вовсе. Ее использование остается на усмотрение вас и провайдера.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "Провайдер не указал назначение модели %@. Она может не подойти для вашей задачи и может не работать здесь. Включайте её, только если знаете её назначение.";
 "Your rules" = "Ваши правила";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Настройка распознавания речи осталась прежней, так как на Mac использовалась локальная модель.";
 "Your transcripts appear here." = "Здесь появятся ваши расшифровки.";

@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Los modelos no corresponden a esta versión de Voxt. Elimina las carpetas de los modelos antiguos y copia los modelos de esta versión.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Los modelos no se copiaron por completo. Vuelve a copiarlos y espera a que termine la copia.";
 "Thermal states" = "Estados térmicos";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "Estos modelos sin categoría pueden no ser adecuados para tu uso previsto y pueden funcionar o no funcionar. Su uso queda a criterio tuyo y de tu proveedor.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Estos modelos sin categoría pueden no ajustarse a lo que necesitas y podrían no funcionar aquí. Actívalos solo si sabes para qué sirven.";
 "Thinking…" = "Pensando…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Modelos abiertos de terceros probados con Voxt, descargados directamente desde Hugging Face.";
 "Third-party trademarks" = "Marcas de terceros";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Tu servicio de voz actual (%@) no admite la grabación directa en el teclado. Cambia a un servicio de voz remoto compatible para activarla.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "Tu dirección personalizada para una clave API ya guardada queda protegida y no se sobrescribirá.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Tu modelo de lenguaje no cambió porque el Mac usaba un modelo con inicio de sesión.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "Tu proveedor no declaró para qué sirve %@. Puede no ser adecuado para tu uso previsto y puede funcionar o no funcionar. Su uso queda a criterio tuyo y de tu proveedor.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "Tu proveedor no declaró para qué sirve %@. Puede no ajustarse a lo que necesitas y podría no funcionar aquí. Actívalo solo si sabes para qué sirve.";
 "Your rules" = "Tus reglas";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Tu ajuste de reconocimiento de voz no cambió porque el Mac usaba un modelo en el dispositivo.";
 "Your transcripts appear here." = "Tus transcripciones aparecerán aquí.";

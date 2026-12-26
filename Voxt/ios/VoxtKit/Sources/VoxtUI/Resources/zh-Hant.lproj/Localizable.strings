@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型與此版本的 Voxt 不相容。請先刪除舊的模型檔案夾，再拷貝此版本的模型。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型拷貝不完整。請重新拷貝，並等待拷貝完成。";
 "Thermal states" = "發熱狀態";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "這些未分類模型可能不適合你的目標情境，可能可用，也可能完全無法使用。是否啟用由你和提供方自行決定。";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "這些未分類模型可能不適合你的情境，也可能無法正常使用。請根據你對模型的了解自行決定是否啟用。";
 "Thinking…" = "正在思考…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "已在 Voxt 上測試的第三方開源模型，直接從 Hugging Face 下載。";
 "Third-party trademarks" = "第三方商標";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "目前的語音辨識服務（%@）暫不支援鍵盤內直接錄音。如需開啟，請切換至支援的遠端語音辨識服務。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "本機已儲存金鑰對應的自訂端點位址已受保護，不會被檔案覆蓋。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "因 Mac 使用登入式語言模型，您的語言模型設定維持不變。";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "提供方未宣告 %@ 的用途。它可能不適合你的目標情境，可能可用，也可能完全無法使用。是否啟用由你和提供方自行決定。";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "提供方未宣告 %@ 的用途。它可能不適合你的情境，也可能無法正常使用。請根據你對它的了解自行決定是否啟用。";
 "Your rules" = "您的規則";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "因 Mac 使用本機語音辨識模型，您的語音辨識設定維持不變。";
 "Your transcripts appear here." = "您的轉錄內容會顯示在這裡。";

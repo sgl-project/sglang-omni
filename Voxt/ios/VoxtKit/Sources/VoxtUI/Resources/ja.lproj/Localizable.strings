@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "モデルがこのバージョンの Voxt に対応していません。古いモデルフォルダを削除してから、このバージョンのモデルをコピーしてください。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "モデルのコピーが完了していません。もう一度コピーし、完了するまで待ってください。";
 "Thermal states" = "発熱状態";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "これらの未分類モデルは目的に合わない可能性があり、動作する場合も動作しない場合もあります。利用はあなたとプロバイダーの判断に委ねられます。";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "これらの未分類モデルは目的に合わない場合があり、動作しないこともあります。モデルの用途を理解したうえでご自身の判断で有効にしてください。";
 "Thinking…" = "思考中…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt でテスト済みのサードパーティ公開モデル。Hugging Face から直接ダウンロードされます。";
 "Third-party trademarks" = "サードパーティの商標";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "現在の音声認識サービス（%@）はキーボード内での直接録音に対応していません。有効にするには、対応するリモート音声認識サービスに切り替えてください。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "保存済み API キーの既存のカスタムエンドポイントは保護され、上書きされません。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Mac がサインイン型モデルを使用していたため、言語モデル設定はそのまま維持されました。";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "プロバイダーは %@ の用途を明示していません。目的に合わない可能性があり、動作する場合も動作しない場合もあります。利用はあなたとプロバイダーの判断に委ねられます。";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "プロバイダは %@ の用途を明示していません。目的に合わない場合があり、動作しないこともあります。用途を理解したうえでご自身の判断で有効にしてください。";
 "Your rules" = "カスタムルール";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Mac がオンデバイスモデルを使用していたため、音声認識設定はそのまま維持されました。";
 "Your transcripts appear here." = "文字起こし結果がここに表示されます。";

@@ -288,7 +288,9 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "Enabling an uncategorized model must show double-confirmation alert")
         let alertBlob = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
         XCTAssertTrue(alertBlob.contains("moss-speech"), "Alert must name moss-speech: \(alertBlob)")
-        XCTAssertTrue(alertBlob.contains(t("discretion", "自行决定")), "Alert must include user/provider discretion warning: \(alertBlob)")
+        XCTAssertTrue(alertBlob.contains(t("only if you know", "自行决定")), "Alert must state enabling is solely the user's decision: \(alertBlob)")
+        XCTAssertFalse(alertBlob.contains("provider's discretion"), "Alert must not say provider's discretion: \(alertBlob)")
+        XCTAssertFalse(alertBlob.contains("你和提供方"), "Alert must not say 你和提供方: \(alertBlob)")
         snap("moss-double-confirm-alert")
 
         alert.buttons[t("Cancel", "取消")].tap()

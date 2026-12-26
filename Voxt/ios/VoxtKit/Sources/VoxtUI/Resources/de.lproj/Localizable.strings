@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Die Modelle passen nicht zu dieser Version von Voxt. Lösche die alten Modellordner und kopiere anschließend die Modelle dieser Version.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Die Modelle wurden nicht vollständig kopiert. Kopiere sie erneut und warte, bis der Kopiervorgang abgeschlossen ist.";
 "Thermal states" = "Wärmestatus";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "Diese nicht kategorisierten Modelle passen möglicherweise nicht zu deinem Zweck und funktionieren eventuell oder gar nicht. Die Nutzung liegt im Ermessen von dir und dem Anbieter.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Diese nicht kategorisierten Modelle passen möglicherweise nicht zu deinem Zweck und funktionieren hier eventuell nicht. Aktiviere sie nur, wenn du weißt, wofür sie gedacht sind.";
 "Thinking…" = "Denkt nach…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Mit Voxt getestete Open-Source-Modelle von Dritten, direkt von Hugging Face geladen.";
 "Third-party trademarks" = "Marken Dritter";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Dein aktueller Sprachdienst (%@) unterstützt keine direkte Aufnahme in der Tastatur. Wechsle zu einem unterstützten Remote-Sprachdienst, um diese Option zu aktivieren.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "Dein bestehender eigener Endpunkt für einen gesicherten API-Schlüssel bleibt geschützt und wird nicht überschrieben.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Dein Sprachmodell blieb unverändert, da der Mac ein Anmeldemodell verwendet hat.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "Dein Anbieter hat nicht angegeben, wofür %@ gedacht ist. Es passt möglicherweise nicht zu deinem Zweck und funktioniert eventuell oder gar nicht. Die Nutzung liegt im Ermessen von dir und deinem Anbieter.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "Dein Anbieter hat nicht angegeben, wofür %@ gedacht ist. Es passt möglicherweise nicht zu deinem Zweck und funktioniert hier eventuell nicht. Aktiviere es nur, wenn du weißt, wofür es gedacht ist.";
 "Your rules" = "Deine Regeln";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Deine Spracherkennungseinstellung blieb unverändert, da der Mac ein lokales Modell verwendet hat.";
 "Your transcripts appear here." = "Deine Transkripte erscheinen hier.";

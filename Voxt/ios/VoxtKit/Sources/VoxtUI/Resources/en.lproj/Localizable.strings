@@ -1091,7 +1091,7 @@
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "The models were not copied completely. Copy them again and wait until the copy finishes.";
 "Thermal states" = "Thermal states";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do.";
 "Thinking…" = "Thinking…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Third-party open models tested with Voxt, downloaded directly from Hugging Face.";
 "Third-party trademarks" = "Third-party trademarks";
@@ -1222,7 +1222,7 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "Your existing custom endpoint for a saved API key stays protected and will not be overwritten.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Your language model stayed as-is because the Mac used a sign-in model.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does.";
 "Your rules" = "Your rules";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Your speech recognition setting stayed as-is because the Mac used an on-device model.";
 "Your transcripts appear here." = "Your transcripts appear here.";
