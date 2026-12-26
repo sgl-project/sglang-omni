@@ -19,9 +19,10 @@ from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import DESKTOP, DUMP_DIR
 from gateway.executor.requests import DIRECT_LOOPBACK
 from gateway.session.bar_control import BarControl
+from gateway.session.first_words import FIRST_WORDS_EVERY_S, FirstWords
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
-from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ROOT,
     TTS_BASE_URL,
@@ -233,6 +234,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         }
         self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
+        self.first_words = AsrPartials(self, FirstWords(self), FIRST_WORDS_EVERY_S)
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -496,11 +498,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.record("prompt_tokens", event["prompt_tokens"])
             if event.get("cached_tokens") is not None:
                 self.record("cached_tokens", event["cached_tokens"])
-            description = " ".join(
-                str(value)
-                for name, value in event["action"].items()
-                if name not in ("x", "y", "to_x", "to_y", "path")
-            )
+            description = action_words(event["action"])
             if event.get("status") == "failed":
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])

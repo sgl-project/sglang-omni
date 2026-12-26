@@ -106,6 +106,7 @@ class Speech:
 
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
+        self.first_words.reset()
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
             self.chunk_rms_levels.clear()
         else:
@@ -137,6 +138,7 @@ class Speech:
         *,
         keep_transcript: bool = False,
         source: Literal["text", "speech"] | None = None,
+        is_sound: bool = False,
     ) -> None:
         self.input_generation += 1
         self.track_progress = (
@@ -201,8 +203,22 @@ class Speech:
             self.input_focus = (
                 self.tabs.page.focus(self.input_target) if MACOS else None
             )
-        if self.executor:
+        if self.executor is None:
+            pass
+        elif (
+            source == "speech"
+            and self.locked_task() is not None
+            and self.held_change is None
+            and not self.paused_change
+            and not CLIENT
+        ):
+            # It may be a cough or talk to someone else, so the task goes on for a step until the words are judged.
+            # A front that hears the user by itself gives no such verdict, so there the task waits for its decision.
+            self.executor.may_act.user_speaks()
+        elif is_sound:
             self.executor.may_act.clear()
+        else:
+            self.executor.may_act.user_types()
 
     def release(self) -> None:
         if self.speech or self.pending:
@@ -223,16 +239,29 @@ class Speech:
                 self.pending_executor.may_act.set()
             else:
                 pass
-        elif (
+            return
+        else:
+            pass
+        if self.executor and not self.composing:
+            # The words are judged or lost, also when the task still waits for something else.
+            self.executor.may_act.understood.set()
+        else:
+            pass
+        if self.may_go_on():
+            self.executor.may_act.set()
+        else:
+            pass
+
+    def may_go_on(self) -> bool:
+        """Whether only the words being spoken, if any, may hold the task."""
+        return bool(
             self.executor
             and not self.composing
             and not self.is_unheard
             and not self.paused_change
+            and self.held_change is None
             and self.hooks.may_release()
-        ):
-            self.executor.may_act.set()
-        else:
-            pass
+        )
 
     def resume_unheard(self) -> None:
         """The user has been understood again, so a task that waited for them goes on."""
@@ -420,7 +449,9 @@ class Speech:
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
-                self.hold(source=None if self.hooks.hears_user else "speech")
+                self.hold(
+                    source=None if self.hooks.hears_user else "speech", is_sound=True
+                )
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
@@ -457,6 +488,20 @@ class Speech:
                 if starting:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
+            else:
+                pass
+            if (
+                self.locked_task() is not None
+                and not CLIENT
+                and not self.hooks.hears_user
+            ):
+                if starting:
+                    self.first_words.reset()
+                else:
+                    pass
+                self.first_words.feed(self.speech, len(self.speech) * seconds)
+            else:
+                pass
             utterance = self.speech
             if starting and interrupted_text is not None and self.held_change is None:
                 await self.report_interrupted_text(interrupted_text)
@@ -527,6 +572,7 @@ class Speech:
             ):
                 # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
                 self.pause_screen()
+                self.first_words.reset()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
                 self.checking_stop = self.held_progress is not None

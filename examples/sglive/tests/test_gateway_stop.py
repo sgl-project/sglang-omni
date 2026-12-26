@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from gateway import server
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
@@ -311,7 +312,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             client_task = asyncio.create_task(server.client_socket(socket))
             while socket not in gateway.clients:
                 await asyncio.sleep(0)
-            gateway.executor = AsyncMock(may_act=asyncio.Event())
+            gateway.executor = AsyncMock(may_act=ActionPermission())
             gateway.task = asyncio.create_task(task_done.wait())
             gateway.task_progress = TaskProgress()
             try:
@@ -1223,7 +1224,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_leaving_mid_sentence_releases_the_running_task(self) -> None:
         gateway = self.gateway
-        gateway.executor = AsyncMock(may_act=asyncio.Event())
+        gateway.executor = AsyncMock(may_act=ActionPermission())
         gateway.speech = [b"\0" * 64]
         gateway.pending = waiting = asyncio.create_task(asyncio.sleep(10))
         socket = AsyncMock()

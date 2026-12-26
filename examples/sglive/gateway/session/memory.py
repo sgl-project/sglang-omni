@@ -23,6 +23,15 @@ class EventKind(Enum):
     REPLY = "  conversation: User reply: {}"
 
 
+def action_words(action: dict) -> str:
+    """What an action does, without its coordinates."""
+    return " ".join(
+        str(value)
+        for name, value in action.items()
+        if name not in ("x", "y", "to_x", "to_y", "path")
+    )
+
+
 @dataclass(kw_only=True)
 class Event:
     kind: EventKind

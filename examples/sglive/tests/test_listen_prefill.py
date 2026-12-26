@@ -500,6 +500,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.steps)
         held = self.gateway.executor
         await self.gateway.on_mic(LOUD)
+        held.may_act.clear()
         sent = len(self.warm)
         self.step_gate.set()
         await self.until(lambda: len(self.warm) == sent + 2 and not self.running)

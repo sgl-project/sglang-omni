@@ -16,16 +16,18 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 import websockets
 from gateway import config, router
 from gateway.executor import browser as executor_browser
+from gateway.executor import executor
 from gateway.executor import options as executor_options
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.session import first_words
 from gateway.session import gateway as session_gateway
 from gateway.session import options, phrases, routing, speech
 from gateway.session.gateway import Gateway
@@ -290,7 +292,7 @@ def test_progress_between_two_clicks(
 def test_background_talk_does_not_change_a_running_task(
     monkeypatch: pytest.MonkeyPatch, is_wrong: bool
 ) -> None:
-    """Talk that the router ignores holds the task while it lasts and then lets it go on."""
+    """Talk that the router ignores does not even hold the task while it lasts."""
     talk = "what are we having for dinner"
 
     async def transcribe(self, pcm: bytes) -> str:
@@ -304,7 +306,7 @@ def test_background_talk_does_not_change_a_running_task(
                     return "done"
                 if step == 2:
                     await hear(gateway)
-                    assert not gateway.executor.may_act.is_set()
+                    assert gateway.executor.may_act.is_set()
                 return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
                     step, "done"
                 )
@@ -2350,5 +2352,668 @@ def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) 
             assert gateway.accepted_offer("确认") == "放首歌"
             await gateway.stop("voice")
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
+
+    asyncio.run(run())
+
+
+LIST_PAGE = (
+    CENTERED
+    + "".join(
+        f'<input type=checkbox aria-label="Item {n}" class=at style="left:{n * 10}vw;top:30vh;width:40px;height:40px">'
+        for n in range(1, 9)
+    )
+    + """<form id=list onsubmit="return false"></form><button id=clear form=list class=at style="left:30vw;top:60vh">Clear all</button>
+<div id=drawn role=button tabindex=0 class=at style="left:50vw;top:60vh">Clear all</div>
+<input id=name form=list class=at style="left:80vw;top:60vh">
+<div id=message contenteditable class=at style="left:90vw;top:80vh">hello</div><a id=link href="#more" class=at style="left:30vw;top:80vh">More</a>
+<div role=alertdialog><button id=sure class=at style="left:50vw;top:80vh">Clear all</button>
+<a id=leave href="#leave" class=at style="left:70vw;top:80vh">Discard</a></div>
+<script>const presses=[];const press=e=>presses.push(e.target.id);clear.onclick=drawn.onclick=sure.onclick=link.onclick=leave.onclick=press;
+drawn.onkeydown=message.onkeydown=press;name.onclick=press</script>"""
+)
+FIRST_FIVE = "wait, only check the first five"
+SIDE_TALK = {
+    "what is for dinner": "ignore",
+    "how far are you": "progress",
+    "then play a song": "other",
+}
+
+
+def tick(n: int) -> str:
+    return f"click {n * 100} 300 Item {n}"
+
+
+async def ticked(page: Page) -> list[int]:
+    return await page.evaluate(
+        "[...document.querySelectorAll('[type=checkbox]')].flatMap((e,i)=>e.checked?[i+1]:[])"
+    )
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(15):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
+async def begin_talking(gateway: Gateway) -> None:
+    """The user begins to speak during the task and has not finished."""
+    while gateway.locked_task() is None:
+        # The first step is planned before the request has been routed.
+        await asyncio.sleep(0.01)
+    for _ in range(2):
+        await gateway.on_mic(array("h", [20000] * (speech.MIC_RATE // 10)).tobytes())
+
+
+async def finish_talking(gateway: Gateway) -> None:
+    for _ in range(int(speech.VAD_SILENCE_S * 10) + 1):
+        await gateway.on_mic(array("h", [0] * (speech.MIC_RATE // 10)).tobytes())
+
+
+@pytest.mark.parametrize("heard", ["what is for dinner", "stop"])
+def test_an_order_waits_until_the_user_has_been_heard(
+    monkeypatch: pytest.MonkeyPatch, heard: str
+) -> None:
+    """The words may be a stop, so nothing is sent, deleted or asked over them."""
+
+    async def run() -> None:
+        async with session(ORDER_PAGE, [True]) as (gateway, client, page):
+            orders = []
+            await page.route(
+                "http://shop.test/order", lambda route: orders.append(route)
+            )
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return "click 300 300 Submit order" if step == 1 else "done"
+
+            gateway.transcribe = AsyncMock(return_value=heard)
+            script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
+            gateway.start_text("submit the order", 0)
+            task = gateway.pending
+            await asyncio.wait([task], timeout=2)
+            assert not task.done() and not client.of("confirm_request")
+            await finish_talking(gateway)
+            await asyncio.wait([task], timeout=10)
+            is_stop = heard == "stop"
+            for _ in range(100 if is_stop else 0):
+                # The task is over a moment before the stop is reported.
+                if not client.of("stopped"):
+                    await asyncio.sleep(0.02)
+                else:
+                    pass
+            assert len(client.of("stopped")) == is_stop
+            assert len(client.of("confirm_request")) == len(orders) == (not is_stop)
+
+    asyncio.run(run())
+
+
+def test_a_change_holds_the_task_before_the_sentence_is_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a quarter of a second of silence the words are judged; a change must not wait for the rest of the pause."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1 and not client.of("speech_started"):
+                    await begin_talking(gateway)
+                    silent = array("h", [0] * (speech.MIC_RATE // 10)).tobytes()
+                    for _ in range(3):
+                        await gateway.on_mic(silent)
+                    for _ in range(50):
+                        await asyncio.sleep(0.01)
+                    assert gateway.speech and not gateway.executor.may_act.is_set()
+                    asyncio.get_running_loop().create_task(finish_talking(gateway))
+                    return tick(1)
+                return "done"
+
+            gateway.transcribe = AsyncMock(return_value="press only the second")
+            script_models(monkeypatch, reply)
+            gateway.start_text("press first", 0)
+            first = gateway.pending
+            await asyncio.wait([first], timeout=10)
+            for _ in range(500):
+                if not client.of("done"):
+                    await asyncio.sleep(0.02)
+                else:
+                    pass
+            assert client.of("done") and client.of("stopped")
+            assert await ticked(page) == []
+
+    asyncio.run(run())
+
+
+async def keep_talking(gateway: Gateway, seconds: float = 0.7) -> None:
+    for _ in range(round(seconds * 10)):
+        await gateway.on_mic(array("h", [20000] * (speech.MIC_RATE // 10)).tobytes())
+    if gateway.first_words.job:
+        await gateway.first_words.job
+    else:
+        pass
+
+
+@pytest.mark.parametrize("ending", ["what is for dinner", "stop", "lost"])
+def test_side_talk_lets_the_task_go_on_before_the_sentence_is_over(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """Talk with someone else held the task until it was over, however long it took."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            words = "what is for"
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                if words == "lost":
+                    raise httpx.ReadTimeout("no answer")
+                else:
+                    return words
+
+            async def is_surely_side_talk(http, url, model, text, *context) -> bool:
+                return text == "what is for"
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 2:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return tick(step) if step <= 5 else "click 300 600 Clear all"
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
+            monkeypatch.setattr(first_words, "is_surely_side_talk", is_surely_side_talk)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.speech)
+            await asyncio.sleep(0.6)
+            assert await ticked(page) == [1, 2]
+            await keep_talking(gateway)
+            async with asyncio.timeout(15):
+                while await ticked(page) != [1, 2, 3, 4, 5]:
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.6)
+            # The button may lose something, so it still waits for the whole sentence.
+            assert gateway.speech and await page.evaluate("presses") == []
+            words = ending
+            await finish_talking(gateway)
+            if ending == "stop":
+                await until(lambda: client.of("stopped"))
+            else:
+                await asyncio.sleep(1)
+            assert bool(await page.evaluate("presses")) == (
+                ending == "what is for dinner"
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        "what is for dinner, no wait",
+        "stop",
+        "lost",
+        "",
+        "timeout",
+        "still transcribing",
+    ],
+)
+def test_later_words_hold_the_task_again(
+    monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """Words that began as side talk can still become a change, and then no further step may start."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            words = "what is for dinner"
+            is_held = asyncio.Event()
+
+            async def is_surely_side_talk(http, url, model, text, *context) -> bool:
+                if then == "lost" and is_held.is_set():
+                    raise httpx.ReadTimeout("no answer")
+                else:
+                    return text == "what is for dinner"
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 2:
+                    await begin_talking(gateway)
+                elif step == 4:
+                    is_held.set()
+                    if then == "still transcribing":
+                        for _ in range(7):
+                            await begin_talking(gateway)
+                    else:
+                        await keep_talking(gateway)
+                else:
+                    pass
+                return tick(step)
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                if not is_held.is_set():
+                    return words
+                elif then == "timeout":
+                    raise httpx.ReadTimeout("no answer")
+                elif then == "still transcribing":
+                    await asyncio.Event().wait()
+                else:
+                    return then
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(first_words, "is_surely_side_talk", is_surely_side_talk)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.speech)
+            await keep_talking(gateway)
+            assert gateway.executor.may_act.is_set()
+            await asyncio.wait_for(is_held.wait(), 15)
+            await asyncio.sleep(1)
+            assert await ticked(page) == [1, 2, 3]
+            assert not gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2])
+@pytest.mark.parametrize("is_one_reply", [False, True], ids=["replies", "one_reply"])
+@pytest.mark.parametrize("words", ["stop", *SIDE_TALK, FIRST_FIVE])
+def test_one_more_step_starts_before_the_words_are_understood(
+    monkeypatch: pytest.MonkeyPatch, words: str, is_one_reply: bool, limit: int
+) -> None:
+    """The task went on for as long as the user spoke and speech recognition worked."""
+    monkeypatch.setattr(executor, "STEPS_WHILE_SPEAKING", limit)
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            heard = asyncio.Event()
+
+            async def transcribe(audio: bytes) -> str:
+                await heard.wait()
+                return words
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{FIRST_FIVE}"' in prompt:
+                    # The new task knows about the step that was let through.
+                    assert "check all" in prompt
+                    extra = [n for n in range(6, 9) if f"click Item {n}" in prompt]
+                    assert extra == list(range(6, 6 + limit))
+                    return tick(extra[step - 1]) if step <= len(extra) else "done"
+                elif step == 6:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                if step > 8:
+                    return "done"
+                elif is_one_reply and step == 6:
+                    return "\n".join(tick(n) for n in range(6, 9))
+                elif is_one_reply and step > 6:
+                    return "done"
+                else:
+                    return tick(step)
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply, SIDE_TALK)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.speech)
+            may_act = gateway.executor.may_act
+            await until(lambda: not may_act.is_set())
+            for _ in range(2):
+                # First the user still speaks, then the recognizer works.
+                await asyncio.sleep(0.4)
+                assert await ticked(page) == list(range(1, 6 + limit))
+                assert not client.of("done") and not client.of("stopped")
+                if gateway.speech:
+                    await finish_talking(gateway)
+                else:
+                    pass
+            heard.set()
+            if words == "stop":
+                await until(lambda: client.of("stopped"))
+                await asyncio.sleep(0.3)
+                assert await ticked(page) == list(range(1, 6 + limit))
+                assert not client.of("done")
+            else:
+                await until(lambda: client.of("done"))
+                is_side_talk = words in SIDE_TALK
+                assert await ticked(page) == list(range(1, 9 if is_side_talk else 6))
+                assert len(client.of("task")) == (1 if is_side_talk else 2)
+                assert len(client.of("stopped")) == (not is_side_talk)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "ending", ["done", "no command", "step limit", "failure", "question"]
+)
+@pytest.mark.parametrize(
+    "words", ["stop", "what is for dinner", FIRST_FIVE, "", "lost", "left"]
+)
+def test_a_task_reports_its_end_after_the_words_are_understood(
+    monkeypatch: pytest.MonkeyPatch, ending: str, words: str
+) -> None:
+    """A task that ended first was no longer there to be corrected, and it had reported success."""
+    if ending == "step limit":
+        monkeypatch.setattr(executor, "MAX_STEPS", 8)
+    else:
+        pass
+    if ending == "question" and words == "lost":
+        pytest.skip("a question is asked only after the user has been understood")
+    else:
+        pass
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            heard = asyncio.Event()
+
+            async def transcribe(audio: bytes) -> str:
+                await heard.wait()
+                if words == "lost":
+                    raise httpx.ReadTimeout("no answer")
+                else:
+                    return words
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{FIRST_FIVE}"' in prompt:
+                    assert "belong to the task you were doing" in prompt
+                    return tick(5 + step) if step <= 3 else "done"
+                elif step == (8 if ending == "step limit" else 9):
+                    await begin_talking(gateway)
+                    await finish_talking(gateway)
+                else:
+                    pass
+                if step <= 8:
+                    return tick(step)
+                elif ending == "failure":
+                    raise ValueError("the model failed")
+                else:
+                    return {"done": "done", "question": "question Which one?"}.get(
+                        ending, ""
+                    )
+
+            def ends() -> list[dict]:
+                return [
+                    event
+                    for event in client.events
+                    if event["type"] in ("done", "error", "stopped")
+                    or event.get("kind") == "question"
+                ]
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
+            gateway.start_text("check all", 0)
+            first = gateway.pending
+            await until(lambda: client.of("speech_stopped"))
+            await asyncio.sleep(0.6)
+            assert not ends() and not first.done()
+            if words == "left":
+                gateway.pending.cancel()
+                gateway.pending = None
+                gateway.release()
+            else:
+                heard.set()
+            await until(ends)
+            if words == "stop":
+                assert [event["type"] for event in ends()] == ["stopped"]
+                assert first.done()
+            elif words == FIRST_FIVE:
+                await until(lambda: client.of("done"))
+                assert await ticked(page) == [1, 2, 3, 4, 5]
+                assert [event["type"] for event in ends()] == ["stopped", "done"]
+            elif ending == "question":
+                assert client.of("assistant_message") and not first.done()
+            else:
+                await asyncio.wait([first], timeout=5)
+                assert first.done() and await ticked(page) == list(range(1, 9))
+                assert len(client.of("done")) == (ending != "failure")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("focus", "line", "waits"),
+    [
+        ("", "click 300 600 Clear all", True),
+        ("", "click 500 600 Clear all", True),
+        ("", "click 500 800 Clear all", True),
+        ("", "click 700 800 Discard", True),
+        ("clear", "key Enter", True),
+        ("clear", "key Space", True),
+        ("drawn", "enter", True),
+        ("sure", "enter", True),
+        ("name", "enter", True),
+        ("message", "key Enter", True),
+        ("", "click 300 800 More", False),
+        ("", "click 800 600", False),
+        ("", tick(1), False),
+        ("name", "type hello", False),
+        ("", "scroll 100", False),
+    ],
+)
+def test_a_button_waits_for_the_words(
+    monkeypatch: pytest.MonkeyPatch, focus: str, line: str, waits: bool
+) -> None:
+    """Its label does not always say that something is lost, so a page was cleared after a stop had been spoken."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            if focus:
+                await page.focus(f"#{focus}")
+            else:
+                pass
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return line if step == 1 else "done"
+
+            gateway.transcribe = AsyncMock(return_value="what is for dinner")
+            script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
+            gateway.start_text("go on", 0)
+            task = gateway.pending
+            await until(lambda: client.of("action_started"))
+            await asyncio.sleep(0.8)
+            assert len(client.of("action")) == (not waits)
+            assert not waits or not await page.evaluate("presses")
+            await finish_talking(gateway)
+            await asyncio.wait([task], timeout=10)
+            (action,) = client.of("action")
+            assert action["status"] == "succeeded"
+            assert client.of("done") and not client.of("confirm_request")
+            assert not waits or await page.evaluate("presses")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_macos", [False, True])
+def test_enter_in_an_app_waits_for_the_words(
+    monkeypatch: pytest.MonkeyPatch, is_macos: bool
+) -> None:
+    """In a chat app it sends the message."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", is_macos)
+    runner = Executor("", "", Tabs([AsyncMock()]), AsyncMock(), AsyncMock())
+    for action, waits in (
+        ({"action": "enter"}, True),
+        ({"action": "key", "key": "Return"}, True),
+        ({"action": "key", "key": "Tab"}, False),
+    ):
+        assert asyncio.run(runner.may_lose(action, ())) is waits
+
+
+@pytest.mark.parametrize(
+    "action, waits",
+    [
+        ({"action": "click", "x": 500, "y": 500, "element": "Clear all"}, True),
+        ({"action": "double_click", "x": 500, "y": 500, "element": "a file"}, True),
+        ({"action": "scroll", "dy": 100}, False),
+    ],
+)
+def test_a_click_on_the_windows_desktop_waits_for_the_words(
+    monkeypatch: pytest.MonkeyPatch, action: dict[str, str | int], waits: bool
+) -> None:
+    """A button such as "Clear all" was pressed while the user was still saying stop."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        page = AsyncMock()
+        page.foreground = Mock(return_value=1)
+        runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        runner.may_act.user_speaks()
+        permission = asyncio.create_task(runner.allowed(action, 1))
+        await asyncio.sleep(0.05)
+        assert permission.done() is not waits
+        runner.may_act.set()
+        assert await asyncio.wait_for(permission, 5)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ending", ["typed", "sent", "cancelled"])
+def test_a_task_reports_its_end_after_typed_words_are_judged(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            judged = asyncio.Event()
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{FIRST_FIVE}"' in prompt:
+                    return tick(6) if step == 1 else "done"
+                elif step == 1:
+                    return tick(6)
+                elif ending == "sent":
+                    gateway.start_text(FIRST_FIVE, 0)
+                else:
+                    gateway.set_composing(True)
+                return "done"
+
+            async def judge(*request: object) -> str:
+                await judged.wait()
+                return "change"
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "judge_for_task", judge)
+            gateway.start_text("check all", 0)
+            first = gateway.pending
+            await until(lambda: client.of("action"))
+            await asyncio.sleep(1)
+            assert not client.of("done") and not first.done()
+            if ending == "typed":
+                gateway.start_text(FIRST_FIVE, 0)
+            else:
+                pass
+            gateway.set_composing(False)
+            await asyncio.sleep(0.2)
+            assert len(client.of("done")) == (ending == "cancelled")
+            judged.set()
+            await until(lambda: client.of("done"))
+            is_corrected = ending != "cancelled"
+            assert len(client.of("stopped")) == is_corrected
+            assert await ticked(page) == ([] if is_corrected else [6])
+
+    asyncio.run(run())
+
+
+def test_a_progress_message_waits_for_the_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sent while the user spoke, it was never read aloud."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, _):
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return "progress Halfway" if step == 1 else "done"
+
+            gateway.transcribe = AsyncMock(return_value="what is for dinner")
+            script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
+            gateway.start_text("go on", 0)
+            await until(lambda: gateway.speech)
+            await asyncio.sleep(0.8)
+            assert not client.of("assistant_message")
+            await finish_talking(gateway)
+            await until(lambda: client.of("done"))
+            (message,) = client.of("assistant_message")
+            assert message["text"] == "Halfway"
+
+    asyncio.run(run())
+
+
+def test_a_stop_over_a_button_leaves_it_unpressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                await begin_talking(gateway)
+                asyncio.get_running_loop().call_later(
+                    0.5, lambda: asyncio.ensure_future(finish_talking(gateway))
+                )
+                return "click 300 600 Clear all"
+
+            gateway.transcribe = AsyncMock(return_value="stop")
+            script_models(monkeypatch, reply)
+            gateway.start_text("go on", 0)
+            await until(lambda: client.of("stopped"))
+            assert await page.evaluate("presses") == []
+
+    asyncio.run(run())
+
+
+def test_words_that_begin_right_before_a_press_hold_it() -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, _, page):
+            for x, is_held in ((300, True), (100, False)):
+                runner = Executor("", "", gateway.tabs, AsyncMock(), AsyncMock())
+                runner.may_act.set()
+                y = 600 if is_held else 300
+                assert await runner.allowed({"action": "click", "x": x, "y": y}, None)
+                runner.may_act.user_speaks()
+                assert runner.may_act.is_set() is not is_held
+
+    asyncio.run(run())
+
+
+def test_a_correction_knows_about_a_step_that_it_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            execute = Executor.execute
+            clicked = asyncio.Event()
+
+            async def slow(self: Executor, action: dict) -> None:
+                await execute(self, action)
+                if not clicked.is_set():
+                    clicked.set()
+                    await asyncio.sleep(30)
+                else:
+                    pass
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{FIRST_FIVE}"' in prompt:
+                    assert "CUT OFF, may have been done: click Item 6" in prompt
+                    return tick(6) if step == 1 else "done"
+                else:
+                    return tick(6)
+
+            monkeypatch.setattr(Executor, "execute", slow)
+            gateway.transcribe = AsyncMock(return_value=FIRST_FIVE)
+            script_models(monkeypatch, reply)
+            gateway.start_text("check all", 0)
+            await asyncio.wait_for(clicked.wait(), 15)
+            await hear(gateway)
+            await until(lambda: client.of("done"))
+            assert await ticked(page) == []
 
     asyncio.run(run())

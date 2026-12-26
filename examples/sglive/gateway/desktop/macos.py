@@ -664,6 +664,14 @@ class DesktopPage:
         return element, next(risky, labels[0] if labels else "")
 
     @staticmethod
+    def may_lose(element: AX.AXUIElementRef, activates: bool) -> bool:
+        """Whether a press on an element presses a button, or anything in a dialog but a text field for its caret."""
+        is_caret = not activates and ax.attribute(element, "AXRole") in ax.TEXT_ROLES
+        return ax.control_around(element)[0] == "button" or (
+            not is_caret and ax.is_in_dialog(element)
+        )
+
+    @staticmethod
     def presses_checkout(
         hit: tuple[AX.AXUIElementRef, str], enter: bool = False
     ) -> bool:

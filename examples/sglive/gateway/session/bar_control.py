@@ -87,7 +87,7 @@ class BarControl:
             self.tabs.page.monitor.composing = composing
         if composing:
             if self.executor:
-                self.executor.may_act.clear()
+                self.executor.may_act.user_types()
             else:
                 pass
             if self.pending_executor:

@@ -243,6 +243,45 @@ def test_only_a_clear_answer_can_resume_a_paused_task(
 
 
 @pytest.mark.parametrize(
+    ("verdict", "first_words", "is_certain"),
+    [
+        ("ignore", "people", True),
+        ("ignore", "People.", True),
+        ("ignore", "wait", False),
+        ("ignore", "", False),
+        ("ignore", "people or wait", False),
+        ("change", "people", False),
+        ("stop", "people", False),
+        ("", "people", False),
+        ("I cannot tell.", "people", False),
+        ("ignore or stop", "people", False),
+        ("ignore...", "people", False),
+    ],
+)
+def test_first_words_are_side_talk_only_if_both_questions_say_so(
+    verdict: str, first_words: str, is_certain: bool
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert "priority" not in body, "it must not go before the steps of the tasks"
+        asked = body["messages"][1]["content"]
+        content = first_words if 'Heard so far: "你把那个"' in asked else verdict
+        choice = {
+            "message": {"content": content},
+            "finish_reason": "length" if content.endswith("...") else "stop",
+        }
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            assert is_certain == await router.is_surely_side_talk(
+                http, "http://model/v1", "model", "你把那个", ["查机票"], [], "", ""
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     ("content", "action"),
     [
         ("ignore", "ignore"),
