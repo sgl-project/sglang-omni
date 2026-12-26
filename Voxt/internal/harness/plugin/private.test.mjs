@@ -174,3 +174,44 @@ test('commands can use temporary files and Git without reading personal data', {
   assert.notEqual(run('mv "$1" ./moved').status, 0);
   assert.equal(readFileSync(other, 'utf8'), 'outside');
 });
+
+test('approved home tools grant one executable for one call', { skip: process.platform !== 'darwin' }, async t => {
+  const previous = process.env.HOME;
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'task-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let f;
+  try {
+    process.env.HOME = home;
+    f = fixture(t);
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+  const { call, gate, run, prompts, subprocess } = f;
+  const exec = command => ({ ...call(''), name: 'bash', arguments: { command } });
+  for (const dir of ['bin', '.local/bin', '.cargo/bin', 'go/bin', '.nvm/versions/node/v22.1.0/bin', '.pyenv/versions/3.12.1/bin']) {
+    const tool = join(home, dir, 'check');
+    mkdirSync(dirname(tool), { recursive: true });
+    writeFileSync(tool, '#!/bin/sh\necho ready\ncat "$0.sibling"\n', { mode: 0o700 });
+    writeFileSync(tool + '.sibling', 'secret');
+    const task = exec(tool);
+    assert.equal((await gate(task)).kind, 'allow');
+    assert.equal(prompts.pop()?.reason, 'voxt-home-tool');
+    const launch = () => subprocess.spawn({ argv: [tool] });
+    const argv = await run(task, launch);
+    assert.ok(argv.includes('VOXT_TOOL=' + tool));
+    const result = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' });
+    assert.equal(result.stdout, 'ready\n', result.stderr);
+    assert.notEqual(result.status, 0);
+    assert.ok(!(await run(task, launch)).includes('VOXT_TOOL=' + tool));
+    symlinkSync(tool, tool + '-link');
+    await gate(exec(tool + '-link'));
+    await gate(exec(tool + ' && echo other'));
+    assert.equal(prompts.length, 0);
+    const changed = exec(tool);
+    await gate(changed);
+    assert.equal(prompts.pop()?.reason, 'voxt-home-tool');
+    writeFileSync(tool, 'changed');
+    assert.throws(() => run(changed, launch), /changed/);
+  }
+});

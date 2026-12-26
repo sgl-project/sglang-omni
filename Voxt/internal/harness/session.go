@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,9 +57,10 @@ type Session struct {
 	held     []string // words for that turn
 	passed   int      // how many of the Snapshot's Words dsh was given
 	end      endReason
-	looking  bool // a look is on its way
-	quiet    int  // looks in a row that found nothing running
-	missed   int  // looks in a row that got no answer
+	answer   string // root text after the most recent tool, pending completion
+	looking  bool   // a look is on its way
+	quiet    int    // looks in a row that found nothing running
+	missed   int    // looks in a row that got no answer
 	// After dsh read what the user said while it worked: owed until it
 	// said something, idle until it used a tool.
 	owed, idle bool
@@ -93,12 +95,12 @@ func (s *Session) Start() {
 // them ("" for none), as something to know and not to do: the chat so
 // far, the text selected on the screen.
 func (s *Session) Say(words, background string) error {
-	return s.SayWithBackup(words, background, s.cfg.BackupDir)
+	return s.SayWithBackup(words, background, s.cfg.BackupDir, "")
 }
 
 // SayWithBackup reads the backup choice for this request, so changing
 // the setting never closes the conversation or stops its services.
-func (s *Session) SayWithBackup(words, background, backupDir string) error {
+func (s *Session) SayWithBackup(words, background, backupDir string, resume ResumeFrom) error {
 	text := words
 	if background != "" {
 		text = background + "\n\n" + words
@@ -126,7 +128,8 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 			s.started.baseline.Store(nil)
 		}
 		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
-		s.doLocked(func() { s.begin(text, backupDir) })
+		mode := taskToolset(cmp.Or(string(resume), words), s.cfg.Computer)
+		s.doLocked(func() { s.begin(text, backupDir, mode) })
 	}
 	s.touch()
 	return nil
@@ -338,8 +341,9 @@ func (s *Session) touch() {
 }
 
 // begin starts a turn with the user's words, from rest.
-func (s *Session) begin(text, backupDir string) {
+func (s *Session) begin(text, backupDir, mode string) {
 	s.turnUsage = turnUsage{}
+	s.answer = ""
 	s.backupErr = nil
 	s.owed, s.idle, s.nudged, s.passed = false, false, false, 1
 	if backupDir != "" {
@@ -371,7 +375,7 @@ func (s *Session) begin(text, backupDir string) {
 	s.p.baseline.Store(&before)
 	cfg := s.cfg
 	cfg.BackupDir = backupDir
-	prompt, err := s.taskPrompt(text, cfg)
+	prompt, err := s.taskPrompt(text, cfg, mode)
 	if err != nil {
 		s.fail(err)
 		return
@@ -509,7 +513,7 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged {
+	if s.idle && !s.nudged && !s.exhausted(s.Snapshot()) {
 		s.nudged = true
 		s.prompt(goOn)
 		return
@@ -556,8 +560,8 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		}
 		now.State, now.Reason, now.Err, now.Ended = state, reason, err, time.Now()
 		now.Background, now.Retrying = 0, false
-		if n := len(now.Said); n > 0 && state == Waiting {
-			now.Result = now.Said[n-1].Text
+		if state == Waiting {
+			now.Result = s.answer
 		}
 	})
 }

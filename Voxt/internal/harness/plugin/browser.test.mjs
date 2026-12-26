@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { program } from './computer.mjs';
 import { registerBrowser } from './browser.mjs';
 
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
-    const decisions = [];
+    const decisions = [], turn = {};
     let tool;
     const end = registerBrowser(
         {
@@ -21,6 +22,7 @@ test('browser asks before launch and refuses invalid actions without starting Ch
         },
         (x) => x,
         (x) => x,
+        undefined, undefined, turn,
     );
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
     const open = { url: 'https://example.invalid/', action: 'open', description: 'Test opening a page' };
@@ -32,9 +34,13 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
     await assert.rejects(tool.execute({ ...open, description: 'Try again' }, exec), /new user request/);
-    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /Open the task browser first/);
+    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /new user request/);
+    await assert.rejects(tool.execute({ ...open, url: open.url + '?retry=1' }, exec), /new user request/);
     assert.equal(decisions.length, 1);
+    assert.throws(() => program({ action: 'read', app: 'org.example.Notes' }, undefined, turn), /new user request/);
     end();
+    await assert.rejects(tool.execute(open, exec), /new user request/);
+    turn.stopped = false; // new user turn
     await assert.rejects(tool.execute(open, exec), /declined/);
     assert.equal(decisions.length, 2);
     assert.equal(decisions[0].reason, 'voxt-browser-action');
@@ -114,5 +120,42 @@ test('ending a task invalidates an outstanding approval or launch', async () => 
         }), /closed/);
         assert.equal(launched, stage === 'approval' ? 0 : 1);
         assert.equal(closed, launched);
+    }
+});
+
+test('approval errors, unavailable Chrome and failed mailbox handoff stop both tools until a new turn', async () => {
+    for (const stage of ['approval', 'launch', 'resume']) {
+        const turn = {};
+        let tool, asks = 0;
+        const url = 'https://mail.google.com/';
+        const end = registerBrowser({
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            async waterfall() {
+                asks++;
+                if (stage === 'approval') throw Error('Approval unavailable');
+                return 'allowed-once';
+            },
+        }, x => x, x => x, async () => {
+            if (stage === 'launch') throw Error('No Chrome');
+            return {
+                run: async args => args.action === 'open' ? 'Opened' : { login: url },
+                resume: async () => false,
+                close() {},
+            };
+        }, undefined, turn);
+        const invoke = action => tool.execute({ action, url }, {
+            agent: { session: { header: {} } }, callId: action, signal: new AbortController().signal,
+        });
+        if (stage === 'approval') await assert.rejects(invoke('open'), /Approval unavailable/);
+        else if (stage === 'launch') await assert.rejects(invoke('open'), /No Chrome/);
+        else {
+            await invoke('open');
+            await assert.rejects(invoke('read'), /Mailbox not found/);
+        }
+        await end();
+        await assert.rejects(invoke('open'), /new user request/);
+        assert.throws(() => program({ action: 'read', app: 'org.example.Mail' }, undefined, turn), /new user request/);
+        assert.equal(asks, stage === 'resume' ? 4 : 1);
     }
 });

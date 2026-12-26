@@ -43,7 +43,7 @@ const (
 // taskRun is a task's conversation: a *harness.Session, or a test's.
 type taskRun interface {
 	Start()
-	SayWithBackup(words, context, backupDir string) error
+	SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error
 	Answer(ask string, answers map[string]string) error
 	Allow(ask string, yes bool) error
 	Stop()

@@ -188,7 +188,7 @@ func (a *agent) next() {
 	a.turns++
 	a.event("turn/start", map[string]any{})
 	a.event("user/message", message(text))
-	words, _, _ := strings.Cut(text, "\n\nIf this takes")
+	words, _, _ := strings.Cut(text, "\n\nVoxt task guidance.")
 	words = words[strings.LastIndex("\n\n"+words, "\n\n"):] // without what goes before them
 	first, rest, _ := strings.Cut(strings.TrimSpace(words), " ")
 	switch {

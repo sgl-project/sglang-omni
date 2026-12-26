@@ -5,6 +5,7 @@ package main
 // task, or to one that is there.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -121,7 +122,7 @@ func (a *app) sendTask() {
 		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection), false)
+	a.sayToTask(item, words, taskContext(a.tasks.selection), false, "")
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
@@ -130,7 +131,7 @@ func (a *app) sendTask() {
 // that failed and one at rest since Ask me first was changed get a
 // conversation first, with the key and the settings of now. own: Voxt wrote
 // the words, not the user.
-func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
+func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume harness.ResumeFrom) {
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
@@ -180,11 +181,15 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 		var cfg harness.Config
 		var err error
 		var missingFolder bool
+		var browserProblem string
+		if rests && !item.sglive {
+			browserProblem = harness.BrowserProblem(cmp.Or(string(resume), words), computer, extension)
+		}
 		if bound {
 			st, statErr := os.Stat(item.dir)
 			missingFolder = statErr != nil || !st.IsDir()
 		}
-		if missingFolder {
+		if missingFolder || browserProblem != "" {
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
@@ -243,7 +248,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 					again = app.PID // the app can have been restarted since the user spoke
 				}
 				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
-				err = item.run.SayWithBackup(words, context, backupDir)
+				err = item.run.SayWithBackup(words, context, backupDir, resume)
 			}
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
@@ -263,6 +268,8 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 						msg += " " + i18n.T("To use the default folder, choose “Make it a new task”.")
 					}
 					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
+				} else if browserProblem != "" {
+					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Warn: true, Progress: -1}
 				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
@@ -366,7 +373,11 @@ func (a *app) continueTask(id string) {
 	} else if !taskBegan(item.snap) && len(item.snap.Words) > 0 {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
-	a.sayToTask(item, words, context, left)
+	var resume harness.ResumeFrom
+	if !item.sglive && len(said) > 0 {
+		resume = harness.ResumeFrom(said[0])
+	}
+	a.sayToTask(item, words, context, left, resume)
 }
 
 // lastSaid are the user's words of the last turn that has any: one that
@@ -477,4 +488,19 @@ func taskContext(selection taskSelection) string {
 		note += fmt.Sprintf("; only its first %d characters, the rest was cut off", taskSelectionRunes)
 	}
 	return "Text selected " + where + " (" + note + "):\n" + selection.Text
+}
+
+func taskBrowserHint(problem string) string {
+	var msg string
+	switch problem {
+	case "disabled":
+		return i18n.T("Turn on “Control Mac apps and browsers” in Task settings, then resend.")
+	case "isolated":
+		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Task settings.")
+	case "missing":
+		msg = i18n.T("Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.")
+	case "readonly":
+		msg = i18n.T("The Chrome extension can only read one new tab at an HTTPS URL without query parameters. Turn off extension mode for isolated browsing and approved actions.")
+	}
+	return msg + " " + i18n.T("Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.")
 }

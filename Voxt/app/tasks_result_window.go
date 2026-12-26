@@ -28,8 +28,11 @@ type taskResultNotice struct {
 func (a *app) addTaskResult(item *taskItem) {
 	n := &a.panel.result
 	row := taskResultRow{id: item.id, title: oneLine(item.title()), failed: item.snap.State == harness.Failed}
+	row.empty = !row.failed && !taskGives(item.snap)
 	if row.failed {
 		row.detail = taskFailure(i18n.CurrentTranslator(), item.snap, item.model.Provider != "").Text
+	} else if row.empty && !item.private {
+		row.detail = i18n.T("No final reply")
 	} else if !item.private {
 		row.detail, _, _ = strings.Cut(strings.TrimSpace(item.snap.Result), "\n")
 	}

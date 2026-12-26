@@ -1,6 +1,8 @@
 {
+  "Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow site reads for this turn.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开，其他链接、点击和填写需确认。可授权本轮读取同一网站。",
+  "Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.": "当前使用个人 Chrome，只读。Voxt 只打开一个经你批准的新标签页。扩展不可用或你拒绝授权时，任务会停止访问网页。",
   "Read pages in my Chrome (extension)": "在我的 Chrome 中读取网页（扩展）",
-  "Requires the extension and native host. Approve opening and sharing one page with the task model in Chrome. Use the extension to pause or stop.": "需要扩展和本地主机。在 Chrome 中一次确认打开网页并向任务模型分享该页文字。可在扩展中暂停或停止。",
+  "Off by default. Use the Voxt extension and native host to read one new tab in your signed-in Chrome. Approve each task in Chrome.": "默认关闭。需要安装 Voxt 扩展和本地通信程序，才能在已登录的 Chrome 中读取一个新标签页。每个任务都需要在 Chrome 中确认。",
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置",
   "Use up to 10,000 entries and 256 MiB per folder. Links are stored without following them. Each version can be up to 256 MiB. ZIPs and versions each have a 1 GiB limit.": "任务文件夹最多 10,000 项、256 MiB，符号链接只保存链接本身。单个历史版本上限为 256 MiB。ZIP 和历史版本各可用 1 GiB。",
   "ZIP archives": "整轮备份（ZIP）",
@@ -585,7 +587,7 @@
   "Stop automatic approvals for all current turns.": "暂停所有进行中任务的本轮自动授权",
   "Revoke access": "撤销授权",
   "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
-  "An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site for this turn. Other links, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model.": "说“打开”并附上完整的 HTTPS 链接，独立的后台 Chrome 就会静音打开。可授权本轮重复读取同一网站。打开其他链接、点击、填写和操作 Mac App 前仍会询问。网页或 App 内容可能发给任务模型。",
+  "Mac app actions need approval. App or page contents may go to the task model.": "操作 Mac App 前会询问你。App 或网页内容可能发给任务模型。",
   "Open Accessibility": "打开辅助功能设置",
   "Check DeepSeek Harness installation": "检查 DeepSeek Harness 安装情况",
   "Could not verify the DeepSeek Harness helper. Check that the desktop app is installed.": "无法验证 DeepSeek Harness 的电脑操作助手，请检查桌面版是否安装完整",
