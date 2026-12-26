@@ -1383,6 +1383,10 @@ def test_no_question_opens_while_the_user_speaks() -> None:
         "Buyer guide",
         "Remove filter",
         "Send settings",
+        "交易记录",
+        "付款记录",
+        "Transfer ownership",
+        "Publish",
     ],
 )
 def test_read_only_navigation_is_not_a_transaction(name: str) -> None:
@@ -1409,6 +1413,7 @@ def test_read_only_navigation_is_not_a_transaction(name: str) -> None:
         '<a href="#note">回收站不等于永久删除</a>',
         '<a href="#note">旧样张上印有立即付款</a>',
         '<div role="listitem">Re: submit an idea and buy tickets</div>',
+        '<a href="https://inbox.test/mail/43">付款通知</a>',
         '<a href="https://news.test/articles/4">How to pay online</a>',
     ],
 )

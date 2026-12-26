@@ -350,10 +350,10 @@ RISKY = re.compile(
 
 # Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
 TRANSACTION = re.compile(
-    r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|order now|"
+    r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|submit (?:the |your |a )?payment|order now|"
     r"book now|reserve|confirm (?:booking|reservation)|place (?:a )?bid|donate|top[ -]up|withdraw|renew|"
     r"send (?:money|funds)|(?:delete|erase|remove) (?:.* )?(?:forever|permanently)|permanently (?:delete|erase|remove)|"
-    r"(?:delete|erase|wipe) (?:all (?:files|data)|everything)|empty (?:the )?(?:trash|recycle bin)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
+    r"(?:delete|erase|wipe) (?:all (?:files|data)|everything)|empty (?:the )?(?:trash|recycle bin)|delete (?:a |the |my |your )?repositor(?:y|ies)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
     r"(?:complete|confirm|make) (?:your |a )?payment|payment now|^(?:payment|order|book)$|"
     r"支付|付款|转账|轉帳|轉賬|下单|下單|(?:提交|确认|確認)(?:订单|訂單)|购买|購買|买入|買入|卖出|賣出|出售|交易|"
     r"充值|续费|續費|预订|預訂|预定|转出|轉出|提现|提現|打赏|捐款|出价|竞拍|(?:永久|彻底|徹底)(?:删除|刪除)|"
@@ -394,6 +394,10 @@ def contextual_risk(name: str, context: str) -> bool:
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
     name = " ".join(name.split()).strip(" .!。！")
+    if re.search(r"(?:交易|付款)(?:记录|历史|通知)", name) or re.fullmatch(
+        r"transfer ownership", name, re.I
+    ):
+        return False
     if PRICE.search(name) and re.match(
         r"^(?:send|give|pledge|发送|转给|付款)\b", name, re.I
     ):
@@ -402,15 +406,15 @@ def risky_control(name: str, *, content: bool = False) -> bool:
         return bool(PRICE.search(name))
     if content:
         return bool(
-            TRANSACTION.match(name)
+            TRANSACTION.fullmatch(name)
             or re.match(
-                r"(?:(?:press|click|confirm|continue)\b.*\b(?:pay|buy|transfer|sell|trade|complete (?:your )?payment)\b|(?:请|点击|确认|立即|马上)+.*?(?:支付|付款|永久删除))",
+                r"(?:pay now|buy now|place order|complete (?:your )?payment|delete forever|立即付款|永久删除|(?:press|click|confirm|continue)\b.*\b(?:pay|buy|transfer|sell|trade|complete (?:your )?payment)\b|(?:请|点击|确认|立即|马上)+.*?(?:支付|付款|永久删除))",
                 name,
                 re.I,
             )
         )
     if RISKY.fullmatch(name) and not re.fullmatch(
-        r"send|submit|delete|remove|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
         name,
         re.I,
     ):

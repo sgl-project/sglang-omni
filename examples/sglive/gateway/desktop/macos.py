@@ -40,8 +40,8 @@ from gateway.desktop.macos_input import (
 from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
-    LEAVES,
     DELETE,
+    LEAVES,
     PLAN,
     contextual_risk,
     is_checkout,
@@ -703,9 +703,11 @@ class DesktopPage:
             parent = ax.attribute(button, "AXParent")
             nearby = (
                 [
-                    str(ax.attribute(child, "AXValue") or ax.label(child))
-                    if ax.role_of(child) == "AXStaticText"
-                    else ax.label(child)
+                    (
+                        str(ax.attribute(child, "AXValue") or ax.label(child))
+                        if ax.role_of(child) == "AXStaticText"
+                        else ax.label(child)
+                    )
                     for child in ax.visible_children(parent)[:24]
                 ]
                 if parent

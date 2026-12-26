@@ -8,10 +8,10 @@ from contextlib import asynccontextmanager
 from typing import Awaitable
 
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
     PLAN,
     RISKY,
-    DELETE,
     contextual_risk,
     is_backspace,
     is_checkout,
