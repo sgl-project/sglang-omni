@@ -1393,6 +1393,181 @@ def test_retract_restores_async_audio_on_new_slot(runner: VoxCPMModelRunner) -> 
     torch.testing.assert_close(noise[0], torch.randn(1, generator=expected))
 
 
+def attach_window_decoder(runner: VoxCPMModelRunner) -> BatchedStreamingVAEDecoder:
+    vae = TinyDecoder()
+    vae.decoder_chunk_size, vae.out_sample_rate = 1, 16000
+    decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
+    decoder.decode_policy = "window"
+    runner.vae, runner.streaming_decoder = vae, decoder
+    runner.set_stream_outbox(Queue(), threading.RLock(), set())
+    return decoder
+
+
+@pytest.mark.parametrize("patches_per_decode", [1, 2])
+def test_retract_keeps_window_history(
+    runner: VoxCPMModelRunner, patches_per_decode: int
+) -> None:
+    """A retraction decoded later streaming patches without the causal window."""
+    attach_window_decoder(runner)
+    runner.vae_decode_patch_count = patches_per_decode
+    runner.model.acquire_row.side_effect = range(8)
+    request_data = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        state=VoxCPMState(
+            generation_kwargs={
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+                "streaming_prefix_len": 3,
+            }
+        ),
+        is_streaming=True,
+    )
+    requests = [SimpleNamespace(request_id="speech", data=request_data)]
+    runner.before_prefill(Mock(), Mock(), requests)
+    runner.decode_and_collect(
+        latents=torch.full((1, 1, 1), 1.0),
+        stop_flags=torch.zeros(1),
+        step_counts=[1],
+        requests=requests,
+    )
+    runner.on_request_retracted("speech")
+    runner.before_prefill(Mock(), Mock(), requests)
+    for step in (2, 3, 4):
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=requests,
+        )
+    assert torch.cat(request_data.generated_audio).tolist() == [1.0, 3.0, 6.0, 9.0]
+
+
+def test_retract_keeps_continuation_window_history(runner: VoxCPMModelRunner) -> None:
+    """A resumed continuation request replayed the original prompt window."""
+    attach_window_decoder(runner)
+    runner.model.acquire_row.side_effect = range(8)
+    request_data = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        initial_decode_context=torch.tensor([[4.0], [5.0]]),
+        state=VoxCPMState(
+            generation_kwargs={
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+                "streaming_prefix_len": 3,
+            }
+        ),
+        is_streaming=True,
+    )
+    requests = [SimpleNamespace(request_id="speech", data=request_data)]
+    uninterrupted = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        initial_decode_context=torch.tensor([[4.0], [5.0]]),
+        state=VoxCPMState(
+            generation_kwargs={
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+                "streaming_prefix_len": 3,
+            }
+        ),
+        is_streaming=True,
+    )
+    control = [SimpleNamespace(request_id="control", data=uninterrupted)]
+    runner.before_prefill(Mock(), Mock(), control)
+    runner.before_prefill(Mock(), Mock(), requests)
+    for step in (1, 2):
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=requests,
+        )
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=control,
+        )
+    runner.on_request_retracted("speech")
+    runner.before_prefill(Mock(), Mock(), requests)
+    for step in (3, 4):
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=requests,
+        )
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=control,
+        )
+    assert torch.equal(
+        torch.cat(request_data.generated_audio),
+        torch.cat(uninterrupted.generated_audio),
+    )
+
+
+def test_abort_after_retract_releases_window_history(
+    runner: VoxCPMModelRunner,
+) -> None:
+    """A request aborted after retraction reused the previous decoder window."""
+    attach_window_decoder(runner)
+    runner.model.acquire_row.side_effect = range(8)
+    request_data = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        state=VoxCPMState(
+            generation_kwargs={
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+                "streaming_prefix_len": 3,
+            }
+        ),
+        is_streaming=True,
+    )
+    requests = [SimpleNamespace(request_id="speech", data=request_data)]
+    runner.before_prefill(Mock(), Mock(), requests)
+    for step in (1, 2):
+        runner.decode_and_collect(
+            latents=torch.full((1, 1, 1), float(step)),
+            stop_flags=torch.zeros(1),
+            step_counts=[step],
+            requests=requests,
+        )
+    runner.on_request_retracted("speech")
+    runner.reset_request("speech")
+    replacement = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        state=VoxCPMState(
+            generation_kwargs={
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+                "streaming_prefix_len": 3,
+            }
+        ),
+        is_streaming=True,
+    )
+    replacement_requests = [SimpleNamespace(request_id="speech", data=replacement)]
+    runner.before_prefill(Mock(), Mock(), replacement_requests)
+    runner.decode_and_collect(
+        latents=torch.full((1, 1, 1), 3.0),
+        stop_flags=torch.zeros(1),
+        step_counts=[1],
+        requests=replacement_requests,
+    )
+    assert torch.cat(replacement.generated_audio).tolist() == [3.0]
+
+
 @pytest.mark.parametrize("batch_failure", [False, True])
 def test_async_audio_failure_reaches_result(
     runner: VoxCPMModelRunner, tokenizer: MagicMock, batch_failure: bool
