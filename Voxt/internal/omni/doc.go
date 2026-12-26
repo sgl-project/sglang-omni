@@ -69,7 +69,11 @@
 // of noise alone, for which the preview invents words, is therefore
 // still recognised. And a request's text that ends in a sentence of the
 // context's terms is checked against the same audio recognised without
-// it, and the terms it did not hear go (echo.go).
+// it, and the terms it did not hear go (echo.go). So is one that ends in
+// the Speech context itself, which the model writes for a sound that is
+// not speech and that Silero's lower bar lets through: it goes when
+// Silero's own tuning finds no speech in the audio, or when the audio
+// recognised without the context does not say it (echo_prompt.go).
 //
 // Live (WS /v1/realtime): a manual-turn session with the language hint;
 // Qwen3-ASR's server decodes 100 ms after the first audible audio, then

@@ -46,9 +46,12 @@ func (s Spec) languageHint(code string) string {
 	return c
 }
 
-// bias is a Final request's context and the dictionary's terms in it.
+// bias is a Final request's context, and the two parts it is made of:
+// prompt, the free text it starts with (the Speech context), and terms,
+// the dictionary's terms after it.
 type bias struct {
 	context  string
+	prompt   string
 	terms    []string
 	hotwords []string
 }
@@ -89,13 +92,14 @@ func (t *ASRTuning) contextBias(hints []string, prompt string) bias {
 		return bias{context: t.Instruction, hotwords: terms}
 	}
 	parts := []string{}
-	if p := strings.TrimSpace(prompt); p != "" {
-		parts = append(parts, p)
+	prompt = strings.TrimSpace(prompt)
+	if prompt != "" {
+		parts = append(parts, prompt)
 	}
 	if len(terms) > 0 {
 		parts = append(parts, strings.Join(terms, "\n"))
 	}
-	return bias{context: strings.Join(parts, "\n"), terms: terms}
+	return bias{context: strings.Join(parts, "\n"), prompt: prompt, terms: terms}
 }
 
 // chunk is a piece of a recording for one Final request.

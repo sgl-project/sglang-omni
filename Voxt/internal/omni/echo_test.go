@@ -199,22 +199,29 @@ func TestHeardAgain(t *testing.T) {
 }
 
 // TestLivePiecesEcho: the pieces of a long live session and its rest go
-// through the same guard.
+// through the same guard, for the dictionary's terms and for the Speech
+// context.
 func TestLivePiecesEcho(t *testing.T) {
-	var twoPieces func(*testing.T)
-	f := newFake(t, omnitest.Opts{Text: "p{n}。", Echo: true}, func(c *Config) { twoPieces = watchLog(c, "piece 2 of the recording") })
-	a := piecesASR(t, f)
-	st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, Lang: "zh", Hints: []string{"VoxtNew"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sendAll(t, st, speechAndPauses(3)) // the closing pause is no cut: a third stretch for the second piece
-	twoPieces(t)
-	if err := st.Finish(); err != nil {
-		t.Fatal(err)
-	}
-	evs := drain(t, st)
-	if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || strings.Contains(last.Text, "VoxtNew") || !strings.Contains(last.Text, "p") {
-		t.Fatalf("final %+v", last)
+	for name, req := range map[string]asr.StreamRequest{
+		"terms":              {SampleRate: sampleRate, Lang: "zh", Hints: []string{"VoxtNew"}},
+		"the speech context": {SampleRate: sampleRate, Lang: "zh", Prompt: "The speaker works on VoxtNew.", Hints: []string{"VoxtNew"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var twoPieces func(*testing.T)
+			f := newFake(t, omnitest.Opts{Text: "p{n}。", Echo: true}, func(c *Config) { twoPieces = watchLog(c, "piece 2 of the recording") })
+			st, err := piecesASR(t, f).Open(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sendAll(t, st, speechAndPauses(3)) // the closing pause is no cut: a third stretch for the second piece
+			twoPieces(t)
+			if err := st.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			evs := drain(t, st)
+			if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || strings.Contains(last.Text, "VoxtNew") || strings.Contains(last.Text, "speaker") || !strings.Contains(last.Text, "p") {
+				t.Fatalf("final %+v", last)
+			}
+		})
 	}
 }
