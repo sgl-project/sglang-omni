@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 import pytest
 
-from sglang_omni.models.moss_tts import config, engine_builder, stages
+from sglang_omni import platforms
+from sglang_omni.models.moss_tts import config, stages
 from sglang_omni.models.moss_tts.engine_builder import MossTtsEngineBuilder
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.scheduling import stage_kv_budget
 
 
 def test_moss_tts_cpu_default_does_not_request_prefill_graph(
@@ -77,9 +79,9 @@ def test_moss_tts_cpu_kv_pool_cap(
     kv_cache_bytes: int | None,
     expected_tokens: int | None,
 ) -> None:
-    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(platforms, "current_platform", platform)
     monkeypatch.setattr(
-        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
     )
     builder = MossTtsEngineBuilder()
     builder.context_length = 4096

@@ -37,7 +37,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -221,16 +220,7 @@ class MossTranscribeDiarizeEngineBuilder(
         else:
             pass
 
-        if (
-            current_platform.is_cpu()
-            and overrides.get("max_total_tokens") is None
-            and peek_stage_kv_cache_bytes() is None
-        ):
-            overrides["max_total_tokens"] = (
-                overrides["max_running_requests"] * self.context_length
-            )
-        else:
-            pass
+        self.cap_cpu_kv_pool_tokens(overrides)
 
         if current_platform.is_cuda():
             graph_config = overrides.get("cuda_graph_config") or {}

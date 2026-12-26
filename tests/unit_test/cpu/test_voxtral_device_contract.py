@@ -9,6 +9,7 @@ from sglang_omni.models.voxtral_tts.pipeline import engine_builder
 from sglang_omni.models.voxtral_tts.pipeline.engine_builder import (
     VoxtralTtsEngineBuilder,
 )
+from sglang_omni.scheduling import stage_kv_budget
 
 
 @pytest.mark.parametrize(
@@ -48,7 +49,7 @@ def test_voxtral_cpu_kv_pool_cap(
     expected_tokens: int | None,
 ) -> None:
     monkeypatch.setattr(
-        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
     )
     builder = VoxtralTtsEngineBuilder(
         enable_async_decode=True, async_decode_min_batch_size=1

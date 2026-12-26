@@ -23,7 +23,6 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
 from sglang_omni.vendor.sglang.utils import is_flashinfer_available
@@ -175,15 +174,7 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         """Pin the Fast-AR attention backend, or cap the host-RAM-sized CPU KV pool."""
         if current_platform.is_cpu():
-            if (
-                overrides.get("max_total_tokens") is None
-                and peek_stage_kv_cache_bytes() is None
-            ):
-                overrides["max_total_tokens"] = (
-                    overrides["max_running_requests"] * self.context_length
-                )
-            else:
-                pass
+            self.cap_kv_pool_tokens(overrides)
             return
         else:
             pass

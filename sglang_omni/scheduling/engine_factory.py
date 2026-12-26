@@ -17,6 +17,7 @@ from sglang_omni import platforms
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling import stage_kv_budget
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -126,6 +127,58 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     def uses_cpu(self) -> bool:
         return self.device is not None and torch.device(self.device).type == "cpu"
 
+    def cap_kv_pool_tokens(
+        self,
+        overrides: dict[str, object],
+        *,
+        tokens_per_request: int | None = None,
+        max_running_requests: int | None = None,
+    ) -> bool:
+        """Cap max_total_tokens from max_running_requests and per-request tokens.
+
+        Defers to an explicit max_total_tokens override or a declared stage
+        kv_cache_bytes budget. Returns True when the cap was written.
+        """
+        if (
+            overrides.get("max_total_tokens") is not None
+            or stage_kv_budget.peek_stage_kv_cache_bytes() is not None
+        ):
+            return False
+        else:
+            pass
+        if max_running_requests is None:
+            running_requests = overrides["max_running_requests"]
+        else:
+            running_requests = max_running_requests
+        if tokens_per_request is None:
+            per_request = self.context_length
+        else:
+            per_request = tokens_per_request
+        overrides["max_total_tokens"] = running_requests * per_request
+        return True
+
+    def cap_cpu_kv_pool_tokens(
+        self,
+        overrides: dict[str, object],
+        *,
+        tokens_per_request: int | None = None,
+        max_running_requests: int | None = None,
+    ) -> bool:
+        """Cap max_total_tokens on CPU so the KV pool is not sized from host RAM."""
+        if self.device is not None:
+            on_cpu = self.uses_cpu()
+        else:
+            on_cpu = platforms.current_platform.is_cpu()
+        if not on_cpu:
+            return False
+        else:
+            pass
+        return self.cap_kv_pool_tokens(
+            overrides,
+            tokens_per_request=tokens_per_request,
+            max_running_requests=max_running_requests,
+        )
+
     def apply_platform_attention_defaults(self, defaults: GenerationDefaults) -> None:
         """Apply platform GPU attention defaults unless this stage runs on CPU."""
         if self.uses_cpu():
@@ -218,9 +271,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
             pass
         # Note (Jiaxin Deng): user fractions were rejected upstream; what remains
         # is a builder KV-tuned default, dropped so headroom derives cleanly.
-        from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
-
-        if peek_stage_kv_cache_bytes() is not None:
+        if stage_kv_budget.peek_stage_kv_cache_bytes() is not None:
             builder_default_fraction = overrides.pop("mem_fraction_static", None)
             if builder_default_fraction is not None:
                 logger.info(

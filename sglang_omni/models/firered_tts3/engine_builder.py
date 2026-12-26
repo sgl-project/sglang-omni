@@ -47,7 +47,6 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_max_bs
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -189,14 +188,7 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             overrides["enable_return_hidden_states"] = True
         else:
             pass
-        if (
-            current_platform.is_cpu()
-            and overrides.get("max_total_tokens") is None
-            and peek_stage_kv_cache_bytes() is None
-        ):
-            overrides["max_total_tokens"] = requested * self.context_length
-        else:
-            pass
+        self.cap_cpu_kv_pool_tokens(overrides, max_running_requests=requested)
 
     def setup_model(
         self,
