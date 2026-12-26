@@ -1116,7 +1116,7 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_r
         for mode in (None, "age", "surface", "navigation", "hold", "aged")
     ]
     + [(True, None, False), (True, "surface", False), (True, "quiet", False)]
-    + [(False, None, True), (False, "navigation", True)],
+    + [(True, None, True), (False, "navigation", True)],
 )
 def test_releasing_frame_is_handed_to_next_decision_once(
     monkeypatch: pytest.MonkeyPatch,
