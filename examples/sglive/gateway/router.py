@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import string
@@ -98,17 +97,23 @@ ROUTE_LIMIT_S = 60
 
 # Always part of the prompt, also before the first request, so that the warm-up and every request share one prefix.
 LOOK_BACK_RULE = (
-    "\nlook_back: the same as look, for words that leave something out that only the session holds: they point back "
+    "\nlook_back of look: yes for words that leave something out that only the session holds: they point back "
     "(the same again, that one, also for her, 再来一个, 跟刚才一样, 那周六呢), correct or continue an earlier request, "
     "name something without saying what it is, or use a value without giving it, because it was said, set or found "
     "before (as loud as the TV, the number I gave you, my brother's birthday, 跟车库一样的密码). The agent that sees the "
-    "screen gets the earlier requests only with look_back; without them it would have to guess. Call look when the "
-    "words give every value themselves, or ask for what the page shows. When unsure, look_back."
+    "screen gets the earlier requests only with yes; without them it would have to guess. no when the words give "
+    "every value themselves, or ask for what the page shows. When unsure, yes."
 )
-LOOK_BACK_TOOL = tool(
-    "look_back",
-    "Hand the request to the agent that sees the screen, together with the earlier requests of the session",
-    {},
+# One tool with an answer, as Qwen4-35B often wrote a second tool of this name as an argument of look.
+LOOK_TOOL = tool(
+    "look",
+    "Hand the request to the agent that sees the screen",
+    {
+        "look_back": {
+            "type": "string",
+            "description": "yes when the words need the earlier requests of the session, otherwise no",
+        }
+    },
 )
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
@@ -691,7 +696,10 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
-        tools = [*tools, LOOK_BACK_TOOL]
+        tools = [
+            LOOK_TOOL if entry["function"]["name"] == "look" else entry
+            for entry in tools
+        ]
         if allow_stop:
             prompt += STOP_TASK_RULE
             tools = [*tools, STOP_TASK_TOOL]
@@ -766,7 +774,6 @@ async def route_request(
             return {"action": "look"}
         else:
             call_name, call_body = xml_calls[0]
-            has_arguments = bool(call_body.strip())
             xml_call = f"<function={call_name}>{call_body}</function>"
             if EXPLICIT_CLICK_COUNT and call_name in CLICK_COUNT_PARAMETERS:
                 try:
@@ -788,7 +795,6 @@ async def route_request(
                 return {"action": "look"}
         else:
             route = call.action(active_parameters)
-        has_arguments = bool(json.loads(call.function.arguments))
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
@@ -887,10 +893,10 @@ async def route_request(
             "action": "press_key",
             "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
         }
-    elif route["action"] == "look_back":
-        return {"action": "look"}
-    elif route["action"] == "look" and LOOK_BACK_TOOL in tools and not has_arguments:
-        # Qwen4-35B also asks for the session with an argument of look, such as {"look_back": true}.
+    elif route["action"] == "look" and route.get("look_back") in ("no", "false"):
         return {"action": "look", "alone": True}
+    elif route["action"] == "look":
+        # Without a clear no the task gets the session.
+        return {"action": "look"}
     else:
         return route

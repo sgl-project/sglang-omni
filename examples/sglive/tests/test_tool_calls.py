@@ -93,22 +93,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 "",
                 {"action": "set_system_mute", "state": "unmuted"},
             ),
-            (
-                "Open sound settings.",
-                [],
-                "look",
-                "",
-                "",
-                {"action": "look", "alone": True},
-            ),
-            (
-                "Turn this video down.",
-                [],
-                "look",
-                "",
-                "",
-                {"action": "look", "alone": True},
-            ),
+            ("Open sound settings.", [], "look", "", "", {"action": "look"}),
+            ("Turn this video down.", [], "look", "", "", {"action": "look"}),
             (
                 "Mute, then open Steam.",
                 [],
@@ -761,7 +747,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 route = await route_request(
                     client, "https://example.org/v1", model, "填表", [], "", ""
                 )
-                self.assertEqual(route, {"action": "look", "alone": True})
+                self.assertEqual(route, {"action": "look"})
         self.assertNotIn("temperature", bodies[0])
         self.assertNotIn("priority", bodies[0])
         self.assertEqual(bodies[1]["temperature"], 0)
@@ -785,8 +771,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 ({"content": xml}, "stop"),
             ):
                 with self.subTest(name=name, finish=finish):
-                    route = await self.route(message, finish)
-                    self.assertEqual(route["action"], name)
+                    self.assertEqual(
+                        await self.route(message, finish), {"action": name}
+                    )
         function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
         with self.assertRaises(ValueError):
             await self.route({"tool_calls": [{"function": function}]})
@@ -1508,9 +1495,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             "",
                             "",
                         )
-                        self.assertEqual(
-                            fallback_route, {"action": "look", "alone": True}
-                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
                 self.assertEqual(len(http_requests), 4)
 
             http_requests.clear()
@@ -1570,9 +1555,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             "",
                             "",
                         )
-                        self.assertEqual(
-                            fallback_route, {"action": "look", "alone": True}
-                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
                 self.assertEqual(len(http_requests), 3)
 
             http_requests.clear()
