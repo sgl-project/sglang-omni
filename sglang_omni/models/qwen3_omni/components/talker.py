@@ -15,6 +15,7 @@ from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
@@ -835,8 +836,40 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
 # ---------------------------------------------------------------------------
 
 
+TALKER_FUSED_MODULE_SHARDS = {
+    "qkv_proj": ("q_proj", "k_proj", "v_proj"),
+    "gate_up_proj": ("gate_proj", "up_proj"),
+}
+
+
+class TalkerQuantNameMapper(WeightsMapper):
+    """Maps a quant config's checkpoint module names to the talker's runtime names.
+
+    A list that names every shard of a fused module also names the fused module, so fused-name rules keep matching the runtime layer.
+    """
+
+    def apply_list(self, values: list[str]) -> list[str]:
+        names = super().apply_list(values)
+        listed = set(names)
+        fused_names: list[str] = []
+        for name in names:
+            for fused_module, shard_modules in TALKER_FUSED_MODULE_SHARDS.items():
+                stem = name.removesuffix(shard_modules[0])
+                if (
+                    stem != name
+                    and stem.endswith(".")
+                    and all(f"{stem}{shard}" in listed for shard in shard_modules)
+                ):
+                    fused_names.append(f"{stem}{fused_module}")
+                else:
+                    pass
+        return list(dict.fromkeys(names + fused_names))
+
+
 class Qwen3OmniTalker(nn.Module):
     """Talker: Text-to-Audio generation model."""
+
+    hf_to_sglang_mapper = TalkerQuantNameMapper(orig_to_new_prefix={"talker.": ""})
 
     def __init__(
         self,

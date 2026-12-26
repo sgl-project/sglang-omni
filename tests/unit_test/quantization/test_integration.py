@@ -5,6 +5,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+from sglang.srt.layers.quantization.compressed_tensors.compressed_tensors import (
+    CompressedTensorsConfig,
+)
+from torch import nn
+
+from sglang_omni.models.qwen3_omni.components.talker import Qwen3OmniTalker
+
 
 def make_model_config(
     architecture: str, quantization_config: object
@@ -74,3 +82,108 @@ class TestApplyOmniQuantizationAdapters:
         # dispatch (#4665).
         assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
         assert quant_config["quant_method"] == "awq"
+
+
+TALKER_FUSED_LAYERS = (
+    "model.layers.0.self_attn.qkv_proj",
+    "model.layers.0.mlp.shared_expert.gate_up_proj",
+    "code_predictor.model.layers.0.self_attn.qkv_proj",
+    "code_predictor.model.layers.0.mlp.gate_up_proj",
+)
+TALKER_CHECKPOINT_SHARDS = [
+    f"talker.{layer}.{shard}"
+    for layer, shards in (
+        ("model.layers.0.self_attn", ("q_proj", "k_proj", "v_proj")),
+        ("model.layers.0.mlp.shared_expert", ("gate_proj", "up_proj")),
+        ("code_predictor.model.layers.0.self_attn", ("q_proj", "k_proj", "v_proj")),
+        ("code_predictor.model.layers.0.mlp", ("gate_proj", "up_proj")),
+    )
+    for shard in shards
+]
+TALKER_EXPERT_SHARDS = [
+    f"talker.model.layers.0.mlp.experts.0.{shard}"
+    for shard in ("gate_proj", "up_proj", "down_proj")
+]
+
+
+def build_talker_quant_config(ignore: list[str]) -> CompressedTensorsConfig:
+    """Builds the talker's W4A16 compressed-tensors config the way SGLang's model loader does."""
+    quant_config = CompressedTensorsConfig.from_config(
+        {
+            "quant_method": "compressed-tensors",
+            "format": "pack-quantized",
+            "config_groups": {
+                "group_0": {
+                    "targets": ["Linear"],
+                    "weights": {
+                        "num_bits": 4,
+                        "type": "int",
+                        "symmetric": True,
+                        "strategy": "group",
+                        "group_size": 32,
+                    },
+                    "input_activations": None,
+                }
+            },
+            "ignore": ignore,
+            "packed_modules_mapping": getattr(
+                Qwen3OmniTalker, "packed_modules_mapping", {}
+            ),
+        }
+    )
+    quant_config.apply_weight_name_mapper(Qwen3OmniTalker.hf_to_sglang_mapper)
+    return quant_config
+
+
+class TestTalkerCompressedTensorsIgnoreList:
+    """Talker layers a W4A16 checkpoint keeps in bf16 must load unquantized."""
+
+    @pytest.mark.parametrize(
+        "ignore",
+        [
+            TALKER_CHECKPOINT_SHARDS + TALKER_EXPERT_SHARDS,
+            ["re:.*qkv_proj$", "re:.*gate_up_proj$", *TALKER_EXPERT_SHARDS],
+            [
+                "self_attn.qkv_proj",
+                "mlp.shared_expert.gate_up_proj",
+                "mlp.gate_up_proj",
+                *TALKER_EXPERT_SHARDS,
+            ],
+        ],
+        ids=["checkpoint_shards", "fused_name_regex", "fused_name_suffix"],
+    )
+    def test_listed_talker_layers_resolve_to_bf16(self, ignore: list[str]) -> None:
+        """Shard-name rules left the fused layers W4A16, and a packed mapping broke fused-name rules."""
+        quant_config = build_talker_quant_config(ignore)
+
+        for layer_name in TALKER_FUSED_LAYERS:
+            assert quant_config.get_scheme_dict(nn.Linear(1, 1), layer_name) is None
+        assert (
+            quant_config.get_moe_scheme(
+                nn.Linear(1, 1), layer_name="model.layers.0.mlp.experts"
+            )
+            is None
+        )
+        assert (
+            quant_config.get_scheme_dict(
+                nn.Linear(1, 1), "model.layers.0.self_attn.o_proj"
+            )
+            is not None
+        )
+
+    def test_fused_name_rule_leaves_the_experts_quantized(self) -> None:
+        """A gate_up_proj rule names no expert shard, so the experts keep the W4A16 scheme."""
+        quant_config = build_talker_quant_config(["re:.*gate_up_proj$"])
+
+        assert (
+            quant_config.get_scheme_dict(
+                nn.Linear(1, 1), "model.layers.0.mlp.shared_expert.gate_up_proj"
+            )
+            is None
+        )
+        assert (
+            quant_config.get_moe_scheme(
+                nn.Linear(1, 1), layer_name="model.layers.0.mlp.experts"
+            )
+            is not None
+        )
