@@ -355,6 +355,7 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
+        read_only: bool = False,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
@@ -398,7 +399,10 @@ class PageChecks:
             MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
         addresses = []
-        if sensitive:
+        # A page can submit again on Enter or even on a wheel event.
+        if read_only and (sensitive or action["action"] != "wait"):
+            return False
+        elif sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
                 # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
@@ -417,6 +421,10 @@ class PageChecks:
             if not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
+            else:
+                self.confirmed = True
+        else:
+            pass
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
