@@ -169,7 +169,7 @@ func (emptyStore) Set(string) error     { return nil }
 
 func TestChatGPTSetup(t *testing.T) {
 	pr, ok := llm.LookupPreset(ChatGPT)
-	if !ok || !pr.SignIn || pr.API != llm.APIResponses || pr.KeyURL != "" || pr.BaseURL != "https://chatgpt.com/backend-api/codex" {
+	if !ok || !pr.SignIn || pr.API != llm.APIResponses || pr.KeyURL != "" || pr.BaseURL != "https://api.openai.com/v1" {
 		t.Fatalf("preset %+v %v", pr, ok)
 	}
 	if want := []string{"gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna"}; pr.DefaultModel != want[0] || !slices.Equal(pr.Models, want) {

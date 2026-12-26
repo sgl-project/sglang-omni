@@ -80,6 +80,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 		var face ui.Element
 		if !state.Open {
+			// The tab strip is gone. Reveal the current tab once when it returns.
+			local.sessions.sessionShown = 0
 			face = panelCapsule(c, &state.Capsule, k, look, func() {
 				if state.Ticking || state.Draft.Sending {
 					return

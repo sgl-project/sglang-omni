@@ -140,5 +140,71 @@ struct ReleaseGuardTests {
         #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true, system: "术语表：\n- PR").error == nil)
         #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true).error == "refused: term translated: PR")
     }
+
+    /// Runs the clean-up with these answers in turn; what it released, and the messages and drafts it asked with.
+    static func ask(_ speech: String, _ answers: [String], reminds: Bool = true) throws -> (LocalAnswer, [String], [String?]) {
+        var asked: [String] = [], drafts: [String?] = []
+        let out = try LocalCleanupModel.answer([CoreMessage(role: "system", content: "Rules."), CoreMessage(role: "user", content: "<input>\n\(speech)\n</input>")],
+                                               reminds: reminds) { m, again in
+            asked.append(m[1].content); drafts.append(again)
+            guard asked.count <= answers.count else { throw LocalEngineError.unavailable("asked too often") }
+            return LocalAnswer(text: "<output>\(answers[asked.count - 1])</output>", finishReason: "stop")
+        }
+        return (out, asked, drafts)
+    }
+
+    @Test(arguments: [
+        ("我可能周五下午到公司，你先准备一下。", "我周五下午到公司，你先准备一下。", "我可能周五下午到公司，你先准备一下。", "注意：要保留“可能”"),
+        ("I'm not totally sure, but I think the courier threw it.", "I think the courier threw it.", "I'm not totally sure, but I think the courier threw it.", "Note: keep phrases"),
+        ("你能不能帮我看看高层还有没有房间？", "帮我看看高层的房间。", "你能不能帮我看看高层还有没有房间？", "注意：问句"),
+        ("单号是五五二八一七三，帮我查一下。", "单号是5528，帮我查一下。", "单号是5528173，帮我查一下。", "注意：数字"),
+    ])
+    func aRefusedAnswerIsAskedForOnceMoreWithAReminder(_ speech: String, _ bad: String, _ good: String, _ note: String) throws {
+        let (out, asked, drafts) = try Self.ask(speech, [bad, good])
+        #expect(out.error == nil && out.text.contains(good))
+        #expect(asked.count == 2 && asked[1].hasPrefix(asked[0] + "\n\n" + note))
+        #expect(drafts == [nil, "<output>\(bad)</output>"])
+        // Refused again: the part stays as recognised, for the first reason, and there is no third try.
+        let (still, twice, _) = try Self.ask(speech, [bad, "1234 " + bad])
+        #expect(still.error == (try Self.ask(speech, [bad], reminds: false)).0.error && still.error != nil && twice.count == 2)
+    }
+
+    @Test func otherAnswersAreAskedForOnce() throws {
+        #expect(try Self.ask("我可能周五到。", ["我可能周五到。"]).1.count == 1)
+        #expect(try Self.ask("我可能周五到。", ["我周五到。"], reminds: false).1.count == 1, "the 0.8B has no place for a note")
+        let (negation, asked, _) = try Self.ask("这个不是我们要的版本，先不要发。", ["这个是我们要的版本，发吧。"])
+        #expect(negation.error != nil && asked.count == 1, "a reminder does not bring a negation back")
+    }
+
+    /// Each of these ended the process: numbers longer than an Int holds, loops of 万 or "thousand", full-width digits,
+    /// and "İ", which gets longer in lower case. The clean-up must come through as written.
+    @Test(arguments: [
+        ("The tracking number is 99662171850493260183 for the order.", "The tracking number is 99662171850493260183 for the order."),
+        ("卡号是99662171850493260183，嗯，请查一下。", "卡号是99662171850493260183，请查一下。"),
+        ("卡号是9966217185049327，嗯，请查一下。", "卡号是9966217185049327，请查一下。"),
+        ("大概三万万万万万万万个，嗯，就这样。", "大概三万万万万万万万个，就这样。"),
+        ("It is thousand thousand thousand thousand thousand thousand thousand thousand, um, done.",
+         "It is thousand thousand thousand thousand thousand thousand thousand thousand, done."),
+        ("房间是３０５，嗯，请查一下。", "房间是３０５，请查一下。"),
+        ("İstanbul to İzmir, um, room four zero four", "İstanbul to İzmir, room four zero four"),
+    ]) func oddNumbersAndLettersComeThrough(input: String, answer: String) {
+        #expect(Dictation.insertText("<output>\(answer)</output>", input: input, keepMeaning: true).0 == answer)
+    }
+
+    /// A recogniser's loop of fillers after a correction cue doubled the work with every one more.
+    @Test func aLoopOfFillersIsReadAtOnce() {
+        let text = "周三，不对，" + String(repeating: "嗯", count: 24) + "周四开会", start = ContinuousClock.now
+        #expect(Correction.afterCue(text).map(\.0) == [String(repeating: "嗯", count: 24) + "周四开会"])
+        #expect(ContinuousClock.now - start < .milliseconds(500))
+    }
+
+    /// Past 2^53 a Double rounds: the last digit of a card number has to count.
+    @Test func aWrongDigitInALongNumberIsSeen() {
+        for n in ["9966217185049327", "99662171850493260183"] {
+            let wrong = String(n.dropLast()) + "6"
+            #expect(AddedNumbers.added(input: "卡号是\(n)", answer: "卡号是\(n)").isEmpty)
+            #expect(AddedNumbers.added(input: "卡号是\(n)", answer: "卡号是\(wrong)") == [wrong])
+        }
+    }
 }
 #endif
