@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from itertools import accumulate, chain, islice
 from pathlib import Path
 
@@ -12,12 +13,27 @@ from torch.nn import functional
 from transformers.models.qwen2_vl.modeling_qwen2_vl import PatchMerger
 from transformers.models.siglip.modeling_siglip import SiglipMLP
 
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurn
 from sglang_omni.models.llava_onevision2_5.hf_config import (
     LlavaOnevision25Config,
     OnevisionEncoderConfig,
 )
-from sglang_omni.models.llava_onevision2_5.visual_inputs import FrameGrid, VisualInput
+from sglang_omni.models.llava_onevision2_5.visual_inputs import (
+    FrameGrid,
+    ProgressCheck,
+    VisualInput,
+)
 from sglang_omni.models.weight_loader import load_module
+from sglang_omni.utils.device import has_device_streams
+
+# note (Yanchuan): on a shared device the language model waits for one turn of the encoder. A larger turn gives waiting videos a faster first token, a smaller one lets running answers go on.
+MAX_PATCHES_PER_TURN = 12288
+# note (Yanchuan): a pass takes about 4 ms on an H100 however small its picture is, and a turn full of video frames about 30 ms.
+MAX_PASSES_PER_TURN = 8
+
+
+def always_go_on() -> None:
+    """The progress check of work that nothing ends early."""
 
 
 class EncoderAttention(nn.Module):
@@ -137,8 +153,20 @@ class OnevisionEncoder(nn.Module):
         pixel_values: torch.Tensor,
         patch_positions: torch.Tensor,
         frame_grids: list[FrameGrid],
+        *,
+        device_turn: DeviceTurn | None = None,
+        check_progress: ProgressCheck = always_go_on,
     ) -> list[torch.Tensor]:
-        """One [merged tokens, out_hidden_size] tensor per frame, in input order."""
+        """One [merged tokens, out_hidden_size] tensor per frame, in input order. With a shared device_turn, every group of passes waits for its turn and for its own end. check_progress runs before a group is prepared and once more when its turn has come."""
+        is_shared = device_turn is not None and device_turn.is_shared
+        if is_shared:
+            turn = device_turn.lock
+            patch_limit = min(self.max_patches_per_forward, MAX_PATCHES_PER_TURN)
+            max_passes = MAX_PASSES_PER_TURN
+        else:
+            turn = nullcontext()
+            patch_limit = self.max_patches_per_forward
+            max_passes = 1
         device = self.embeddings["patch_embedding"].weight.device
         patch_counts = [grid.patch_rows * grid.patch_columns for grid in frame_grids]
         frame_pixels = pixel_values.split(patch_counts)
@@ -154,12 +182,31 @@ class OnevisionEncoder(nn.Module):
             ** (torch.arange(size, dtype=torch.float32, device=device) / size)
             for size in angle_sizes
         ]
-        frame_features: dict[int, torch.Tensor] = {}
+        # note (Yanchuan): a pass takes frames of one patch count, and a group is passes that share a turn, so pictures of many sizes do not wait for a turn each.
+        groups: list[list[list[int]]] = []
+        group_patch_count = 0
         for patch_count, frame_indices in frame_indices_by_patch_count.items():
             # note (Yanchuan): a frame larger than the limit runs alone
-            frames_per_forward = max(1, self.max_patches_per_forward // patch_count)
+            frames_per_forward = max(1, patch_limit // patch_count)
             for start in range(0, len(frame_indices), frames_per_forward):
                 batch_indices = frame_indices[start : start + frames_per_forward]
+                pass_patch_count = patch_count * len(batch_indices)
+                if (
+                    groups
+                    and len(groups[-1]) < max_passes
+                    and group_patch_count + pass_patch_count <= patch_limit
+                ):
+                    groups[-1].append(batch_indices)
+                    group_patch_count += pass_patch_count
+                else:
+                    groups.append([batch_indices])
+                    group_patch_count = pass_patch_count
+        frame_features: dict[int, torch.Tensor] = {}
+        for group in groups:
+            check_progress()
+            # note (Yanchuan): all of this happens before the turn, because a plain lock lets the language model in only if there is work between two turns.
+            pass_inputs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+            for batch_indices in group:
                 positions = torch.stack([frame_positions[i] for i in batch_indices]).to(
                     device
                 )
@@ -182,8 +229,18 @@ class OnevisionEncoder(nn.Module):
                     ]
                 else:
                     patches = torch.cat([frame_pixels[i] for i in batch_indices])
-                features = self.encode_pass(patches, angles.cos(), signed_sines)
-                frame_features.update(zip(batch_indices, features.unbind(0)))
+                pass_inputs.append((patches, angles.cos(), signed_sines))
+            with turn:
+                check_progress()
+                for batch_indices, inputs in zip(group, pass_inputs, strict=True):
+                    frame_features.update(
+                        zip(batch_indices, self.encode_pass(*inputs).unbind(0))
+                    )
+                if is_shared and has_device_streams(device):
+                    # note (Yanchuan): the calls above only queued the work, and the turn is for the time it runs.
+                    torch.get_device_module(device).current_stream(device).synchronize()
+                else:
+                    pass
         return [frame_features[i] for i in range(len(frame_grids))]
 
 
@@ -210,6 +267,8 @@ def encode_visuals(
     *,
     device: torch.device,
     dtype: torch.dtype,
+    device_turn: DeviceTurn | None = None,
+    check_progress: ProgressCheck = always_go_on,
 ) -> list[list[torch.Tensor]]:
     """Encode the visuals of several requests together; returns, for each request, one CPU tensor per frame in input order."""
     visuals = list(chain.from_iterable(visuals_by_request))
@@ -226,8 +285,11 @@ def encode_visuals(
                 pixel_values,
                 torch.cat([visual.patch_positions for visual in visuals]),
                 [grid for visual in visuals for grid in visual.frame_grids],
+                device_turn=device_turn,
+                check_progress=check_progress,
             )
         )
+    check_progress()
     embeddings_by_request: list[list[torch.Tensor]] = []
     for request_visuals in visuals_by_request:
         frame_count = sum(len(visual.frame_grids) for visual in request_visuals)

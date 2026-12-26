@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
+from concurrent.futures import CancelledError
 from pathlib import Path
 
 import torch
@@ -17,6 +18,7 @@ from sglang_omni.models.llava_onevision2_5.constants import (
     DECODE_STAGE,
     ResolvedInputLimit,
 )
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurn, DeviceTurns
 from sglang_omni.models.llava_onevision2_5.engine_builder import (
     LlavaOnevision25EngineBuilder,
 )
@@ -36,6 +38,7 @@ from sglang_omni.models.llava_onevision2_5.request_builders import (
     place_embeddings,
 )
 from sglang_omni.models.llava_onevision2_5.vision_encoder import (
+    MAX_PATCHES_PER_TURN,
     encode_visuals,
     load_vision_encoder,
 )
@@ -135,6 +138,19 @@ def create_preprocessing_scheduler(
     return scheduler
 
 
+class VisionScheduler(SimpleScheduler[StagePayload, StagePayload]):
+    """Encodes the frames of waiting requests together, as many as the encoder takes in one go."""
+
+    device_turn: DeviceTurn | None = None
+
+    def warm_up_serving_thread(self) -> None:
+        # note (Yanchuan): all stages of the process are built by now, so it is known whether the engine has joined the turn.
+        if self.device_turn is not None and self.device_turn.is_shared:
+            self.max_batch_cost = min(self.max_batch_cost, MAX_PATCHES_PER_TURN)
+        else:
+            pass
+
+
 def create_vision_scheduler(
     model_path: str,
     *,
@@ -142,9 +158,14 @@ def create_vision_scheduler(
     gpu_id: int | None = None,
     dtype: str,
     max_batch_size: int,
-) -> SimpleScheduler[StagePayload, StagePayload]:
-    """Encode the frames of waiting requests together, as many as the encoder takes in one go."""
+    device_turns: DeviceTurns | None = None,
+) -> VisionScheduler:
     concrete_device = resolve_concrete_device(device, gpu_id)
+    if device_turns is None or concrete_device.type == "cpu":
+        # note (Yanchuan): the cores of a CPU can serve both stages at once, so nothing has to wait there.
+        device_turn = None
+    else:
+        device_turn = device_turns.join(str(concrete_device))
     encoder_dtype = resolve_dtype(dtype)
     encoder = load_vision_encoder(
         Path(resolve_checkpoint(model_path)),
@@ -156,16 +177,34 @@ def create_vision_scheduler(
         visuals = PreparedRequest.from_dict(payload.data).visuals
         return sum(len(visual.patch_positions) for visual in visuals)
 
+    has_stopped = threading.Event()
+
     def encode_requests(payloads: list[StagePayload]) -> list[StagePayload]:
+        def check_progress() -> None:
+            if has_stopped.is_set() or all(
+                scheduler.is_aborted(payload.request_id) for payload in payloads
+            ):
+                raise CancelledError("nobody waits for these frames any more")
+            else:
+                pass
+
         prepared_requests = [
             PreparedRequest.from_dict(payload.data) for payload in payloads
         ]
-        embeddings_by_request = encode_visuals(
-            encoder,
-            [prepared.visuals for prepared in prepared_requests],
-            device=concrete_device,
-            dtype=encoder_dtype,
-        )
+        try:
+            embeddings_by_request = encode_visuals(
+                encoder,
+                [prepared.visuals for prepared in prepared_requests],
+                device=concrete_device,
+                dtype=encoder_dtype,
+                device_turn=device_turn,
+                check_progress=check_progress,
+            )
+        except CancelledError:
+            # note (Yanchuan): the scheduler holds its last messages while it waits for the next one, which would keep the patches in memory.
+            for payload in payloads:
+                payload.data = None
+            raise
         for payload, prepared, embeddings in zip(
             payloads, prepared_requests, embeddings_by_request, strict=True
         ):
@@ -173,13 +212,43 @@ def create_vision_scheduler(
             payload.data = prepared.to_dict()
         return payloads
 
-    return SimpleScheduler(
+    def encode_batch(
+        payloads: list[StagePayload],
+    ) -> list[StagePayload | CancelledError]:
+        live_payloads: list[StagePayload] = []
+        for payload in payloads:
+            if scheduler.is_aborted(payload.request_id):
+                payload.data = None
+            else:
+                live_payloads.append(payload)
+        try:
+            if live_payloads:
+                encode_requests(live_payloads)
+            else:
+                pass
+        except CancelledError:
+            # note (Yanchuan): this has dropped the data of all of them.
+            pass
+        # note (Yanchuan): the scheduler drops the result of an aborted request, but would log an error of a whole batch as a failure of the stage. An error that was raised would also keep the tensors of the encoder in its traceback.
+        return [
+            (
+                CancelledError("nobody waits for these frames any more")
+                if payload.data is None
+                else payload
+            )
+            for payload in payloads
+        ]
+
+    scheduler = VisionScheduler(
         lambda payload: encode_requests([payload])[0],
-        batch_compute_fn=encode_requests,
+        batch_compute_fn=encode_batch,
         max_batch_size=max_batch_size,
         request_cost_fn=count_patches,
         max_batch_cost=encoder.max_patches_per_forward,
+        shutdown_callback=has_stopped.set,
     )
+    scheduler.device_turn = device_turn
+    return scheduler
 
 
 def create_thinker_scheduler(
@@ -191,6 +260,7 @@ def create_thinker_scheduler(
     server_args_overrides: Mapping[str, JsonValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
     resolved_input_limit: ResolvedInputLimit | None = None,
+    device_turns: DeviceTurns | None = None,
 ) -> OmniScheduler[LlavaOnevision25RequestData]:
     """The language model on SGLang, with one embedding span per frame in each prompt."""
     concrete_device = resolve_concrete_device(device, gpu_id)
@@ -249,6 +319,9 @@ def create_thinker_scheduler(
         result_adapter=finish_request,
         stream_output_builder=stream_token,
         resolved_input_limit=resolved_input_limit,
+        device_turn=(
+            None if device_turns is None else device_turns.join(str(concrete_device))
+        ),
     ).build(
         checkpoint_directory,
         device=concrete_device.type,

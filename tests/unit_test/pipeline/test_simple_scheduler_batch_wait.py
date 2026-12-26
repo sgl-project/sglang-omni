@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from typing import Any
+from unittest.mock import Mock
+
+import pytest
 
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
@@ -111,3 +115,28 @@ def test_late_arrival_joins_batch_once_a_backlog_exists() -> None:
         thread.join(timeout=2.0)
     assert len(results) == 3
     assert max(seen_batches) >= 3, f"straggler did not join: {seen_batches}"
+
+
+def test_a_waiting_scheduler_does_not_hold_the_payload_that_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next message can take long to come, and a payload can be large."""
+    # note (Yanchuan): pytest keeps log records, and this one holds the traceback of the failure.
+    monkeypatch.setattr("sglang_omni.scheduling.simple_scheduler.logger", Mock())
+    scheduler = SimpleScheduler(lambda payload: 1 / 0)
+    payload = threading.Event()
+    payload_reference = weakref.ref(payload)
+    scheduler.inbox.put(IncomingMessage("last", "new_request", payload))
+    del payload
+
+    def next_message() -> IncomingMessage:
+        if scheduler.inbox.empty():
+            assert scheduler.outbox.get_nowait().type == "error"
+            assert payload_reference() is None
+            scheduler.stop()
+        else:
+            pass
+        return scheduler.inbox.get()
+
+    monkeypatch.setattr(scheduler, "next_message", next_message)
+    scheduler.start()

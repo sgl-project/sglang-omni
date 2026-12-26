@@ -22,6 +22,7 @@ from sglang_omni.models.llava_onevision2_5.constants import (
     VISION_ENCODER_STAGE,
     ResolvedInputLimit,
 )
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurns
 
 PACKAGE = "sglang_omni.models.llava_onevision2_5"
 
@@ -75,9 +76,14 @@ class LlavaOnevision25PipelineConfig(PipelineConfig):
         """What the engine and the preprocessing of this pipeline share. The arguments of all stages of a process are sent to it together, so both receive the same object."""
         return ResolvedInputLimit()
 
+    @cached_property
+    def device_turns(self) -> DeviceTurns:
+        """Where the vision encoder and the engine find each other if they run on the same device. It reaches both stages the same way."""
+        return DeviceTurns()
+
     def stage_factory_kwargs(
         self, stage_name: str
-    ) -> dict[str, int | ResolvedInputLimit]:
+    ) -> dict[str, int | ResolvedInputLimit | DeviceTurns]:
         if stage_name == PREPROCESSING_STAGE:
             # note (Yanchuan): preprocessing refuses what the engine could not hold, so both follow the engine's settings. The engine lowers the limit once more if its pool comes out smaller for lack of memory.
             settings = (
@@ -89,8 +95,13 @@ class LlavaOnevision25PipelineConfig(PipelineConfig):
                 "context_length": min(context_length, pool_token_count),
                 "resolved_input_limit": self.resolved_input_limit,
             }
+        elif stage_name == VISION_ENCODER_STAGE:
+            return {"device_turns": self.device_turns}
         elif stage_name == THINKER_STAGE:
-            return {"resolved_input_limit": self.resolved_input_limit}
+            return {
+                "resolved_input_limit": self.resolved_input_limit,
+                "device_turns": self.device_turns,
+            }
         else:
             return {}
 
