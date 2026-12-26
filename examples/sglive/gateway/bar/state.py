@@ -155,6 +155,26 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
+    elif kind == "set_system_volume":
+        volume_percent = action["percent"]
+        description = (
+            f"将系统音量调到 {volume_percent}%"
+            if chinese
+            else f"set system volume to {volume_percent}%"
+        )
+    elif kind == "adjust_system_volume":
+        signed_percent = f"{action['percent']:+d}"
+        description = (
+            f"调整系统音量 {signed_percent} 个百分点"
+            if chinese
+            else f"adjust system volume by {signed_percent} percentage points"
+        )
+    elif kind == "set_system_mute":
+        muted = action["state"] == "muted"
+        if chinese:
+            description = "将系统静音" if muted else "取消系统静音"
+        else:
+            description = "mute system audio" if muted else "unmute system audio"
     elif kind in ("tab", "switch_tab"):
         description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":
