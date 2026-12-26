@@ -394,13 +394,14 @@ func (*cleanupBackend) Info() llm.BackendInfo { return llm.BackendInfo{ID: "clea
 
 // TestCleanupProtocolFallback: tool serialization must never be pasted, while ordinary short words remain unchanged.
 func TestCleanupProtocolFallback(t *testing.T) {
-	for _, test := range []struct{ name, raw, reply, result, problem string }{
-		{"tool reply", "As.", `<|open|>tools<|sep|><|open|>call tool="thinking"<|sep|>discard`, "As.", ProblemLLM},
-		{"response tool", "你好", `<|open|>tools<|sep|><|open|>call tool="response"<|sep|>`, "你好", ProblemLLM},
-		{"single word", "As.", "<output>As.</output>", "As.", ""},
+	for _, test := range []struct{ name, raw, reply, finish, result, problem string }{
+		{"tool reply", "As.", `<|open|>tools<|sep|><|open|>call tool="thinking"<|sep|>discard`, llm.FinishStop, "As.", ProblemLLM},
+		{"response tool", "你好", `<|open|>tools<|sep|><|open|>call tool="response"<|sep|>`, llm.FinishStop, "你好", ProblemLLM},
+		{"single word", "As.", "<output>As.</output>", llm.FinishStop, "As.", ""},
+		{"truncated reasoning", "Keep this transcript.", "<think>unfinished", llm.FinishLength, "Keep this transcript.", ProblemLLM},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			backend := &cleanupBackend{&fakeLLM{text: test.reply, finish: llm.FinishStop, chunk: 1}}
+			backend := &cleanupBackend{&fakeLLM{text: test.reply, finish: test.finish, chunk: 1}}
 			h := newHarness(t, &fakeFile{text: test.raw}, &llm.Client{Backend: backend}, nil)
 			h.speak(h.start(), 5)
 			end := h.rec.wait(t)
@@ -415,34 +416,42 @@ func TestCleanupProtocolFallback(t *testing.T) {
 	}
 }
 
-// TestFallbackCleansInSmallerPieces: when the live
-// clean-up's request fails, the whole-text clean-up at Stop asks in
-// pieces of at most fallbackPieceLimit words (reverted: the default
-// PieceWords pieces, the first of them longer than fallbackPieceLimit).
+// A failed live request caps the fallback at 100 words without raising a smaller configured limit.
 func TestFallbackCleansInSmallerPieces(t *testing.T) {
-	full := strings.Repeat("嗯，那个，我们下周二，呃不对，下周三下午三点开个会，讨论一下预算。", 8)
-	model := &fakeLLM{text: "清理。", err: errors.New("503"), failOn: 1}
-	_, r := newEarlyUnitHarnessRun(t, model, nil)
-	r.hearLive(string([]rune(full)[:33]))
-	waitLiveFor(t, r, "the live clean-up's request fails", func(lp *livePolish) bool { return lp.failed })
-	result, err := liveCleanUp(r, full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "清理。") {
-		t.Errorf("result %q, want the fallback's answers", result)
-	}
-	reqs := model.requests()
-	if len(reqs) < 4 {
-		t.Fatalf("%d requests, want the failed live one and several fallback ones", len(reqs))
-	}
-	for i, req := range reqs[1:] {
-		if n := utf8.RuneCountInString(inputOf(req)); n > fallbackPieceLimit {
-			t.Fatalf("fallback request %d cleans %d runes, over fallbackPieceLimit %d", i+1, n, fallbackPieceLimit)
-		}
-	}
-	def := compose.Pieces(full)
-	if utf8.RuneCountInString(def[0].Text) <= fallbackPieceLimit {
-		t.Fatalf("the fixture does not discriminate: first default piece %d runes", utf8.RuneCountInString(def[0].Text))
+	for _, tc := range []struct {
+		name             string
+		configured, want int
+	}{
+		{"default", 0, 100},
+		{"smaller configured parts", 60, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			full := strings.Repeat("嗯，那个，我们下周二，呃不对，下周三下午三点开个会，讨论一下预算。", 8)
+			model := &fakeLLM{text: "清理。", err: errors.New("503"), failOn: 1}
+			_, r := newEarlyUnitHarnessRun(t, model, nil)
+			r.settings.Tuning.Clean.PartWords = tc.configured
+			r.hearLive(string([]rune(full)[:33]))
+			waitLiveFor(t, r, "the live clean-up's request fails", func(lp *livePolish) bool { return lp.closed })
+			result, err := liveCleanUp(r, full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(result, "清理。") {
+				t.Errorf("result %q, want the fallback's answers", result)
+			}
+			reqs := model.requests()
+			if len(reqs) < 4 {
+				t.Fatalf("%d requests, want the failed live one and several fallback ones", len(reqs))
+			}
+			for i, req := range reqs[1:] {
+				if n := utf8.RuneCountInString(inputOf(req)); n > tc.want {
+					t.Fatalf("fallback request %d cleans %d runes, over the limit of %d", i+1, n, tc.want)
+				}
+			}
+			def := compose.Pieces(full)
+			if utf8.RuneCountInString(def[0].Text) <= tc.want {
+				t.Fatalf("the fixture does not discriminate: first default piece %d runes", utf8.RuneCountInString(def[0].Text))
+			}
+		})
 	}
 }

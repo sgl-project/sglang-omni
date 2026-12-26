@@ -3,6 +3,7 @@ package uitext
 import (
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 )
 
@@ -13,7 +14,7 @@ func TestSpeechModelWords(t *testing.T) {
 		if m.Kind != models.ASR {
 			continue
 		}
-		if ModelLanguages(m.ID) == "" {
+		if ModelLanguagesFor(i18n.CurrentTranslator(), m.ID) == "" {
 			t.Errorf("%s: no languages", m.ID)
 		}
 	}

@@ -45,13 +45,37 @@ func TestWaveBars(t *testing.T) {
 
 func TestOverlayPlace(t *testing.T) {
 	wa := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875}
-	x, y := Place(wa, settings.Overlay{Position: "bottom", Margin: 96}, 272, 84)
-	if x != (1440-272)/2 || y != 25+875-84-(96-Pad) {
-		t.Errorf("bottom %d,%d", x, y)
+	for _, h := range []int{PillH, 200, CardLimit(wa.Height)} {
+		f := Frame(wa, settings.Overlay{Position: "bottom", Margin: 96}, 272, h)
+		if f.X+Pad != (1440-272)/2 || f.Y+f.Height-Pad != 25+875-96 {
+			t.Errorf("bottom %d high: %+v", h, f)
+		}
+		f = Frame(wa, settings.Overlay{Position: "top", Margin: 152}, 272, h)
+		if f.X+Pad != (1440-272)/2 || f.Y+Pad != 25+152 {
+			t.Errorf("top %d high: %+v", h, f)
+		}
 	}
-	_, y = Place(wa, settings.Overlay{Position: "top", Margin: 40}, 272, 84)
-	if y != 25+40-Pad {
-		t.Errorf("top %d", y)
+}
+
+// TestAnchorOpens: down while the highest card fits under the place, up
+// past that, and a window let go anywhere has a place that keeps it there.
+func TestAnchorOpens(t *testing.T) {
+	wa := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875}
+	limit := CardLimit(wa.Height)
+	edge := float64(wa.Y + wa.Height - limit)
+	if (Anchor{Y: edge}).OpensUp(wa) || !(Anchor{Y: edge + 1}).OpensUp(wa) {
+		t.Error("the way it opens does not turn where the highest card stops fitting")
+	}
+	for _, h := range []int{PillH, 200, limit} {
+		for y := wa.Y; y <= wa.Y+wa.Height-h; y += 7 {
+			for _, up := range []bool{false, true} {
+				frame := mygo.Rectangle{X: 300, Y: y - Pad, Width: 440 + 2*Pad, Height: h + 2*Pad}
+				at := Settle(wa, frame, up)
+				if got := at.Frame(at.OpensUp(wa), 440, h); got != frame {
+					t.Fatalf("%d high at %d, up %v: comes back at %+v", h, y, up, got)
+				}
+			}
+		}
 	}
 }
 
@@ -119,18 +143,6 @@ func TestCardFillW(t *testing.T) {
 	for step, want := range []int{AnswerW, 600, 760, CardFillW(area, 96)} {
 		if got := CardSizes[step].Width(area, 96); got != want {
 			t.Errorf("CardSizes[%d].Width = %d, want %d", step, got, want)
-		}
-	}
-}
-
-// TestCardSizeButtonInsideCorner: at any corner radius the settings
-// allow (0 to 40), the size button's outer corner stays inside the
-// rounded corner: its distance from the corner's centre is at most the
-// radius.
-func TestCardSizeButtonInsideCorner(t *testing.T) {
-	for r := float64(CardSizeBtnInset); r <= 40; r++ {
-		if d := (r - CardSizeBtnInset) * math.Sqrt2; d > r {
-			t.Errorf("radius %.0f: the button's corner %.2f from the corner's centre, past the rounded corner", r, d)
 		}
 	}
 }

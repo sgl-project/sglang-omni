@@ -90,7 +90,7 @@ def format_mmmu_prompt(
     """Format an MMMU prompt (multiple-choice or open-ended).
 
     Image placeholders (<image 1>, etc.) are stripped because
-    sglang-omni handles image injection separately via the ``images``
+    sglang-omni handles image injection separately via the images
     request field.
 
     When *instruction_override* is provided for a multiple-choice

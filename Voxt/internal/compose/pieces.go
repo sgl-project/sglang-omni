@@ -80,7 +80,15 @@ type Part struct {
 //
 // note (luojiaxuan): with Input.Before, each part's user message opens with
 // the cleaned text before the input (before.go).
-func BuildParts(in Input) ([]Part, error) {
+func BuildParts(in Input) ([]Part, error) { return buildParts(in, false) }
+
+// GrowingParts is BuildParts for a recording's transcript so far, asked
+// again as it grows (the iOS core's early clean-up): pieces end at a fixed
+// length, not one from the total, so a longer transcript keeps the pieces
+// a shorter one settled, and their early answers stay usable.
+func GrowingParts(in Input) ([]Part, error) { return buildParts(in, true) }
+
+func buildParts(in Input, growing bool) ([]Part, error) {
 	out, err := Build(in)
 	if err != nil {
 		return nil, err
@@ -88,7 +96,11 @@ func BuildParts(in Input) ([]Part, error) {
 	if in.Task != Transcribe {
 		return []Part{{Output: out, Piece: Piece{Text: in.Text}}}, nil
 	}
-	pieces := languagePieces(in.Text, in.PieceLimit)
+	most := in.PieceWords
+	if most <= 0 {
+		most = PieceWords
+	}
+	pieces := languagePieces(in.Text, most, growing)
 	parts := make([]Part, len(pieces))
 	for i, p := range pieces {
 		o, piece := out, in
@@ -146,22 +158,52 @@ var boundaries = []*regexp.Regexp{
 // longer than a piece at its clauses, then its spaces, then anywhere.
 // The pieces are about as long as each other. Joined with their After,
 // they are text, trimmed.
-func Pieces(text string) []Piece {
-	return piecesOf(text, 0)
-}
+func Pieces(text string) []Piece { return PiecesOf(text, PieceWords) }
 
-// piecesOf is Pieces with a piece word cap other than PieceWords
-// (limit <= 0: the default).
-func piecesOf(text string, limit int) []Piece {
+// PiecesOf is Pieces with pieces of at most most words, cut when the text
+// is longer than one (settings.CleanTuning.PartWords; LongWords and
+// PieceWords are both 300).
+func PiecesOf(text string, most int) []Piece { return piecesOf(text, most, false) }
+
+func piecesOf(text string, most int, growing bool) []Piece {
 	text = strings.TrimSpace(text)
-	long, cap := LongWords, PieceWords
-	if limit > 0 {
-		long, cap = limit, limit
-	}
-	if words(text) <= long {
+	if words(text) <= most {
 		return []Piece{{Text: text}}
 	}
-	return pack(text, 0, cap)
+	return pack(text, 0, most, growing)
+}
+
+// Head is the start of text of at most most words, cut where Pieces cuts:
+// after the last sentence that fits, else inside the first sentence at a
+// clause, then a space, then anywhere.
+func Head(text string, most int) string {
+	text = strings.TrimSpace(text)
+	if words(text) <= most {
+		return text
+	}
+	return head(text, 0, most)
+}
+
+func head(text string, level, most int) string {
+	var b strings.Builder
+	n := 0
+	for _, u := range units(text, level) {
+		w := words(u.Text)
+		if n+w <= most {
+			b.WriteString(u.Text + u.After)
+			n += w
+			continue
+		}
+		if n == 0 { // the first unit alone is too long: cut it finer
+			if level+1 < len(boundaries) {
+				return head(u.Text, level+1, most)
+			}
+			r := []rune(u.Text)
+			return string(r[:min(most, len(r))])
+		}
+		break
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // LanguagePieces is Pieces, also cut wherever whole sentences change
@@ -169,13 +211,12 @@ func piecesOf(text string, limit int) []Piece {
 // Chinese, Japanese or Korean apart from runs of other sentences (a
 // Chinese sentence with English words is Chinese; one without letters
 // goes with the run before it), each run cut as Pieces cuts it.
-func LanguagePieces(text string) []Piece {
-	return languagePieces(text, 0)
-}
+func LanguagePieces(text string) []Piece { return LanguagePiecesOf(text, PieceWords) }
 
-// languagePieces is LanguagePieces with a piece word cap other than
-// PieceWords (limit <= 0: the default).
-func languagePieces(text string, limit int) []Piece {
+// LanguagePiecesOf is LanguagePieces with pieces of at most most words.
+func LanguagePiecesOf(text string, most int) []Piece { return languagePieces(text, most, false) }
+
+func languagePieces(text string, most int, growing bool) []Piece {
 	text = strings.TrimSpace(text)
 	var runs []Piece
 	runCJK, runLetters := false, false
@@ -194,11 +235,11 @@ func languagePieces(text string, limit int) []Piece {
 		runCJK, runLetters = cjk, letters
 	}
 	if len(runs) <= 1 {
-		return piecesOf(text, limit)
+		return piecesOf(text, most, growing)
 	}
 	var out []Piece
 	for _, r := range runs {
-		ps := piecesOf(r.Text, limit)
+		ps := piecesOf(r.Text, most, growing)
 		ps[len(ps)-1].After = r.After
 		out = append(out, ps...)
 	}
@@ -217,49 +258,163 @@ func isCJK(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
-// pack cuts text at the boundaries of level and below.
-func pack(text string, level, cap int) []Piece {
-	total := words(text)
-	n := (total + cap - 1) / cap
-	target := total / n
-	var out []Piece
-	var cur strings.Builder
-	size, after := 0, ""
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, Piece{Text: cur.String(), After: after})
-		}
-		cur.Reset()
-		size, after = 0, ""
+// Words is text's length in words as the pieces count it (see words).
+func Words(text string) int { return words(text) }
+
+// Batches groups units of these sizes, in order, the way a long text's
+// pieces are grouped: into about ceil(total/most) groups of about the same
+// size, none above most unless one unit alone is. It returns how many
+// units each group has. A meeting's correction groups its lines with it.
+func Batches(sizes []int, most int) []int { return batches(sizes, nil, nil, most, false) }
+
+// batches is Batches; a unit marked in para ends a paragraph, where a
+// group may end once it is half as long as planned. growing (GrowingParts):
+// groups are planned at half of most whatever the total, so a group ends
+// where it would in any longer list that starts the same. A unit marked in
+// hold does not end a group: the unit after it belongs with it.
+func batches(sizes []int, para, hold []bool, most int, growing bool) []int {
+	total := 0
+	for _, s := range sizes {
+		total += s
 	}
-	for _, u := range units(text, level) {
-		un := words(u.Text)
-		if un > cap {
+	most = max(most, 1)
+	target := total / max((total+most-1)/most, 1)
+	if growing {
+		target = most / 2
+	}
+	var out []int
+	count, size := 0, 0
+	flush := func() {
+		if count > 0 {
+			out = append(out, count)
+		}
+		count, size = 0, 0
+	}
+	for i, un := range sizes {
+		if un > most {
 			flush()
-			var sub []Piece
-			if level+1 < len(boundaries) {
-				sub = pack(u.Text, level+1, cap)
-			} else {
-				sub = hardCut(u.Text, cap)
-			}
-			sub[len(sub)-1].After = u.After
-			out = append(out, sub...)
+			out = append(out, 1)
 			continue
 		}
-		if size+un > cap {
+		if size+un > most {
 			flush()
 		}
-		if cur.Len() > 0 {
-			cur.WriteString(after)
-		}
-		cur.WriteString(u.Text)
+		count++
 		size += un
-		after = u.After
-		if size >= target || strings.Contains(after, "\n\n") && size >= target/2 {
+		if (size >= target || para != nil && para[i] && size >= target/2) && (hold == nil || !hold[i]) {
 			flush()
 		}
 	}
 	flush()
+	return out
+}
+
+// correction opens a sentence that corrects one before it ("不对，…", "前面说的…改成…").
+var correction = regexp.MustCompile(`(?i)^(?:[哦噢嗯呃啊]|oh|uh|um)?[，,\s]*(?:不对|不是[，,]|不[，,]|错了|说错|我是说|等等|应该是|改成|换成|改到|(?:前面|刚才|刚刚|上面|之前)说的|no wait|wait\b|sorry\b|i mean\b|actually\b|scratch that)`)
+
+// holds marks the sentences a growing part may not end with: one of the
+// two before a correction ("…三点。地点在三楼。不对，改成四点。"), so the
+// correction and what it corrects are cleaned in one part, and one of the
+// two before the sentence still being spoken or not said yet, which may
+// turn out to be one (a part settled while recording never changes later).
+func holds(us []Piece) []bool {
+	hold := make([]bool, len(us))
+	if len(us) == 0 {
+		return hold
+	}
+	last := us[len(us)-1].Text
+	ms := boundaries[0].FindAllStringIndex(last, -1)
+	open := len(ms) == 0 || ms[len(ms)-1][1] < len(last)
+	for i := 0; i+1 < len(us); i++ {
+		for k := i + 1; k <= i+2; k++ {
+			hold[i] = hold[i] || k == len(us) || k+1 == len(us) && open || correction.MatchString(us[k].Text)
+		}
+	}
+	for j := range us { // a back-reference holds every sentence from the one it names, which is then cleaned again
+		m := backRef.FindStringSubmatch(us[j].Text)
+		if m == nil {
+			continue
+		}
+		if t := referred(us[:j], m[1]); t >= 0 {
+			for i := t; i < j; i++ {
+				hold[i] = true
+			}
+		}
+	}
+	return hold
+}
+
+// backRef is a correction that names what it corrects ("前面说的评审会时间，改成…"): the name, up to the
+// first clause mark or verb, is group 1. Without that end the name may still be growing.
+var backRef = regexp.MustCompile(`^(?:[哦噢嗯呃啊])?[，,\s]*(?:前面|刚才|刚刚|上面|之前)(?:说|提|讲)到?的\s*(.+?)\s*(?:[，,、：:]|改成|换成|改到|改为|应该|要改)`)
+
+// referred is the latest sentence of us that shares the longest run of letters and digits with name (at least 2),
+// or -1: the speaker's name for a value ("评审会时间") rarely repeats the sentence that holds it ("评审会定在三点").
+func referred(us []Piece, name string) int {
+	key := []rune(strings.ToLower(name))
+	best, at := 2, -1
+	for t, u := range us {
+		if n := commonRun(key, []rune(strings.ToLower(u.Text))); n >= best {
+			best, at = n, t
+		}
+	}
+	return at
+}
+
+// commonRun is the length of the longest run of letters or digits found in both a and b.
+func commonRun(a, b []rune) int {
+	best := 0
+	prev := make([]int, len(b)+1)
+	for _, x := range a {
+		cur := make([]int, len(b)+1)
+		for k, y := range b {
+			if x == y && (unicode.IsLetter(x) || unicode.IsDigit(x)) {
+				cur[k+1] = prev[k] + 1
+				best = max(best, cur[k+1])
+			}
+		}
+		prev = cur
+	}
+	return best
+}
+
+// pack cuts text at the boundaries of level and below, grouping its units
+// with batches; a unit longer than most is cut at the next level.
+func pack(text string, level, most int, growing bool) []Piece {
+	us := units(text, level)
+	sizes, para := make([]int, len(us)), make([]bool, len(us))
+	for i, u := range us {
+		sizes[i], para[i] = words(u.Text), strings.Contains(u.After, "\n\n")
+	}
+	var hold []bool
+	if growing && level == 0 {
+		hold = holds(us)
+	}
+	var out []Piece
+	i := 0
+	for _, k := range batches(sizes, para, hold, most, growing) {
+		group := us[i : i+k]
+		i += k
+		if k == 1 && sizes[i-1] > most {
+			var sub []Piece
+			if level+1 < len(boundaries) {
+				sub = pack(group[0].Text, level+1, most, growing)
+			} else {
+				sub = hardCut(group[0].Text, most)
+			}
+			sub[len(sub)-1].After = group[0].After
+			out = append(out, sub...)
+			continue
+		}
+		var b strings.Builder
+		for j, u := range group {
+			if j > 0 {
+				b.WriteString(group[j-1].After)
+			}
+			b.WriteString(u.Text)
+		}
+		out = append(out, Piece{Text: b.String(), After: group[k-1].After})
+	}
 	if len(out) > 0 {
 		out[len(out)-1].After = ""
 	}
@@ -294,14 +449,14 @@ func units(text string, level int) []Piece {
 
 // hardCut cuts text into pieces of equal length, the last resort, never
 // inside a snippet's mark.
-func hardCut(text string, cap int) []Piece {
+func hardCut(text string, most int) []Piece {
 	var at []int // the byte each rune starts at, and the end
 	for i := range text {
 		at = append(at, i)
 	}
 	runes := len(at)
 	at = append(at, len(text))
-	n := (runes + cap - 1) / cap
+	n := (runes + most - 1) / most
 	size := (runes + n - 1) / n
 	var out []Piece
 	for i := 0; i < runes; {

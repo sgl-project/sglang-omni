@@ -92,7 +92,8 @@ type Scene struct {
 
 // Input is everything a request is built from.
 type Input struct {
-	Task Task
+	Task       Task
+	PieceWords int // a Transcribe part's most words (BuildParts); 0: PieceWords
 	// Cleanup and Structure are the capability layers the feature has on
 	// (settings.Transcribe.Cleanup, Structure; Structure only for
 	// Transcribe).
@@ -101,9 +102,12 @@ type Input struct {
 	// TaskPrompt is the user's addition to the task's rules
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
-	// KeepTarget leaves {{TARGET_LANGUAGE}} as written, for the built-in
-	// prompt the feature page lets the user edit.
-	KeepTarget bool
+	// KeepVariables leaves {{TARGET_LANGUAGE}} and the user's languages as
+	// written, for the built-in rules Settings lets the user edit.
+	KeepVariables bool
+	// NoRules leaves the feature's own rules out, the user's and the
+	// built-in ones: the test without them.
+	NoRules bool
 	// Scene is the matched app enhancement group; nil for none.
 	Scene *Scene
 	// Dictionary is the user's personal dictionary, Markdown notes
@@ -135,10 +139,6 @@ type Input struct {
 	// context of a block of a dictation cleaned up while it is spoken
 	// (before.go). "" for none: Text is the whole dictation.
 	Before string
-	// PieceLimit caps the words of one piece (Transcribe with parts);
-	// 0 cuts at PieceWords (default). Only the live clean-up's fallback
-	// sets it: smaller pieces answer sooner after a failure.
-	PieceLimit int
 	// Selected: Translate's Text is selected text, not speech (no clean-up,
 	// its form kept).
 	Selected bool
@@ -275,8 +275,12 @@ func Build(in Input) (Output, error) {
 	}
 	set := TemplateSet(in.MainLanguage)
 	vars := Variables(in, set)
-	if in.KeepTarget {
-		vars["TARGET_LANGUAGE"] = "{{TARGET_LANGUAGE}}"
+	if in.KeepVariables {
+		for name, value := range vars {
+			if value != "" {
+				vars[name] = "{{" + name + "}}"
+			}
+		}
 	}
 	var parts, layers []string
 	add := func(layer, text string) {
@@ -307,7 +311,7 @@ func Build(in Input) (Output, error) {
 		return Render(template(set, name), vars, x)
 	}
 
-	if full := strings.TrimSpace(in.TaskPrompt); full != "" {
+	if full := strings.TrimSpace(in.TaskPrompt); full != "" || in.NoRules {
 		return buildFullPrompt(in, set, vars, flags, full)
 	}
 
@@ -362,10 +366,8 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
+	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
 	if len(distinctTerms(in.Glossary)) <= GlossaryAllUpTo {
 		if g != "" {
@@ -378,6 +380,9 @@ func Build(in Input) (Output, error) {
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	switch {
 	case in.Task == Rewrite && in.Answer:
@@ -409,6 +414,20 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	return out, nil
+}
+
+// CleanupRules is Transcribe's clean-up layer as Build writes it.
+func CleanupRules(in Input) string {
+	set := TemplateSet(in.MainLanguage)
+	return strings.TrimSpace(Render(template(set, "cleanup"), Variables(in, set), map[string]string{"FOR_TRANSCRIBE": "1"}))
+}
+
+// withGlossary is a user message msg after the glossary block, if any.
+func (o Output) withGlossary(msg string) string {
+	if o.Glossary == "" {
+		return msg
+	}
+	return o.Glossary + "\n\n" + msg
 }
 
 // RewriteMessage is Rewrite's user message, in one fixed order: the

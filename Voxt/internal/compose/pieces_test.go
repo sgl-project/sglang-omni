@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -216,39 +217,40 @@ func TestPiecesKeepMarks(t *testing.T) {
 	}
 }
 
-// TestBuildPartsPieceLimit: an input's PieceLimit caps each piece's
-// words (reverted: the pieces ignore it and follow PieceWords).
-func TestBuildPartsPieceLimit(t *testing.T) {
-	text := strings.Repeat("嗯，那个，我们下周二，呃不对，下周三下午三点开个会，讨论一下预算。", 20)
-	in := Input{Task: Transcribe, Cleanup: true, Text: text}
-	limited, err := BuildParts(in)
-	if err != nil {
-		t.Fatal(err)
+// TestBatchesArePieces: Batches groups units as PiecesOf groups a text's
+// sentences, so a meeting's lines go to the model in parts of the same
+// size as a dictation's.
+func TestBatchesArePieces(t *testing.T) {
+	var lines []string
+	var sizes []int
+	for i := range 40 {
+		l := strings.TrimSpace(strings.Repeat("word ", 5+i*7%23)) + "."
+		lines, sizes = append(lines, l), append(sizes, Words(l))
 	}
-	if len(limited) != 3 {
-		t.Fatalf("no PieceLimit: %d parts, want three at PieceWords", len(limited))
-	}
-	in.PieceLimit = 100
-	parts, err := BuildParts(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(parts) < 7 {
-		t.Fatalf("PieceLimit 100: %d parts, want at least 7", len(parts))
-	}
-	for i, p := range parts {
-		if n := words(p.Text); n > 100 {
-			t.Fatalf("part %d has %d words, over 100", i, n)
+	for _, most := range []int{30, 100, PieceWords, 5000} {
+		var got []int
+		for _, p := range PiecesOf(strings.Join(lines, "\n"), most) {
+			got = append(got, len(strings.Split(p.Text, "\n")))
+		}
+		if want := Batches(sizes, most); !slices.Equal(got, want) {
+			t.Errorf("most %d: pieces of %v lines, Batches %v", most, got, want)
 		}
 	}
-	var joined strings.Builder
-	for i, p := range parts {
-		if i > 0 {
-			joined.WriteString(p.After)
-		}
-		joined.WriteString(p.Text)
+	if got := Batches([]int{5, 50, 5}, 10); !slices.Equal(got, []int{1, 1, 1}) {
+		t.Errorf("a unit longer than most: %v, want a group of its own", got)
 	}
-	if strings.TrimSpace(joined.String()) != strings.TrimSpace(text) {
-		t.Errorf("pieces do not join back to the input")
+}
+
+// TestHeadFillsItsWords: Head keeps as many whole sentences as fit, not
+// the first of equal pieces, in English and in Chinese.
+func TestHeadFillsItsWords(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{strings.Repeat("One two three four five. ", 5), strings.TrimSpace(strings.Repeat("One two three four five. ", 4))},
+		{strings.Repeat("一二三四五。", 5), strings.Repeat("一二三四五。", 3)}, // 。 is a word too
+		{"一二三四五六七八九十一二三四五六七八九十一二三", "一二三四五六七八九十一二三四五六七八九十一二"},
+	} {
+		if got := Head(c.text, 22); got != c.want {
+			t.Errorf("Head(%q, 22) = %q, want %q", c.text, got, c.want)
+		}
 	}
 }
