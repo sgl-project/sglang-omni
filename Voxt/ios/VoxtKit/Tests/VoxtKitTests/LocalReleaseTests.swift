@@ -32,6 +32,13 @@ import Testing
         #expect(new.text == "我觉得预算得再加一点，增加十个百分点。" && new.degraded != true)
     }
 
+    // The mark the rules put back is in the text the user gets, with the answer in tags or not.
+    @Test(arguments: ["<output>这个今天能上线吗。我等你消息。</output>", "这个今天能上线吗。我等你消息。"])
+    func aRestoredQuestionMarkReachesTheUser(answer: String) async throws {
+        let new = try await run("嗯，这个今天能上线吗？我等你消息。", answer: answer, keepMeaning: true)
+        #expect(new.text == "这个今天能上线吗？我等你消息。" && new.degraded != true, "\(new)")
+    }
+
     // The release rules run with keepMeaning off too: a changed card number keeps its part.
     @Test func changedDigitsKeepThePart() async throws {
         let speech = "卡号是六二二九七四六幺零三五。"
