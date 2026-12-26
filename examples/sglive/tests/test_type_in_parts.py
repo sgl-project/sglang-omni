@@ -238,6 +238,58 @@ def test_a_field_that_stops_answering_is_reported(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+def test_maxlength_rejects_the_first_part_and_allows_a_shorter_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
+        assert "key Tab" not in texts[1]
+        assert "inserted" not in runner.metrics[1].action
+        assert await page.input_value("textarea") == "A😀B"
+        assert await page.input_value("input") == ""
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST + '"\nkey Tab\n']
+    html = FIELDS.replace("<textarea ", "<textarea maxlength=4 ")
+    replies = [pieces, ['type_json "A😀B"\n'], ["done Written"]]
+    run_typing(monkeypatch, replies, AsyncMock(), check, html)
+
+
+def test_maxlength_preserves_the_parts_already_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix = ""
+
+    async def between(page: Page, runner: Executor) -> None:
+        nonlocal prefix
+        prefix = await page.input_value("textarea")
+        assert len(prefix) > len(FIRST) and (FIRST + REST).startswith(prefix)
+        await page.locator("textarea").evaluate(
+            "field=>field.maxLength=field.value.length+1"
+        )
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        assert await page.input_value("textarea") == prefix
+        assert await page.evaluate("document.activeElement.matches('textarea')")
+        assert runner.metrics[-1].action["text"] == prefix
+        assert prefix in texts[1] and "maxlength" in texts[1]
+        assert "Thursday" not in texts[1] and "key Tab" not in texts[1]
+        feedback = next(event for event in events if event["type"] == "action_feedback")
+        assert feedback["status"] == "failed" and "maxlength" in feedback["message"]
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST, '"\nkey Tab\n']
+    run_typing(monkeypatch, [pieces, ["done Checked"]], between, check)
+
+
 def test_the_rest_never_goes_into_another_field(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

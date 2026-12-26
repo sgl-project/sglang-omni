@@ -113,7 +113,7 @@ def stub_playwright(
     headed: bool = False,
     profile: bool = False,
 ) -> None:
-    pages = [AsyncMock(), AsyncMock()]
+    pages = [AsyncMock(on=Mock()), AsyncMock(on=Mock())]
     if fail == "goto_second_tab":
         pages[1].goto = AsyncMock(side_effect=RuntimeError("goto"))
 

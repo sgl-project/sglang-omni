@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 from gateway import config
 from gateway.executor.prompts import SYSTEM_PROMPT
+from gateway.model_profiles import model_profile
 from pydantic import JsonValue
 
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
@@ -48,14 +49,6 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def uses_sglang_extensions(model: str) -> bool:
-    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
-    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
-    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return not name.startswith("gpt-") or name.startswith("gpt-oss")
-
-
 def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     """RFC 7386, as Voxt applies the request settings of a service."""
     merged = dict(document)
@@ -70,15 +63,6 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def rejects_custom_temperature(model: str) -> bool:
-    """Whether the maker's hosted API for this model only accepts the default temperature (1), rejecting any
-    other value outright. True of OpenAI's gpt-6 family and Moonshot's Kimi K3; gpt-4o and gpt-5 still accept
-    temperature 0.
-    """
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith(("gpt-6", "kimi-k3"))
-
-
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
@@ -87,18 +71,19 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
     shape = config.request_shape
-    if shape or not uses_sglang_extensions(body["model"]):
+    profile = model_profile(body["model"])
+    if shape or not profile.sglang_extensions:
         if not reasoning:
             body.pop("chat_template_kwargs", None)
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
-    if rejects_custom_temperature(body["model"]):
+    if not profile.custom_temperature:
         body.pop("temperature", None)
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
         return merge_patch(body, shape.extra_body)
-    elif not uses_sglang_extensions(body["model"]) and "max_tokens" in body:
+    elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
 

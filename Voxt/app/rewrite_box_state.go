@@ -136,15 +136,20 @@ func (a *app) cardVoice(recording bool) cardVoiceState {
 }
 
 func (a *app) boxActions() rewriteBoxActions {
+	slot, last := a.slot, a.box.last
 	return rewriteBoxActions{
+		current:   func() bool { return a.box.open && a.slot == slot && a.box.last == last },
 		viewState: a.boxViewState,
 		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
 		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, resetPlace: a.resetVoicePlace, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
 		dismissTip: a.dismissBoxTip, fit: a.boxFit, drawn: a.syncBoxMaterial,
 		textChanged: func(text string) {
-			if !a.box.open {
+			if !a.box.open || a.slot != slot || a.box.last != last {
 				return
+			}
+			if text != "" {
+				a.beginNextBoxInput()
 			}
 			a.box.text = text
 			a.boxShare.store(a.boxTextContent(), a.box.images)
@@ -365,7 +370,10 @@ func (a *app) boxFace() (int, int) {
 	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
 		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
 	}
-	return w, a.boxFitHeight()
+	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
+		w = a.sessionWidth(a.box.area)
+	}
+	return fitSessionFace(w, a.boxFitHeight(), a.box.area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no

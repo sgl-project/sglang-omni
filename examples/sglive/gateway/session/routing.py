@@ -18,6 +18,7 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
 from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import TITLE_TIMEOUT_S
+from gateway.model_profiles import model_profile
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -477,8 +478,14 @@ class Routing:
         )
         return executor
 
+    def start_connecting(self) -> None:
+        if self.connecting is None or self.connecting.done():
+            self.connecting = asyncio.create_task(self.connect_early())
+        else:
+            pass
+
     async def connect_early(self) -> None:
-        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        """Opens the connections of the router and the first step while the user is still talking or typing; listing the models costs no tokens."""
         separate = VISION_URL != EXECUTOR_URL
         servers = (
             (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
@@ -497,7 +504,7 @@ class Routing:
                     timeout=CONNECT_TIMEOUT_S,
                 )
                 for url, model, key_variable in servers
-                if not is_own_server(url) and not model.startswith("claude-")
+                if not is_own_server(url) and not model_profile(model).anthropic_api
             ),
             return_exceptions=True,
         )
@@ -536,7 +543,12 @@ class Routing:
         self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.delegate_received_at = None
+        previous_executor = self.executor
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        if previous_executor is not None and previous_executor is not self.executor:
+            previous_executor.is_superseded = True
+        else:
+            pass
         self.executor.click_count = click_count
         if self.composing:
             self.executor.may_act.clear()
@@ -1376,6 +1388,7 @@ class Routing:
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}
+        answer = ""
         try:
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
@@ -1434,6 +1447,27 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif kind in ("set_system_volume", "adjust_system_volume"):
+                volume_percent = page.set_system_volume(
+                    action["percent"], relative=kind == "adjust_system_volume"
+                )
+                result["volume_percent"] = volume_percent
+                answer = (
+                    f"当前系统音量为 {volume_percent}%。"
+                    if CJK_CHARACTER.search(self.task_text or "")
+                    else f"System volume is {volume_percent}%."
+                )
+            elif kind == "set_system_mute":
+                muted = page.set_system_mute(action["state"] == "muted")
+                result["muted"] = muted
+                if CJK_CHARACTER.search(self.task_text or ""):
+                    answer = "系统已静音。" if muted else "已取消系统静音。"
+                else:
+                    answer = (
+                        "System audio is muted."
+                        if muted
+                        else "System audio is unmuted."
+                    )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
@@ -1480,7 +1514,7 @@ class Routing:
         done = {
             "type": "done",
             "status": "completed",
-            "answer": "",
+            "answer": answer,
             "dictation": self.dictating,
         }
         await self.hooks.on_executor_event(done)

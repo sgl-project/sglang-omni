@@ -40,6 +40,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
     async def run_task(
         self,
         *,
+        event_driven: bool = False,
         loads: httpx.Response = httpx.Response(404),
         shots: Iterator[bytes] | None = None,
         **fields: str,
@@ -88,6 +89,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         with (
             patch.object(browser, "DRAFT_STEPS", True),
+            patch.object(executor, "EVENT_DRIVEN", event_driven),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
@@ -99,13 +101,26 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         return early, steps, agent.metrics
 
     async def test_settle_prefills_the_next_step(self) -> None:
-        early, steps, metrics = await self.run_task()
-        self.assertEqual(self.bearers, ["Bearer key"] * 7)
-        # One early request a settle, since the page shows the same frame all through it.
-        self.assertEqual(early, steps[1:])
-        self.assertEqual(len(steps), 3)
-        self.assertIn("NO EFFECT", steps[1]["messages"][1]["content"][1]["text"])
-        self.assertEqual([metric.prefilled for metric in metrics], [False, True])
+        for event_driven in (False, True):
+            with self.subTest(event_driven=event_driven):
+                early, steps, metrics = await self.run_task(event_driven=event_driven)
+                self.assertEqual(self.bearers, ["Bearer key"] * 7)
+                # One early request a settle, since the page shows the same frame all through it.
+                self.assertEqual(early, steps[1:])
+                self.assertEqual(len(steps), 3)
+                self.assertIn(
+                    "NO EFFECT", steps[1]["messages"][1]["content"][1]["text"]
+                )
+                self.assertEqual(
+                    [metric.prefilled for metric in metrics], [False, True]
+                )
+                for request in steps[1:]:
+                    self.assertEqual(
+                        request["messages"][0]["content"].count(
+                            executor.WAIT_INSTRUCTION
+                        ),
+                        int(event_driven),
+                    )
 
     async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
         with patch.dict(
@@ -125,12 +140,12 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
-    async def test_moving_screen_costs_two_prefills_a_settle(self) -> None:
+    async def test_moving_screen_cancels_without_replacement(self) -> None:
         # Each screen is seen by the step and again right before its click; the three early frames between two are of neither.
         shades = (0, 0, 25, 50, 75, 100, 100, 125, 150, 175, 200)
         shots = iter([jpeg(shade) for shade in shades])
         early, steps, metrics = await self.run_task(shots=shots)
-        self.assertEqual((len(early), len(steps)), (4, 3))
+        self.assertEqual((len(early), len(steps)), (2, 3))
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
@@ -323,7 +338,13 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         page.evaluate = AsyncMock(return_value=None)
         tabs = Tabs([page])
         agent = Executor("", "test", tabs, AsyncMock(), AsyncMock())
-        agent.prefill = MagicMock()
+        agent.prefill = MagicMock(
+            frames_at_s=executor_prefill.PREFILL_AT_S,
+            waits_for_still_page=False,
+            drafts=True,
+        )
+        self.warm = agent.prefill.warm
+        self.close = agent.prefill.close
         for request, _ in requests:
             tabs.expect(request)
         with patch.object(browser, "SETTLE_S", 0.4):
@@ -331,6 +352,8 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_page_that_has_answered_gets_no_more_time(self) -> None:
         self.assertEqual(await self.settle([50, 100, 100]), jpeg(100))
+        self.warm.assert_called_once()
+        self.close.assert_called_once()
 
     async def test_a_page_that_has_not_answered_gets_the_whole_time(self) -> None:
         request = MagicMock()
@@ -347,3 +370,11 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(tabs_module, "ANSWER_S", 0):
             shot = await self.settle([50, 50, 50], [(MagicMock(), 0)])
         self.assertEqual(shot, jpeg(50))
+        self.assertEqual(self.warm.call_count, 2)
+        self.close.assert_not_called()
+        self.assertEqual(
+            self.warm.call_args.args[0]["messages"][1]["content"][0]["image_url"][
+                "url"
+            ],
+            executor_requests.data_url(jpeg(50)),
+        )

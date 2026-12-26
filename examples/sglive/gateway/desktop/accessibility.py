@@ -748,18 +748,51 @@ def selection(element: AXUIElementRef) -> tuple[int, int] | None:
     return (span[0], span[1]) if valid else None
 
 
-async def wait_for_insert(
-    element: AXUIElementRef, before: tuple[int | None, tuple[int, int] | None]
-) -> None:
-    """An app can answer that it inserted the text and drop it."""
-    if before == (None, None):
-        return
+@dataclass(frozen=True, kw_only=True)
+class PendingInsert:
+    """What the field reported before accepting a write that may still arrive."""
+
+    element: AXUIElementRef
+    state: tuple[int | None, tuple[int, int] | None]
+    text: str | None
+
+    def needs_paste(self, focus: AXUIElementRef | None, text: str) -> bool:
+        if focus != self.element:
+            raise PlaywrightError("Text focus changed before paste")
+        else:
+            check_input(self.element, for_typing=True)
+        state = text_state(self.element)
+        if any(old is not None and new is None for old, new in zip(self.state, state)):
+            raise Unanswered(
+                "The app stopped reporting the text state; not repeating the insertion"
+            )
+        else:
+            current = attribute(self.element, "AXValue")
+        if self.text is None or not isinstance(current, str):
+            pass
+        elif state != self.state or current != self.text:
+            return False
+        elif self.state[1] is not None or text not in current:
+            return True
+        else:
+            # Note (ethanzhao): Without the selection, replacing text with itself looks like a dropped write.
+            pass
+        raise Unanswered("The app accepted the text but did not enter it within 1 s")
+
+
+async def wait_for_insert(pending: PendingInsert) -> bool:
+    """Return False only when an observable field stayed unchanged for one second."""
+    if pending.state == (None, None):
+        return True
+    else:
+        pass
     for _ in range(40):
-        if text_state(element) != before:
-            return
-        await asyncio.sleep(0.025)
-    # A slow app may still enter it.
-    raise Unanswered("The app accepted the text but did not enter it within 1 s")
+        # Note (ethanzhao): An app can replace the field after an edit, leaving the old one unreadable.
+        if text_state(pending.element) != pending.state:
+            return True
+        else:
+            await asyncio.sleep(0.025)
+    return False
 
 
 def text_state(

@@ -4996,6 +4996,67 @@ def abort_from_stage_thread(scheduler: OmniScheduler, request_id: str) -> None:
     assert thread_errors == []
 
 
+@pytest.mark.parametrize(
+    "tp_size,recheck,expected",
+    [(1, True, ["first", "second"]), (1, False, ["first"]), (2, True, ["first"])],
+)
+def test_scheduler_admits_arrivals_before_prefill_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, recheck: bool, expected: list[str]
+) -> None:
+    install_tp_broadcast(monkeypatch)
+    scheduler = tp_rank_scheduler(0, tp_size, "idle")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.get_next_batch_to_run = Mock(side_effect=StopIteration)
+    admitted: list[str] = []
+
+    def admit(payloads: list[StagePayload]) -> None:
+        admitted.extend(payload.request_id for payload in payloads)
+        if len(admitted) == 1:
+            scheduler.recheck_inbox_before_prefill = recheck
+            scheduler.enqueue(
+                IncomingMessage("second", "new_request", new_stage_payload("second"))
+            )
+        else:
+            pass
+
+    scheduler.process_input_requests = admit
+    scheduler.enqueue(
+        IncomingMessage("first", "new_request", new_stage_payload("first"))
+    )
+    with pytest.raises(StopIteration):
+        scheduler.event_loop_normal()
+    assert admitted == expected
+
+
+@pytest.mark.parametrize("tp_size", [1, 2])
+def test_normal_loop_finishes_the_current_tp_step_on_shutdown(tp_size: int) -> None:
+    scheduler = tp_rank_scheduler(0, tp_size, "idle")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    payload = new_stage_payload("in-flight")
+
+    def receive_during_shutdown() -> list[StagePayload]:
+        scheduler.running = False
+        return [payload]
+
+    scheduler.recv_requests = receive_during_shutdown
+    scheduler.process_input_requests = Mock()
+    scheduler.get_next_batch_to_run = lambda: scheduler.running_batch
+    scheduler.run_batch = Mock()
+    scheduler.process_batch_result = Mock()
+    scheduler.event_loop_normal()
+
+    if tp_size == 1:
+        scheduler.process_input_requests.assert_not_called()
+        scheduler.run_batch.assert_not_called()
+    else:
+        scheduler.process_input_requests.assert_called_once_with([payload])
+        scheduler.run_batch.assert_called_once_with(scheduler.running_batch)
+
+
 @pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize(
     "timeout_env,placement",
