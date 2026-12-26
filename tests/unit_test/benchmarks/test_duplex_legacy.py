@@ -1241,6 +1241,7 @@ def test_v15_recorder_records_a_legacy_profile(
     assert legacy_config["tail_s"] == TAIL_S
     assert legacy_config["barge_in_cut"] == LEGACY_BARGE_IN_CUT
     assert "session_end" in legacy_config
+    assert manifest["config"]["end_of_input"]["rule"] == legacy_config["session_end"]
     result = json.loads((run / "run.json").read_text())
     assert result["load"]["concurrency"] == concurrency
     variant = result["samples"][0]["variants"]["overlap"]
@@ -1267,6 +1268,14 @@ def test_v15_recorder_rejects_inconsistent_protocol_arguments(tmp_path: Path) ->
     assert error.value.code == 2
     with pytest.raises(ValueError, match="required by legacy-protocol profiles"):
         v15_main(base + ["--output", str(tmp_path / "missing")] + RECORD_ARGS)
+    with pytest.raises(ValueError, match="--end-wait"):
+        v15_main(
+            base
+            + ["--output", str(tmp_path / "end-wait")]
+            + RECORD_ARGS
+            + ["--turn-detection", '{"type": "server_vad"}', "--end-wait", "1"]
+        )
+    assert not (tmp_path / "end-wait").exists()
     with pytest.raises(ValueError, match="rejected by native ones"):
         v15_main(
             base
