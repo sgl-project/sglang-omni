@@ -147,6 +147,26 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	return out, nil
 }
 
+// DiarizeFile transcribes a whole recording (PCM16 mono at
+// asr.SampleRate) with speaker labels, for `Voxt transcribe --speakers`
+// (internal/fileasr): diarizeTrack over the speech a Cutter hears.
+func DiarizeFile(ctx context.Context, d asr.Diarizer, req asr.FileRequest, pcm []byte, onProgress func(float64)) ([]Segment, error) {
+	var c Cutter
+	var speech []vad.Segment
+	samples := func(t time.Duration) int { return int(t * asr.SampleRate / time.Second) }
+	note := func(us []Utterance) {
+		for _, u := range us {
+			speech = append(speech, vad.Segment{Start: samples(u.Start), End: samples(u.End)})
+		}
+	}
+	const step = 60 * asr.SampleRate * 2 // a minute at a time: the cutter copies what it hears
+	for off := 0; off < len(pcm); off += step {
+		note(c.Push(pcm[off:min(off+step, len(pcm))]))
+	}
+	note(c.Flush())
+	return diarizeTrack(ctx, SourceSystem, d, req, asr.SampleRate, pcm, speech, onProgress)
+}
+
 // labeledLine uses recording time, not the current request's clock.
 type labeledLine struct {
 	words      []string

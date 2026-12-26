@@ -20,6 +20,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
@@ -35,7 +36,7 @@ func (a *app) openTranscribeSocket() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	srv := &fileasr.Server{Open: a.fileRecognizer, Done: a.logFileTranscription}
+	srv := &fileasr.Server{Open: a.fileRecognizer, OpenSpeakers: a.fileDiarizer, Done: a.logFileTranscription}
 	go func() {
 		if err := srv.Serve(ctx, ln); err != nil {
 			log.Printf("transcribe socket: %v", err)
@@ -53,9 +54,49 @@ func (a *app) closeTranscribeSocket() {
 }
 
 // fileRecognizer is Transcribe's speech model with the language hint of
-// dictation, or lang when the command gives one. It reads the settings
-// on the main thread.
+// dictation, or lang when the command gives one.
 func (a *app) fileRecognizer(ctx context.Context, languageTag string) (fileasr.Recognize, error) {
+	id, languageTag, err := a.fileModel(ctx, languageTag)
+	if err != nil {
+		return nil, err
+	}
+	prov, _, err := a.local.ASR(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, pcm []byte) (string, error) {
+		res, err := asr.Recognize(ctx, prov, pcm, languageTag, nil, "", asr.Feed{})
+		return lang.RenderChineseScript(res.Text, languageTag), err
+	}, nil
+}
+
+// fileDiarizer is fileRecognizer for --speakers: Transcribe's speech
+// model when it is MOSS-Transcribe-Diarize, the one model that tells
+// speakers apart (as meetingDiarizer), and an error naming it otherwise.
+func (a *app) fileDiarizer(ctx context.Context, languageTag string) (asr.Diarizer, asr.FileRequest, error) {
+	id, languageTag, err := a.fileModel(ctx, languageTag)
+	if err != nil {
+		return nil, asr.FileRequest{}, err
+	}
+	needs := errors.New("--speakers needs MOSS-Transcribe-Diarize as Transcribe's speech model: choose it on Voxt's Speech models page")
+	if id != models.ASRMoss {
+		return nil, asr.FileRequest{}, needs
+	}
+	prov, opened, err := a.local.ASR(ctx, id)
+	if err != nil {
+		return nil, asr.FileRequest{}, err
+	}
+	d, ok := prov.(asr.Diarizer)
+	if !ok || opened.ID != models.ASRMoss {
+		return nil, asr.FileRequest{}, needs
+	}
+	return d, asr.FileRequest{Format: "pcm", SampleRate: asr.SampleRate, Lang: languageTag}, nil
+}
+
+// fileModel is the id of Transcribe's speech model and the language
+// hint: languageTag, or dictation's when it is empty. It reads the
+// settings on the main thread.
+func (a *app) fileModel(ctx context.Context, languageTag string) (id, hint string, err error) {
 	type pick struct {
 		id, lang string
 		ok       bool
@@ -69,22 +110,15 @@ func (a *app) fileRecognizer(ctx context.Context, languageTag string) (fileasr.R
 	select {
 	case p = <-ch:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", "", ctx.Err()
 	}
 	if !p.ok {
-		return nil, errors.New("no speech model is installed for Transcribe: set one up on Voxt's Speech models page")
+		return "", "", errors.New("no speech model is installed for Transcribe: set one up on Voxt's Speech models page")
 	}
 	if languageTag == "" {
 		languageTag = p.lang
 	}
-	prov, _, err := a.local.ASR(ctx, p.id)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context, pcm []byte) (string, error) {
-		res, err := asr.Recognize(ctx, prov, pcm, languageTag, nil, "", asr.Feed{})
-		return lang.RenderChineseScript(res.Text, languageTag), err
-	}, nil
+	return p.id, languageTag, nil
 }
 
 // logFileTranscription notes a `Voxt transcribe` in the logs, without

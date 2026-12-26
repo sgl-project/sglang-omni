@@ -167,6 +167,7 @@ Stopping or cancelling a warm dictation while it starts releases the microphone	
 A meeting started just after a dictation reads the held headset and leaves no hold	L	testAMeetingAfterADictationReadsTheHeldInputAndLeavesNoHold	Meeting audio from the real microphone is checked in docs/manual-test.md, 9.3c
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
+Command-line transcription: speaker labels	L	TestTranscribeSpeakersNeedsTheDiarizingModel	The real MOSS-Transcribe-Diarize on a long recording is checked by hand only
 Command-line dictionary import	L	TestDictionaryCLIImports	none
 Command-line dictionary import	L	TestDictionaryCLIFailures	none
 Command-line personal dictionary: read and replace without a restart	L	TestCommandReplacesThePersonalDictionary	none

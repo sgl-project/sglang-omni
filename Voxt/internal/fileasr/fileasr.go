@@ -4,11 +4,16 @@
 // utterances the way a meeting's file-mode recognition does
 // (meeting.Cutter) and recognises each with Transcribe's speech model.
 // The segments come back with their times and the command writes them
-// as SRT or plain text.
+// as SRT or plain text. With --speakers the app gives the whole
+// recording to MOSS-Transcribe-Diarize instead, in the parts a meeting's
+// final pass uses (meeting.DiarizeFile), and each segment names its
+// speaker.
 //
 // The socket's wire format is internal to Voxt: one JSON request line,
 // the PCM (16-bit little-endian, mono, asr.SampleRate), then the reply's
-// JSON lines (a segment each, then the end line or an error line).
+// JSON lines (a segment each, then the end line or an error line; with
+// speakers, progress lines first). An app older than an op answers it
+// "bad request".
 //
 // Imports: asr, meeting.
 package fileasr
@@ -28,6 +33,9 @@ type Segment struct {
 	Start time.Duration `json:"start"`
 	End   time.Duration `json:"end"`
 	Text  string        `json:"text"`
+	// Speaker is the voice's label as a meeting's export writes it
+	// ("Speaker 1"); "" without --speakers or when the model named none.
+	Speaker string `json:"speaker,omitempty"`
 }
 
 // Recognize turns one utterance's PCM into text.
@@ -80,11 +88,15 @@ const (
 )
 
 // Write writes segs in format: SRT (numbered cues with their times) or
-// plain text (one line per segment).
+// plain text (one line per segment). A segment with a speaker starts
+// with it ("Speaker 1: ").
 func Write(w io.Writer, segs []Segment, format string) error {
 	var b strings.Builder
 	for i, s := range segs {
 		text := strings.TrimSpace(s.Text)
+		if s.Speaker != "" {
+			text = s.Speaker + ": " + text
+		}
 		if format == FormatText {
 			fmt.Fprintln(&b, text)
 			continue
