@@ -59,6 +59,41 @@ sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 \
   --minimax_music3_ar.engine.enable_deterministic_inference False
 ```
 
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The acoustic stage uses SGLang's diffusion layers, whose dependencies the CPU install leaves out, so add them to the same environment:
+
+```bash
+uv pip install addict==2.4.0 cache-dit==1.3.0 imageio==2.36.0
+```
+
+A manual install must also preload Intel OpenMP and tcmalloc, as SGLang's Xeon image does. Without tcmalloc, a 200-frame acoustic window at three solver steps took over 55 s instead of 3.5 s. On Ubuntu 24.04 and later, install `libtcmalloc-minimal4t64` and `libtbbmalloc2`; `libiomp5.so` comes with SGLang's CPU install. The Docker image already sets this variable.
+
+```bash
+LIB=/usr/lib/x86_64-linux-gnu
+export LD_PRELOAD=$LIB/libtcmalloc_minimal.so.4:$LIB/libtbbmalloc.so.2:$VIRTUAL_ENV/lib/libiomp5.so
+```
+
+Give each stage its own 64 physical cores of one socket:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000 \
+  --minimax_music3_ar.env.SGLANG_CPU_OMP_THREADS_BIND 0-63 \
+  --dit_dav.env.SGLANG_CPU_OMP_THREADS_BIND 64-127
+```
+
+The core lists are for a Xeon 6980P; `lscpu -e` shows yours. Do not leave them out: by default each stage takes all 128 cores of a socket, and the AR stage then needed 110 s for one second of audio. Keep other jobs off these cores: every parallel operation waits for its slowest thread, so one busy core slows the whole stage.
+
+The AR stage runs in bf16 on SGLang's `intel_amx` attention backend. The acoustic stage stays FP32 except for the DIT block matmuls, which use SGLang's AMX bf16 kernel; without AMX they stay FP32. Graph capture and `compile_acoustic` are off.
+
+The KV pool is capped at one 10,240-token context per CFG row, 327,680 tokens or 45 GiB at the default 16 requests. Lower `--minimax_music3_ar.engine.max_running_requests`, or set `--minimax_music3_ar.engine.max_total_tokens` or `--minimax_music3_ar.engine.kv_cache_bytes`, to use less.
+
+Limits on CPU:
+
+- It is slower than real time, so use it for offline generation.
+- A seed is byte-reproducible, across restarts too, only when the request decodes alone. SGLang has no deterministic CPU attention backend, so requests decoded together can produce a different song for the same seed.
+- `--stage-offload-components` is not supported.
+
 ## Apple Silicon: native MLX
 
 The standalone `music3_server` runs entirely in C++ under
