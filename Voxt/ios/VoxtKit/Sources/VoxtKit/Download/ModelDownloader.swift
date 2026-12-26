@@ -432,6 +432,20 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         repair()
     }
 
+    /// The model was deleted: what was fetched for it goes too, so the next launch has nothing to go on with. restart() begins anew.
+    func discard() {
+        queue.async {
+            self.cancelTransfers()
+            self.forget()
+            self.started = false
+            self.adopting = false
+            self.current.phase = .idle
+            try? FileManager.default.removeItem(at: self.root)
+            self.refreshProgress()
+            self.publish()
+        }
+    }
+
     /// The app's downloaders by the identifier of their background session. Main thread.
     nonisolated(unsafe) private static var inApp: [String: ModelDownloader] = [:]
 
@@ -686,6 +700,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     private func adopt(_ running: [URLSessionTask]) {
         adopting = false
+        guard started else { return running.forEach { $0.cancel() } }  // discarded meanwhile
         let needed = Set(catalog.files.filter { !completeFiles.contains($0.path) }.flatMap(\.chunks)).subtracting(verifiedChunks)
         for task in running {
             if let download = task as? URLSessionDownloadTask, let chunk = task.taskDescription, needed.contains(chunk),

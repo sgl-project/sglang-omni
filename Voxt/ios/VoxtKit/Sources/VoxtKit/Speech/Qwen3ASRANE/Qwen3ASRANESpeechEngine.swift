@@ -1155,6 +1155,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func deleteDownloadedModel() {
         cancelActiveOperation()
+        downloader?.discard()
         Task {
             await engine.unloadMemory()
             try? store.deleteModel()

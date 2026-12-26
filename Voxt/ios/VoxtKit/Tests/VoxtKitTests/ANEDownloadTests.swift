@@ -159,4 +159,24 @@ import Testing
         for (path, data) in older { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
         #expect(!FileManager.default.fileExists(atPath: store.rootDirectory.appendingPathExtension("older").path))
     }
+
+    /// The update failed and the user deletes the model: what had arrived goes too, and the next launch fetches nothing.
+    @Test func deletingTheModelEndsItsFailedUpdate() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, fixture) = try make(dir, older: ["cai/main.bin": Data("old".utf8), "vocab.json": Data("{}".utf8)])
+        let served = dir.appendingPathComponent("served/main.bin"), away = dir.appendingPathComponent("main.bin")
+        try FileManager.default.moveItem(at: served, to: away)
+        let first = manager(store, fixture)
+        first.startDownload()
+        await wait("failed") { if case .downloadFailed = first.phase { true } else { false } }
+        #expect(store.isDownloaded && store.isOlder)
+        first.deleteDownloadedModel()
+        await wait("deleted") { !store.isDownloaded && !FileManager.default.fileExists(atPath: store.stagingDirectory.path) }
+
+        try FileManager.default.moveItem(at: away, to: served)
+        #expect(manager(store, fixture).downloader == nil, "a launch has nothing to go on with")
+        first.startDownload()
+        await wait("downloaded again on a tap") { store.isCurrent && first.phase == .downloaded }
+    }
 }
