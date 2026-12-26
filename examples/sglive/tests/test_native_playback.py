@@ -39,13 +39,15 @@ def sound(letter: str, blocks: float = 1) -> bytes:
     return letter.encode() * int(BLOCK * blocks)
 
 
-def tts(speech_id: int, pcm: bytes, sample_rate: int = 24000) -> dict[str, str | int]:
+def tts(
+    speech_id: int, pcm: bytes, audio_format: AudioFormat = MONO
+) -> dict[str, str | int | bool | None]:
     return {
         "type": "tts_audio",
         "speech_id": speech_id,
         "pcm": base64.b64encode(pcm).decode(),
-        "sample_rate": sample_rate,
-        "channels": 1,
+        "sample_rate": audio_format.sample_rate,
+        "channels": audio_format.channels,
     }
 
 
@@ -183,14 +185,19 @@ def test_small_pieces_fill_a_block(room: Room) -> None:
     assert {len(block) for block in speaker.heard[:-1]} == {BLOCK}
 
 
-def test_another_sample_rate_opens_another_speaker(room: Room) -> None:
+@pytest.mark.parametrize("audio_format", [AudioFormat(48000, 1), AudioFormat(24000, 2)])
+def test_a_format_change_opens_another_speaker(
+    room: Room, audio_format: AudioFormat
+) -> None:
     room.playback.handle(front(sound("f")))
     wait_until(lambda: bool(room.speakers) and bool(room.speakers[0].held))
-    room.playback.handle(tts(1, sound("t"), sample_rate=48000))
+    pcm = b"\x00\x20\x00\xc0" * 256
+    room.playback.handle(tts(1, pcm, audio_format))
     wait_until(lambda: len(room.speakers) == 2)
     room.speakers[1].hear()
     assert room.speakers[0].is_closed
-    assert room.speakers[1].audio_format == AudioFormat(48000, 1)
+    assert room.speakers[1].audio_format == audio_format
+    assert room.speakers[1].heard == [pcm]
 
 
 def test_a_missing_speaker_costs_one_reply_and_not_the_session(
