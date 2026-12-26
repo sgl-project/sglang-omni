@@ -50,7 +50,8 @@ class ConfirmationContent:
         paragraph.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
         self.action_view.setDefaultParagraphStyle_(paragraph)
         self.action_view.textContainer().setLineFragmentPadding_(0)
-        self.action_view.textContainer().setWidthTracksTextView_(True)
+        # Note (Jiaxin Deng): wrap sets the width; a scroller of the text before would change it and lose the lines.
+        self.action_view.textContainer().setWidthTracksTextView_(False)
         self.scroll_view.setDocumentView_(self.action_view)
         self.view.addSubview_(self.guidance)
         self.view.addSubview_(self.footer)

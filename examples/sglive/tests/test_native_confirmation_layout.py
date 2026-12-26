@@ -77,6 +77,21 @@ def test_a_scroller_that_takes_room_covers_no_text(
     assert content.action_view.frame().size.width == 340 - 28
 
 
+def test_one_long_text_after_another_stays_whole_beside_a_scroller(
+    content: ConfirmationContent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every second long text was gone, also one that waits for a confirmation."""
+    styles = [AppKit.NSScrollerStyleOverlay]
+    monkeypatch.setattr("gateway.bar.confirmation.scroller_style", lambda: styles[0])
+    assert content.layout("永久删除这些文件 " * 100, 340, 180, GUIDANCE) == 180
+    styles[0] = AppKit.NSScrollerStyleLegacy
+    for title in (GUIDANCE, "", GUIDANCE):
+        for text in ("很长的回复 " * 100, "a long reply " * 100):
+            assert content.layout(text, 340, 180, title) == 180
+            assert content.scroll_view.hasVerticalScroller()
+            assert content.action_view.frame().size.height > 180
+
+
 def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
     content: ConfirmationContent,
 ) -> None:
