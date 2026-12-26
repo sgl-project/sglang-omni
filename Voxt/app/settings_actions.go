@@ -85,8 +85,15 @@ type settingsShortcutsActions interface {
 type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
+	setTaskExtension(on bool)
+	setTaskRememberMail(on bool)
+	setTaskComputer(on bool)
+	showTaskComputerHelper()
+	checkTaskComputer(bool)
+	openPrivacy(services permissionServices, url string)
+	setTaskPermission(mode string)
+	revokeTaskPermissions()
 	setTaskCapsule(on bool)
-	setTaskAsk(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }
