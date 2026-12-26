@@ -2,9 +2,9 @@
 """Haru checkpoint discovery and CUDA full-duplex pipeline settings."""
 
 from collections.abc import Mapping
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sglang_omni.config.schema import (
     EngineStageConfig,
@@ -61,6 +61,22 @@ class HaruPipelineConfig(PipelineConfig):
     codec_backend: Literal["torch", "triton", "auto"] = "auto"
     instructions: str = ""
     sampling: HaruSampling = Field(default_factory=HaruSampling)
+    warm_session_reference_wav: str | None = None
+    warm_session_voice: str | None = Field(default=None, min_length=1)
+    warm_session_refill_idle_s: float | None = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+
+    @model_validator(mode="after")
+    def validate_warm_session_options(self) -> Self:
+        if self.warm_session_reference_wav is None and (
+            self.warm_session_voice is not None
+            or self.warm_session_refill_idle_s is not None
+        ):
+            raise ValueError("Haru warm-session options require a reference WAV")
+        else:
+            pass
+        return self
 
     def stage_factory_kwargs(
         self, stage_name: str
