@@ -6677,15 +6677,16 @@ def test_a_row_and_its_switch_are_listed_by_the_text_in_the_row(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("role", ["AXTable", "AXOutline"])
 @pytest.mark.parametrize("on_screen", [10, 70])
 def test_a_long_list_keeps_places_for_the_buttons(
-    monkeypatch: pytest.MonkeyPatch, on_screen: int
+    monkeypatch: pytest.MonkeyPatch, role: str, on_screen: int
 ) -> None:
     rows = [f"row{index}" for index in range(ax.MAX_VISITS * 2)]
     tree = {
         "window": {"AXRole": "AXWindow", "AXChildren": ["list", "group"]},
         "list": {
-            "AXRole": "AXTable",
+            "AXRole": role,
             "AXChildren": [*rows, "header"],
             "AXVisibleRows": rows[-on_screen:],
             "AXHeader": "header",
@@ -6698,7 +6699,11 @@ def test_a_long_list_keeps_places_for_the_buttons(
     for row in rows:
         tree[row] = {"AXRole": "AXRow", "AXTitle": row, "rect": (0, 0, 9, 9)}
     show_tree(monkeypatch, tree)
+    reads = Mock(wraps=ax.attribute)
+    monkeypatch.setattr(ax, "attribute", reads)
     names = [control["name"] for control in ax.controls(1, (0, 0, 100, 100))]
+    assert call("list", "AXVisibleChildren") not in reads.call_args_list
+    assert call("list", "AXChildren") not in reads.call_args_list
     assert {"Reply", "Date"} == set(names[:2])
     assert names[2:] == rows[-on_screen:][: ax.MAX_CONTROLS - 2]
 
