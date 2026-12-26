@@ -316,7 +316,7 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
         json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
     )
 
-    # enforce binds only with every fixed threshold set and confirmed, and the formal view, the cases, the split and the protocol pinned; the coverage minimum needs --cases.
+    # enforce binds only with every fixed threshold set and confirmed, and the formal view, the cases, the split, the protocol, the decisions and the groups pinned; the coverage minimum needs --cases.
     enforce = tmp_path / "enforce.json"
     enforce.write_text(
         json.dumps(
@@ -331,6 +331,8 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 "required_cases_sha256": fingerprint,
                 "required_split": "held_out",
                 "required_scoring_protocol": "evidence-v2",
+                "required_match_decisions_sha256": "none",
+                "required_duplicate_groups_sha256": "none",
             }
         ),
         encoding="utf-8",
@@ -1706,7 +1708,7 @@ ENFORCE_THRESHOLDS = {
     "maximum_false_positive_rise_per_case": 0.1,
     "minimum_paired_coverage": 0.9,
 }
-# Who confirmed the thresholds, and the formal view, the cases, the split and the protocol a binding verdict needs.
+# Who confirmed the thresholds, and the formal view, the cases, the split, the protocol, the decisions and the groups a binding verdict needs.
 ENFORCE_CONFIRMED = {
     "mode": "enforce",
     "thresholds_confirmed_by": "maintainer",
@@ -1715,6 +1717,8 @@ ENFORCE_CONFIRMED = {
     "required_cases_sha256": VIEW_DATASET["cases_sha256"],
     "required_split": "held_out",
     "required_scoring_protocol": "evidence-v2",
+    "required_match_decisions_sha256": "none",
+    "required_duplicate_groups_sha256": "none",
 }
 
 
@@ -1769,15 +1773,20 @@ def enforced_gate(
     *extra: str,
     view: str = "model_only",
     scoring_protocol: str = "evidence-v2",
+    recorded: dict[str, object] | None = None,
 ) -> int:
-    """The gate command under this configuration on the cases of dataset_cases, with runs the view reads that were scored on them, in model_only with this protocol."""
+    """The gate command under this configuration on the cases of dataset_cases, with runs the view reads that were scored on them, in model_only with this protocol; recorded replaces more fields of every run's run_configuration."""
     cases = dataset_cases()
     tmp_path.mkdir(parents=True, exist_ok=True)
     if view == "model_only":
         view_runs(
             tmp_path,
             set(range(10)),
-            shared={**fingerprinted(cases), "scoring_protocol": scoring_protocol},
+            shared={
+                **fingerprinted(cases),
+                "scoring_protocol": scoring_protocol,
+                **(recorded or {}),
+            },
         )
     else:
         gate_runs_on(tmp_path, cases, set(range(10)))
@@ -1965,6 +1974,135 @@ def test_the_split_and_the_protocol_a_verdict_is_pinned_to_are_in_gate_json(
         (tmp_path / "dry" / "gate" / "gate.json").read_text(encoding="utf-8")
     )
     assert (saved["binding"], "required_split" in saved["config"]) == (False, False)
+
+
+# Every setting enforce needs, with the name its refusal gives when it is left out.
+ENFORCE_NEEDS = {
+    "thresholds_confirmed_by": "thresholds_confirmed_by",
+    "thresholds_confirmed_on": "thresholds_confirmed_on",
+    **{name: name for name in ENFORCE_THRESHOLDS},
+    "required_view": "required_view model_only",
+    "required_cases_sha256": "required_cases_sha256",
+    "required_split": "required_split",
+    "required_scoring_protocol": "required_scoring_protocol",
+    "required_match_decisions_sha256": "required_match_decisions_sha256",
+    "required_duplicate_groups_sha256": "required_duplicate_groups_sha256",
+}
+
+
+@pytest.mark.parametrize("unset", list(ENFORCE_NEEDS))
+def test_enforce_needs_each_pin_whatever_else_the_configuration_sets(
+    unset: str,
+) -> None:
+    """Each setting enforce needs is refused when it alone is left out, with every other one and the optional dataset version set: none stands in for another."""
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_dataset_version": "v1.2",
+    }
+    assert set(ENFORCE_NEEDS) <= set(settings)
+    assert GateConfig.model_validate(settings).mode == "enforce"
+    del settings[unset]
+
+    with pytest.raises(ValidationError, match=f"enforce needs {ENFORCE_NEEDS[unset]};"):
+        GateConfig.model_validate(settings)
+
+
+DECISIONS_A, DECISIONS_B = "a" * 64, "b" * 64
+
+
+@pytest.mark.parametrize(
+    ("pin", "recorded"),
+    [("match_decisions", "decisions"), ("duplicate_groups", "groups")],
+)
+def test_enforce_binds_only_on_the_decisions_and_groups_it_pins(
+    tmp_path: Path, pin: str, recorded: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A binding verdict given with nothing waiting was reversed by a decision given later to every run, an answer to another run's question about the same finding or a row left blank in an earlier file, while enforce went on binding: it never named the decisions or the confirmed groups it rested on."""
+    name = f"{pin}_sha256"
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": dataset_fingerprint(dataset_cases()),
+    }
+    given = {name: DECISIONS_A}
+
+    # Runs scored without any, as the pin none says.
+    assert enforced_gate(tmp_path / "none", json.dumps(settings)) == 0
+    # The same runs scored with some refuse to bind under none, until the new input is pinned on purpose.
+    capsys.readouterr()
+    assert enforced_gate(tmp_path / "given", json.dumps(settings), recorded=given) == 1
+    assert (
+        f"the gate requires the {pin.replace('_', ' ')} none, the runs were scored "
+        f"with ['{DECISIONS_A}']"
+    ) in capsys.readouterr().err
+    assert not (tmp_path / "given" / "gate").exists()
+    pinned = {**settings, f"required_{name}": DECISIONS_A}
+    assert enforced_gate(tmp_path / "pinned", json.dumps(pinned), recorded=given) == 0
+    saved = json.loads(
+        (tmp_path / "pinned" / "gate" / "gate.json").read_text(encoding="utf-8")
+    )
+    assert (saved["binding"], saved["config"][f"required_{name}"]) == (
+        True,
+        DECISIONS_A,
+    )
+    assert saved["fingerprints"][name] == DECISIONS_A
+    # Another input is refused, and runs scored without any are refused under a fingerprint.
+    other = {**settings, f"required_{name}": DECISIONS_B}
+    assert enforced_gate(tmp_path / "other", json.dumps(other), recorded=given) == 1
+    assert enforced_gate(tmp_path / "absent", json.dumps(pinned)) == 1
+    assert not (tmp_path / "other" / "gate").exists()
+    assert not (tmp_path / "absent" / "gate").exists()
+    # A dry run refuses on the pin too, so the pin means the same in either mode.
+    dry = json.dumps({f"required_{name}": "none"})
+    assert enforced_gate(tmp_path / "dry", dry, recorded=given) == 1
+    assert enforced_gate(tmp_path / "dry-none", dry) == 0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", " none", "None", "null", DECISIONS_A.upper(), DECISIONS_A[:-1], "decisions"],
+)
+@pytest.mark.parametrize(
+    "pin", ["required_match_decisions_sha256", "required_duplicate_groups_sha256"]
+)
+@pytest.mark.parametrize("mode", ["dry_run", "enforce"])
+def test_a_decisions_or_groups_pin_is_a_fingerprint_or_none(
+    mode: str, pin: str, value: str
+) -> None:
+    """A pin that is neither none nor a fingerprint as the runs record it could never match a run."""
+    settings = {**ENFORCE_CONFIRMED, **ENFORCE_THRESHOLDS, "mode": mode, pin: value}
+
+    with pytest.raises(ValidationError, match=pin):
+        GateConfig.model_validate(settings)
+
+
+def test_a_configuration_that_pins_no_decisions_or_groups_serializes_as_before() -> (
+    None
+):
+    """gate.json records the configuration; one that pins neither must record it as it did before they could be pinned."""
+    assert set(GateConfig().model_dump(mode="json")) == {
+        "schema_version",
+        "mode",
+        "thresholds_confirmed_by",
+        "thresholds_confirmed_on",
+        "noise_multiplier",
+        "minimum_recall_gain",
+        "maximum_false_positive_rise_per_case",
+        "minimum_paired_coverage",
+        "required_dataset_version",
+        "required_cases_sha256",
+        "required_scoring_protocol",
+        "required_view",
+    }
+    pinned = GateConfig(
+        required_match_decisions_sha256="none",
+        required_duplicate_groups_sha256=DECISIONS_A,
+    ).model_dump(mode="json")
+    assert (
+        pinned["required_match_decisions_sha256"],
+        pinned["required_duplicate_groups_sha256"],
+    ) == ("none", DECISIONS_A)
 
 
 @pytest.mark.parametrize(

@@ -40,6 +40,8 @@ GateVerdict = Literal["pass", "needs_human", "incomplete"]
 GateMode = Literal["dry_run", "enforce"]
 GATE_SCHEMA = "eval-gate/1"
 GATE_CONFIG_SCHEMA = "eval-gate-config/1"
+# The pin of an input no run was given: runs scored without match decisions, or without confirmed duplicate groups, record null.
+NO_INPUT = "none"
 # model_only is read from views.json, legacy from a rescored run's cases.json.
 GateView = Literal["model_only", "legacy"]
 GATE_VIEWS: tuple[GateView, ...] = ("model_only", "legacy")
@@ -158,7 +160,10 @@ class GateConfig(BaseModel):
     judge check and an A/A test on the frozen dataset), required_view is
     model_only, and required_cases_sha256, required_split and
     required_scoring_protocol name the cases, the split and the protocol,
-    the last one exactly as lines-v1 or evidence-v2 in any mode.
+    the last one exactly as lines-v1 or evidence-v2 in any mode, and
+    required_match_decisions_sha256 and required_duplicate_groups_sha256
+    name the decisions and the confirmed groups the runs were scored with,
+    each as its fingerprint or as none for runs scored without any.
     The values themselves are the team's to choose: a limit so loose that it
     never fails switches its test off, and nothing here caps it.
     """
@@ -192,17 +197,29 @@ class GateConfig(BaseModel):
     required_scoring_protocol: ScoringProtocol | None = None
     required_view: Literal["legacy", "model_only", "audit_only"] | None = None
     required_split: Split | None = None
+    # A fingerprint as the runs record it, or none for runs scored without any: a decision given later changes the result, so a binding verdict names the decisions and groups it rests on.
+    required_match_decisions_sha256: str | None = Field(
+        default=None, pattern=r"^(none|[0-9a-f]{64})$"
+    )
+    required_duplicate_groups_sha256: str | None = Field(
+        default=None, pattern=r"^(none|[0-9a-f]{64})$"
+    )
 
     @model_serializer(mode="wrap")
-    def omit_unset_split(
+    def omit_unset_pins(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
-        """A configuration that pins no split serializes as it did before the split could be pinned."""
+        """A configuration that pins no split, decisions or groups serializes as it did before they could be pinned."""
         data: dict[str, object] = handler(self)
-        if data.get("required_split") is None:
-            data.pop("required_split", None)
-        else:
-            pass
+        for name in (
+            "required_split",
+            "required_match_decisions_sha256",
+            "required_duplicate_groups_sha256",
+        ):
+            if data.get(name) is None:
+                data.pop(name, None)
+            else:
+                pass
         return data
 
     @model_validator(mode="after")
@@ -226,14 +243,23 @@ class GateConfig(BaseModel):
                 ("required_cases_sha256", (self.required_cases_sha256 or "").strip()),
                 ("required_split", self.required_split),
                 ("required_scoring_protocol", self.required_scoring_protocol),
+                (
+                    "required_match_decisions_sha256",
+                    self.required_match_decisions_sha256,
+                ),
+                (
+                    "required_duplicate_groups_sha256",
+                    self.required_duplicate_groups_sha256,
+                ),
             )
             if value is None or value == ""
         ]
         if self.mode == "enforce" and missing:
             raise ValueError(
                 f"enforce needs {', '.join(missing)}; until the team sets and confirms "
-                "every fixed threshold and pins the formal view, the cases, the split "
-                "and the scoring protocol, the gate runs as dry_run"
+                "every fixed threshold and pins the formal view, the cases, the split, "
+                "the scoring protocol, the match decisions and the duplicate groups, "
+                "the gate runs as dry_run"
             )
         else:
             return self
@@ -988,8 +1014,33 @@ def check_config(config: GateConfig, runs: list[ScoredRun], split: Split) -> Non
         for run in runs
     ):
         raise ValueError("the runs were not scored on the required cases and labels")
+    elif config.required_match_decisions_sha256 is not None and recorded_inputs(
+        runs, "match_decisions_sha256"
+    ) != {config.required_match_decisions_sha256}:
+        raise ValueError(
+            "the gate requires the match decisions "
+            f"{config.required_match_decisions_sha256}, the runs were scored with "
+            f"{sorted(recorded_inputs(runs, 'match_decisions_sha256'))}; a decision "
+            "given since changes the result, so pin the new decisions on purpose"
+        )
+    elif config.required_duplicate_groups_sha256 is not None and recorded_inputs(
+        runs, "duplicate_groups_sha256"
+    ) != {config.required_duplicate_groups_sha256}:
+        raise ValueError(
+            "the gate requires the duplicate groups "
+            f"{config.required_duplicate_groups_sha256}, the runs were scored with "
+            f"{sorted(recorded_inputs(runs, 'duplicate_groups_sha256'))}"
+        )
     else:
         pass
+
+
+def recorded_inputs(
+    runs: list[ScoredRun],
+    name: Literal["match_decisions_sha256", "duplicate_groups_sha256"],
+) -> set[str]:
+    """The fingerprints the runs record for an input, none for a run given none of it."""
+    return {getattr(run.configuration, name) or NO_INPUT for run in runs}
 
 
 def dataset_split_cases(
