@@ -18,6 +18,7 @@ import torch
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from transformers import WhisperFeatureExtractor
 
 import sglang_omni.preprocessing.transcription as transcription
@@ -705,14 +706,37 @@ def test_qwen3_asr_chat_forwards_sampling_parameters() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stream", "field", "value"),
-    [(False, "top_p", 0.0), (True, "seed", 2**63)],
+    ("top_k", "expected_top_k"),
+    [(None, TOP_K_ALL), (-1, TOP_K_ALL), (2**31 - 1, 2**31 - 1)],
+)
+def test_qwen3_asr_chat_accepts_top_k_limits(
+    top_k: int | None, expected_top_k: int
+) -> None:
+    """The batch limit must preserve disabled top-k and the largest valid value."""
+    request = OmniRequest(
+        inputs={"messages": [], "audios": [chat_wav_uri()]},
+        params={"temperature": 1.0, "top_k": top_k},
+    )
+    build_request = ASRChatCoordinator().build_request
+    request_data = unwrap_built(build_request(StagePayload("chat", request, {})))
+    assert request_data.req.sampling_params.top_k == expected_top_k
+
+
+@pytest.mark.parametrize(
+    ("stream", "field", "value", "temperature"),
+    [
+        (False, "top_p", 0.0, 0.0),
+        (True, "seed", 2**63, 0.0),
+        (False, "top_k", 2**31, 1.0),
+        (True, "top_k", 2**31, 0.0),
+    ],
 )
 def test_qwen3_asr_chat_rejects_invalid_sampling_before_audio_load(
     monkeypatch: pytest.MonkeyPatch,
     stream: bool,
     field: str,
     value: float | int,
+    temperature: float,
 ) -> None:
     """Invalid sampling must fail before fetching a remote clip."""
     load_audio = Mock(side_effect=AssertionError("unexpected audio load"))
@@ -724,6 +748,7 @@ def test_qwen3_asr_chat_rejects_invalid_sampling_before_audio_load(
             "messages": [],
             "audios": ["https://example.test/clip.wav"],
             "stream": stream,
+            "temperature": temperature,
             field: value,
         },
     )
@@ -749,23 +774,54 @@ def test_qwen3_asr_chat_rejects_unsupported_presence_penalty() -> None:
     assert is_bad_request_error(refusal.value)
 
 
+def post_chat_audio_url(url: str) -> httpx.Response:
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    part = {"type": "audio_url", "audio_url": {"url": url}}
+    return client.post(
+        "/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]}
+    )
+
+
 @pytest.mark.parametrize(
     ("upstream_status", "expected_status"), [(404, 400), (503, 500)]
 )
-def test_qwen3_asr_chat_audio_url_error(
+def test_qwen3_asr_chat_audio_url_status_error(
     monkeypatch: pytest.MonkeyPatch, upstream_status: int, expected_status: int
 ) -> None:
     """A missing remote recording caused an internal server error."""
     url = "https://example.test/clip.wav"
     upstream = httpx.Response(upstream_status, request=httpx.Request("GET", url))
     monkeypatch.setattr(httpx, "get", Mock(return_value=upstream))
-    client = TestClient(create_app(Client(ASRChatCoordinator())))
-    part = {"type": "audio_url", "audio_url": {"url": url}}
-    response = client.post(
-        "/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]}
-    )
+
+    response = post_chat_audio_url(url)
     assert response.status_code == expected_status
-    assert str(upstream_status) in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert f"Media URL returned HTTP {upstream_status}" in detail
+    assert url in detail
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected_message"),
+    [
+        (httpx.ReadTimeout, "Timed out loading media URL"),
+        (httpx.ConnectError, "Failed to load media URL"),
+    ],
+)
+def test_qwen3_asr_chat_audio_url_transport_error(
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[httpx.TransportError],
+    expected_message: str,
+) -> None:
+    """Timeout and connection errors omitted the audio URL."""
+    url = "https://example.test/clip.wav"
+    error = error_type("network error", request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "get", Mock(side_effect=error))
+
+    response = post_chat_audio_url(url)
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert expected_message in detail
+    assert url in detail
 
 
 @pytest.mark.parametrize(

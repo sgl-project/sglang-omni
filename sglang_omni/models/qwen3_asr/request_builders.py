@@ -97,6 +97,8 @@ class AllEncoded:
 
 
 _SAMPLE_RATE = 16000
+# note (Wes): The scheduler packs top_k into an int32 tensor for each batch.
+MAXIMUM_TOP_K: int = torch.iinfo(torch.int32).max
 
 _AUDIO_START = "<|audio_start|>"
 _AUDIO_PAD = "<|audio_pad|>"
@@ -364,22 +366,28 @@ def make_qwen3_asr_scheduler_adapters(
             if is_streaming_refresh and streaming_prefix
             else ([], "")
         )
+        is_chat = is_chat_input(payload.request.inputs)
+        chat_params = params if is_chat else {}
+        top_k = chat_params.get("top_k", -1)
         temperature = float(params.get("temperature") or 0.0)
         if greedy_only and temperature != 0.0:
             raise ValueError(
                 "This Qwen3-ASR configuration supports only greedy decoding; "
                 "set temperature=0"
             )
+        elif top_k is not None and top_k > MAXIMUM_TOP_K:
+            raise ValueError(
+                "Invalid Qwen3-ASR chat sampling parameters: "
+                f"top_k must be at most {MAXIMUM_TOP_K}, got {top_k}."
+            )
         else:
             pass
-        is_chat = is_chat_input(payload.request.inputs)
-        chat_params = params if is_chat else {}
         explicit_max_new_tokens = params.get("max_new_tokens")
         sampling_params = SamplingParams(
             max_new_tokens=explicit_max_new_tokens,
             temperature=temperature,
             top_p=chat_params.get("top_p", 1.0),
-            top_k=chat_params.get("top_k", -1),
+            top_k=top_k,
             min_p=chat_params.get("min_p", 0.0),
             presence_penalty=chat_params.get("presence_penalty", 0.0),
             repetition_penalty=float(params.get("repetition_penalty", 1.0)),
@@ -408,7 +416,7 @@ def make_qwen3_asr_scheduler_adapters(
         )
         try:
             prepared, bias_context = prepare_asr_input(payload, max_chat_audio_s)
-        except httpx.HTTPStatusError as exc:
+        except httpx.HTTPError as exc:
             raise media_http_error(exc, str(exc.request.url)) from exc
         except AudioDecodeError as exc:
             raise ValueError(
