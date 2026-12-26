@@ -1,4 +1,4 @@
-"""Native microphone lifecycle and framing without capture or network access."""
+"""Native capture and playback without a live audio device or network access."""
 
 import asyncio
 import base64
@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +69,33 @@ def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
     monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
     return str(executable)
+
+
+@pytest.mark.parametrize("beside_source", [False, True])
+def test_playback_never_runs_a_legacy_capture_binary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    builtin_executable: str,
+    beside_source: bool,
+) -> None:
+    """Older helpers ignore --playback and start recording, even with the mic off."""
+    gateway = tmp_path / "gateway"
+    gateway.mkdir()
+    monkeypatch.setattr(native_client, "__file__", str(gateway / "native_client.py"))
+    monkeypatch.setattr(native_client.shutil, "which", lambda _: None)
+    monkeypatch.setattr(
+        native_client, "settings", Mock(tts_base_url="http://speech/v1")
+    )
+    (gateway / "native_mic.swift").touch()
+    (gateway / "native_mic.plist").touch()
+    Path(builtin_executable).touch()
+    if beside_source:
+        (gateway / "sglive-native-mic").touch()
+    else:
+        pass
+    client = NativeDesktopClient("ws://localhost:8900/ws")
+    with pytest.raises(RuntimeError, match="component was not found"):
+        asyncio.run(client.builtin_audio_executable())
 
 
 @pytest.mark.parametrize("voice_processing", [False, True])
@@ -440,29 +468,26 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
     asyncio.run(run())
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin" or shutil.which("xcrun") is None,
-    reason="AVAudioConverter requires the macOS Swift SDK",
-)
-def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
-    tmp_path: Path,
-) -> None:
-    """Voice-processed capture must preserve speech without mixing reference audio."""
+def build_audio_fixture(tmp_path: Path, define: str, fixture: str) -> Path:
+    if sys.platform != "darwin" or shutil.which("xcrun") is None:
+        pytest.skip("AVFoundation requires the macOS Swift SDK")
+    else:
+        pass
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
-    executable = tmp_path / "converter-fixture"
+    executable = tmp_path / "audio-fixture"
     subprocess.run(
         [
             "xcrun",
             "swiftc",
-            "-DNATIVE_MIC_CONVERTER_TEST",
+            f"-D{define}",
             "-target",
             f"{platform.machine()}-apple-macosx14.0",
             "-module-cache-path",
             str(tmp_path / "swift-module-cache"),
             str(source),
-            str(sglive / "tests" / "native_mic_converter_fixture.swift"),
+            str(sglive / "tests" / fixture),
             "-framework",
             "AVFoundation",
             "-o",
@@ -472,6 +497,16 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         capture_output=True,
         text=True,
         timeout=90,
+    )
+    return executable
+
+
+def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
+    tmp_path: Path,
+) -> None:
+    """Voice-processed capture must preserve speech without mixing reference audio."""
+    executable = build_audio_fixture(
+        tmp_path, "NATIVE_MIC_CONVERTER_TEST", "native_mic_converter_fixture.swift"
     )
     result = subprocess.run(
         [str(executable)],
@@ -486,6 +521,69 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     assert 7_000 < levels["processed_microphone"]["peak"] < 10_000
     assert levels["reference_channels_only"]["peak"] == 0
     assert levels["raw_stereo_right"]["peak"] > 1_000
+
+
+def test_native_speech_renders_in_order_and_never_replays_cancelled_audio(
+    tmp_path: Path,
+) -> None:
+    """Render real buffers without opening an input or output device."""
+    executable = build_audio_fixture(
+        tmp_path, "NATIVE_PLAYBACK_TEST", "native_playback_fixture.swift"
+    )
+    stereo = {
+        "type": "tts_audio",
+        "speech_id": 1,
+        "sample_rate": 24000,
+        "channels": 2,
+        "pcm": base64.b64encode(struct.pack("<hh", 8192, -16384) * 256).decode(),
+    }
+    following = {
+        **stereo,
+        "pcm": base64.b64encode(struct.pack("<hh", -8192, 16384) * 1024).decode(),
+    }
+    mono = {
+        **stereo,
+        "speech_id": 2,
+        "sample_rate": 16000,
+        "channels": 1,
+        "pcm": base64.b64encode(struct.pack("<h", 16384) * 1024).decode(),
+    }
+    stop = json.dumps({"type": "tts_stop", "speech_id": 1})
+    commands = [
+        json.dumps(stereo),
+        json.dumps(following),
+        "render",
+        "render",
+        stop,
+        json.dumps(following),
+        "render",
+        json.dumps(mono),
+        stop,
+        "render",
+        json.dumps({"type": "tts_stop", "speech_id": 2}),
+        json.dumps(mono),
+        "render",
+        json.dumps({**following, "speech_id": 3, "sample_rate": 44100}),
+        "render",
+    ]
+    result = subprocess.run(
+        [str(executable)],
+        input="\n".join(commands) + "\n",
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    first, second, interrupted, replacement, stopped, resumed = (
+        result.stdout.splitlines()
+    )
+    assert [float(value) for value in first.split()] == pytest.approx([0.25, -0.5])
+    assert [float(value) for value in second.split()] == pytest.approx([-0.25, 0.5])
+    assert interrupted == stopped == "idle"
+    left, right = map(float, replacement.split())
+    assert left > 0 and right > 0
+    left, right = map(float, resumed.split())
+    assert left < 0 and right > 0
 
 
 @pytest.mark.skipif(

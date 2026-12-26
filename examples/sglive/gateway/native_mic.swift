@@ -213,9 +213,115 @@ final class NativeMicrophone {
     }
 }
 
+private struct PlaybackEvent: Decodable {
+    let type: String
+    let speechId: Int?
+    let sampleRate: Double?
+    let channels: UInt32?
+    let pcm: Data?
+}
+
+final class NativePlayback {
+    let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let queue = DispatchQueue(label: "sglive.playback")
+    private let decoder = JSONDecoder()
+    private var format: AVAudioFormat?
+    private var speechID = 0
+    private var stoppedThrough = 0
+    private var queuedBuffers = 0
+    // Note (Zihao Wang): bound the queued audio if a device stops consuming the gateway's 4 KiB chunks.
+    private let maximumPlaybackBuffers = 4096
+
+    init() {
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        engine.attach(player)
+    }
+
+    private func stop() {
+        stoppedThrough = max(stoppedThrough, speechID)
+        player.stop()
+        engine.stop()
+        queuedBuffers = 0
+    }
+
+    func receive(_ line: String) {
+        queue.sync {
+            do {
+                let event = try decoder.decode(PlaybackEvent.self, from: Data(line.utf8))
+                guard let identifier = event.speechId, identifier > stoppedThrough,
+                      identifier >= speechID else { return }
+                if event.type == "tts_stop" {
+                    stoppedThrough = identifier
+                    stop()
+                    return
+                }
+                guard event.type == "tts_audio" else { return }
+                if identifier != speechID {
+                    stop()
+                    speechID = identifier
+                }
+                guard let rate = event.sampleRate, (8_000...192_000).contains(rate),
+                      let channels = event.channels, channels == 1 || channels == 2,
+                      let pcm = event.pcm, !pcm.isEmpty, pcm.count.isMultiple(of: 2 * Int(channels)),
+                      let input = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels)
+                else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                if format != input {
+                    engine.stop()
+                    // Note (Zihao Wang): the mixer can stay silent when switching from a lower to a higher rate.
+                    engine.reset()
+                    engine.connect(player, to: engine.mainMixerNode, format: input)
+                    format = input
+                }
+                let frames = pcm.count / (2 * Int(channels))
+                guard queuedBuffers < maximumPlaybackBuffers,
+                      let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(frames)),
+                      let output = buffer.floatChannelData else {
+                    throw CocoaError(.fileReadTooLarge)
+                }
+                buffer.frameLength = buffer.frameCapacity
+                pcm.withUnsafeBytes { bytes in
+                    for frame in 0..<frames {
+                        for channel in 0..<Int(channels) {
+                            let offset = (frame * Int(channels) + channel) * MemoryLayout<Int16>.size
+                            let sample = bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self)
+                            output[channel][frame] = Float(sample) / 32768
+                        }
+                    }
+                }
+                if !engine.isRunning { try engine.start() }
+                queuedBuffers += 1
+                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    self?.queue.async { [weak self] in
+                        guard let self, self.speechID == identifier, identifier > self.stoppedThrough else { return }
+                        self.queuedBuffers -= 1
+                        if self.queuedBuffers == 0 { self.engine.pause() }
+                    }
+                }
+                if !player.isPlaying { player.play() }
+            } catch {
+                stop()
+                report("ERROR native speech playback: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
 #if NATIVE_MIC_CONVERTER_TEST
 try ConverterFixture.main()
+#elseif NATIVE_PLAYBACK_TEST
+try PlaybackFixture.main()
 #else
+if CommandLine.arguments.contains("--playback") {
+    let playback = NativePlayback()
+    while let line = readLine() {
+        playback.receive(line)
+    }
+    exit(0)
+}
+
 let microphone = NativeMicrophone()
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM, SIG_IGN)

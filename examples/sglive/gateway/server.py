@@ -100,13 +100,13 @@ async def cancel_task(task: asyncio.Task[None] | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if NATIVE_CLIENT and TTS_BASE_URL:
+    if settings.native_client and TTS_BASE_URL and not MACOS:
         raise RuntimeError(
-            "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+            "Native voice replies require the Mac desktop; leave --tts-base-url unset with --native-client."
         )
     elif NATIVE_CLIENT and FRONT_WS:
         raise RuntimeError(
-            "Native audio playback is unsupported; use --front-ws off with --native-client."
+            "Native realtime playback is unsupported; use --front-ws off with --native-client."
         )
     elif gateway.http.is_closed:
         gateway.http = ModelClient()

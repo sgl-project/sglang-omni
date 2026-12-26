@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import platform
 import shutil
@@ -20,7 +21,13 @@ from gateway.config import settings
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import WebSocketClientProtocol, connect
 
+logger = logging.getLogger(__name__)
+
 PCM_FRAME_BYTES = 4096
+# Note (Zihao Wang): keep at most 4 MiB of PCM while the built-in component compiles.
+MAX_PENDING_SPEECH_CHUNKS = 1024
+# Note (Zihao Wang): a cold Swift module cache can outlast the connection deadline.
+PLAYBACK_BUILD_SECONDS = 90
 STARTUP_SECONDS = 30
 STOP_SECONDS = 2
 NATIVE_CAPTURE_HELPER = settings.native_capture_helper
@@ -48,6 +55,7 @@ class NativeDesktopClient:
         self.transition: asyncio.Task[None] | None = None
         self.failure_cleanup: asyncio.Task[None] | None = None
         self.capture_lock = asyncio.Lock()
+        self.audio_build_lock = asyncio.Lock()
         self.ready: asyncio.Future[None] | None = None
         self.capture_error: str | None = None
         self.audio_ready = asyncio.Event()
@@ -91,16 +99,23 @@ class NativeDesktopClient:
             return configured
         self.helper_protocol = False
         # Voxt's build puts it here, signed with the app.
+        async with self.audio_build_lock:
+            return await self.builtin_audio_executable()
+
+    async def builtin_audio_executable(self) -> str:
         built = Path(__file__).with_name("sglive-native-mic")
-        if built.is_file():
+        source = Path(__file__).with_name("native_mic.swift")
+        if built.is_file() and (not settings.tts_base_url or not source.is_file()):
             return str(built)
         else:
             pass
-        source = Path(__file__).with_name("native_mic.swift")
         manifest = source.with_suffix(".plist")
         cache = Path(tempfile.gettempdir()) / "sglive-native-mic"
         cache.mkdir(parents=True, exist_ok=True)
-        executable = cache / "sglive-native-mic"
+        # Note (Zihao Wang): a capture-only build ignores --playback and opens the mic.
+        executable = cache / (
+            "sglive-native-audio" if settings.tts_base_url else "sglive-native-mic"
+        )
         if executable.is_file() and executable.stat().st_mtime >= max(
             source.stat().st_mtime, manifest.stat().st_mtime
         ):
@@ -138,7 +153,10 @@ class NativeDesktopClient:
         )
         try:
             try:
-                await asyncio.wait_for(build.communicate(), STARTUP_SECONDS)
+                timeout = (
+                    PLAYBACK_BUILD_SECONDS if settings.tts_base_url else STARTUP_SECONDS
+                )
+                await asyncio.wait_for(build.communicate(), timeout)
             except (TimeoutError, asyncio.CancelledError):
                 if build.returncode is None:
                     try:
@@ -482,9 +500,53 @@ class NativeDesktopClient:
                     # A disconnected session cannot receive capture errors.
                     pass
 
+    async def play_replies(self, replies: asyncio.Queue[str]) -> None:
+        """Keep the first Swift build and output backpressure off the control socket."""
+        playback: asyncio.subprocess.Process | None = None
+        try:
+            async with self.audio_build_lock:
+                executable = await self.builtin_audio_executable()
+            playback = await asyncio.create_subprocess_exec(
+                executable,
+                "--playback",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                env=child_options().get("env"),
+            )
+            assert playback.stdin is not None
+            while True:
+                message = await replies.get()
+                playback.stdin.write((message + "\n").encode())
+                async with asyncio.timeout(STOP_SECONDS):
+                    await playback.stdin.drain()
+        except (OSError, RuntimeError, TimeoutError) as error:
+            logger.warning(f"Native voice replies unavailable: {error!r}")
+        finally:
+            if playback is not None:
+                try:
+                    playback.terminate()
+                except ProcessLookupError:
+                    pass
+                # Note (Zihao Wang): closing the bar may race with a failed write.
+                reaper = asyncio.create_task(self.wait_or_kill(playback))
+                try:
+                    await asyncio.shield(reaper)
+                except asyncio.CancelledError:
+                    await reaper
+                    raise
+            else:
+                pass
+
     async def run(self) -> None:
         self.closing = False
         deadline = time.monotonic() + STARTUP_SECONDS
+        replies: asyncio.Queue[str] = asyncio.Queue(MAX_PENDING_SPEECH_CHUNKS)
+        latest_speech_id = 0
+        playback = (
+            asyncio.create_task(self.play_replies(replies))
+            if settings.tts_base_url
+            else None
+        )
         try:
             while True:
                 try:
@@ -516,6 +578,35 @@ class NativeDesktopClient:
                     self.transition = asyncio.create_task(
                         self.set_microphone(event.get("active") is True)
                     )
+                elif (
+                    playback is not None
+                    and not playback.done()
+                    and not playback.cancelling()
+                    and event.get("type") in ("tts_audio", "tts_stop", "stopped")
+                ):
+                    speech_id = event.get("speech_id", latest_speech_id)
+                    if type(speech_id) is not int or speech_id < latest_speech_id:
+                        continue
+                    elif event["type"] != "tts_audio" or speech_id > latest_speech_id:
+                        # Note (Zihao Wang): never start a cancelled reply after a slow first build.
+                        while not replies.empty():
+                            replies.get_nowait()
+                        latest_speech_id = speech_id
+                        if event["type"] == "stopped":
+                            message = json.dumps(
+                                {"type": "tts_stop", "speech_id": speech_id}
+                            )
+                        else:
+                            pass
+                    else:
+                        pass
+                    if replies.full():
+                        logger.warning(
+                            "Native playback fell behind, disabling voice replies"
+                        )
+                        playback.cancel()
+                    else:
+                        replies.put_nowait(message)
                 elif event.get("type") == "session_end" or (
                     event.get("type") == "session_state"
                     and event.get("native_controls") is False
@@ -529,6 +620,10 @@ class NativeDesktopClient:
         finally:
             self.closing = True
             self.stopping = True
+            if playback is not None and not playback.cancelling():
+                playback.cancel()
+            else:
+                pass
             if self.failure_cleanup is not None and not self.failure_cleanup.done():
                 self.failure_cleanup.cancel()
             if self.transition is not None:
@@ -539,3 +634,7 @@ class NativeDesktopClient:
             if self.socket is not None:
                 await self.socket.close()
             self.socket = None
+            if playback is not None:
+                await asyncio.gather(playback, return_exceptions=True)
+            else:
+                pass

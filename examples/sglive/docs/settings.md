@@ -22,7 +22,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 
-* `--tts-base-url`, `--tts-model`, `--tts-voice`, `--tts-ref-audio`, `--tts-ref-text`, `TTS_API_KEY`: optional streaming voice replies through any OpenAI-compatible `/v1/audio/speech` server that streams 16-bit PCM (off by default; pass `--tts-base-url off` to disable a YAML value). The browser plays progress updates, questions, confirmation prompts and successful answers at the server's `X-Sample-Rate`, stops immediately when you speak or press Stop, and records an estimate of what you heard in session memory. Pass `--tts-ref-audio` (and optionally `--tts-ref-text`) for voice-cloning checkpoints such as Qwen3-TTS Base, CosyVoice3 or Drama 3. Leave it unset with `--native-client`, which has no audio playback, and use headphones or browser echo cancellation when the microphone is open.
+* `--tts-base-url`, `--tts-model`, `--tts-voice`, `--tts-ref-audio`, `--tts-ref-text`, `TTS_API_KEY`: optional streaming voice replies through any OpenAI-compatible `/v1/audio/speech` server that streams 16-bit PCM (off by default; pass `--tts-base-url off` to disable a YAML value). The client plays progress updates, questions, confirmation prompts and successful answers at the server's `X-Sample-Rate`, stops immediately when you speak or press Stop, and records an estimate of what you heard in session memory. Pass `--tts-ref-audio` (and optionally `--tts-ref-text`) for voice-cloning checkpoints such as Qwen3-TTS Base, CosyVoice3 or Drama 3. Use headphones or echo cancellation when the microphone is open.
 
 ## Executor
 
@@ -51,8 +51,10 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Voice
 
+* On a Mac, add `--native-client` to `--desktop --tts-base-url URL` to play 16-bit mono or stereo PCM at 8–192 kHz through the default output. Without this explicit choice, TTS keeps the browser client. Playback uses the built-in audio component independently of microphone capture and any `--native-capture-helper`. The native client still requires `--front-ws off`.
+
 * On macOS, use `--desktop --native-client --task-progress`. Turn on the microphone before starting a screen task, or type in the floating bar. During a screen task the router can choose `progress` for a status question such as “到哪一步了？” or “Are you done yet?”. The subtitle shows the latest progress message or attempted action and the same task continues. An attempted action alone does not confirm its result or predict how much time remains.
-* `--task-progress` is off by default. It also works in browser tasks without a realtime front, where optional TTS can read the reply aloud. The native client displays subtitles only. Dictation, clarification replies and confirmations keep their usual meaning.
+* `--task-progress` is off by default. It also works in browser tasks without a realtime front, where optional TTS can read the reply aloud. The macOS native client can also read these updates aloud when TTS is enabled. Dictation, clarification replies and confirmations keep their usual meaning.
 
 * The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
 
