@@ -6,6 +6,7 @@ from typing import Iterable
 
 import torch
 import torch.nn as nn
+from sglang import LazyImport
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils.common import add_prefix
@@ -36,6 +37,10 @@ from .encoder_cuda_graph import (
     plan_mel_chunks,
     planned_preamble,
     window_lens_from_token_counts,
+)
+
+install_fp8_linears: LazyImport = LazyImport(
+    "sglang_omni.kernels.fp8_linear", "install_fp8_linears"
 )
 
 logger = logging.getLogger(__name__)
@@ -492,8 +497,6 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
 
         # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12.
         if current_platform.is_cuda() and torch.cuda.get_device_capability()[0] == 12:
-            from sglang_omni.kernels.fp8_linear import install_fp8_linears
-
             count = install_fp8_linears(self.language_model)
             logger.info(f"Qwen3-ASR FP8 linears: {count} decoder linears")
         else:

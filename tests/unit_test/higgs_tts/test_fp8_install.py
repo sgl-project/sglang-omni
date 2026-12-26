@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-import sys
 import types
 import weakref
+from collections.abc import Iterable
+from pathlib import Path
 
 import pytest
 import torch
@@ -17,8 +18,9 @@ class Backbone(nn.Module):
         super().__init__()
         self.decoder_linear = nn.Linear(2, 2, bias=False)
 
-    def load_weights(self, weights) -> None:
-        list(weights)
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        for name, weight in weights:
+            self.get_parameter(name).data.copy_(weight)
 
 
 def loaded_model(
@@ -31,14 +33,17 @@ def loaded_model(
     """A model with one linear that loads an empty checkpoint on a fake card."""
 
     def install_fp8_linears(backbone: Backbone, *, is_lm_head_used: bool) -> int:
+        assert not is_lm_head_used, "Higgs TTS never reads the text lm_head"
+        if converted_linears == 0:
+            return 0
+        else:
+            pass
         bf16_weight = weakref.ref(backbone.decoder_linear.weight)
         del backbone.decoder_linear.weight
         assert bf16_weight() is None, "load_weights keeps the bf16 weight alive"
         return converted_linears
 
-    kernels = types.ModuleType("sglang_omni.kernels.fp8_linear")
-    kernels.install_fp8_linears = install_fp8_linears
-    monkeypatch.setitem(sys.modules, "sglang_omni.kernels.fp8_linear", kernels)
+    monkeypatch.setattr(higgs_model, "install_fp8_linears", install_fp8_linears)
     monkeypatch.setattr(
         higgs_model, "current_platform", types.SimpleNamespace(is_cuda=lambda: True)
     )
@@ -64,7 +69,7 @@ def test_fp8_weights_refuse_an_online_update(monkeypatch: pytest.MonkeyPatch) ->
 
 @pytest.mark.parametrize("role", ["leader", "follower"])
 def test_weight_sharing_replicas_stay_bf16(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, role: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role: str
 ) -> None:
     """A follower never loads a checkpoint, so an FP8 leader would not match it."""
     monkeypatch.setenv(ENV_WEIGHT_SHARE, f"{role}:{tmp_path}")
@@ -89,6 +94,13 @@ def test_a_model_with_no_converted_linear_accepts_updates(
     """FP16 and offloaded weights skip every linear, so the original weights are still there."""
     monkeypatch.delenv(ENV_WEIGHT_SHARE, raising=False)
     model = loaded_model(monkeypatch, converted_linears=0)
+    original_weight = model.backbone.decoder_linear.weight
+    assert model.weight_update_blocked_reason is None
+
+    updated_weight = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    model.load_weights([("backbone.decoder_linear.weight", updated_weight)])
+    assert model.backbone.decoder_linear.weight is original_weight
+    assert torch.equal(original_weight, updated_weight)
     assert model.weight_update_blocked_reason is None
 
 

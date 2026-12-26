@@ -27,6 +27,7 @@ from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.higgs_tts import stages
 from sglang_omni.models.higgs_tts import utils as higgs_utils
 from sglang_omni.models.higgs_tts.config import HiggsTtsPipelineConfig
+from sglang_omni.models.higgs_tts.hf_config import HiggsMultimodalQwen3Config
 from sglang_omni.models.higgs_tts.model import HiggsTTSModel
 from sglang_omni.models.higgs_tts.model_runner import HiggsTTSModelRunner
 from sglang_omni.models.higgs_tts.payload_types import HiggsTtsState
@@ -502,8 +503,6 @@ def test_higgs_tts_engine_rejects_out_of_range_memory_fraction(fraction) -> None
 
 def test_the_fp8_off_switch_reaches_the_model_config() -> None:
     """The model only sees its config, so the factory argument travels as a config override."""
-    from sglang_omni.models.higgs_tts.hf_config import HiggsMultimodalQwen3Config
-
     overrides: dict[str, object] = {"json_model_override_args": '{"kept": 1}'}
     make_higgs_builder(enable_fp8_decoder=False).adjust_overrides(overrides)
     config_overrides = json.loads(str(overrides["json_model_override_args"]))

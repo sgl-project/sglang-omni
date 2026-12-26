@@ -62,7 +62,7 @@ class HiggsMultimodalQwen3Config(transformers.PretrainedConfig):
     ):
         self.audio_token_id = audio_token_id
         self.mel_per_sample = mel_per_sample
-        # A serving choice, not a checkpoint field. The engine builder sets it through json_model_override_args.
+        # note (emre570): a serving choice, not a checkpoint field. The engine builder sets it through json_model_override_args.
         self.enable_fp8_decoder = enable_fp8_decoder
         self.audio_encoder_config = audio_encoder_config
         self.text_config = build_text_config(text_config)

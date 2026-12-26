@@ -67,6 +67,7 @@ from sglang_omni.proto.messages import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
@@ -356,8 +357,6 @@ def test_weight_update_waits_for_entry_rank_alignment(
 )
 def test_a_blocked_weight_update_keeps_active_requests(admin_method: str) -> None:
     """A refused update used to abort the streams first, and a distributed one left the engine paused."""
-    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_worker = mock.Mock()
     scheduler.model_worker.weight_update_blocked_reason.return_value = "FP8 weights"
