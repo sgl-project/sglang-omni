@@ -60,7 +60,7 @@ func (a *app) fixTask(id, action string) {
 		a.openProviderDialog(local.LLM, taskKeyProvider)
 		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
-		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold, s.Features.TaskToldSGLive = true, a.tasks.sglive })
 	case taskFixFolder:
 		a.tasks.problem = nil
 		a.chooseTasksFolder()
@@ -173,6 +173,7 @@ func (a *app) collapseTaskDraft() {
 // words the user most likely changes are selected, so typing replaces them.
 func (a *app) chooseTaskExample(text string) {
 	a.tasksUI.draft = text
+	a.syncTaskComposing()
 	a.tasksUI.focusDraft = true
 	start, end := taskExampleSelection(i18n.CurrentTranslator(), text)
 	a.tasksUI.draftSel = &[2]int{start, end}

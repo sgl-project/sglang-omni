@@ -45,6 +45,7 @@ from sglang_omni.utils.json import JsonValue
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
 REFERENCE_LATENT_CACHE_CAPACITY = 64
+XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
 ReferenceCacheKey = tuple[str, str, str, int, int]
 
@@ -591,8 +592,21 @@ def make_voxcpm_scheduler_adapters(
                 else:
                     prefix_samples = 0
                 device = next(vae.parameters()).device
+                # note (siju-samuel): XPU builds conv kernels per decode width; the causal decoder keeps the padding out of earlier samples.
+                padding_frames = (
+                    -latents.size(0) % XPU_DECODE_BUCKET_FRAMES
+                    if device.type == "xpu"
+                    else 0
+                )
+                if padding_frames > 0:
+                    latents = torch.nn.functional.pad(
+                        latents, (0, 0, 0, padding_frames)
+                    )
+                else:
+                    pass
                 decoded = vae.decode(latents.to(device).transpose(0, 1).unsqueeze(0))
-                waveform = decoded.flatten()[prefix_samples:].cpu()
+                kept_samples = decoded.numel() - padding_frames * vae.decoder_chunk_size
+                waveform = decoded.flatten()[prefix_samples:kept_samples].cpu()
             elif data.generated_pcm16:
                 pcm_bytes = b"".join(data.generated_pcm16)
                 sample_rate = int(vae.out_sample_rate)

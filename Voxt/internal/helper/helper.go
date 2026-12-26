@@ -152,7 +152,7 @@ type Config struct {
 	MaxRestarts   int
 	RestartWindow time.Duration
 	// CancelGrace is how long a cancelled job may take to end before the
-	// helper is killed and restarted (default 3 s).
+	// helper is ended and restarted (default 3 s).
 	CancelGrace time.Duration
 	// OnTrace receives the Trace of every finished Call, on the caller's
 	// goroutine (tests; diagnostics). Control requests slower than

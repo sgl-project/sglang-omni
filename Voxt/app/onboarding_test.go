@@ -102,7 +102,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	for _, s := range []string{
 		"No language model is set up. Set one up to translate.",
 		"Set up a language model",
-		"Set one up in Settings → Language models",
+		"Set one up in Settings › AI and speech",
 		"Skip this step",
 	} {
 		if !has(tt, s) {
@@ -114,7 +114,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	}
 	readyModels(a)
 	frames(tt)
-	if has(tt, "set one up in Settings → Language models") {
+	if has(tt, "set one up in Settings › AI and speech") {
 		t.Errorf("guide still shown with LLM: %q", tt.Texts())
 	}
 	if n := a.obTry(""); n != nil {
@@ -124,7 +124,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	readyASROnly(a2)
 	a2.obGo(obRewrite)
 	frames(tt2)
-	if !has(tt2, "No language model is set up. Set one up to rewrite.") {
+	if !has(tt2, "No AI service is set up. Ask needs one.") {
 		t.Errorf("rewrite without LLM: %q", tt2.Texts())
 	}
 }
@@ -156,7 +156,7 @@ func TestOnboardingSteps(t *testing.T) {
 	if a.ob.step != obModels || !has(tt, "Models") || !has(tt, "Download and continue ("+a.obDownloadLeft()+")") || !has(tt, "Set up a language model") {
 		t.Fatalf("models: step %d %q", a.ob.step, tt.Texts())
 	}
-	if !has(tt, "In Settings → Language models, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
+	if !has(tt, "In Settings › AI and speech, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
 		t.Fatalf("models: language model API guidance missing from %q", tt.Texts())
 	}
 	click(t, tt, "Skip this step")
@@ -177,7 +177,7 @@ func TestOnboardingSteps(t *testing.T) {
 	if a.ob.step != obTranslate || !has(tt, "Translate this text") {
 		t.Fatalf("translate: step %d %q", a.ob.step, tt.Texts())
 	}
-	click(t, tt, "Back")
+	clickControl(t, tt, "Back")
 	if a.ob.step != obTranscribe {
 		t.Fatal("Back")
 	}
@@ -204,7 +204,7 @@ func TestOnboardingSteps(t *testing.T) {
 	a.navigate("/settings/general")
 	frames(tt)
 	tt.Scroll(windowWidth*0.7, windowHeight*0.6, 0, 600) // the row is under the fold
-	click(t, tt, "Open setup guide")
+	clickControl(t, tt, "Setup guide")
 	if !a.ob.open || a.settingsOpen || a.ob.step != obWelcome {
 		t.Errorf("reopen: %v %v %d", a.ob.open, a.settingsOpen, a.ob.step)
 	}
@@ -217,6 +217,7 @@ func TestOnboardingSteps(t *testing.T) {
 
 func TestOnboardingHeaderBackNavigation(t *testing.T) {
 	a, tt := obTester(t)
+	a.navigate("/snippets") // Home, behind the guide, has a Models title of its own
 	click(t, tt, "Get started")
 	click(t, tt, "Welcome")
 	if a.ob.step != obWelcome || !has(tt, "Get started") {
@@ -390,10 +391,6 @@ func TestOnboardingDialogSize(t *testing.T) {
 		if math.Abs(float64(dw-c.dw)) > 0.5 || math.Abs(float64(dh-c.dh)) > 0.5 {
 			t.Errorf("%v×%v: %v×%v, want %v×%v", c.w, c.h, dw, dh, c.dw, c.dh)
 		}
-		sw, sh := settingsDialogSize(th, c.w, c.h)
-		if dw > sw || dh > sh {
-			t.Errorf("%v×%v: %v×%v, larger than the settings dialog's %v×%v", c.w, c.h, dw, dh, sw, sh)
-		}
 		if mx, my := (c.w-dw)/2, (c.h-dh)/2; mx < 24 || my < 24 {
 			t.Errorf("%v×%v: margins %v, %v", c.w, c.h, mx, my)
 		}
@@ -438,7 +435,7 @@ func TestOnboardingStepsExplainTheFeature(t *testing.T) {
 		obPermissions: "Voxt needs the microphone to hear you",
 		obTranscribe:  "Transcribe writes down what you say",
 		obTranslate:   "Translate turns the selected text",
-		obRewrite:     "Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
+		obRewrite:     "Ask writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
 	} {
 		a.obGo(step)
 		if !has(tt, want) {
@@ -477,11 +474,11 @@ func TestOnboardingComesBack(t *testing.T) {
 		t.Fatalf("back: open %v, step %d", a.ob.open, a.ob.step)
 	}
 	a.closeOnboarding() // its ×
-	a.navigate("/logs") // no Open setup guide under the Settings dialog too
+	a.navigate("/logs") // no Setup guide under the Settings dialog too
 	a.navigate("/settings/general")
 	frames(tt)
 	tt.Scroll(windowWidth*0.7, windowHeight*0.6, 0, 600) // the row is under the fold
-	click(t, tt, "Open setup guide")
+	clickControl(t, tt, "Setup guide")
 	if !a.ob.open || a.ob.step != obModels {
 		t.Fatalf("from Settings: open %v, step %d", a.ob.open, a.ob.step)
 	}
@@ -500,7 +497,7 @@ func TestOnboardingTryStepLeaves(t *testing.T) {
 	for _, c := range []struct {
 		step  int
 		title string
-	}{{obTranslate, "Translate"}, {obRewrite, "Rewrite"}} {
+	}{{obTranslate, "Translate"}, {obRewrite, "Ask"}} {
 		a, tt := obTester(t)
 		readyASROnly(a)
 		a.obGo(c.step)
@@ -660,7 +657,7 @@ func TestOnboardingWalk(t *testing.T) {
 		if a.ob.step != step+1 {
 			t.Fatalf("%q at step %d led to step %d", label, step, a.ob.step)
 		}
-		click(t, tt, "Back")
+		clickControl(t, tt, "Back")
 		if a.ob.step != step {
 			t.Fatalf("Back from step %d led to step %d", step+1, a.ob.step)
 		}

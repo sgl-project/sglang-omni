@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 func meetingDemoContent(host *meetingDemoHost, localize func()) mygo.Content {
@@ -32,25 +33,24 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			fixture := host.current()
 			switch fixture.state.Kind {
 			case "page":
-				meetingsPage(c, fixture.state.Page, host, &host.pageUI, 800)
+				meetingsPage(c, fixture.state.Page, host, &host.pageUI)
 				meetingDeleteDialog(c, &host.pageUI, host)
+				meetingContextSheet(c, fixture.state.Page, host, &host.pageUI.context)
 			case "overlay":
-				state := *fixture.state.Overlay
-				state.Collapsed = host.overlayUI.collapsed
-				state.ShowExpanded = state.ShowExpanded && !state.Collapsed
-				state.CaptionHover = state.Presenting && host.overlayUI.captionHover
+				state := host.overlayState(*fixture.state.Overlay)
 				if state.Visible {
-					model := meetingOverlayLayoutModel(state, host.overlayMenu())
-					meetingOverlayView(c, state, model, host, &host.overlayUI, meetingOverlayAnimation{}, host.faceStyle(model))
+					model := meetingOverlayLayoutModel(state, host.overlayUI.menu, host.overlayUI.over, 0)
+					meetingOverlayView(c, state, model, host, &host.overlayUI, meetingOverlayAnimation{}, host.faceStyle())
 				}
 			case "session-overlay":
 				sessionDemoOverlayView(c, host)
+			case "voice-primitives":
+				voicePrimitivesDemo(c, *fixture.state.VoicePrimitives, &host.voiceDemoUI)
 			case "meeting-ask":
 				state := *fixture.state.Ask
-				state.Compact, state.MenuOpen = host.askUI.compact, host.askUI.menu && !host.askUI.compact
-				model := meetingAskLayoutModel(state)
-				ui.Box(c).Size(float32(model.Width), float32(model.Height)).Children(func() {
-					meetingAskView(c, state, host, meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: 1, dark: host.overlayLook.Dark})
+				state.MenuOpen = host.askUI.menu
+				ui.Box(c).Size(meetingAskFaceW+2*layout.Pad, float32(meetingAskHeight(state))).Children(func() {
+					meetingAskView(c, state, host, meetingOverlayFaceStyle{alpha: 1, dark: host.overlayLook.Dark})
 				})
 			case "start":
 				ui.Column(c).Padding(24).Children(func() {
@@ -66,20 +66,19 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "history-access":
 				ui.Scroll(c.Key("demo-history-access")).Grow(1).Children(func() {
 					pageColumn(c).Children(func() {
-						historyAccessSection(c, fixture.state.HistoryAccess, host, &host.historyAccessUI)
+						settingGroup(c, i18n.T("Other programs"), func() { historyAccessSection(c, fixture.state.HistoryAccess, host, &host.historyAccessUI) })
 					})
 				})
 			case "updates-settings":
 				ui.Scroll(c.Key("demo-updates-settings")).Grow(1).Children(func() {
 					pageColumn(c).Children(func() {
-						updateSettingsSection(c, *fixture.state.UpdatesSettings, host, &host.updatesUI)
+						updateSettingsSection(c, *fixture.state.UpdatesSettings, "2.2.0", host, &host.updatesUI)
 					})
 				})
 			case "updates-release":
 				releaseDialog(c, *fixture.state.UpdatesRelease, host, &host.updatesUI)
 			case "home":
 				state := *fixture.state.Home
-				state.InsightsClosed = host.insightsClosed
 				homePage(c, &state, host)
 			case "onboarding":
 				onboardingView(c, *fixture.state.Onboarding, host, &host.onboardingUI)
@@ -92,8 +91,10 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				notesPage(c, fixture.state.Notes, host, &host.notesUI)
 			case "snippets":
 				snippetsPage(c, fixture.state.Snippets, host, &host.snipUI)
+			case "sglive-page":
+				sglivePage(c, fixture.state.SGLivePage, host)
 			case "remote":
-				local := remoteLocalUI{wait: &host.remoteWaitUI, dialog: &host.remoteDialogUI}
+				local := remoteLocalUI{dialog: &host.remoteDialogUI}
 				ui.Scroll(c.Key("demo-remote")).Grow(1).Children(func() {
 					pageColumn(c).Children(func() {
 						remoteSettingsView(c, fixture.state.Remote, host, &local, 800)
@@ -125,30 +126,30 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				networkDialog(c, &state.Network, host, &host.modelsUI)
 				modelAssignmentDialog(c, state.Assignment, host, &host.modelsUI.assign)
 			case "feature":
-				state := host.featureViewState(fixture.state.Feature)
-				featurePage(c, &state, host, &host.feature.local, host)
+				state := *fixture.state.Feature
+				if host.feature.lab {
+					lab := host.labState()
+					labFeature(c, &state, &lab, host, &host.feature.local, &host.lab, host.labTestState(fixture.state.Feature.Feature), &host.labTest.llmDebugUI)
+				} else {
+					ui.Scroll(c.Key("demo-feature")).Grow(1).Children(func() {
+						pageColumn(c).Children(func() {
+							featureSettings(c, &state, modelChoiceViewState{Feature: state.Feature, ASR: state.Models.ASR, LLM: state.Models.LLM, ASRLabel: state.Models.ASRLabel, LLMLabel: state.Models.LLMLabel}, host, &host.feature.local)
+						})
+					})
+				}
 			case "settings":
-				settingsDialog(c, *fixture.state.Settings, host, host.settingsDialogUI)
+				settingsPage(c, *fixture.state.Settings, host, host.settingsDialogUI)
 			case "meeting-settings":
-				dialogFrame(c, "mt-set", &host.pageUI.setOpen, i18n.T("Meeting settings"), "", 560, func() {
-					state := *fixture.state.MeetingSettings
-					meetingCaptureSettings(c, state, host, &host.settingsMeetingUI)
-					meetingASRSettings(c, state, host)
-					meetingLLMSettings(c, state, host)
-					meetingLiveSpeakerSettings(c, state, host)
-					meetingCorrectionStyleSettings(c, state, host, &host.settingsMeetingUI)
-					meetingConsent(c)
-				}, func() {
-					ui.Spacer(c)
-					if primaryButton(c.Key("mt-set-done"), i18n.T("Done")).Clicked() {
-						host.pageUI.setOpen = false
-					}
+				ui.Scroll(c.Key("demo-meeting-settings")).Grow(1).Children(func() {
+					pageColumn(c).Children(func() {
+						meetingSettings(c, *fixture.state.MeetingSettings, host.meetingChoice(), host, &host.settingsMeetingUI, nil)
+					})
 				})
 			case "shortcut-prompt":
 				shortcutPromptDialog(c, fixture.state.ShortcutPrompt, host)
 			case "key-recorder":
 				ui.Column(c).Padding(24).Children(func() {
-					keysField(c, &host.keyRow, i18n.T("Custom keys of shortcut %d", 1), host.saveKeys, *fixture.state.KeyRecorder, host)
+					keyButton(c, *fixture.state.KeyRecorder, host)
 				})
 			case "shell":
 				shellView(c, fixture.state.Shell, host, &host.shellUI, func() {

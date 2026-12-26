@@ -195,7 +195,7 @@ func TestPipeline(t *testing.T) {
 		{"stream, llm fails", true, &fakeLLM{err: errors.New("503")}, true, true, "hello VoxtNew", "recording recognizing composing delivering done", ProblemLLM, false},
 		{"file, llm times out", false, &fakeLLM{hang: true}, true, true, "hello VoxtNew", "recording recognizing composing delivering done", ProblemLLM, false},
 		{"stream, not writable", true, &fakeLLM{text: "Hello."}, true, false, "Hello.", "recording recognizing composing delivering done", "", true},
-		{"file, llm says nothing", false, &fakeLLM{text: "  "}, true, true, "", "recording recognizing composing done", ProblemNoSpeech, false},
+		{"file, llm says nothing", false, &fakeLLM{text: "  "}, true, true, "", "recording recognizing composing done", ProblemNoWords, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var prov asr.Provider = &fakeFile{text: " hello aura link "}
@@ -238,7 +238,7 @@ func TestPipeline(t *testing.T) {
 					t.Errorf("pasted %q, %+v", pastes, end)
 				}
 			case tc.card:
-				if len(pastes) != 0 || end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
+				if len(pastes) != 0 || !end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
 					t.Errorf("card: pasted %q, %+v", pastes, end)
 				}
 			default:
@@ -287,7 +287,7 @@ func TestPipeline(t *testing.T) {
 			e := entries[0]
 			wantDelivery := "insert"
 			if tc.card {
-				wantDelivery = "" // card off: not inserted, the app copies it
+				wantDelivery = "card"
 			}
 			if e.ID != id || e.Kind != store.KindTranscribe || e.Status != store.StatusDone || e.RawText != "hello aura link" || e.Result != tc.result ||
 				e.AppBundle != slack.BundleID || e.AppName != "Slack" || e.ASRProvider != "doubao" || e.Delivery != wantDelivery || e.Audio != "" {
@@ -389,7 +389,7 @@ func TestFailures(t *testing.T) {
 		{"stream times out", &fakeStreamer{silent: true, hang: true}, func(h *harness) { h.m.cfg.ASRTimeout, h.m.cfg.ASRPerSecond = 100*time.Millisecond, time.Nanosecond }, true, ProblemASR, true},
 		{"upload times out", &fakeFile{hang: true}, func(h *harness) { h.m.cfg.ASRTimeout, h.m.cfg.ASRPerSecond = 100*time.Millisecond, time.Nanosecond }, true, ProblemASR, true},
 		{"upload refused", &fakeFile{err: &asr.Error{Kind: asr.KindQuota, Detail: "429"}}, nil, true, ProblemASR, true},
-		{"nothing said", &fakeFile{text: "  "}, nil, true, ProblemNoSpeech, true},
+		{"nothing said", &fakeFile{text: "  "}, nil, true, ProblemNoWords, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.prov, &fakeLLM{text: "x"}, nil)
@@ -402,7 +402,7 @@ func TestFailures(t *testing.T) {
 			}
 			end := h.rec.wait(t)
 			want := Failed
-			if tc.problem == ProblemNoSpeech {
+			if tc.problem == ProblemNoWords {
 				want = Done
 			}
 			if end.State != want || end.Problem == nil || end.Problem.Code != tc.problem {
@@ -419,7 +419,7 @@ func TestFailures(t *testing.T) {
 			}
 			if e := h.hist.all(); (len(e) == 1) != tc.kept {
 				t.Errorf("kept %+v", e)
-			} else if tc.kept && tc.problem != ProblemNoSpeech && (e[0].Status != store.StatusFailed || e[0].Error == "") {
+			} else if tc.kept && tc.problem != ProblemNoWords && (e[0].Status != store.StatusFailed || e[0].Error == "") {
 				t.Errorf("entry %+v", e[0])
 			}
 			if h.audio.recorded() > 0 {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -11,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     ValidationError,
     field_validator,
     model_validator,
@@ -19,9 +21,38 @@ from pydantic.fields import FieldInfo
 
 
 def option(
-    default: str | int | float | bool | None, group: str, text: str
+    default: str | int | float | bool | None,
+    group: str,
+    text: str,
+    *,
+    ge: int | float | None = None,
+    le: int | float | None = None,
+    gt: int | float | None = None,
+    allow_inf_nan: bool | None = None,
 ) -> FieldInfo:
-    return Field(default, description=text, json_schema_extra={"group": group})
+    return Field(
+        default,
+        description=text,
+        json_schema_extra={"group": group},
+        ge=ge,
+        le=le,
+        gt=gt,
+        allow_inf_nan=allow_inf_nan,
+    )
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+class RequestShape(BaseModel):
+    """How one model service wants a Chat Completions request, from a supervisor that knows the service."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    # A JSON merge patch for every request: an object is merged into, and null takes a field out.
+    extra_body: dict[str, JsonValue] = {}
 
 
 class Settings(BaseModel):
@@ -30,7 +61,17 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     host: str = option("127.0.0.1", "server", "address to listen on")
-    port: int = option(8900, "server", "port to listen on")
+    port: int = option(8900, "server", "port to listen on", ge=0, le=65535)
+    supervised: bool = option(
+        False,
+        "server",
+        "for a program that starts the gateway: key and token on standard input, and exit when that ends",
+    )
+    permissions: bool = option(
+        False,
+        "server",
+        "print which macOS permissions --desktop has, as JSON, and exit without asking for them",
+    )
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -52,6 +93,17 @@ class Settings(BaseModel):
         "http://127.0.0.1:28902/v1", "models", "speech recognition endpoint"
     )
     asr_model: str = option("Qwen/Qwen3-ASR-1.7B", "models", "speech recognition model")
+    tts_base_url: str = option("", "models", "speech synthesis endpoint (default: off)")
+    tts_model: str = option(
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "models", "speech synthesis model"
+    )
+    tts_voice: str = option("default", "models", "speech synthesis voice")
+    tts_ref_audio: str | None = option(
+        None, "models", "reference audio path or URL for voice cloning"
+    )
+    tts_ref_text: str | None = option(
+        None, "models", "transcript of the reference audio"
+    )
     front_ws: str = option(
         "", "models", "full-duplex front WebSocket URL (default: off)"
     )
@@ -59,29 +111,73 @@ class Settings(BaseModel):
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
     )
-    vad_rms: float = option(500, "voice", "how loud a chunk must be to count as speech")
+    task_progress: bool = Field(
+        default=False,
+        description="answer progress questions during native macOS and browser screen tasks",
+        json_schema_extra={"group": "voice"},
+    )
+    vad_rms: float = option(
+        500,
+        "voice",
+        "how loud a chunk must be to count as speech",
+        gt=0,
+        allow_inf_nan=False,
+    )
+    tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
+    tts_barge_in_min_seconds: float = option(
+        0.0,
+        "voice",
+        "seconds of continuous speech before a spoken reply is interrupted",
+        ge=0,
+        allow_inf_nan=False,
+    )
 
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request")
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    speculate: bool = option(
+        True, "executor", "start the first step while the router decides"
+    )
+    draft_steps: bool = option(
+        True,
+        "executor",
+        "write the next reply while a click settles, on a server of your own",
+    )
     executor_notes: bool = option(
-        False, "executor", "keep notes across pages, in line style"
+        False, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    client_screen: bool = option(
+        False,
+        "screen",
+        "let the connected Voxt app read and operate its screen, in place of this process (experiment)",
+    )
     headed: bool = option(False, "screen", "show the browser window")
+    browser_profile: str | None = option(
+        None, "screen", "folder that keeps the browser's sign-ins between runs"
+    )
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
-    native_client: bool = option(False, "screen", "macOS desktop without a web page")
+    native_client: bool = option(
+        False,
+        "screen",
+        "macOS desktop without a web page; --desktop turns it on unless another setting needs the page",
+    )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
+    native_mic_voice_processing: bool = option(
+        True, "voice", "echo cancellation for the included macOS microphone component"
+    )
 
     dump_dir: str | None = option(
-        None, "debug", "folder for screenshots and the action log"
+        None,
+        "debug",
+        "folder for screenshots, what the model was told, and the actions",
     )
     vad_trace: str | None = option(
         None, "debug", "file for microphone levels and transcripts"
@@ -90,19 +186,30 @@ class Settings(BaseModel):
         None, "debug", "folder for browser session logs (default: results/sessions)"
     )
     cdp_port: int | None = option(
-        None, "debug", "port for a test or recorder to attach to the browser"
+        None,
+        "debug",
+        "port for a test or recorder to attach to the browser",
+        ge=1,
+        le=65535,
     )
 
-    @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
+    @field_validator(
+        "executor_base_url", "vision_base_url", "asr_base_url", "tts_base_url"
+    )
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
 
-    @field_validator("front_ws", mode="before")
+    @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod
-    def front_off(cls, value: object) -> object:
+    def endpoint_off(cls, value: object) -> object:
         # YAML reads a bare off as false.
-        return "" if value is False or value == "off" else value
+        if value is False or (
+            isinstance(value, str) and value.strip().casefold() == "off"
+        ):
+            return ""
+        else:
+            return value
 
     @model_validator(mode="before")
     @classmethod
@@ -115,9 +222,114 @@ class Settings(BaseModel):
             )
         return values
 
+    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @classmethod
+    def reject_bool_number(cls, value: object) -> object:
+        # YAML reads bare on/yes as booleans, which Python treats as 1.
+        if isinstance(value, bool):
+            raise ValueError("Input should be a valid number")
+        else:
+            return value
+
+    @model_validator(mode="after")
+    def validate_tts(self) -> Settings:
+        if self.tts_ref_text and not self.tts_ref_audio:
+            raise ValueError("--tts-ref-text requires --tts-ref-audio")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_client_screen(self) -> Settings:
+        if self.client_screen and self.executor_style == "tools":
+            # Tool calls neither get the list of controls nor can name one of its numbers.
+            raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_permissions(self) -> Settings:
+        if self.permissions and sys.platform != "darwin":
+            raise ValueError("--permissions requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_supervised(self) -> Settings:
+        if not self.supervised:
+            return self
+        elif not (self.desktop or self.client_screen):
+            raise ValueError("--supervised requires --desktop or --client-screen")
+        elif self.model_fields_set & {"host", "port"}:
+            raise ValueError(
+                "--supervised chooses the address; leave out --host --port"
+            )
+        elif self.native_client and sys.platform != "darwin":
+            # Otherwise the supervisor hears that a gateway without a microphone is ready.
+            raise ValueError("--native-client requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def default_native_client(self) -> Settings:
+        """A macOS desktop needs no web page, except for audio playback, a Voxt client or a setup that the native client refuses."""
+        if (
+            "native_client" not in self.model_fields_set
+            and sys.platform == "darwin"
+            and self.desktop
+            and self.status_bar
+            and self.port != 0
+            and self.has_loopback_name()
+            and not (self.client_screen or self.tts_base_url or self.front_ws)
+            # Voxt starts this mode, and connects itself unless it asks for the native client.
+            and not self.supervised
+        ):
+            return self.model_copy(update={"native_client": True})
+        else:
+            return self
+
+    def has_loopback_name(self) -> bool:
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
+        return host.lower() in LOOPBACK_HOSTS
+
+    @model_validator(mode="after")
+    def validate_native_client(self) -> Settings:
+        if not self.native_client:
+            return self
+        elif self.tts_base_url:
+            raise ValueError(
+                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+            )
+        elif not self.desktop:
+            raise ValueError("--native-client requires --desktop")
+        elif not self.status_bar:
+            raise ValueError("--native-client requires --status-bar")
+        elif self.port == 0:
+            raise ValueError("--native-client requires a nonzero --port")
+        elif self.front_ws:
+            raise ValueError(
+                "Native audio playback is unsupported; use --front-ws off with --native-client."
+            )
+        elif not self.has_loopback_name():
+            raise ValueError(
+                "--native-client requires a loopback or wildcard --host "
+                "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
+            )
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_browser_profile(self) -> Settings:
+        # A script sends no Origin, so any machine that reaches the port could act with the saved sign-ins.
+        if self.browser_profile and self.host.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "--browser-profile requires a loopback --host (127.0.0.1, localhost or ::1)"
+            )
+        else:
+            return self
+
     @property
     def native_client_url(self) -> str:
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
         return f"ws://{f'[{host}]' if ':' in host else host}:{self.port}/ws"
 
 
@@ -166,13 +378,22 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         return Settings.model_validate((read_file(path) if path else {}) | chosen)
     except ValidationError as error:
         # Without the values: a key put in the wrong place must not be printed.
-        parser.error(
-            "; ".join(
-                f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
-                for item in error.errors()
-            )
-        )
-    except (OSError, ValueError, yaml.YAMLError) as error:
+        messages = []
+        for item in error.errors():
+            message = item["msg"].removeprefix("Value error, ")
+            if item["loc"]:
+                messages.append(f"{'.'.join(map(str, item['loc']))}: {message}")
+            else:
+                messages.append(message)
+        parser.error("; ".join(messages))
+    except yaml.YAMLError as error:
+        if isinstance(error, yaml.MarkedYAMLError) and error.problem_mark is not None:
+            mark = error.problem_mark
+            location = f" at line {mark.line + 1}, column {mark.column + 1}"
+        else:
+            location = ""
+        parser.error(f"--config: invalid YAML{location}")
+    except (OSError, ValueError) as error:
         parser.error(f"--config: {error}")
 
 
@@ -187,3 +408,5 @@ def read_file(path: str) -> dict[str, object]:
 
 # python -m gateway replaces this before it imports the modules that read it.
 settings = Settings()
+# None leaves the requests as they are, with the fields of an SGLang server.
+request_shape: RequestShape | None = None

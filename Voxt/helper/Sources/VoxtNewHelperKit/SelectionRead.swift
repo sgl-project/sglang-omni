@@ -48,6 +48,12 @@ public enum SelectionRead {
         own.contains(focusOwner) && front > 0 && !own.contains(front)
     }
 
+    /// Whether text is what a code editor in a web page copies with nothing
+    /// selected: the caret's line, with its line break.
+    public static func isWholeLine(_ text: String) -> Bool {
+        text.last?.isNewline == true && !text.dropLast().contains { $0.isNewline }
+    }
+
     /// The budgets when the app's params name none: how long a
     /// caret-only answer waits for the selection to settle, and the
     /// pause between readings — ⌘A and the shortcut leave in one motion,

@@ -8,6 +8,7 @@
     "count_label": "2 notes",
     "rows": [
       {
+        "meta": "From Slack, 1 hour ago",
         "id": "note-2",
         "text": "call Ana",
         "time_text": "1 hour ago",
@@ -17,6 +18,7 @@
         "delete_text": "Delete call Ana"
       },
       {
+        "meta": "2 hours ago",
         "id": "note-1",
         "text": "buy milk",
         "time_text": "2 hours ago",
@@ -32,62 +34,8 @@
       "saving": false
     },
     "shortcut": {
+      "page_hint": "Say a thought in any app, and Voxt keeps it here as a note",
       "keys": "K",
-      "current_text": "K",
-      "options": [
-        {
-          "label": "Off",
-          "keys": ""
-        },
-        {
-          "label": "Right ⌥",
-          "keys": "RightOption"
-        },
-        {
-          "label": "Right ⌥ ⇧",
-          "keys": "RightOption+Shift"
-        },
-        {
-          "label": "⌃ Right ⌥",
-          "keys": "Control+RightOption"
-        },
-        {
-          "label": "Right ⌘",
-          "keys": "RightCommand"
-        },
-        {
-          "label": "Right ⇧",
-          "keys": "RightShift"
-        },
-        {
-          "label": "fn",
-          "keys": "Fn"
-        },
-        {
-          "label": "fn ⇧",
-          "keys": "Fn+Shift"
-        },
-        {
-          "label": "fn ⌃",
-          "keys": "Fn+Control"
-        },
-        {
-          "label": "⌥Space",
-          "keys": "Option+Space"
-        },
-        {
-          "label": "⌃⌥Space",
-          "keys": "Control+Option+Space"
-        },
-        {
-          "label": "K",
-          "keys": "K"
-        },
-        {
-          "label": "Custom…",
-          "keys": ""
-        }
-      ],
       "problems": [
         "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn."
       ],
@@ -95,22 +43,12 @@
         "bareKey"
       ],
       "system_codes": null,
-      "used_by": null,
-      "empty_hint": "Choose a shortcut above, then press it in any app and speak. What you say is saved here instead of typed.",
-      "set_hint": false,
-      "helper_records": false,
-      "selection": "K",
-      "custom": false,
-      "typing": false,
-      "edited": false,
-      "text": "K",
-      "editing_text": "K",
-      "parsed_keys": "RightCommand",
-      "parse_error": "",
-      "parse_code": "",
-      "edited_hint": "",
-      "record_denied": false,
-      "unknown": false
+      "empty_hint": "Pick a key to start one."
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "Notes",
+      "text": "K"
     }
   }
 }

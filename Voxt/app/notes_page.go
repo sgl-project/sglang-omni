@@ -13,278 +13,150 @@ import (
 
 type notesLocalUI struct {
 	listUI ui.ListState
+	query  string
+	find   finder
 	// editID is the note edited in place, as draft; saving: its save runs.
-	editID  string
-	draft   string
-	saving  bool
-	keys    keyRow
-	keysFor string
+	editID string
+	draft  string
+	saving bool
 }
 
 func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local *notesLocalUI) {
 	t := c.Theme()
-	widePageHeader(c, i18n.T("Notes"), func() {
-		if state.CountLabel != "" {
-			caption(c, state.CountLabel).SingleLine()
+	query := strings.TrimSpace(local.query)
+	shown := state.Rows
+	if query != "" {
+		shown = slices.DeleteFunc(slices.Clone(shown), func(note notesRowViewState) bool {
+			return len(findFolded(note.Text, query)) == 0 && len(findFolded(note.AppName, query)) == 0
+		})
+	}
+	topBar(c, i18n.T("Notes"), state.Shortcut.PageHint, func() {
+		if len(state.Rows) == 0 && query == "" {
+			return
+		}
+		if query != "" {
+			local.find.count(c, query, len(shown))
+		}
+		topSearch(c, "notes-search", &local.query, i18n.T("Search notes"))
+		if iconButton(c.Key("notes-settings"), icons.LineSliders, i18n.T("Note settings")).Shrink(0).Clicked() {
+			actions.navigate("/settings/shortcuts")
 		}
 	})
-	pageBody(c).Children(func() {
-		ui.Column(c).Padding(px(t, sp1), px(t, sp6), px(t, sp2)).Gap(px(t, sp2)).Shrink(0).Children(func() {
-			noteKeysRow(c, &state.Shortcut, actions, local)
-			if state.Error != "" {
-				notice(c, "notes-err", noticeError, i18n.T("Could not read the notes."), state.Error, func() {
-					if ghostButton(c.Key("notes-retry"), i18n.T("Try again")).Clicked() {
-						actions.loadNotes()
-					}
-				}, nil)
-			}
-		})
-		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-			switch {
-			case !state.Read:
-			case len(state.Rows) == 0:
-				emptyState(c, notesIcon, i18n.T("No notes yet"), state.Shortcut.EmptyHint, nil)
-			default:
-				ui.List(c.Key("notes-list"), &local.listUI, len(state.Rows)).Grow(1).MinHeight(0).Gap(px(t, 2)).Padding(0, 0, px(t, sp4)).
-					ItemKey(func(index int) any { return state.Rows[index].ID }).Rows(func(row ui.ListRow) {
-					noteRow(c, state.Rows[row.Index], state.ReadingFont, actions, local)
+	ui.Column(c).FillWidth().MaxWidth(px(t, pageMaxW)).AlignSelf(ui.Center).Grow(1).MinHeight(0).
+		Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, 14)).Children(func() {
+		if state.Error != "" {
+			notice(c, "notes-err", noticeError, i18n.T("Could not read the notes."), state.Error, func() {
+				if ghostButton(c.Key("notes-retry"), i18n.T("Try again")).Clicked() {
+					actions.loadNotes()
+				}
+			}, nil)
+		}
+		if len(state.Rows) > 0 {
+			keyNotice(c, state.KeyNotice, actions)
+			keyProblem(c, state, actions)
+		}
+		switch {
+		case !state.Read:
+		case len(state.Rows) == 0:
+			notesEmpty(c, state, actions)
+		case len(shown) == 0:
+			emptyState(c, icons.LineSearch, i18n.T("No note matches “%s”", query), "", func() {
+				if ghostButton(c.Key("notes-clear"), i18n.T("Clear search")).Clicked() {
+					local.query = ""
+				}
+			})
+		default:
+			row := func(note notesRowViewState) { noteRow(c, note, query, state.ReadingFont, actions, local) }
+			if len(shown) > 40 { // more than a window: lay out only what shows
+				groupCard(c).Grow(1).MinHeight(0).Children(func() {
+					ui.List(c.Key("notes-list"), &local.listUI, len(shown)).Grow(1).MinHeight(0).Padding(px(t, sp1)).
+						ItemKey(func(index int) any { return shown[index].ID }).Rows(func(r ui.ListRow) { row(shown[r.Index]) })
 				})
+				return
 			}
-		})
+			groupCard(c).Shrink(1).MinHeight(0).Children(func() {
+				pageScroll(c, "notes-scroll").Shrink(1).MinHeight(0).Children(func() {
+					ui.Column(c).Padding(px(t, sp1)).Children(func() {
+						for _, note := range shown {
+							row(note)
+						}
+					})
+				})
+			})
+		}
 	})
 }
 
-// noteRow is a note in the list: its text (selectable), its time and
-// source app, and Copy, Edit and Delete.
-func noteRow(c *ui.Context, note notesRowViewState, font string, actions notesActions, local *notesLocalUI) {
+// noteRow is a note: its text, which a click edits in place, the app and time it came from, and Copy and Delete under the pointer.
+func noteRow(c *ui.Context, note notesRowViewState, query, font string, actions notesActions, local *notesLocalUI) {
 	t := c.Theme()
-	colors := tok(t)
-	editing := local.editID == note.ID
-	row := ui.Row(c.Key("note-"+note.ID)).Padding(px(t, 6), px(t, sp2)).Margin(0, px(t, sp4)).Radius(px(t, radiusControl)).
-		Gap(px(t, sp2)).AlignItems(ui.Start)
-	if row.Hovered() {
-		row.Background(colors.Hover)
-	}
-	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
-			if editing {
-				readingFont(ui.TextArea(c.Key("edit-text"), &local.draft).Label(note.EditText).Lines(2, 8).AutoFocus().Disabled(local.saving), font)
-				ui.Row(c).Gap(px(t, sp2)).Children(func() {
-					ui.Spacer(c)
-					if ghostButton(c.Key("cancel"), i18n.T("Cancel")).Disabled(local.saving).Clicked() {
-						local.editID, local.draft = "", ""
-					}
-					if primaryButton(c.Key("save"), i18n.T("Save")).Disabled(local.saving).Clicked() {
-						actions.saveNoteEdit(note.ID, local.draft)
-					}
-				})
-			} else {
-				readingFont(ui.Text(c, note.Text).Selectable(), font)
-			}
-			meta := note.TimeText
-			if note.AppName != "" {
-				meta += " · " + note.AppName
-			}
-			caption(c, meta).SingleLine()
+	if local.editID == note.ID {
+		ui.Column(c.Key("note-"+note.ID)).Padding(px(t, 7), px(t, 10)).Gap(px(t, 6)).Children(func() {
+			readingFont(ui.TextArea(c.Key("edit-text"), &local.draft).Label(note.EditText).Lines(2, 12).AutoFocus().Disabled(local.saving), font)
+			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+				caption(c, note.Meta).SingleLine()
+				ui.Spacer(c)
+				if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Disabled(local.saving).Clicked() {
+					local.editID, local.draft = "", ""
+				}
+				if primaryButton(c.Key("save"), i18n.T("Save")).Disabled(local.saving || strings.TrimSpace(local.draft) == "").Clicked() {
+					actions.saveNoteEdit(note.ID, local.draft)
+				}
+			})
 		})
-		if editing {
-			return
-		}
-		if iconButton(c.Key("copy"), icons.Copy, i18n.T("Copy")).Label(note.CopyText).Clicked() {
-			actions.copyNote(note.Text)
-		}
-		if iconButton(c.Key("edit"), icons.Pen2, note.EditText).Disabled(local.editID != "").Clicked() {
+		return
+	}
+	listRow(c, "note-"+note.ID, false, func() {
+		if local.editID == "" {
 			local.editID, local.draft = note.ID, note.Text
 		}
-		if iconButton(c.Key("delete"), icons.TrashBinMinimalistic, note.DeleteText).Clicked() {
+	}, func() {
+		rowText(c).Grow(1).Children(func() {
+			readingFont(markedText(c, note.Text, query, -1), font)
+			caption(c, note.Meta).SingleLine().Ellipsis("…").MinWidth(0)
+		})
+	}, func() {
+		if ui.Button(c.Key("copy"), i18n.T("Copy")).Label(note.CopyText).Clicked() {
+			actions.copyNote(note.Text)
+		}
+		if ui.Button(c.Key("delete"), i18n.T("Delete")).Label(note.DeleteText).Clicked() {
 			actions.deleteDictionaryNote(note.ID, note.Text)
 		}
 	})
 }
 
-func noteKeysRow(c *ui.Context, state *notesShortcutViewState, actions notesActions, local *notesLocalUI) {
+// notesEmpty is the page without notes: how to make one, and while the
+// shortcut is missing or unusable, the button to choose it.
+func notesEmpty(c *ui.Context, state *notesViewState, actions notesActions) {
 	t := c.Theme()
-	row := &local.keys
-	ui.Column(c.Key("notes-keys")).Gap(px(t, 6)).Children(func() {
-		settingRow(c, "notes-keys-row", i18n.T("Shortcut"), "", func() {
-			options := make([]string, 0, len(state.Options))
-			byLabel := map[string]string{}
-			for _, option := range state.Options {
-				options = append(options, option.Label)
-				byLabel[option.Label] = option.Keys
-			}
-			if !slices.Contains(options, row.sel) {
-				row.sel = state.CurrentText
-			}
-			if row.custom {
-				row.sel = i18n.T("Custom…")
-			}
-			if ui.Select(c.Key("notes-keys-sel"), &row.sel, options).Label(i18n.T("Keys to record a note")).Width(px(t, 180)).Changed() {
-				if row.sel == i18n.T("Custom…") {
-					row.custom, row.text = true, state.Keys
-					return
-				}
-				keys, ok := byLabel[row.sel]
-				if !ok {
-					return
-				}
-				row.custom, row.text = false, keys
-				actions.setNoteKeys(keys)
-			}
-		})
-		if row.custom {
-			notesKeysField(c, state, actions, local)
+	k := tok(t)
+	ui.Column(c.Key("notes-empty")).Grow(1).Center().Padding(px(t, sp6)).Children(func() {
+		ui.Icon(c, icons.LineNotes.Linear).Size(px(t, 32), px(t, 32)).TextColor(k.Ink(.3)).Margin(0, 0, px(t, sp3), 0)
+		ui.Text(c, i18n.T("No notes yet")).FontWeight(600).TextAlign(ui.Center)
+		ui.Text(c, state.Shortcut.EmptyHint).FontSize(px(t, 13)).TextColor(k.Ink(.5)).TextAlign(ui.Center).MaxWidth(px(t, 360)).Margin(px(t, 6), 0, 0, 0)
+		if state.EmptyKey == nil {
+			return
 		}
-		if state.SetHint {
-			caption(c, i18n.T("Set a shortcut to record notes."))
-		}
-		for _, problem := range state.Problems {
-			warnLine(c, problem)
-		}
-		for _, usedBy := range state.UsedBy {
-			warnLine(c, usedBy)
+		keyButton(c, *state.EmptyKey, actions).Height(px(t, 24)).MinWidth(px(t, 120)).Margin(px(t, 12), 0, 0, 0)
+		for _, problem := range state.Shortcut.Problems {
+			ui.Text(c, problem).FontSize(px(t, 12)).TextColor(k.Warning).TextAlign(ui.Center).Margin(px(t, 6), 0, 0, 0)
 		}
 	})
 }
 
-func notesKeysField(c *ui.Context, state *notesShortcutViewState, actions notesActions, local *notesLocalUI) {
-	if local.keys.typing {
-		notesCustomKeys(c, state, actions, local)
-		if ghostButton(c.Key("record-keys"), i18n.T("Press the keys instead")).Clicked() {
-			local.keys.typing, local.keys.edited = false, false
-		}
+// keyProblem says over the notes, in a line, why their shortcut does not work.
+func keyProblem(c *ui.Context, state *notesViewState, actions notesActions) {
+	if len(state.Shortcut.Problems) == 0 {
 		return
 	}
-	noteKeyRecorder(c, state, actions, local)
-}
-
-func notesCustomKeys(c *ui.Context, state *notesShortcutViewState, actions notesActions, local *notesLocalUI) {
 	t := c.Theme()
-	row := &local.keys
-	input := ui.TextInput(c.Key("custom"), &row.text).Placeholder("Control+Option+Space").Label(i18n.T("Custom keys to record a note")).Font("monospace").MaxWidth(px(t, 360))
-	if input.Changed() {
-		*state = actions.updateNoteKeysDraft(row.text)
-	}
-	if row.edited && state.ParseError == "" && (input.Submitted() || !input.Focused()) {
-		row.edited = false
-		row.text = state.ParsedKeys
-		actions.setNoteKeys(row.text)
-	}
-	switch {
-	case state.ParseError != "":
-		warnLine(c, state.ParseError)
-	case row.edited:
-		caption(c, state.EditedHint)
-		return
-	default:
-		caption(c, i18n.T("Modifiers first, then one key: Fn, RightCommand, Control+Option+Space, Fn+F5."))
-	}
-	caption(c, i18n.T("Mouse buttons work too: Mouse3 (middle), Mouse4 and up (side), also with modifiers (Option+Mouse4)."))
-}
-
-func noteKeyRecorder(c *ui.Context, state *notesShortcutViewState, actions notesActions, local *notesLocalUI) {
-	t := c.Theme()
-	colors := tok(t)
-	row := &local.keys
-	box := ui.Box(c.Key("record")).Focusable().AutoFocus().Role(ui.RoleTextField).Label(i18n.T("Custom keys to record a note")).
-		Padding(px(t, 5), px(t, sp2)).Radius(px(t, radiusControl)).MaxWidth(px(t, 360)).Cursor(ui.CursorPointer)
-	focused := box.Focused()
-	if focused && !row.recFocused {
-		row.recordDenied = false
-	}
-	actions.setNoteHotkeyFocus(focused)
-	row.recFocused = focused
-	if focused {
-		box.Border(1, colors.Accent)
-	} else {
-		box.Border(1, colors.Line)
-	}
-	if box.Clicked() {
-		box.Focus()
-	}
-	useWindow := !state.HelperRecords
-	box.HandleInput(func(event ui.InputEvent) bool {
-		if !useWindow {
-			if event.Kind == ui.InputKeyDown && event.Key == ui.KeyTab && event.Mods&^ui.Shift == 0 {
-				return false
-			}
-			return event.Kind == ui.InputKeyDown || event.Kind == ui.InputText || event.Kind == ui.InputCompose || event.Kind == ui.InputCommand
-		}
-		switch event.Kind {
-		case ui.InputText, ui.InputCompose, ui.InputCommand:
-			return true
-		case ui.InputKeyDown:
-		default:
-			return false
-		}
-		if event.Key == ui.KeyTab && event.Mods&^ui.Shift == 0 {
-			return false
-		}
-		if event.Repeat {
-			return true
-		}
-		keys, ok := notesPressedKeys(event)
-		row.unknown = !ok
-		if ok {
-			*state = actions.recordNoteKeys(keys)
-		}
-		return true
-	})
-	box.Value(state.EditingText).Children(func() {
-		switch {
-		case row.text != "":
-			ui.Text(c, state.EditingText).Font("monospace").TextColor(colors.Text)
-		case focused:
-			ui.Text(c, i18n.T("Press the keys…")).Font("monospace").TextColor(colors.Text3)
-		default:
-			ui.Text(c, i18n.T("Click, then press the keys")).Font("monospace").TextColor(colors.Text3)
+	k := tok(t)
+	ui.Row(c.Key("notes-key-problem")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Padding(px(t, 7), px(t, 8), px(t, 7), px(t, 10)).
+		Radius(px(t, 8)).Background(k.Ink(.05)).Children(func() {
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Warning).Shrink(0)
+		ui.Text(c, state.Shortcut.Problems[0]).FontSize(px(t, 12)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+		if ghostButton(c.Key("change"), i18n.T("Change…")).FontSize(px(t, 12)).Shrink(0).Clicked() {
+			actions.navigate("/settings/shortcuts")
 		}
 	})
-	switch {
-	case row.recordDenied:
-		warnLine(c, i18n.T("Recording a shortcut needs Accessibility access."))
-		ui.Row(c).Children(func() {
-			if ghostButton(c.Key("record-open-perms"), i18n.T("Open Permissions")).Clicked() {
-				actions.openNotePermissions()
-			}
-		})
-	case row.unknown:
-		warnLine(c, i18n.T("Voxt cannot use that key. Press another, or type the keys instead."))
-	case focused:
-		if state.HelperRecords {
-			caption(c, i18n.T("Press the shortcut you want, including fn, a left or right modifier, or a mouse button. Each press replaces the last."))
-		} else {
-			caption(c, i18n.T("Press the keys you want, such as ⌥Space. Each press replaces the last."))
-		}
-	default:
-		if state.HelperRecords {
-			caption(c, i18n.T("Click the field, then press the shortcut, including fn, a left or right modifier, or a mouse button."))
-		} else {
-			caption(c, i18n.T("Click the field and press the keys, such as ⌥Space. To use fn, a left or right modifier or a mouse button, allow Accessibility in Permissions."))
-		}
-	}
-	if ghostButton(c.Key("type-keys"), i18n.T("Type the keys instead")).Clicked() {
-		row.typing, row.unknown = true, false
-	}
-}
-
-func notesPressedKeys(event ui.InputEvent) (string, bool) {
-	key := event.PhysicalKey
-	if key == ui.KeyUnknown {
-		key = event.Key
-	}
-	name, ok := uiKeyNames[key]
-	if !ok {
-		return "", false
-	}
-	var parts []string
-	for _, modifier := range []struct {
-		mask ui.Modifiers
-		name string
-	}{{ui.Ctrl, "Control"}, {ui.Alt, "Option"}, {ui.Shift, "Shift"}, {ui.Super, "Command"}} {
-		if event.Mods&modifier.mask != 0 {
-			parts = append(parts, modifier.name)
-		}
-	}
-	return strings.Join(append(parts, name), "+"), true
 }

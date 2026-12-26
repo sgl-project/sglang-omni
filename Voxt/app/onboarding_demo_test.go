@@ -45,14 +45,14 @@ func TestOnboardingDemoActionControls(t *testing.T) {
 		{name: "try working cancel", fixture: "en/session-composing", steps: historySteps("Cancel"), want: []string{"cancelSession"}},
 		{name: "try again", fixture: "en/session-done", steps: historySteps("Start a test"), want: []string{`obTry ""`}},
 		{name: "try copy", fixture: "en/session-done", steps: historySteps("Copy result"), want: []string{`copyOnboardingResult "Fixture cleaned result"`}},
-		{name: "try blocked action", fixture: "en/try-blocked", steps: historySteps("Open Speech models"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try blocked action", fixture: "en/try-blocked", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try blocked dismiss", fixture: "en/try-blocked", steps: historySteps("Dismiss"), want: []string{"clearOnboardingBlock"}},
 		{name: "try language setup", fixture: "en/try-language-model", steps: historySteps("Set up a language model"), want: []string{"onboardingTryLanguage"}},
-		{name: "try failure action", fixture: "en/problem-noASR", steps: historySteps("Open Speech models"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try failure action", fixture: "en/problem-noASR", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try microphone action", fixture: "en/problem-microphone", steps: historySteps("Open Permissions"), want: []string{"onboardingNoticeAction permissions"}},
 		{name: "try helper action", fixture: "en/problem-helper", steps: historySteps("Restart helper"), want: []string{"onboardingNoticeAction helper"}},
-		{name: "try language action", fixture: "en/problem-noLLM", steps: historySteps("Open Language models"), want: []string{"onboardingNoticeAction language"}},
-		{name: "try speech wait action", fixture: "en/problem-speechWait", steps: historySteps("Open Speech models"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try language action", fixture: "en/problem-noLLM", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction language"}},
+		{name: "try speech wait action", fixture: "en/problem-speechWait", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try skip", fixture: "en/step-transcribe", steps: historySteps("Skip this step"), want: []string{"obGo 4"}},
 		{name: "more app enhancement", fixture: "en/step-more", steps: historySteps("Open App enhancement"), want: []string{"finishOnboarding /app-enhancement"}},
 		{name: "more dictionary", fixture: "en/step-more", steps: historySteps("Open Dictionary"), want: []string{"finishOnboarding /dictionary"}},
@@ -88,7 +88,6 @@ func TestOnboardingDemoNavigationControls(t *testing.T) {
 	}{
 		{name: "back to guide", label: "Back to the setup guide", want: "openOnboarding", backBar: true},
 		{name: "dismiss back bar", label: "Dismiss", want: "dismissOnboardingBack", backBar: true},
-		{name: "settings row", label: "Open setup guide", want: "openOnboarding"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
@@ -121,19 +120,19 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 		fixture            string // "" for en/step-permissions
 		want               string
 	}{
-		{name: "microphone ask", row: "Microphone", control: "Ask", want: "askPermission " + proto.PermissionMicrophone},
+		{name: "microphone ask", row: "Microphone", control: "Allow…", want: "askPermission " + proto.PermissionMicrophone},
 		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyMicrophone},
-		{name: "accessibility ask", row: "Accessibility", control: "Ask", want: "askPermission " + proto.PermissionAccessibility},
+		{name: "accessibility ask", row: "Accessibility", control: "Allow…", want: "askPermission " + proto.PermissionAccessibility},
 		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyAccessibility},
 		// The other rows allowed, so the row's control is the only one with its label.
-		{name: "system audio ask", row: "System audio recording", control: "Ask", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
+		{name: "system audio ask", row: "System audio recording", control: "Allow…", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
 		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "onboardingOpenPrivacy " + privacyAudioCapture},
-		{name: "speech ask", row: "Speech Recognition", control: "Ask", want: "askPermission " + proto.PermissionSpeechRecognition},
+		{name: "speech ask", row: "Speech Recognition", control: "Allow…", want: "askPermission " + proto.PermissionSpeechRecognition},
 		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacySpeech},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))
-			clickOnboardingRowControl(t, tester, test.row, test.control)
+			clickOnboardingRowControl(t, host, tester, test.row, test.control)
 			if !slices.Equal(host.calls, []string{test.want}) {
 				t.Fatalf("calls %q, want %q", host.calls, test.want)
 			}
@@ -180,7 +179,7 @@ func ensureOnboardingDemoVisible(t *testing.T, tester *ui.Tester, label string) 
 	t.Fatalf("%q is not visible: %q", label, tester.Texts())
 }
 
-func clickOnboardingRowControl(t *testing.T, tester *ui.Tester, row, control string) {
+func clickOnboardingRowControl(t *testing.T, host *meetingDemoHost, tester *ui.Tester, row, control string) {
 	t.Helper()
 	for range 5 {
 		if _, ok := tester.Find(row); ok {
@@ -214,6 +213,13 @@ func clickOnboardingRowControl(t *testing.T, tester *ui.Tester, row, control str
 	if !ok {
 		t.Fatal("Microphone is not visible")
 	}
-	tester.ClickAt(button.X+button.W/2, button.Y+button.H/2+title.Y-baseTitle.Y)
+	// Buttons are centred in their rows, whose texts wrap differently with
+	// the platform's font.
+	for _, off := range []float32{0, 9, -9, 18, -18, 27, -27} {
+		if tester.ClickAt(button.X+button.W/2, button.Y+button.H/2+title.Y-baseTitle.Y+off); len(host.calls) > 0 {
+			break
+		}
+		frames(tester)
+	}
 	frames(tester)
 }

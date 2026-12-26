@@ -34,7 +34,7 @@ func obWelcomeStep(c *ui.Context, state onboardingWelcomeViewState, actions onbo
 	obRow(c, "ob-p-local-models", modelsIcon, i18n.Platform("Your audio stays on this Mac", "Your audio stays on this PC"),
 		i18n.Platform("Speech is recognised on this Mac unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics.", "Speech is recognised on this PC unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics."))
 	obRow(c, "ob-p-local", icons.Database, i18n.Platform("History stays on this Mac", "History stays on this PC"),
-		i18n.Platform("Results, and their recordings if you choose, are kept only on this Mac. You can turn this off in Settings → Privacy.", "Results, and their recordings if you choose, are kept only on this PC. You can turn this off in Settings → Privacy."))
+		i18n.Platform("Results, and their recordings if you choose, are kept only on this Mac. You can turn this off in Settings › Privacy.", "Results, and their recordings if you choose, are kept only on this PC. You can turn this off in Settings › Privacy."))
 	obRow(c, "ob-p-urls", appEnhancementIcon, i18n.T("Browser addresses only choose which rules apply"),
 		i18n.T("With App enhancement, the address of the current tab picks a group of rules. The language model never sees it."))
 }
@@ -129,7 +129,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 		settingRow(c, key, title, description, func() {
 			badge(permission)
 			if permission.CanAsk {
-				button := ghostButton(c.Key(key+"-ask"), i18n.T("Ask"))
+				button := ghostButton(c.Key(key+"-ask"), i18n.T("Allow…"))
 				if permission.AskTooltip != "" {
 					button = button.Tooltip(permission.AskTooltip)
 				}
@@ -250,7 +250,7 @@ func obMoreStep(c *ui.Context, state onboardingMoreViewState, actions onboarding
 
 func onboardingShortcutPresetPicker(c *ui.Context, state onboardingMoreViewState, actions onboardingActions) {
 	t := c.Theme()
-	settingRow(c, "ob-preset", i18n.T("Preset"), i18n.T("You can change them later in Settings → Shortcuts."), func() {
+	settingRow(c, "ob-preset", i18n.T("Preset"), i18n.T("You can change them later in Settings › Shortcuts."), func() {
 		options := make([]string, len(state.PresetOptions))
 		for index, option := range state.PresetOptions {
 			options[index] = option.Label

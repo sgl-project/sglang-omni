@@ -4,11 +4,23 @@ import asyncio
 import io
 import json
 import os
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import native_client, server
+from gateway import __main__ as gateway_main
+from gateway import config, native_client, server
 from gateway.native_client import NativeDesktopClient
+from gateway.session import bar_control
+from gateway.session.gateway import Gateway
+from gateway.session.options import ROOT
+from patching import patch_all
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 
 class DesktopSocket:
@@ -289,7 +301,9 @@ def test_capture_error_stops_live_microphone_but_keeps_text_session(
             failure = json.loads(await asyncio.wait_for(socket.outgoing.get(), 2))
             assert failure["active"] is False
             assert "Input device disconnected" in failure["message"]
-            assert process.terminated.is_set()
+            assert process.terminated.is_set() and process.reaped.is_set()
+            assert client.process is None
+            assert client.reader is None and client.status_reader is None
             assert not socket.closed and not session.done()
             socket.incoming.put_nowait(None)
             await asyncio.wait_for(session, 2)
@@ -306,7 +320,7 @@ def test_native_session_rejects_inaudible_realtime_audio_before_startup(
 ) -> None:
     """Native sessions must reject realtime replies they cannot play."""
     monkeypatch.setattr(server, "NATIVE_CLIENT", True)
-    monkeypatch.setattr(server, "FRONT_WS", "ws://127.0.0.1:28904/realtime")
+    patch_all(monkeypatch, "session", "FRONT_WS", "ws://127.0.0.1:28904/realtime")
     monkeypatch.setattr(server, "gateway", None)
 
     async def start() -> None:
@@ -334,8 +348,8 @@ def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
             spawned.set()
             return microphone
 
-        monkeypatch.setattr(server, "DESKTOP", True)
-        monkeypatch.setattr(server, "MACOS", True)
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "session", "MACOS", True)
         monkeypatch.setattr(native_client, "connect", AsyncMock(return_value=socket))
         monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
         read_descriptor, write_descriptor = os.pipe()
@@ -345,8 +359,8 @@ def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
             poll=Mock(return_value=None),
             wait=Mock(return_value=0),
         )
-        monkeypatch.setattr(server.subprocess, "Popen", Mock(return_value=process))
-        gateway = server.Gateway()
+        monkeypatch.setattr(bar_control.subprocess, "Popen", Mock(return_value=process))
+        gateway = Gateway()
         destination = Mock(send_text=AsyncMock(side_effect=socket.incoming.put_nowait))
         gateway.clients.add(destination)
         gateway.start_bar()
@@ -406,8 +420,8 @@ def test_stale_bar_exit_cannot_close_replacement_or_notify_twice(
     """An old reader can finish after a new session has installed its own bar."""
 
     async def run() -> None:
-        monkeypatch.setattr(server, "DESKTOP", True)
-        gateway = server.Gateway()
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        gateway = Gateway()
         destination = Mock(send_text=AsyncMock())
         gateway.clients.add(destination)
         old_process = Mock()
@@ -427,5 +441,897 @@ def test_stale_bar_exit_cannot_close_replacement_or_notify_twice(
         replacement.close.assert_called_once()
         destination.send_text.assert_not_awaited()
         await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phase", ["report_active", "report_error", "report_muted"])
+def test_set_microphone_connection_closed_stops_capture_without_raising(
+    monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """Disconnect while reporting mic_state must stop capture cleanly without raising."""
+
+    async def run() -> None:
+        process = MicrophoneProcess()
+        spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            spawned.set()
+            return process
+
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        socket = AsyncMock()
+        socket.send.side_effect = ConnectionClosedError(Close(1006, ""), None)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.socket = socket
+        monkeypatch.setattr(
+            client, "microphone_executable", AsyncMock(return_value="fake-microphone")
+        )
+        if phase == "report_muted":
+            client.process = process
+            client.mic_active = True
+            await client.set_microphone(False)
+        else:
+            task = asyncio.create_task(client.set_microphone(True))
+            await asyncio.wait_for(spawned.wait(), 2)
+            if phase == "report_active":
+                process.stderr.feed_data(b"READY\n")
+            else:
+                process.stderr.feed_data(b"ERROR Microphone permission denied\n")
+            await asyncio.wait_for(task, 2)
+        assert process.terminated.is_set() and process.reaped.is_set()
+        assert client.process is None and not client.mic_active
+        assert client.reader is None and client.status_reader is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stage", ["before_hello", "exited_reader"])
+def test_stop_capture_skips_helper_stop_ipc_when_capture_not_running(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Stopping a helper before capture.start or after reader exit must terminate immediately."""
+
+    async def run() -> None:
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 60)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.helper_protocol = True
+        if stage == "before_hello":
+            socket = DesktopSocket()
+            requests: list[dict] = []
+            hello_received = asyncio.Event()
+            helper = MicrophoneProcess()
+
+            def record(line: bytes) -> None:
+                event = json.loads(line)
+                requests.append(event)
+                if event["method"] == "helper.hello":
+                    hello_received.set()
+
+            helper.stdin = Mock(write=Mock(side_effect=record), drain=AsyncMock())
+            monkeypatch.setattr(
+                native_client, "connect", AsyncMock(return_value=socket)
+            )
+            monkeypatch.setattr(
+                native_client.asyncio,
+                "create_subprocess_exec",
+                AsyncMock(return_value=helper),
+            )
+            monkeypatch.setattr(
+                client, "microphone_executable", AsyncMock(return_value="fake-helper")
+            )
+            session = asyncio.create_task(client.run())
+            try:
+                socket.incoming.put_nowait(
+                    json.dumps({"type": "mic_control", "active": True})
+                )
+                await asyncio.wait_for(hello_received.wait(), 1)
+                socket.incoming.put_nowait(
+                    json.dumps(
+                        {
+                            "type": "session_state",
+                            "connected": True,
+                            "native_controls": False,
+                        }
+                    )
+                )
+                await asyncio.wait_for(session, 1)
+                assert [req["method"] for req in requests] == ["helper.hello"]
+                assert helper.terminated.is_set() and helper.reaped.is_set()
+                assert socket.outgoing.empty() and client.process is None
+            finally:
+                session.cancel()
+                await asyncio.gather(session, return_exceptions=True)
+        else:
+            helper = MicrophoneProcess()
+            helper.stdin = Mock(
+                write=Mock(side_effect=AssertionError("Unexpected capture.stop IPC")),
+                drain=AsyncMock(),
+            )
+            helper.terminate = Mock(side_effect=ProcessLookupError)
+            helper.wait = AsyncMock(return_value=0)
+            finished_reader = asyncio.create_task(asyncio.sleep(0))
+            await finished_reader
+            client.process = helper
+            client.reader = finished_reader
+            client.capture_started = True
+            await asyncio.wait_for(client.stop_capture(), 1)
+            helper.terminate.assert_called_once()
+            helper.wait.assert_awaited_once()
+            assert client.process is None and client.reader is None
+
+    asyncio.run(run())
+
+
+def test_watch_native_client_requests_shutdown_on_return_or_error_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(server, "shutdown_server", calls.append)
+
+    async def run() -> None:
+        async def finish() -> None:
+            return None
+
+        async def fail() -> None:
+            raise RuntimeError("The native desktop session could not connect")
+
+        async def hang() -> None:
+            await asyncio.Future()
+
+        normal = server.watch_native_client(asyncio.create_task(finish()))
+        await normal
+        await asyncio.sleep(0)
+        assert calls == [False]
+
+        broken = server.watch_native_client(asyncio.create_task(fail()))
+        with pytest.raises(RuntimeError, match="could not connect"):
+            await broken
+        await asyncio.sleep(0)
+        assert calls == [False, True]
+        assert "The native desktop session could not connect" in capsys.readouterr().err
+
+        cancelled = server.watch_native_client(asyncio.create_task(hang()))
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        await asyncio.sleep(0)
+        assert calls == [False, True]
+
+    asyncio.run(run())
+
+
+def free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.mark.parametrize("trigger", ["end_button", "bar_exit", "connect_error"])
+def test_native_server_shuts_down_and_cleans_resources_when_session_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    trigger: str,
+) -> None:
+    port = free_loopback_port()
+    test_settings = config.Settings(
+        host="127.0.0.1",
+        port=port,
+        desktop=True,
+        native_client=True,
+        status_bar=True,
+        front_ws="",
+        tts_base_url="",
+    )
+    gateway = Gateway()
+    monitor = Mock(ignored_process_id=None, stop=Mock())
+    page = Mock(
+        monitor=monitor,
+        pointer_bar=None,
+        hidden_process_id=None,
+        initial_pointer=Mock(return_value={}),
+    )
+    bar_process = Mock(pid=4242, poll=Mock(return_value=None))
+    pending_triggers: list[asyncio.Task[None]] = []
+
+    def on_bar_send(event: dict[str, object]) -> None:
+        if (
+            not pending_triggers
+            and event.get("type") == "session_state"
+            and event.get("connected") is True
+        ):
+            if trigger == "end_button":
+                pending_triggers.append(
+                    asyncio.create_task(gateway.handle_bar_command("end"))
+                )
+            elif trigger == "bar_exit":
+                pending_triggers.append(
+                    asyncio.create_task(gateway.handle_bar_exit(bar_process))
+                )
+
+    panel = Mock(
+        is_open=True,
+        process=bar_process,
+        send=Mock(side_effect=on_bar_send),
+        close=Mock(),
+    )
+
+    def fake_start_bar() -> None:
+        gateway.bar = panel
+
+    gateway.start_bar = fake_start_bar
+    monkeypatch.setattr(server, "gateway", gateway)
+    monkeypatch.setattr(server, "settings", test_settings)
+    monkeypatch.setattr(server, "CLIENT", False)
+    monkeypatch.setattr(server, "DESKTOP", True)
+    monkeypatch.setattr(server, "MACOS", True)
+    monkeypatch.setattr(server, "NATIVE_CLIENT", True)
+    monkeypatch.setattr(server, "STATUS_BAR", True)
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "TTS_BASE_URL", "")
+    monkeypatch.setattr(server, "warm_up", AsyncMock())
+    monkeypatch.setattr(
+        server, "InputMonitor", Mock(return_value=monitor), raising=False
+    )
+    monkeypatch.setattr(server, "DesktopPage", Mock(return_value=page), raising=False)
+    system = Mock(NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"])))
+    monkeypatch.setattr(server, "Foundation", system, raising=False)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+    if trigger == "connect_error":
+        monkeypatch.setattr(
+            NativeDesktopClient,
+            "run",
+            AsyncMock(
+                side_effect=RuntimeError("The native desktop session could not connect")
+            ),
+        )
+
+    exit_code = gateway_main.run_native_server("127.0.0.1", port)
+    expected_code = 1 if trigger == "connect_error" else 0
+    assert exit_code == expected_code
+    assert server.shutdown_server is None
+    monitor.stop.assert_called_once()
+    panel.close.assert_called_once()
+    assert gateway.bar is None
+    assert gateway.http.is_closed
+    if trigger == "connect_error":
+        assert "The native desktop session could not connect" in capsys.readouterr().err
+    else:
+        assert len(pending_triggers) == 1
+
+
+def test_run_native_server_returns_startup_failure_when_uvicorn_does_not_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_server = Mock(started=False, should_exit=False, run=Mock())
+    monkeypatch.setattr(gateway_main.uvicorn, "Server", Mock(return_value=fake_server))
+    assert (
+        gateway_main.run_native_server("127.0.0.1", 8900)
+        == gateway_main.STARTUP_FAILURE
+    )
+    assert server.shutdown_server is None
+    fake_server.run.assert_called_once()
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"),
+    reason="--desktop requires macOS or Windows",
+)
+def test_entry_point_dispatches_native_client_after_loading_settings() -> None:
+    code = (
+        "import runpy, sys, uvicorn\n"
+        "class FakeServer:\n"
+        "    def __init__(self, cfg):\n"
+        "        self.cfg = cfg\n"
+        "        self.started = True\n"
+        "        self.should_exit = False\n"
+        "    def run(self):\n"
+        "        from gateway import server\n"
+        "        from gateway.executor import executor\n"
+        "        print(self.cfg.host, self.cfg.port, executor.MAX_STEPS, callable(server.shutdown_server))\n"
+        "        server.request_shutdown(failed=False)\n"
+        "uvicorn.Server = FakeServer\n"
+        "sys.argv = ['gateway', '--desktop', '--native-client', '--front-ws', 'off', '--port', '9000', '--max-steps', '7']\n"
+        "runpy.run_module('gateway', run_name='__main__')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["127.0.0.1", "9000", "7", "True"]
+
+
+class UnresponsiveMicrophoneProcess(MicrophoneProcess):
+    def __init__(self) -> None:
+        super().__init__()
+        self.killed = asyncio.Event()
+
+    def terminate(self) -> None:
+        self.terminated.set()
+
+    def kill(self) -> None:
+        if not self.killed.is_set():
+            self.killed.set()
+            self.stdout.feed_eof()
+            self.stderr.feed_eof()
+
+    async def wait(self) -> int:
+        await self.killed.wait()
+        self.returncode = -9
+        self.reaped.set()
+        return self.returncode
+
+
+class UnresponsiveCaptureHelper(UnresponsiveMicrophoneProcess):
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list[dict[str, object]] = []
+        self.stdin = Mock(write=Mock(side_effect=self.request), drain=AsyncMock())
+
+    def request(self, line: bytes) -> None:
+        event = json.loads(line)
+        self.requests.append(event)
+        if event["method"] == "helper.hello":
+            self.stdout.feed_data(b'{"id":"hello","result":{"protocol":1}}\n')
+        elif event["method"] == "capture.start":
+            self.stdout.feed_data(b'{"method":"capture.started","params":{}}\n')
+        else:
+            pytest.fail(f"Unexpected helper request after failure: {event['method']}")
+
+
+@pytest.mark.parametrize("protocol", ["builtin", "helper"])
+def test_capture_error_kills_and_reaps_unresponsive_capture_before_reporting_inactive(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    """A runtime capture error must escalate to SIGKILL and reap before reporting inactive."""
+
+    async def run() -> None:
+        desktop_socket = DesktopSocket()
+        process = (
+            UnresponsiveCaptureHelper()
+            if protocol == "helper"
+            else UnresponsiveMicrophoneProcess()
+        )
+        spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> UnresponsiveMicrophoneProcess:
+            spawned.set()
+            return process
+
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 0.05)
+        monkeypatch.setattr(
+            native_client, "connect", AsyncMock(return_value=desktop_socket)
+        )
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        if protocol == "helper":
+            client.helper_protocol = True
+            monkeypatch.setattr(
+                client, "microphone_executable", AsyncMock(return_value="fake-helper")
+            )
+        else:
+            monkeypatch.setattr(
+                client,
+                "microphone_executable",
+                AsyncMock(return_value="fake-microphone"),
+            )
+        session = asyncio.create_task(client.run())
+        try:
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            await asyncio.wait_for(spawned.wait(), 2)
+            if protocol == "builtin":
+                process.stderr.feed_data(b"READY\n")
+            else:
+                pass
+            started = json.loads(
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+            )
+            assert started["active"] is True
+
+            if protocol == "builtin":
+                process.stderr.feed_data(b"ERROR Input device disconnected\n")
+            else:
+                process.stdout.feed_data(
+                    json.dumps(
+                        {
+                            "id": "capture",
+                            "error": {"message": "Input device disconnected"},
+                        }
+                    ).encode()
+                    + b"\n"
+                )
+
+            failure = json.loads(
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+            )
+            assert failure["active"] is False
+            assert "Input device disconnected" in failure["message"]
+            assert process.terminated.is_set()
+            assert process.killed.is_set()
+            assert process.reaped.is_set()
+            assert client.process is None
+            assert client.reader is None and client.status_reader is None
+            assert not desktop_socket.closed and not session.done()
+            if isinstance(process, UnresponsiveCaptureHelper):
+                assert [event["method"] for event in process.requests] == [
+                    "helper.hello",
+                    "capture.start",
+                ]
+            else:
+                pass
+
+            desktop_socket.incoming.put_nowait(None)
+            await asyncio.wait_for(session, 2)
+            assert desktop_socket.closed
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_capture_error_during_active_report_preserves_order_and_serializes_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure mid-report must finish cleanup before any queued restart launches."""
+
+    async def run() -> None:
+        report_started = asyncio.Event()
+        allow_report = asyncio.Event()
+        sent_states: list[dict[str, object]] = []
+
+        class GatedSocket(DesktopSocket):
+            async def send(self, message: str | bytes) -> None:
+                if isinstance(message, str):
+                    event = json.loads(message)
+                    if event.get("type") == "mic_state" and event.get("active") is True:
+                        if not report_started.is_set():
+                            report_started.set()
+                            await allow_report.wait()
+                    sent_states.append(event)
+                await super().send(message)
+
+        desktop_socket = GatedSocket()
+        first_process = MicrophoneProcess()
+        second_process = MicrophoneProcess()
+        spawned_processes: list[MicrophoneProcess] = []
+        first_spawned = asyncio.Event()
+        second_spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            if not spawned_processes:
+                spawned_processes.append(first_process)
+                first_spawned.set()
+                return first_process
+            else:
+                assert first_process.reaped.is_set()
+                spawned_processes.append(second_process)
+                second_spawned.set()
+                return second_process
+
+        monkeypatch.setattr(
+            native_client, "connect", AsyncMock(return_value=desktop_socket)
+        )
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(
+            client, "microphone_executable", AsyncMock(return_value="fake-microphone")
+        )
+        session = asyncio.create_task(client.run())
+        try:
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            await asyncio.wait_for(first_spawned.wait(), 2)
+            first_process.stderr.feed_data(b"READY\n")
+            await asyncio.wait_for(report_started.wait(), 2)
+
+            # Queue a restart while run() awaits the first transition, then fail the first capture.
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            await asyncio.sleep(0)
+            first_process.stderr.feed_data(b"ERROR Input device disconnected\n")
+            await asyncio.sleep(0)
+            allow_report.set()
+
+            await asyncio.wait_for(second_spawned.wait(), 2)
+            second_process.stderr.feed_data(b"READY\n")
+            for _ in range(3):
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+
+            assert [state["active"] for state in sent_states] == [True, False, True]
+            assert first_process.terminated.is_set() and first_process.reaped.is_set()
+            assert client.process is second_process and client.mic_active
+
+            desktop_socket.incoming.put_nowait(None)
+            await asyncio.wait_for(session, 2)
+            assert second_process.terminated.is_set() and second_process.reaped.is_set()
+        finally:
+            allow_report.set()
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
+def test_capture_error_kills_real_subprocess_ignoring_sigterm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A real OS helper that ignores SIGTERM must be killed and reaped on capture error."""
+    helper_script = tmp_path / "stubborn_mic.py"
+    helper_script.write_text(
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stderr.write('READY\\n')\n"
+        "sys.stderr.flush()\n"
+        "sys.stdin.readline()\n"
+        "sys.stderr.write('ERROR Input device disconnected\\n')\n"
+        "sys.stderr.flush()\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    async def run() -> None:
+        desktop_socket = DesktopSocket()
+        real_create = asyncio.create_subprocess_exec
+        spawned: list[asyncio.subprocess.Process] = []
+
+        async def spawn_stubborn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> asyncio.subprocess.Process:
+            process = await real_create(
+                sys.executable,
+                str(helper_script),
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+            )
+            spawned.append(process)
+            return process
+
+        monkeypatch.setattr(native_client, "NATIVE_MIC_VOICE_PROCESSING", True)
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 0.1)
+        monkeypatch.setattr(
+            native_client, "connect", AsyncMock(return_value=desktop_socket)
+        )
+        monkeypatch.setattr(
+            native_client.asyncio, "create_subprocess_exec", spawn_stubborn
+        )
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(
+            client,
+            "microphone_executable",
+            AsyncMock(return_value=str(helper_script)),
+        )
+        session = asyncio.create_task(client.run())
+        try:
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            started = json.loads(
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 5)
+            )
+            assert started["active"] is True
+            assert len(spawned) == 1
+            child = spawned[0]
+            assert child.stdin is not None
+            child.stdin.write(b"fail\n")
+            await child.stdin.drain()
+
+            failure = json.loads(
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 5)
+            )
+            assert failure["active"] is False
+            assert "Input device disconnected" in failure["message"]
+            assert child.returncode == -signal.SIGKILL
+            assert client.process is None
+            assert client.reader is None and client.status_reader is None
+            assert not desktop_socket.closed and not session.done()
+
+            desktop_socket.incoming.put_nowait(None)
+            await asyncio.wait_for(session, 5)
+            assert desktop_socket.closed
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+            for child in spawned:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
+                else:
+                    pass
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("requested_active", [False, True])
+def test_capture_error_racing_queued_mic_control_never_deadlocks(
+    monkeypatch: pytest.MonkeyPatch, requested_active: bool
+) -> None:
+    """A capture error firing right after run queues mic_control must not deadlock."""
+
+    async def run() -> None:
+        desktop_socket = DesktopSocket()
+        first_process = MicrophoneProcess()
+        second_process = MicrophoneProcess()
+        spawned_processes: list[MicrophoneProcess] = []
+        first_spawned = asyncio.Event()
+        second_spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            if not spawned_processes:
+                spawned_processes.append(first_process)
+                first_spawned.set()
+                return first_process
+            else:
+                assert first_process.reaped.is_set()
+                spawned_processes.append(second_process)
+                second_spawned.set()
+                return second_process
+
+        monkeypatch.setattr(
+            native_client, "connect", AsyncMock(return_value=desktop_socket)
+        )
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(
+            client, "microphone_executable", AsyncMock(return_value="fake-microphone")
+        )
+        session = asyncio.create_task(client.run())
+        try:
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            await asyncio.wait_for(first_spawned.wait(), 2)
+            first_process.stderr.feed_data(b"READY\n")
+            started = json.loads(
+                await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+            )
+            assert started["active"] is True
+
+            # Queue mic_control and a pipe error in the same event-loop turn.
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": requested_active})
+            )
+            first_process.stderr.feed_data(b"ERROR Input device disconnected\n")
+
+            if requested_active:
+                await asyncio.wait_for(second_spawned.wait(), 2)
+                second_process.stderr.feed_data(b"READY\n")
+                states: list[dict[str, object]] = []
+                while True:
+                    event = json.loads(
+                        await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+                    )
+                    states.append(event)
+                    if event["active"] is True:
+                        break
+                    else:
+                        pass
+                assert first_process.terminated.is_set()
+                assert first_process.reaped.is_set()
+                assert client.process is second_process and client.mic_active
+                assert states[-1]["active"] is True
+            else:
+                muted = json.loads(
+                    await asyncio.wait_for(desktop_socket.outgoing.get(), 2)
+                )
+                assert muted["active"] is False
+                assert first_process.terminated.is_set()
+                assert first_process.reaped.is_set()
+                assert client.process is None and not client.mic_active
+
+            desktop_socket.incoming.put_nowait(None)
+            await asyncio.wait_for(session, 2)
+            assert desktop_socket.closed
+            if requested_active:
+                assert second_process.reaped.is_set()
+            else:
+                assert desktop_socket.outgoing.empty()
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_direct_set_microphone_and_stop_capture_serialize_with_capture_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct callers outside run must still serialize with background capture failure cleanup."""
+
+    async def run() -> None:
+        report_started = asyncio.Event()
+        allow_report = asyncio.Event()
+        sent_states: list[dict[str, object]] = []
+
+        class GatedSocket(DesktopSocket):
+            async def send(self, message: str | bytes) -> None:
+                if isinstance(message, str):
+                    event = json.loads(message)
+                    if event.get("type") == "mic_state" and event.get("active") is True:
+                        if not report_started.is_set():
+                            report_started.set()
+                            await allow_report.wait()
+                    sent_states.append(event)
+                await super().send(message)
+
+        desktop_socket = GatedSocket()
+        first_process = MicrophoneProcess()
+        second_process = UnresponsiveMicrophoneProcess()
+        spawned: list[MicrophoneProcess] = []
+        first_spawned = asyncio.Event()
+        second_spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            if not spawned:
+                spawned.append(first_process)
+                first_spawned.set()
+                return first_process
+            else:
+                spawned.append(second_process)
+                second_spawned.set()
+                return second_process
+
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 0.05)
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.socket = desktop_socket
+        monkeypatch.setattr(
+            client, "microphone_executable", AsyncMock(return_value="fake-microphone")
+        )
+
+        # Case 1: direct set_microphone(True) experiences a failure mid-report_mic(True).
+        activation = asyncio.create_task(client.set_microphone(True))
+        await asyncio.wait_for(first_spawned.wait(), 2)
+        first_process.stderr.feed_data(b"READY\n")
+        await asyncio.wait_for(report_started.wait(), 2)
+        first_process.stderr.feed_data(b"ERROR Input device disconnected\n")
+        await asyncio.sleep(0)
+        allow_report.set()
+        await asyncio.wait_for(activation, 2)
+        if client.failure_cleanup is not None:
+            await asyncio.wait_for(client.failure_cleanup, 2)
+        else:
+            pass
+        assert [state["active"] for state in sent_states] == [True, False]
+        assert first_process.reaped.is_set() and client.process is None
+
+        # Case 2: direct stop_capture cancels in-flight failure_cleanup mid-teardown and suppresses late report.
+        sent_states.clear()
+        second_activation = asyncio.create_task(client.set_microphone(True))
+        await asyncio.wait_for(second_spawned.wait(), 2)
+        second_process.stderr.feed_data(b"READY\n")
+        await asyncio.wait_for(second_activation, 2)
+        assert [state["active"] for state in sent_states] == [True]
+        second_process.stderr.feed_data(b"ERROR Input device disconnected\n")
+        await asyncio.wait_for(second_process.terminated.wait(), 2)
+        await asyncio.wait_for(client.stop_capture(), 2)
+        assert second_process.terminated.is_set()
+        assert second_process.killed.is_set()
+        assert second_process.reaped.is_set()
+        assert client.process is None and client.failure_cleanup is None
+        assert [state["active"] for state in sent_states] == [True]
+
+        # Case 3: direct stop_capture waiting on start_capture does not mask startup errors.
+        sent_states.clear()
+        third_process = MicrophoneProcess()
+        third_spawned = asyncio.Event()
+
+        async def spawn_third(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            third_spawned.set()
+            return third_process
+
+        monkeypatch.setattr(
+            native_client.asyncio, "create_subprocess_exec", spawn_third
+        )
+        third_activation = asyncio.create_task(client.set_microphone(True))
+        await asyncio.wait_for(third_spawned.wait(), 2)
+        stop_task = asyncio.create_task(client.stop_capture())
+        await asyncio.sleep(0)
+        third_process.stderr.feed_data(b"ERROR Microphone permission denied\n")
+        await asyncio.wait_for(third_activation, 2)
+        await asyncio.wait_for(stop_task, 2)
+        assert third_process.terminated.is_set() and third_process.reaped.is_set()
+        assert client.process is None and client.failure_cleanup is None
+        assert len(sent_states) == 1 and sent_states[0]["active"] is False
+        assert "permission denied" in str(sent_states[0]["message"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error_first", [False, True])
+def test_capture_error_during_session_teardown_emits_no_mic_state(
+    monkeypatch: pytest.MonkeyPatch, error_first: bool
+) -> None:
+    """Session teardown must not emit a spurious mic_state after session_end."""
+
+    async def run() -> None:
+        report_started = asyncio.Event()
+        allow_report = asyncio.Event()
+
+        class GatedSocket(DesktopSocket):
+            async def send(self, message: str | bytes) -> None:
+                if isinstance(message, str):
+                    event = json.loads(message)
+                    if event.get("type") == "mic_state" and event.get("active") is True:
+                        report_started.set()
+                        await allow_report.wait()
+                await super().send(message)
+
+        desktop_socket = GatedSocket()
+        process = MicrophoneProcess()
+        spawned = asyncio.Event()
+
+        async def spawn(
+            executable: str, *, stdin: int, stdout: int, stderr: int
+        ) -> MicrophoneProcess:
+            spawned.set()
+            return process
+
+        monkeypatch.setattr(
+            native_client, "connect", AsyncMock(return_value=desktop_socket)
+        )
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(
+            client, "microphone_executable", AsyncMock(return_value="fake-microphone")
+        )
+        session = asyncio.create_task(client.run())
+        try:
+            desktop_socket.incoming.put_nowait(
+                json.dumps({"type": "mic_control", "active": True})
+            )
+            await asyncio.wait_for(spawned.wait(), 2)
+            process.stderr.feed_data(b"READY\n")
+            await asyncio.wait_for(report_started.wait(), 2)
+
+            if error_first:
+                process.stderr.feed_data(b"ERROR Input device disconnected\n")
+                process.returncode = 3
+                process.terminated.set()
+                process.stdout.feed_eof()
+                process.stderr.feed_eof()
+                await asyncio.sleep(0)
+                assert client.failure_cleanup is not None
+                desktop_socket.incoming.put_nowait(json.dumps({"type": "session_end"}))
+            else:
+                # End the session and fail an already-exited helper in the same turn.
+                desktop_socket.incoming.put_nowait(json.dumps({"type": "session_end"}))
+                process.stderr.feed_data(b"ERROR Input device disconnected\n")
+                process.returncode = 3
+                process.terminated.set()
+                process.stdout.feed_eof()
+                process.stderr.feed_eof()
+            await asyncio.wait_for(session, 2)
+
+            assert desktop_socket.closed
+            assert desktop_socket.outgoing.empty()
+            assert process.reaped.is_set()
+            assert client.process is None and client.failure_cleanup is None
+        finally:
+            allow_report.set()
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
 
     asyncio.run(run())

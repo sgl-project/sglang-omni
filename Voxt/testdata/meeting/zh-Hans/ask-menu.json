@@ -3,30 +3,22 @@
   "kind": "meeting-ask",
   "ask": {
     "visible": true,
-    "title": "检测到会议",
-    "app": "Google Meet",
-    "start_label": "开始记录",
-    "menu_label": "更多选项",
-    "close_label": "关闭",
-    "compact": false,
+    "title": "要录制这场会议吗？",
+    "detail": "Google Meet正在使用你的麦克风",
+    "start": "录制",
     "menu_open": true,
     "menu": [
       {
-        "id": "snooze",
-        "label": "2 分钟后再提醒",
-        "rule": true
-      },
-      {
         "id": "auto",
-        "label": "自动开始记录"
+        "label": "直接录制通话，不再询问"
       },
       {
         "id": "disable",
-        "label": "不再提醒"
+        "label": "不再询问"
       },
       {
         "id": "settings",
-        "label": "检测设置"
+        "label": "会议设置…"
       }
     ]
   }

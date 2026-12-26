@@ -23,8 +23,10 @@ func (c answerCardWindow) sizeKey() string {
 	}
 	return ""
 }
-func (c answerCardWindow) placed(window mygo.Rectangle) { c.overlayDraggedAt(window) }
-func (c answerCardWindow) sync()                        { c.overlaySync() }
+func (c answerCardWindow) placed(window mygo.Rectangle) {
+	c.keepVoicePlace(window, c.ov.area, !c.voiceOpensDown(c.ov.area), false)
+}
+func (c answerCardWindow) sync() { c.overlaySync() }
 
 // cardFrame is the size the user gave kind's card: the one being dragged
 // to, or the saved one.

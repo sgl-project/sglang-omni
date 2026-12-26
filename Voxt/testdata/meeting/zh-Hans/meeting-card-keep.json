@@ -1,0 +1,32 @@
+{
+  "name": "meeting-card-keep",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "asking",
+    "mode": "meeting",
+    "dot": "off",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "会议",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "question": {
+      "id": "keep",
+      "title": "保留这场会议吗？",
+      "detail": "只录到几个字",
+      "no": "丢弃",
+      "yes": "保留"
+    },
+    "rows": null
+  }
+}

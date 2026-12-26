@@ -1,24 +1,34 @@
 package sglive
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Event is one message of the gateway. Each type sets only some fields.
 type Event struct {
-	Type    string         `json:"type"`
-	Text    string         `json:"text"`    // user_text, task, ignored
-	Partial bool           `json:"partial"` // user_text: the user may still be speaking
-	Route   string         `json:"route"`   // task: look, or the name of a single action
-	Action  map[string]any `json:"action"`  // action, confirm_request, declined
-	ID      int            `json:"id"`      // confirm_request
-	Answer  string         `json:"answer"`  // done
-	Message string         `json:"message"` // error
-	Reason  string         `json:"reason"`  // stopped
-	On      bool           `json:"on"`      // dictation
-	Typing  bool           `json:"typing"`  // dictation: the request also has text to type
-	Status  string         `json:"status"`  // action: succeeded, failed or uncertain
-	// Terminal, of ignored and error: no task runs on. Without it, the task
-	// that ran before does.
-	Terminal bool `json:"terminal"`
+	Type     string         `json:"type"`
+	Request  string         `json:"request"`   // the id of the text it belongs to
+	Kind     string         `json:"kind"`      // assistant_message: question or progress
+	Text     string         `json:"text"`      // user_text, task, ignored, assistant_message
+	Partial  bool           `json:"partial"`   // user_text: the user may still be speaking
+	Route    string         `json:"route"`     // task: look, or the name of a single action
+	Action   map[string]any `json:"action"`    // action, confirm_request, declined
+	ActionID int            `json:"action_id"` // action, action_feedback: counts the actions of a request
+	ID       int            `json:"id"`        // confirm_request, assistant_message, question_answered and screen_upload
+	Answer   string         `json:"answer"`    // done
+	Message  string         `json:"message"`   // error
+	Code     string         `json:"code"`      // error: model, screen or internal
+	Reason   string         `json:"reason"`    // stopped
+	On       bool           `json:"on"`        // dictation
+	Typing   bool           `json:"typing"`    // dictation: the request also has text to type
+	Status   string         `json:"status"`    // action: succeeded, failed or uncertain; action_feedback: no_effect and others
+	State    string         `json:"state"`     // screen_upload: start or end
+
+	Screen    string `json:"screen"`    // ready: client, desktop or browser, whose screen it is
+	CallID    string `json:"call_id"`   // call
+	Name      string `json:"name"`      // call: act or look
+	Arguments Act    `json:"arguments"` // call
 }
 
 // ActionText describes the event's action for a person: what it does, and to
@@ -33,110 +43,169 @@ func (e Event) ActionText() string {
 	return text
 }
 
-// Phase is where the request sent last stands.
-type Phase uint8
-
-const (
-	Idle       Phase = iota // no request, or it ended
-	Routing                 // sent; the gateway has not said what it will do
-	Running                 // the gateway acts
-	Confirming              // the gateway waits for Confirm
-)
-
-// task is where one task stands. A task that does not run is Idle.
-type task struct {
-	phase       Phase
-	confirmID   int
-	confirmText string
-	end         *Event // what ended it while the request after it was Routing
+// Ask is what the gateway waits for: a yes or no before an action, or the
+// answer to a question. Its ID is 0 when nothing is open.
+type Ask struct {
+	Request  string
+	ID       int
+	Question bool
+	Text     string
 }
 
-// State is the client's view of the gateway. The gateway does not send it: the
-// client derives it from the events.
-type State struct {
-	Request     int // counts the requests sent on this connection
-	Phase       Phase
-	ConfirmID   int    // of the open confirmation
-	ConfirmText string // what it asks about
-	Dictating   bool   // the gateway types what it is sent
-	// Before is what ended the task before the last request, when that request
-	// then did not start. Its answer or error is the newest result.
-	Before *Event
+// Confirms reports whether an action waits for a yes or no. A text sent now
+// declines it.
+func (a Ask) Confirms() bool { return a.ID != 0 && !a.Question }
 
-	// earlier is the task that runs on while the last request is Routing. It
-	// ends when the request starts, and goes on when the request does not.
-	earlier task
-	stops   int // sent and not acknowledged
-	stale   int // of stops, those sent before the last request
+type request struct {
+	id      string
+	started bool   // the gateway acts on it; before, it is still being routed
+	ended   bool   // no event of it follows
+	outcome *Event // what it came to; nil: it was stopped or replaced
 }
 
-func (s *State) enter(t task) {
-	s.Phase, s.ConfirmID, s.ConfirmText, s.Before, s.earlier = t.phase, t.confirmID, t.confirmText, t.end, task{}
+// Turn is where a request stands, together with those sent while it ran: a new
+// request replaces the running one, or leaves it alone if it does not start.
+type Turn struct {
+	Ask      Ask
+	requests []request // the oldest first
+	answers  []string  // the ids of answers that began no request so far
 }
 
-func (s *State) sent() {
-	earlier := s.earlier
-	if s.Phase != Routing {
-		earlier = task{phase: s.Phase, confirmID: s.ConfirmID, confirmText: s.ConfirmText}
+// Sent adds a request, before it goes to the gateway.
+func (t *Turn) Sent(id string) { t.requests = append(t.requests, request{id: id}) }
+
+// Answered keeps the id of an answer, before it goes to the gateway. Only an
+// answer that replaces the task becomes a request, with its first event.
+func (t *Turn) Answered(id string) { t.answers = append(t.answers, id) }
+
+// Begins reports whether e is the first event of an answer that became a request.
+func (t *Turn) Begins(e Event) bool {
+	return slices.Contains(t.answers, e.Request) && t.index(e.Request) < 0
+}
+
+// Live reports whether the turn has request id, and more of it can follow.
+func (t *Turn) Live(id string) bool {
+	return slices.ContainsFunc(t.requests, func(r request) bool { return r.id == id && !r.ended })
+}
+
+// Over reports whether every request has ended.
+func (t *Turn) Over() bool {
+	return !slices.ContainsFunc(t.requests, func(r request) bool { return !r.ended })
+}
+
+// Outcome is what the newest request that started came to. If none did, it is
+// that of the newest. nil: it was stopped.
+func (t *Turn) Outcome() *Event {
+	var outcome *Event
+	for _, r := range t.requests {
+		if r.started || !t.started() {
+			outcome = r.outcome
+		}
 	}
-	s.enter(task{phase: Routing})
-	s.earlier = earlier
-	s.Request++
-	s.stale = s.stops
+	return outcome
 }
 
-// Apply moves the state on by one event and reports whether the event ended
-// the request sent last. Events do not say which request they belong to. While
-// a request is Routing, an action, a confirm_request, a done or a declined
-// event can only come from the earlier task, because its own come after its
-// task event. Dictated text is the exception: it has no task event.
-func (s *State) Apply(e Event) (ended bool) {
-	before := s.Phase
-	own := before != Routing || s.Dictating
+func (t *Turn) started() bool {
+	return slices.ContainsFunc(t.requests, func(r request) bool { return r.started })
+}
+
+// Resumes are the requests whose words are still to be done, for a turn that
+// broke off: the newest that started, then the follow-ups that answered its
+// question or were not decided. Those that the gateway ignored are not. If the
+// newest is over, only the undecided ones are left, if there are any.
+func (t *Turn) Resumes() []string {
+	started, first := t.started(), 0
+	for i, r := range t.requests {
+		if r.started || !started && (r.outcome == nil || r.outcome.Type != "ignored") {
+			first = i
+		}
+	}
+	var ids []string
+	for i, r := range t.requests {
+		follows := i > first && started && (r.outcome == nil || r.outcome.Type == "question_answered")
+		if i == first || follows {
+			ids = append(ids, r.id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if end := t.requests[first].outcome; end != nil && (end.Type == "done" || end.Type == "declined") {
+		waits := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return t.requests[t.index(id)].outcome != nil })
+		if len(waits) > 0 {
+			return waits
+		}
+	}
+	return ids
+}
+
+// Done is the end of a turn with nothing left to do, also before the gateway
+// says that its requests ended. nil: something is.
+func (t *Turn) Done() *Event {
+	for _, r := range slices.Backward(t.requests) {
+		if r.outcome == nil || r.started && r.outcome.Type != "done" {
+			return nil
+		}
+		if r.started {
+			return r.outcome
+		}
+	}
+	return nil
+}
+
+// Refuses reports whether e says that a follow-up does not start.
+func (t *Turn) Refuses(e Event) bool {
+	i := t.index(e.Request)
+	return i >= 0 && !t.requests[i].started && t.started() && (e.Type == "ignored" || e.Type == "error")
+}
+
+func (t *Turn) index(id string) int {
+	return slices.IndexFunc(t.requests, func(r request) bool { return r.id == id })
+}
+
+// Apply moves the turn on by one event and reports whether the event belongs to
+// it. Only ended ends a request; the events before it say what it came to.
+func (t *Turn) Apply(e Event) bool {
+	answered := e.Type == "question_answered" && t.Ask.Question && t.Ask.ID == e.ID
+	if answered {
+		t.Ask = Ask{}
+	}
+	if t.Begins(e) {
+		t.requests = append(t.requests, request{id: e.Request, started: true}) // the old task is over
+	}
+	i := t.index(e.Request)
+	if i < 0 {
+		return answered
+	}
+	r := &t.requests[i]
 	switch e.Type {
 	case "task":
-		s.enter(task{phase: Running})
+		r.started = true
 	case "confirm_request":
-		if asking := (task{phase: Confirming, confirmID: e.ID, confirmText: e.ActionText()}); own {
-			s.enter(asking)
-		} else {
-			s.earlier = asking
+		t.Ask = Ask{Request: e.Request, ID: e.ID, Text: e.ActionText()}
+	case "assistant_message":
+		if e.Kind == "question" {
+			t.Ask = Ask{Request: e.Request, ID: e.ID, Question: true, Text: e.Text}
 		}
-	case "done", "declined":
-		if own {
-			s.enter(task{})
-		} else {
-			s.earlier = task{end: &e}
-		}
-	case "stopped":
-		stale := false
-		if e.Reason == "button" && s.stops > 0 {
-			s.stops--
-			if stale = s.stale > 0; stale {
-				s.stale--
-			}
-		}
-		if e.Reason == "superseded" || stale {
-			s.earlier = task{}
-		} else {
-			s.enter(task{})
+	case "action":
+		r.started = true // dictated text has no task event
+		if t.Ask.Request == e.Request {
+			t.Ask = Ask{} // it was answered on the gateway's own bar
 		}
 	case "dictation":
-		s.Dictating = e.On
-		switch {
-		case e.Typing:
-			s.enter(task{phase: Running})
-		case before == Routing && s.stops == 0:
-			s.enter(task{})
-		} // otherwise a stop turned it off, and its stopped event ends the request
-	case "ignored", "error":
-		switch {
-		case before != Routing && !e.Terminal: // not about the running task
-		case before == Routing && e.Terminal && s.earlier.phase != Idle:
-			s.earlier = task{end: &e} // it is the earlier task that ended
-		default:
-			s.enter(s.earlier)
+		r.started = true
+		if !e.Typing {
+			r.outcome = &e
+		}
+	case "done", "declined":
+		r.started, r.outcome = true, &e
+	case "ignored", "error", "question_answered":
+		r.outcome = &e
+	case "ended":
+		r.ended = true
+		if t.Ask.Request == e.Request {
+			t.Ask = Ask{}
 		}
 	}
-	return before != Idle && s.Phase == Idle
+	return true
 }

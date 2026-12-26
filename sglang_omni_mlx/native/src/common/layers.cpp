@@ -237,6 +237,10 @@ mx::array SplitHeads(const mx::array &x, int head_count) {
                        {0, 2, 1, 3});
 }
 
+mx::array MergeHeads(const mx::array &x) {
+  return mx::flatten(mx::transpose(x, {0, 2, 1, 3}), 2, 3);
+}
+
 mx::array ModulatedLayerNorm(const mx::array &x, const mx::array &shift,
                              const mx::array &scale, float eps) {
   return mx::fast::layer_norm(

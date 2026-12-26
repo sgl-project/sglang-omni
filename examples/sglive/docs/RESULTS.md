@@ -202,7 +202,7 @@ the desktop (implemented, never exercised), the risky-action confirmation on the
 
 ## UI Automation control table on the desktop (2026-12-16)
 
-`gateway/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
+`gateway/desktop/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
 60 controls) and the executor lists them next to the screenshot; `click #N` lands on the control's own centre and the
 confirmation check reads the control's own name. Needs `comtypes`.
 
@@ -282,7 +282,7 @@ fast route, so it should not matter).
 
 ## Session memory replay (2026-12-17)
 
-`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/session/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
 
 200 sessions of 60 requests:
 
@@ -316,3 +316,24 @@ The server took only the 896 tokens of the system prompt and the tool list from 
 Every request waits for the routing call, so the router now reads only the newest events, which is what the 16-line log tail gave it: its prompt is the same as before this change. The executor reads the whole memory, and its default limit is 2000 characters and not 4000 for the same reason.
 
 Not verified: the time of an executor step with a context at the size limit (the table is the routing call); a server with more memory or several GPUs, where a prefix cache that holds the session part would change the cost; the tools executor style; spoken input and desktop mode; and a real-model session long enough to reach the size limit.
+
+## Prefix cache of the executor on SGLang 1.0.1 (2026-12-24)
+
+A new screenshot should cost only the image and the text after it, because the system prompt before it is the same in every step. On SGLang 1.0.1 with its default `--hybrid-cache-checkpoints-level 2`, about one step in eight of a single session found nothing cached and prefilled all of its roughly 1,900 tokens. The server drops the state saved at token 704, just before the screenshot, when a step on an unchanged screen resumes from a deeper state and its longer action history passes another multiple of 64 tokens. The next new screenshot then starts from zero. This is sgl-project/sglang#55741, fixed after 1.0.1. `--hybrid-cache-checkpoints-level 3` has no such limit, and `scripts/serve_models.sh` passes it when `LLM_PYTHON` is set.
+
+The 18 quick tasks of the common tasks benchmark (#5857) in browser mode, with Qwen3.8-27B bf16 as router and executor on one H200 (TP=1, otherwise the launch line of `scripts/serve_models.sh` with MTP drafting). Levels were interleaved in the order of the rows, with a fresh server for each. Times are the server's own, from its request log.
+
+| Tasks at a time | Level | Steps with nothing cached | First token, median | p90 | Tasks passed |
+|---|---|---|---|---|---|
+| 1 | 2 | 10 of 89 | 167 ms | 232 ms | 6 of 18 |
+| 1 | 3 | 1 of 98 | 155 ms | 177 ms | 6 of 18 |
+| 1 | 2 | 12 of 94 | 168 ms | 224 ms | 6 of 18 |
+| 1 | 3 | 1 of 101 | 155 ms | 188 ms | 6 of 18 |
+| 4 | 2 | 10 of 200 | 232 ms | 385 ms | 12 of 36 |
+| 4 | 3 | 1 of 180 | 216 ms | 411 ms | 12 of 36 |
+| 4 | 2 | 12 of 191 | 218 ms | 359 ms | 12 of 36 |
+| 4 | 3 | 2 of 222 | 190 ms | 313 ms | 13 of 36 |
+
+With one task at a time the same six tasks passed in every run. The time of a whole task did not change measurably: the median of the passing tasks was 3.4 and 2.5 s at level 2 and 2.5 and 2.6 s at level 3. The server started in 72 to 78 s at both levels. Replaying 106 recorded steps, the pool of saved states peaked at 4% at both; at level 3 with four tasks at a time it reached 24%.
+
+Not verified: TP=4 as in the script, more than four tasks at a time, and desktop mode.
