@@ -812,7 +812,7 @@ def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
     patch_all(monkeypatch, "session", "DESKTOP", True)
     pipe = Pipe()
     gateway = Gateway()
-    gateway.bar = BarProcess(Mock(stdin=pipe))
+    gateway.bar = BarProcess(Mock(stdin=pipe, poll=Mock(return_value=None)))
 
     async def run() -> None:
         await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})

@@ -618,6 +618,24 @@ def start_reading() -> queue.Queue[BarView | None]:
     return views
 
 
+def button_command(view: BarView) -> str | None:
+    """What the one button of the capsule sends now, or None while the microphone switches or nothing is connected."""
+    active = view.question_id is not None or view.phase in (
+        Phase.WORKING,
+        Phase.CONFIRMING,
+        Phase.HEARING,
+        Phase.DICTATING,
+    )
+    if not view.connected:
+        return None
+    elif active:
+        return "stop"
+    elif view.mic_pending:
+        return None
+    else:
+        return "toggle_mic"
+
+
 class BarCommandHandler(Protocol):
     def __call__(self, command: str) -> None:
         pass
@@ -647,6 +665,8 @@ class BarProcess:
         reply: BarReplyHandler | None = None,
     ) -> None:
         self.process = process
+        # In a virtual environment on Windows the started process is only a launcher, so the bar there sends the process that owns its windows.
+        self.window_process_id = process.pid
         self.lines: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_LINES)
         self.is_open = True
         self.control_loop = control_loop
@@ -690,7 +710,9 @@ class BarProcess:
             return
         try:
             event_type = event.get("type")
-            if event_type == "bar_ack" and type(event.get("id")) is int:
+            if event_type == "bar_process" and type(event.get("id")) is int:
+                self.window_process_id = event["id"]
+            elif event_type == "bar_ack" and type(event.get("id")) is int:
                 self.control_loop.call_soon_threadsafe(self.acknowledge, event["id"])
             elif (
                 event_type == "bar_command"

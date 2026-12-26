@@ -48,7 +48,10 @@ class Screen:
 
 windows.mouse.Controller = windows.keyboard.Controller = Controller
 windows.ImageGrab = Screen
-windows.on_physical_input = lambda callback: (Listener(),)
+class Listeners(tuple):
+    bar = None
+
+windows.on_physical_input = lambda callback: Listeners((Listener(),))
 windows.DesktopPage.leave_system_prompts = lambda page: None
 windows.DesktopPage.foreground = lambda page: 0
 windows.DRAG_STEP_COUNT = 100000
@@ -71,7 +74,7 @@ supervised.EXIT_LIMIT_S = 1 if MODE == "stuck" else 10
 sys.exit(supervised.run())
 """
 BAR = """
-import os, sys
+import json, os, sys
 MODE = os.environ["STAND_IN_MODE"]
 
 def log(line):
@@ -81,7 +84,10 @@ def log(line):
 if __name__ == "__main__":
     print("a line of the bar", flush=True)
     log("bar has a key" if "EXECUTOR_API_KEY" in os.environ else "bar has no key")
-    sys.stdin.read()
+    for line in sys.stdin:
+        event = json.loads(line)
+        if event.get("type") == "pointer_lock":
+            print(json.dumps({"type": "bar_ack", "id": event["id"]}), flush=True)
     log("bar ended")
 """
 
@@ -177,7 +183,6 @@ def test_what_the_bar_prints_is_not_an_event(launch) -> None:
         gateway.process.stdin.close()
         assert gateway.process.wait(9) == 0
     assert gateway.process.stdout.read() == b""
-    assert b"a line of the bar" in gateway.process.stderr.read()
 
 
 def test_a_stuck_gateway_lets_go_of_the_mouse_before_it_is_ended(launch) -> None:

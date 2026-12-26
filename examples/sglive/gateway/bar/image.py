@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import unicodedata
 from dataclasses import dataclass
+from enum import Enum
 
 from gateway.bar.state import (
     BAR_HEIGHT,
@@ -16,6 +17,7 @@ from gateway.bar.state import (
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
+    READY,
     TEXT,
     VOICE_COLOR,
     VOICE_TITLE,
@@ -25,6 +27,7 @@ from gateway.bar.state import (
     WIDTH,
     BarView,
     Phase,
+    button_command,
     wave_heights,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -36,6 +39,95 @@ BAR_TOP = CARD_HEIGHT + GAP
 PILL_TOP = BAR_TOP + (BAR_HEIGHT - PILL_HEIGHT) / 2
 CIRCLE_LEFT, CIRCLE_TOP = 10, PILL_TOP + 3
 STATUS_LEFT = PILL_WIDTH + 19
+# The controls of the capsule, from its right end: one round button closes the session and one works the microphone or stops.
+CLOSE_LEFT = WIDTH - CIRCLE - 10
+BUTTON_LEFT = CLOSE_LEFT - CIRCLE - 6
+
+
+class Control(Enum):
+    """What a click on the capsule reaches."""
+
+    COMPOSE = "compose"
+    BUTTON = "button"
+    CLOSE = "close"
+
+
+def control_at(x: float, y: float, height: float) -> Control | None:
+    """The control at a point of a picture this high, in points from its top left corner."""
+    if not (0 <= x < WIDTH and height - BAR_HEIGHT <= y < height):
+        return None
+    elif x >= CLOSE_LEFT:
+        return Control.CLOSE
+    elif x >= BUTTON_LEFT:
+        return Control.BUTTON
+    else:
+        return Control.COMPOSE
+
+
+def controls_status(view: BarView) -> str:
+    """The status line, or what to do next while the agent waits for the user."""
+    if view.confirming:
+        return "等待确认" if view.chinese else "Waiting for your confirmation"
+    elif view.question_id is not None:
+        return "等待回复" if view.chinese else "Waiting for your reply"
+    elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
+        return view.mic_message
+    elif (
+        view.phase is Phase.IDLE
+        and view.mic_active
+        and view.status == ("等待指令" if view.chinese else READY)
+    ):
+        return "正在监听" if view.chinese else "Listening"
+    else:
+        return view.status
+
+
+def draw_controls(
+    pen: ImageDraw.ImageDraw, view: BarView, top: float, unit: float
+) -> None:
+    """Draws the two round buttons with a microphone or a stop square, and a cross."""
+    middle = top + BAR_HEIGHT / 2
+    command = button_command(view)
+    listening = view.mic_active and command == "toggle_mic"
+    glyph = TEXT if command is not None else MUTED
+
+    def box(left: float, up: float, right: float, down: float) -> tuple[float, ...]:
+        return left * unit, up * unit, right * unit, down * unit
+
+    for left in (BUTTON_LEFT, CLOSE_LEFT):
+        pen.ellipse(
+            box(left, middle - CIRCLE / 2, left + CIRCLE, middle + CIRCLE / 2),
+            fill=blend(TEXT, 0.12),
+        )
+    center = BUTTON_LEFT + CIRCLE / 2
+    if command == "stop" or listening:
+        pen.rounded_rectangle(
+            box(center - 4.5, middle - 4.5, center + 4.5, middle + 4.5),
+            1.5 * unit,
+            fill=glyph,
+        )
+    else:
+        line = round(1.4 * unit)
+        pen.rounded_rectangle(
+            box(center - 2.6, middle - 8, center + 2.6, middle + 1.5),
+            2.6 * unit,
+            fill=glyph,
+        )
+        pen.arc(
+            box(center - 5, middle - 5, center + 5, middle + 5),
+            0,
+            180,
+            fill=glyph,
+            width=line,
+        )
+        pen.line(box(center, middle + 5, center, middle + 8), fill=glyph, width=line)
+    center = CLOSE_LEFT + CIRCLE / 2
+    for slope in (-1, 1):
+        pen.line(
+            box(center - 4, middle - 4 * slope, center + 4, middle + 4 * slope),
+            fill=MUTED,
+            width=round(1.6 * unit),
+        )
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -114,6 +206,7 @@ def draw_base(
     fonts: BarFonts,
     *,
     max_height: int | None = None,
+    controls: bool = False,
 ) -> Image.Image:
     """Everything but the wave, which moves. The picture is see-through around the card and the capsule."""
     unit = scale * OVERSAMPLING
@@ -126,7 +219,24 @@ def draw_base(
     lines: list[str] = []
     card_height = CARD_HEIGHT * scale
     padding = 14 * scale
-    hint = "Reply in the browser text box, or speak if the microphone is on."
+    if controls and view.confirming:
+        # The status line has room for the start of a long action only.
+        question = view.confirmation_action
+        hint = (
+            "请说“确认”或“取消”，也可点击输入条回复"
+            if view.chinese
+            else 'Say "confirm" or "cancel", or click the bar to type it'
+        )
+    elif controls and view.mic_active:
+        hint = (
+            "直接说出答案，或点击输入条回复"
+            if view.chinese
+            else "Say your answer, or click the bar to type it"
+        )
+    elif controls:
+        hint = "点击输入条回复" if view.chinese else "Click the bar to reply"
+    else:
+        hint = "Reply in the browser text box, or speak if the microphone is on."
     line_height = hint_height = 0
     if question:
         lines = wrapped_lines(question, fonts.body, (WIDTH - 28) * scale)
@@ -134,7 +244,9 @@ def draw_base(
             sum(fonts.body.getmetrics()),
             max(fonts.body.getbbox(line or " ", anchor="lt")[3] for line in lines),
         ) + math.ceil(3 * scale)
-        hint_height = sum(fonts.label.getmetrics())
+        # The label font of Windows has no Chinese.
+        hint_font = fonts.body if controls else fonts.label
+        hint_height = sum(hint_font.getmetrics())
         card_height = 2 * padding + len(lines) * line_height + 8 * scale + hint_height
         if max_height is not None:
             card_height = min(
@@ -150,7 +262,11 @@ def draw_base(
             lines = lines[:visible_lines]
             if lines:
                 lines[-1] = fit(lines[-1] + "…", fonts.body, (WIDTH - 28) * scale)
-            hint = "Full question and reply: use the browser text box / active mic."
+            hint = (
+                hint
+                if controls
+                else "Full question and reply: use the browser text box / active mic."
+            )
     bar_top = card_height / scale + GAP
     pill_top = bar_top + (BAR_HEIGHT - PILL_HEIGHT) / 2
     large = Image.new(
@@ -202,6 +318,11 @@ def draw_base(
         blend(tint, 0.15),
         blend(tint, 0.72),
     )
+    if controls:
+        draw_controls(pen, view, bar_top, unit)
+        status_right = BUTTON_LEFT - 8
+    else:
+        status_right = WIDTH - 18
     base = scaled_down(large)
     # Text is drawn at its final size: scaled down, it would blur.
     pen = ImageDraw.Draw(base)
@@ -217,8 +338,8 @@ def draw_base(
             )
         pen.text(
             (padding, max(0, card_height - padding - hint_height)),
-            fit(hint, fonts.label, (WIDTH - 28) * scale),
-            font=fonts.label,
+            fit(hint, hint_font, (WIDTH - 28) * scale),
+            font=hint_font,
             fill=MUTED,
             anchor="lt",
         )
@@ -246,7 +367,11 @@ def draw_base(
     )
     pen.text(
         (STATUS_LEFT * scale, middle),
-        fit(drawable(view.status), fonts.body, (WIDTH - STATUS_LEFT - 18) * scale),
+        fit(
+            drawable(controls_status(view) if controls else view.status),
+            fonts.body,
+            (status_right - STATUS_LEFT) * scale,
+        ),
         font=fonts.body,
         fill=TEXT,
         anchor="lm",
