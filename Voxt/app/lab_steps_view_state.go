@@ -35,10 +35,8 @@ func labSteps(translator *i18n.Translator, input labViewStateInput, feature stri
 	polish := labStepViewState{Step: translator.X("Lab step", "Polish"), Title: shortModel(cmp.Or(model.LLM, missing))}
 	result := labStepViewState{Step: translator.T("Result"), Title: translator.T("Typed where you are"), Note: translator.T("Or a card")}
 	card := prefs.Features.ShowsCard(feature)
-	layers := 5
 	switch feature {
 	case hotkey.Transcribe:
-		layers = 6
 		if !prefs.Features.Transcribe.Enhance {
 			polish.Title = translator.T("Off")
 		}
@@ -69,9 +67,11 @@ func labSteps(translator *i18n.Translator, input labViewStateInput, feature stri
 		result.Title, result.Note = translator.T("Shown in a card"), translator.T("Or typed where you are")
 	}
 	if feature != labTasks {
-		if feature != settings.HideMeetings && prefs.Features.IsHidden(settings.HideAppEnhancement) {
-			layers--
+		instructions := feature
+		if feature == settings.HideMeetings {
+			instructions = labCorrection // the first list its page shows
 		}
+		layers := len(buildLabLayers(translator, labLayersInput{Settings: prefs, Feature: instructions}))
 		polish.Note = translator.N(layers, "%d layer", "%d layers", layers)
 		if n := labRules(prefs, input.Groups, feature); n > 0 {
 			polish.Note = translator.T("%s, plus %s", polish.Note, translator.N(n, "%d app rule", "%d app rules", n))

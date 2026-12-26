@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -117,6 +118,19 @@ func TestLabOneDictionary(t *testing.T) {
 				}
 				last = at
 			}
+		}
+	}
+}
+
+// TestLabCountsTheLayersShown: the chain says as many layers as the list
+// under it has.
+func TestLabCountsTheLayersShown(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	for feature, list := range map[string]string{labTranscribe: labTranscribe, "translate": "translate", labAsk: labAsk, labMeeting: labCorrection} {
+		want := fmt.Sprintf("%d layers", len(a.labTestModel(list).Layers))
+		steps := labSteps(i18n.NewTranslator("en"), labViewStateInput{Settings: a.prefs}, feature, nil)
+		if steps[1].Note != want {
+			t.Errorf("%s: the chain says %q, the list has %s", feature, steps[1].Note, want)
 		}
 	}
 }
