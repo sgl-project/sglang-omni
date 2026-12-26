@@ -18,6 +18,12 @@ from sglang_omni.models.firered_tts3.flow_time_cache import (
     TimeGemmMode,
     TimeGemmTable,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphBackend,
+    DeviceGraphPool,
+    ReplayableGraph,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +47,7 @@ class FlowGraphCounters(TypedDict):
 class FlowGraphEntry:
     """Captured graph and the tensors retained for replay."""
 
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     # note (kermit): Graph replay updates the flow-state tail in place.
     xt: torch.Tensor  # [B, history+patch, redae_dim]
     cond: torch.Tensor  # [B, history+patch, cond_channels]
@@ -190,17 +196,46 @@ def prepare_flow_probes(
     return probes
 
 
+@dataclass(kw_only=True)
+class CaptureResources:
+    """Graph backend, pool and capture stream shared by every bucket on one device."""
+
+    graph_backend: DeviceGraphBackend
+    graph_pool: DeviceGraphPool
+    # note (kermit): A dedicated capture stream prevents cuBLAS workspace races across graph families.
+    capture_stream: torch.Stream
+
+
 class FlowGraphResources:
     """Keep the graph pool and capture stream alive across bucket captures."""
 
-    def __init__(self) -> None:
-        self.graph_pool: (
-            torch.cuda._POOL_HANDLE
-        ) = (  # noqa: SLF001  # leading-underscore: PyTorch graph pool handle type
-            torch.cuda.graph_pool_handle()
+    def __init__(self, device: torch.device) -> None:
+        self.device: torch.device = device
+        # note (siju-samuel): Resolved on the first capture so building a runner
+        # never reaches the accelerator runtime.
+        self.capture_resources: CaptureResources | None = None
+
+    def resources_for_capture(self) -> CaptureResources:
+        """The device graph resources, resolved once per device."""
+        if self.capture_resources is not None:
+            return self.capture_resources
+        else:
+            pass
+        graph_backend = current_platform.get_device_graph_backend(self.device)
+        if graph_backend is None:
+            raise RuntimeError(
+                f"{self.device.type} has no device graph backend for flow capture"
+            )
+        else:
+            pass
+        self.capture_resources = CaptureResources(
+            graph_backend=graph_backend,
+            graph_pool=graph_backend.graph_pool_handle(),
+            capture_stream=torch.get_device_module(self.device).Stream(
+                device=self.device
+            ),
         )
-        # note (kermit): A dedicated capture stream prevents cuBLAS workspace races across graph families.
-        self.capture_stream: torch.cuda.Stream | None = None
+        return self.capture_resources
 
     def capture_graph(
         self,
@@ -212,53 +247,54 @@ class FlowGraphResources:
         probes: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
         patch_size: int,
         body: FlowCaptureBody,
-    ) -> torch.cuda.CUDAGraph:
-        for _ in range(WARMUP_ITERATIONS):
-            body(
-                flow_state,
-                conditioning,
-                guidance_scales,
-                active_modes,
-                observed=bool(active_modes),
-            )
-        torch.cuda.synchronize()
-        graph = torch.cuda.CUDAGraph()
-        if self.capture_stream is None:
-            self.capture_stream = torch.cuda.Stream(device=flow_state.device)
-        else:
-            pass
-        with torch.cuda.graph(
-            graph,
-            pool=self.graph_pool,
-            stream=self.capture_stream,
-            capture_error_mode="thread_local",
-        ):
-            body(
-                flow_state,
-                conditioning,
-                guidance_scales,
-                active_modes,
-                observed=bool(active_modes),
-            )
-        if gate is not None:
-            for probe, (
-                probe_flow_state,
-                probe_conditioning,
-                probe_guidance_scales,
-                expected,
-            ) in enumerate(probes):
-                flow_state.copy_(probe_flow_state)
-                conditioning.copy_(probe_conditioning)
-                guidance_scales.copy_(probe_guidance_scales)
-                graph.replay()
-                check_flow_precision(
-                    "replay",
-                    flow_state[:, -patch_size:],
-                    expected,
-                    gate,
-                    probe,
-                    flow_state.shape[0],
+    ) -> ReplayableGraph:
+        resources = self.resources_for_capture()
+        try:
+            for _ in range(WARMUP_ITERATIONS):
+                body(
+                    flow_state,
+                    conditioning,
+                    guidance_scales,
+                    active_modes,
+                    observed=bool(active_modes),
                 )
-        else:
-            pass
+            torch.get_device_module(self.device).synchronize()
+            with resources.graph_backend.capture(
+                pool=resources.graph_pool,
+                stream=resources.capture_stream,
+                thread_local_errors=True,
+            ) as graph:
+                body(
+                    flow_state,
+                    conditioning,
+                    guidance_scales,
+                    active_modes,
+                    observed=bool(active_modes),
+                )
+            if gate is not None:
+                for probe, (
+                    probe_flow_state,
+                    probe_conditioning,
+                    probe_guidance_scales,
+                    expected,
+                ) in enumerate(probes):
+                    flow_state.copy_(probe_flow_state)
+                    conditioning.copy_(probe_conditioning)
+                    guidance_scales.copy_(probe_guidance_scales)
+                    graph.replay()
+                    check_flow_precision(
+                        "replay",
+                        flow_state[:, -patch_size:],
+                        expected,
+                        gate,
+                        probe,
+                        flow_state.shape[0],
+                    )
+            else:
+                pass
+        except Exception:
+            # note (siju-samuel): the rejected graph may have been the pool's last, and
+            # XPU asserts use_count > 0 when a later capture reuses a released handle.
+            self.capture_resources = None
+            raise
         return graph

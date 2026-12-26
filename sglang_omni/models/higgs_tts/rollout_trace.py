@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Serialize a Higgs rollout (delayed codes + logprobs) into the
-``meta_info.omni_rollout`` schema (issue #780 §1.1.1): one ``higgs_codes``
+meta_info.omni_rollout schema (issue #780 §1.1.1): one higgs_codes
 discrete action stream with actions, logprobs, and the trainable-action mask.
 """
 
@@ -52,14 +52,14 @@ def build_omni_rollout_trace(
     stage: str = "tts_engine",
     stream_name: str = "higgs_codes",
 ) -> HiggsRolloutTrace:
-    """Build the ``meta_info.omni_rollout`` dict from a delayed ``[L, N]`` code
-    matrix and aligned ``[L, N]`` selected-action logprobs (``None`` if not
+    """Build the meta_info.omni_rollout dict from a delayed [L, N] code
+    matrix and aligned [L, N] selected-action logprobs (None if not
     requested).
 
     The logprob contract is the sampler's canonical Higgs RL signal: fp32
-    selected-action values from full-vocab ``log_softmax(logits / T)`` at the
-    sampled code. Greedy rows (``temperature ~= 0`` or ``top_k == 1``) use raw
-    logits. Raises ``ValueError`` on shape disagreement or a non-finite logprob
+    selected-action values from full-vocab log_softmax(logits / T) at the
+    sampled code. Greedy rows (temperature ~= 0 or top_k == 1) use raw
+    logits. Raises ValueError on shape disagreement or a non-finite logprob
     at a trainable action position.
     """
     if delayed_codes.ndim != 2:

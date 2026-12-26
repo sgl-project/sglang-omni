@@ -140,7 +140,6 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 // clone copies s deeply (its slices), so callers never share state.
 func clone(s Settings) Settings {
 	s.General.OtherLanguages = slices.Clone(s.General.OtherLanguages)
-	s.Appearance.ClosedSections = slices.Clone(s.Appearance.ClosedSections)
 	s.Audio.Devices = slices.Clone(s.Audio.Devices)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
 	if p := s.Audio.MuteOutput; p != nil {
@@ -160,6 +159,7 @@ func clone(s Settings) Settings {
 	s.Family.Prompted = slices.Clone(s.Family.Prompted)
 	s.Family.KeysSince = maps.Clone(s.Family.KeysSince)
 	s.Models.Faster = maps.Clone(s.Models.Faster)
+	s.Models.LLMSkip = slices.Clone(s.Models.LLMSkip)
 	return s
 }
 
@@ -182,6 +182,7 @@ func normalize(s Settings) Settings {
 		}
 	}
 	ap.Scale = best
+	ap.Font = NormalizeFont(ap.Font)
 	if !slices.Contains(OpeningLengths, ap.OpeningMillis) {
 		ap.OpeningMillis = DefaultOpeningMillis
 	}
@@ -191,7 +192,6 @@ func normalize(s Settings) Settings {
 	if ap.HistoryDetailWidth != 0 {
 		ap.HistoryDetailWidth = min(max(ap.HistoryDetailWidth, MinHistoryDetailWidth), MaxHistoryDetailWidth)
 	}
-	ap.ClosedSections = uniq(ap.ClosedSections)
 	s.General.MainLanguage = strings.TrimSpace(s.General.MainLanguage)
 	s.General.OtherLanguages = uniq(s.General.OtherLanguages)
 	s.Audio.Devices = uniq(s.Audio.Devices)
@@ -213,6 +213,16 @@ func normalize(s Settings) Settings {
 	o.Opacity = min(max(o.Opacity, 0.5), 1)
 	o.Radius = min(max(o.Radius, 0), 40)
 	o.Margin = min(max(o.Margin, 0), 400)
+	if o.OldDark && o.Face == "" {
+		o.Face = FaceDark
+	}
+	if o.Face != FaceLight && o.Face != FaceDark {
+		o.Face = ""
+	}
+	o.OldDark = false
+	if o.Align != AlignLeft {
+		o.Align = ""
+	}
 	f := &s.Features
 	for _, hk := range []*[]Hotkey{&f.Transcribe.Hotkeys, &f.Translate.Hotkeys, &f.Rewrite.Hotkeys} {
 		*hk = slices.DeleteFunc(*hk, func(h Hotkey) bool { return strings.TrimSpace(h.Keys) == "" })
@@ -230,6 +240,13 @@ func normalize(s Settings) Settings {
 	if f.Note.Keys != "" {
 		f.Note = normalizeHotkey(f.Note)
 		f.Note.Trigger = TriggerTap
+	}
+	if f.Task.Keys != "" {
+		f.Task = normalizeHotkey(f.Task)
+	}
+	if f.SGLive.Shortcut.Keys != "" {
+		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
+		f.SGLive.Shortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

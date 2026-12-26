@@ -1,0 +1,9 @@
+{
+  "name": "key-recorder-set",
+  "kind": "key-recorder",
+  "key_recorder": {
+    "id": "note/0",
+    "label": "笔记",
+    "text": "Right ⌘"
+  }
+}

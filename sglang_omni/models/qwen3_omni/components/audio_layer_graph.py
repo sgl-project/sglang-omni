@@ -92,6 +92,7 @@ class AudioLayerGraphRunner:
         packed_attention: PackedAttention,
         token_buckets: tuple[int, ...] = DEFAULT_TOKEN_BUCKETS,
         max_batch_rows: int = 32,
+        keep_output_padding: bool = False,
     ) -> None:
         if device.type != "cuda":
             raise ValueError("audio layer CUDA graphs require a CUDA device")
@@ -107,6 +108,7 @@ class AudioLayerGraphRunner:
         self.window = int(window)
         self.token_buckets = tuple(sorted(token_buckets))
         self.max_batch_rows = int(max_batch_rows)
+        self.keep_output_padding = keep_output_padding
         self.graphs: dict[int, Captured] = {}
         self.pool = None
         self.disabled_reason: str | None = None
@@ -243,7 +245,7 @@ class AudioLayerGraphRunner:
     def maybe_replay(
         self, hidden_states: torch.Tensor, cu_seqlens: torch.Tensor, segments: list[int]
     ) -> torch.Tensor | None:
-        """Return the layer-stack output, or None when the caller must run eager."""
+        """Replay the stack, preserving the bucket for callers that trim after projection."""
         if self.disabled_reason is not None or not self.graphs:
             return None
         else:
@@ -269,4 +271,4 @@ class AudioLayerGraphRunner:
         captured.hidden_states[tokens:].zero_()
         captured.cu_seqlens.copy_(cu.to(self.device, non_blocking=True))
         captured.graph.replay()
-        return captured.output[:tokens]
+        return captured.output if self.keep_output_padding else captured.output[:tokens]

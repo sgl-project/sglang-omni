@@ -7,34 +7,14 @@
     "shown_path": "/settings/models",
     "sections": [
       {
+        "id": "models",
+        "title": "Models",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
-      },
-      {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
       },
       {
         "id": "shortcuts",
@@ -42,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -53,18 +43,63 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting instructions rules test"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Tasks",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "How it works",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "App rules",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "Experiments",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "models": {
@@ -82,14 +117,8 @@
                 "default": true,
                 "installed": false,
                 "size_text": "2.5 GB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.accurate",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Qwen3-ASR 1.7B (8bit)",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.accurate",
@@ -105,14 +134,8 @@
                 "default": false,
                 "installed": false,
                 "size_text": "712.8 MB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.fast",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Qwen3-ASR 0.6B (4bit)",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.fast",
@@ -128,14 +151,8 @@
                 "default": false,
                 "installed": false,
                 "size_text": "2.0 GB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.qwen3-6bit",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Qwen3-ASR 1.7B (6bit)",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.qwen3-6bit",
@@ -156,15 +173,9 @@
                 "default": false,
                 "installed": false,
                 "size_text": "1.8 GB download",
+                "status_text": "Not downloaded",
                 "languages": "Chinese and English",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.moss",
-                    "label": "Hide",
-                    "accessibility_label": "Hide MOSS-Transcribe-Diarize",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.moss",
@@ -187,14 +198,8 @@
                 "default": false,
                 "installed": false,
                 "size_text": "1.6 GB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.whisper-turbo",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Whisper Large v3 Turbo",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.whisper-turbo",
@@ -210,14 +215,8 @@
                 "default": false,
                 "installed": false,
                 "size_text": "3.1 GB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.whisper-large",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Whisper Large v3",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.whisper-large",
@@ -233,14 +232,8 @@
                 "default": false,
                 "installed": false,
                 "size_text": "481.3 MB download",
+                "status_text": "Not downloaded",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.whisper-small",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Whisper Small",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.whisper-small",
@@ -261,15 +254,9 @@
                 "default": false,
                 "installed": false,
                 "size_text": "2.5 GB download",
+                "status_text": "Not downloaded",
                 "languages": "25 European languages, including English, German, French, Spanish and Russian",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.parakeet",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Parakeet TDT 0.6B v3",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.parakeet",
@@ -290,15 +277,9 @@
                 "default": false,
                 "installed": false,
                 "size_text": "936.5 MB download",
+                "status_text": "Not downloaded",
                 "languages": "Chinese, Cantonese, English, Japanese and Korean",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.sensevoice",
-                    "label": "Hide",
-                    "accessibility_label": "Hide SenseVoice Small",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.sensevoice",
@@ -319,15 +300,9 @@
                 "default": false,
                 "installed": false,
                 "size_text": "4.1 GB download",
+                "status_text": "Not downloaded",
                 "languages": "14 languages, including Chinese, English, Japanese and Korean",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.cohere",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Cohere Transcribe 03-2026 (fp16)",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.cohere",
@@ -348,15 +323,9 @@
                 "default": false,
                 "installed": false,
                 "size_text": "755.8 MB download",
+                "status_text": "Not downloaded",
                 "languages": "28 languages, including Chinese, English, Japanese and Korean",
                 "actions": [
-                  {
-                    "kind": "hide",
-                    "model_id": "asr.nemotron",
-                    "label": "Hide",
-                    "accessibility_label": "Hide Nemotron 3.5 ASR 0.6B (8bit)",
-                    "tooltip": "Hide it from the features' menus"
-                  },
                   {
                     "kind": "download",
                     "model_id": "asr.nemotron",
@@ -406,25 +375,7 @@
         },
         "delete": {},
         "network": {
-          "open": false,
-          "proxy_mode": 0,
-          "source": 0,
-          "source_labels": [
-            "Automatic",
-            "Hugging Face only",
-            "hf-mirror.com only"
-          ],
-          "source_caption": "",
-          "proxy_family": {
-            "key": "network.proxy",
-            "kind": "",
-            "text": ""
-          },
-          "source_family": {
-            "key": "network.hfEndpoints",
-            "kind": "",
-            "text": ""
-          }
+          "open": false
         },
         "speech_context": "",
         "speech_context_unused": false
@@ -541,11 +492,296 @@
                 "status_text": "Not set up",
                 "key_text": "…",
                 "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "muse",
+                "account": "asr.muse",
+                "name": "Meta Muse Voice",
+                "model": "muse-voice-transcribe-1.0",
+                "where": "Remote",
+                "realtime": true,
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
               }
             ]
           }
         ]
-      }
+      },
+      "services": {
+        "kind": "llm",
+        "groups": [
+          {
+            "key": "remote-here",
+            "title": "On this Mac",
+            "caption": "Free, and the text stays on this Mac.",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-online",
+            "title": "Online services",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "anthropic",
+                "account": "llm.anthropic",
+                "name": "Anthropic",
+                "model": "claude-haiku-5-5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "gemini",
+                "account": "llm.gemini",
+                "name": "Google Gemini",
+                "model": "gemini-2.5-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "openai",
+                "account": "llm.openai",
+                "name": "OpenAI",
+                "model": "gpt-4.1-mini",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "deepseek",
+                "account": "llm.deepseek",
+                "name": "DeepSeek",
+                "model": "deepseek-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "openrouter",
+                "account": "llm.openrouter",
+                "name": "OpenRouter",
+                "model": "openai/gpt-4.1-mini",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "xai",
+                "account": "llm.xai",
+                "name": "xAI",
+                "model": "grok-4-1-fast-non-reasoning",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "zhipu",
+                "account": "llm.zhipu",
+                "name": "Zhipu GLM",
+                "model": "glm-4.5-air",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "volcengine",
+                "account": "llm.volcengine",
+                "name": "Volcengine Ark (Doubao)",
+                "model": "doubao-seed-2-0-pro-260215",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "moonshot",
+                "account": "llm.moonshot",
+                "name": "Moonshot (Kimi)",
+                "model": "kimi-k2.5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "minimax",
+                "account": "llm.minimax",
+                "name": "MiniMax",
+                "model": "MiniMax-M2.5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "dashscope",
+                "account": "llm.dashscope",
+                "name": "Qwen (Alibaba Cloud Model Studio)",
+                "model": "qwen-plus",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "stepfun",
+                "account": "llm.stepfun",
+                "name": "StepFun",
+                "model": "step-3.5-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "mimo",
+                "account": "llm.mimo",
+                "name": "Xiaomi MiMo",
+                "model": "mimo-v2.5-pro",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "codex",
+                "account": "llm.codex",
+                "name": "ChatGPT (Codex)",
+                "model": "gpt-6.1-sol",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "Custom (OpenAI-compatible)",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          }
+        ]
+      },
+      "fallback": {}
     }
   }
 }

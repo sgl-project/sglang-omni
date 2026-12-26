@@ -2,11 +2,12 @@ package asr
 
 import (
 	"context"
-	"encoding/binary"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // SplitPCM cuts PCM16 mono at rate Hz (0: SampleRate) into pieces of at
@@ -20,28 +21,17 @@ func SplitPCM(pcm []byte, rate, max int) [][]byte {
 	if max <= 0 {
 		return [][]byte{pcm}
 	}
-	win := rate / 10 * 2
+	win, n := rate/10, max/2
 	var out [][]byte
 	for len(pcm) > max {
-		cut, best := max, int64(-1)
-		for end := max; end-win >= max*3/4; end -= win / 2 {
-			if e := energy(pcm[end-win : end]); best < 0 || e < best {
-				cut, best = (end-win/2)&^1, e
-			}
+		cut := max
+		if n-n*3/4 >= win {
+			cut = vad.Quietest(pcm, n*3/4, n, win) * 2
 		}
 		out = append(out, pcm[:cut])
 		pcm = pcm[cut:]
 	}
 	return append(out, pcm)
-}
-
-func energy(pcm []byte) int64 {
-	var e int64
-	for i := 0; i+1 < len(pcm); i += 2 {
-		v := int64(int16(binary.LittleEndian.Uint16(pcm[i:])))
-		e += v * v
-	}
-	return e
 }
 
 // TranscribeInPieces transcribes a PCM recording whose WAV upload would

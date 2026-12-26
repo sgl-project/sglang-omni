@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -37,11 +37,11 @@
         },
         {
           "id": "command",
-          "label": "⌘ combination"
+          "label": "Right ⌘ combination"
         },
         {
           "id": "mouseMiddle",
-          "label": "Middle mouse + fn⇧"
+          "label": "Middle mouse + fn ⇧"
         },
         {
           "id": "",
@@ -63,7 +63,7 @@
           "problems": null
         },
         {
-          "title": "Rewrite",
+          "title": "Ask",
           "keys": "⌃ Right ⌥",
           "problems": null
         },

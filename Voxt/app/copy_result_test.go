@@ -1,0 +1,54 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+)
+
+// TestCopyResult: with "Also copy the result to the clipboard" (Voxt
+// 1.x's autoCopyWhenNoFocusedInput), a pasted result stays on the
+// clipboard and one the answer card shows is copied; off, the paste
+// restores the clipboard and nothing is copied.
+func TestCopyResult(t *testing.T) {
+	for _, c := range []struct {
+		copy, card bool
+	}{{true, false}, {true, true}, {false, false}, {false, true}} {
+		// A dictation: a translated selection always waits for Replace.
+		ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(250, "transcribe/0", proto.PhaseTrigger))
+		a := newSessionApp(t, ev, func(s *settings.Settings) {
+			s.General.CopyResult = c.copy
+			s.Features.Transcribe.Enhance, s.Features.Transcribe.ShowCard = false, c.card
+		}, &fakeLocal{ASRP: fakeStreamer{final: "早上好。"}})
+		var copied []string
+		a.copyText = func(s string) error { copied = append(copied, s); return nil }
+		a.pump("the end", func() bool { return a.sess.State.Ended() })
+		pasted := a.pasted()
+		switch {
+		case c.card && (len(pasted) != 0 || c.copy != slices.Equal(copied, []string{"早上好。"}) || !c.copy && len(copied) != 0):
+			t.Errorf("%+v: card result: pasted %+v, copied %q", c, pasted, copied)
+		case !c.card && (len(pasted) != 1 || pasted[0].KeepClipboard != c.copy || len(copied) != 0):
+			t.Errorf("%+v: pasted %+v, copied %q", c, pasted, copied)
+		}
+	}
+}
+
+// TestNotInsertedCardOff: with nowhere to type, the text shows in the card
+// though the feature's card is off; it is copied and the card says so.
+func TestNotInsertedCardOff(t *testing.T) {
+	set, keys, _ := fileSetup(t, "hello aura link", &fakeChat{text: "Hello, Voxt."})
+	ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(400, "transcribe/0", proto.PhaseTrigger))
+	a := newSessionApp(t, "readonly,"+ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Transcribe.ShowCard = false
+	}, keys)
+	var copied []string
+	a.copyText = func(s string) error { copied = append(copied, s); return nil }
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	if a.sess.Inserted || !a.sess.Card || !a.answer.open || !a.answer.copied || !a.answer.readOnly || a.answer.text != "Hello, Voxt." ||
+		!slices.Equal(copied, []string{"Hello, Voxt."}) || a.notice != nil || len(a.pasted()) != 0 {
+		t.Errorf("end %+v, card open %v, copied %q, notice %+v", a.sess, a.answer.open, copied, a.notice)
+	}
+}
