@@ -137,7 +137,7 @@ func (a *app) noticeAction(action string) {
 	case actionUndo:
 		undo()
 	case actionSound:
-		openExternal(soundInputURL)
+		openExternal(systemSettingsURL(soundInputURL))
 	case actionSGLive:
 		a.showMainWindow()
 		a.navigate(sgliveSetupPath)

@@ -34,7 +34,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 			code = meeting.GuidanceSystem
 		}
 		if errors.Is(startError.Err, &proto.Error{Code: proto.CodePermissionDenied}) {
-			return meetingStartViewState{Code: code, Text: translator.T("Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.")}
+			return meetingStartViewState{Code: code, Text: i18n.PlatformFor(translator, "Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.", "Could not record system audio. Check Settings → System → Sound in Windows, or record the microphone only.")}
 		}
 		return meetingStartViewState{Code: code, Text: translator.T("Could not record system audio. Try again, or record the microphone only.")}
 	case errors.As(err, &startError):
@@ -43,7 +43,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 			code = meeting.GuidanceMic
 		}
 		if errors.Is(startError.Err, &proto.Error{Code: proto.CodePermissionDenied}) {
-			return meetingStartViewState{Code: code, Text: translator.T("Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.")}
+			return meetingStartViewState{Code: code, Text: i18n.PlatformFor(translator, "Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.", "Could not record the microphone. Check Settings → Privacy & security → Microphone in Windows.")}
 		}
 		return meetingStartViewState{Code: code, Text: translator.T("Could not record the microphone. Check your input device and try again.")}
 	default:
