@@ -7744,6 +7744,738 @@ def test_a_listed_link_is_pressed_only_after_the_page_has_answered(
     assert "down" not in log
 
 
+def install_chromium_paste_stub(
+    monkeypatch: pytest.MonkeyPatch,
+    shown: ChromiumPage,
+    pasted_texts: list[str],
+) -> None:
+    """Stub macOS clipboard and editability checks so tests can verify paste dispatch without touching NSPasteboard."""
+
+    class RecordedPaste:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def __enter__(self) -> RecordedPaste:
+            pasted_texts.append(self.text)
+            return self
+
+        def owns_clipboard(self) -> bool:
+            return True
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+    monkeypatch.setattr(ax, "accepts_text", lambda *args, **kwargs: True)
+    monkeypatch.setattr(ax, "selection", lambda element: (0, 0))
+    monkeypatch.setattr(ax, "Paste", RecordedPaste)
+    monkeypatch.setattr(ax, "wait_for_paste", AsyncMock())
+    monkeypatch.setattr(
+        ax,
+        "optional_attribute",
+        lambda element, name, for_typing=False: (
+            True,
+            shown.attribute(element, name) if name == "AXRole" else None,
+        ),
+    )
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize(
+    "kind,action,error_match,focused_element",
+    [
+        ("enter", {"action": "enter"}, "nothing was pressed", "next"),
+        ("space", {"action": "key", "key": "Space"}, "nothing was pressed", "next"),
+        ("key", {"action": "key", "key": "a"}, "nothing was pressed", "next"),
+        (
+            "hold",
+            {"action": "hold", "key": "Space", "ms": 20},
+            "nothing was pressed",
+            "next",
+        ),
+        ("type", {"action": "type", "text": "hello"}, "nothing was typed", "field"),
+        (
+            "type_text",
+            {"action": "type_text", "text": "hello"},
+            "nothing was typed",
+            "field",
+        ),
+        (
+            "drag",
+            {"action": "drag", "x": 250, "y": 300, "to_x": 700, "to_y": 700},
+            "nothing was pressed",
+            "next",
+        ),
+        ("enter_without_focus", {"action": "enter"}, "nothing was pressed", None),
+    ],
+)
+def test_keyboard_and_drag_after_click_wait_until_page_answers(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    action: dict[str, object],
+    error_match: str,
+    focused_element: str | None,
+) -> None:
+    """Keyboard input and drags after a click must wait for Chromium to react instead of landing on later content."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {"field": ("AXTextField", (10, 45, 90, 55), "page")}
+    click_action = {"action": "click", "x": 250, "y": 300}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focused_element)
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def dispatch() -> None:
+        if kind in ("type", "type_text"):
+            await page.act(target, dict(action), expected_text_focus=focused_element)
+        else:
+            await page.act(target, dict(action))
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: shown.now)
+        await page.act(target, click_action)
+        log.clear()
+        pasted_texts.clear()
+        shown.hangs = True
+        with pytest.raises(PlaywrightError, match=error_match):
+            await dispatch()
+        assert (log == ["move"]) if kind == "drag" else (not log)
+        assert not pasted_texts
+        log.clear()
+        # Even after a new screenshot look, a hanging page with a known control stays blocked.
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match=error_match):
+            await dispatch()
+        assert (log == ["move"]) if kind == "drag" else (not log)
+        assert not pasted_texts
+        log.clear()
+        shown.hangs = False
+        await dispatch()
+
+    asyncio.run(run())
+    if kind in ("type", "type_text"):
+        assert pasted_texts == ["hello"]
+        assert "key" in log
+    elif kind == "drag":
+        assert "down" in log and "drag" in log and "up" in log
+    else:
+        assert "key" in log
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize(
+    "kind,action,initial_focus,expected_hits",
+    [
+        ("enter", {"action": "enter"}, "next", (("next", "Next"),)),
+        ("key", {"action": "key", "key": "d"}, "next", (None,)),
+        ("type", {"action": "type", "text": "secret"}, "field", (None,)),
+    ],
+)
+def test_keyboard_action_cancels_when_focus_changes_while_waiting_for_page(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    action: dict[str, object],
+    initial_focus: str,
+    expected_hits: tuple[tuple[str, str] | None, ...],
+) -> None:
+    """When a hanging Chromium page unblocks and moves focus to a new button, pending keys must not be sent."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {
+        "field": ("AXTextField", (10, 45, 90, 55), "page"),
+        "delete": ("AXButton", (60, 20, 90, 40), "page"),
+    }
+    focus_state = {"current": initial_focus}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "focus", lambda pid: focus_state["current"])
+    monkeypatch.setattr(
+        ax,
+        "pressed_labels",
+        lambda element: ["Delete"] if element == "delete" else ["Next"],
+    )
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        started = shown.now
+
+        def unblock_and_shift_focus() -> None:
+            if shown.hangs and shown.now - started >= 0.05:
+                shown.hangs = False
+                focus_state["current"] = "delete"
+            else:
+                pass
+
+        shown.on_sleep = unblock_and_shift_focus
+        expected_error = (
+            "Action target changed" if kind == "enter" else "Keyboard focus changed"
+        )
+        with pytest.raises(PlaywrightError, match=expected_error):
+            if kind == "type":
+                await page.act(
+                    target,
+                    dict(action),
+                    expected_hits=expected_hits,
+                    expected_text_focus=initial_focus,
+                )
+            else:
+                await page.act(
+                    target,
+                    dict(action),
+                    expected_hits=expected_hits,
+                )
+
+    asyncio.run(run())
+    assert "key" not in log
+    assert not pasted_texts
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize("where", ["toolbar", "native"])
+def test_keyboard_actions_outside_web_page_do_not_wait_for_hung_page(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    """Typing or pressing Enter in the browser address bar or a native app must not block on a hung web page."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {"omnibox": ("AXTextField", (30, 2, 95, 8), "window")}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "focus", lambda pid: "omnibox")
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run() -> float:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        started = shown.now
+        action_target = replace(target, pid=NATIVE_PID) if where == "native" else target
+        await page.act(
+            action_target,
+            {"action": "type", "text": "https://example.com"},
+            expected_text_focus="omnibox",
+        )
+        await page.act(action_target, {"action": "enter"})
+        return shown.now - started
+
+    elapsed = asyncio.run(run())
+    assert pasted_texts == ["https://example.com"]
+    assert log.count("key") == 2
+    assert elapsed < macos.KEY_SETTLE_S + macos.SETTLE_S + 0.1
+
+
+@DARWIN_ONLY
+def test_unresponsive_page_blocks_keys_until_fresh_look_then_allows_type_and_enter(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a page without telling controls, keys wait for one fresh look after a click and then allow type plus enter."""
+    page, target, log, shown = chromium_page
+    shown.tree = HIDDEN_REGIONS | {"field": ("AXTextField", (10, 10, 12, 12), "page")}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: "field")
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 550, "y": 550})
+        log.clear()
+        with pytest.raises(PlaywrightError, match="nothing was typed"):
+            await page.act(
+                target,
+                {"action": "type", "text": "cats"},
+                expected_text_focus="field",
+            )
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+        assert not log
+        assert not pasted_texts
+        await page.elements(target)
+        await page.act(
+            target,
+            {"action": "type", "text": "cats"},
+            expected_text_focus="field",
+        )
+        await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert pasted_texts == ["cats"]
+    assert log.count("key") == 2
+
+
+@DARWIN_ONLY
+def test_first_enter_records_page_state_to_guard_later_actions(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An initial Enter without any prior click still learns the page and holds later input if the page hangs."""
+    page, target, log, shown = chromium_page
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: "next")
+
+    async def run() -> None:
+        await page.act(target, {"action": "enter"})
+        assert log.count("key") == 1
+        shown.hangs = True
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "click", "x": 250, "y": 300})
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert log.count("key") == 1
+    assert "down" not in log
+
+
+@DARWIN_ONLY
+def test_iframe_focus_uses_outer_page_telling_control_when_hanging(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Focus inside an iframe must reuse a known telling control from its enclosing web page."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {
+        "frame": ("AXWebArea", (50, 15, 95, 55), "page"),
+        "field": ("AXTextField", (55, 20, 90, 45), "frame"),
+    }
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: "field")
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+        with pytest.raises(PlaywrightError, match="nothing was typed"):
+            await page.act(
+                target,
+                {"action": "type", "text": "blocked"},
+                expected_text_focus="field",
+            )
+
+    asyncio.run(run())
+    assert not log
+
+
+@DARWIN_ONLY
+def test_aborted_click_does_not_overwrite_previous_press_timestamp(
+    chromium_page,
+) -> None:
+    """A click cancelled by still_ours before pressing must not extend the previous hang window."""
+    page, target, log, shown = chromium_page
+    click_action = {"action": "click", "x": 250, "y": 300}
+    window_key = (target.pid, target.window)
+
+    async def run() -> None:
+        await page.act(target, click_action)
+        first_pressed_at = page.clicked[window_key].pressed_at
+        shown.now += 5.0
+        with pytest.raises(PlaywrightError, match="Action target changed"):
+            await page.act(target, click_action, expected_hits=(("other", "Other"),))
+        assert page.clicked[window_key].pressed_at == first_pressed_at
+
+    asyncio.run(run())
+    assert log.count("down") == 1
+
+
+@DARWIN_ONLY
+def test_first_enter_still_blocks_when_hanging_page_drops_focus(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An initial Enter without a prior click must still guard later keys if focus becomes None during a hang."""
+    page, target, log, shown = chromium_page
+    focus_state: dict[str, str | None] = {"current": "next"}
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focus_state["current"])
+
+    async def run() -> None:
+        await page.act(target, {"action": "enter"})
+        assert log.count("key") == 1
+        shown.hangs = True
+        focus_state["current"] = None
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "key", "key": "Space"})
+
+    asyncio.run(run())
+    assert log.count("key") == 1
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize("focus_value", [None, "stale-element"])
+def test_occluded_last_point_or_stale_focus_fails_closed_while_hanging(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    focus_value: str | None,
+) -> None:
+    """Missing or unreadable focus must not fail open as browser chrome even when another window covers last_point."""
+    page, target, log, shown = chromium_page
+    focus_state: dict[str, str | None] = {"current": "next"}
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focus_state["current"])
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        focus_state["current"] = focus_value
+        # Simulate the floating pointer bar covering the prior click coordinate with a different PID.
+        monkeypatch.setattr(ax, "hit", lambda x, y: "bar-window")
+        monkeypatch.setattr(
+            ax.AX,
+            "AXUIElementGetPid",
+            lambda element, out: (0, 999 if element == "bar-window" else 1),
+        )
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert not log
+
+
+@DARWIN_ONLY
+def test_multi_window_chromium_isolates_clicked_page_state(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hang recorded in one Chromium window must not mix with another Chromium window under the same PID."""
+    page, target, log, shown = chromium_page
+    other_window = replace(target, window=target.window + 1)
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: None)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        # An independent second window with no prior press still accepts its first action.
+        await page.act(other_window, {"action": "enter"})
+        assert log.count("key") == 1
+        # The first window retains its own hang record and remains blocked.
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert log.count("key") == 1
+
+
+@DARWIN_ONLY
+def test_drag_from_browser_chrome_into_hanging_web_page_is_blocked(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A drag starting in Chrome toolbar chrome and dropping onto a hanging web page must wait for the page."""
+    page, target, log, shown = chromium_page
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(
+                target,
+                {"action": "drag", "x": 150, "y": 50, "to_x": 500, "to_y": 500},
+            )
+
+    asyncio.run(run())
+    assert log == ["move"]
+
+
+@DARWIN_ONLY
+def test_fast_routed_press_key_keeps_dictation_working_on_untellable_page_and_blocks_hang(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast-routed press_key must not lock out dictation on untellable pages, while still blocking a hung tellable page."""
+    page, target, log, shown = chromium_page
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run_untellable() -> None:
+        shown.tree = HIDDEN_REGIONS | {
+            "field": ("AXTextField", (10, 10, 12, 12), "page")
+        }
+        monkeypatch.setattr(ax, "focus", lambda pid: "field")
+        await page.act(target, {"action": "press_key", "key": "Enter"})
+        await page.act(
+            target,
+            {"action": "type_text", "text": "world"},
+            expected_text_focus="field",
+        )
+
+    asyncio.run(run_untellable())
+    assert pasted_texts == ["world"]
+    assert log.count("key") == 2
+
+    # On a tellable page, a hanging fast-routed press_key still guards the next type_text.
+    page.clicked.clear()
+    log.clear()
+    pasted_texts.clear()
+    shown.tree = TWO_BUTTONS | {"field": ("AXTextField", (10, 45, 90, 55), "page")}
+    monkeypatch.setattr(ax, "focus", lambda pid: "field")
+
+    async def run_tellable() -> None:
+        await page.act(target, {"action": "press_key", "key": "Enter"})
+        shown.hangs = True
+        with pytest.raises(PlaywrightError, match="nothing was typed"):
+            await page.act(
+                target,
+                {"action": "type_text", "text": "blocked"},
+                expected_text_focus="field",
+            )
+
+    asyncio.run(run_tellable())
+    assert not pasted_texts
+    assert log.count("key") == 1
+
+
+@DARWIN_ONLY
+def test_rebuilt_field_keeps_typing_after_chromium_click(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field rebuilt before and during the Chromium page-answer wait must still match expected_text_focus."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {
+        "field 0": ("AXTextField", (10, 45, 90, 55), "page"),
+        "field 1": ("AXTextField", (10, 45, 90, 55), "page"),
+        "field 2": ("AXTextField", (10, 45, 90, 55), "page"),
+    }
+    focus_state = {"current": "field 0"}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "focus", lambda pid: focus_state["current"])
+    monkeypatch.setattr(
+        page,
+        "is_rebuilt_focus",
+        lambda before, now: before == "field 0" and now in ("field 1", "field 2"),
+    )
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run() -> dict[str, str | bool | tuple[float, float] | None] | None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        focus_state["current"] = "field 1"
+        shown.hangs = True
+        started = shown.now
+
+        def rebuild_again() -> None:
+            if shown.hangs and shown.now - started >= 0.05:
+                shown.hangs = False
+                focus_state["current"] = "field 2"
+            else:
+                pass
+
+        shown.on_sleep = rebuild_again
+        return await page.act(
+            target,
+            {"action": "type", "text": "search query"},
+            expected_text_focus="field 0",
+            accept_rebuilt_field=True,
+        )
+
+    observation = asyncio.run(run())
+    assert observation == {"typed_in_rebuilt_field": True}
+    assert pasted_texts == ["search query"]
+    assert "key" in log
+
+
+@DARWIN_ONLY
+def test_rejected_enter_does_not_overwrite_press_state(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Enter rejected by secure input must not bump pressed_at or clear seen."""
+    page, target, log, shown = chromium_page
+    window_key = (target.pid, target.window)
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: "next")
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        await page.elements(target)
+        first_pressed_at = page.clicked[window_key].pressed_at
+        shown.now += 5.0
+        monkeypatch.setattr(ax, "secure_input", lambda: True)
+        with pytest.raises(PlaywrightError, match="Secure input is active"):
+            await page.act(target, {"action": "enter"})
+        assert page.clicked[window_key].pressed_at == first_pressed_at
+        assert page.clicked[window_key].seen is True
+
+    asyncio.run(run())
+    assert "key" not in log
+
+
+@DARWIN_ONLY
+def test_window_focus_parented_by_application_is_not_treated_as_browser_chrome(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Focus on an AXWindow whose parent is AXApplication must still wait for a hanging web page."""
+    page, target, log, shown = chromium_page
+    shown.tree = {
+        **TWO_BUTTONS,
+        "app": ("AXApplication", (0, 0, 100, 100), None),
+        "window": ("AXWindow", (0, 0, 100, 100), "app"),
+    }
+    focus_state = {"current": "next"}
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focus_state["current"])
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        focus_state["current"] = "window"
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert not log
+
+
+@DARWIN_ONLY
+def test_press_key_after_expired_click_does_not_rearm_untellable_lockout(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast-routed press_key after an expired click on an untellable page must not re-arm seen=False."""
+    page, target, log, shown = chromium_page
+    shown.tree = HIDDEN_REGIONS | {"field": ("AXTextField", (10, 10, 12, 12), "page")}
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "focus", lambda pid: "field")
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 550, "y": 550})
+        log.clear()
+        shown.now += page_answer.PAGE_HANG_S + 1.0
+        await page.act(target, {"action": "press_key", "key": "Enter"})
+        await page.act(
+            target,
+            {"action": "type_text", "text": "world"},
+            expected_text_focus="field",
+        )
+
+    asyncio.run(run())
+    assert pasted_texts == ["world"]
+    assert log.count("key") == 2
+
+
+@DARWIN_ONLY
+def test_web_area_in_window_stops_at_web_area_without_walking_dom_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """web_area_in_window must return at the first AXWebArea when known is None without descending into DOM nodes."""
+    visited_children: list[str] = []
+    roles = {
+        "window": "AXWindow",
+        "group": "AXGroup",
+        "web": "AXWebArea",
+        "dom_child": "AXGroup",
+    }
+    children_map = {
+        "window": ["group"],
+        "group": ["web"],
+        "web": ["dom_child"],
+        "dom_child": [],
+    }
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: roles.get(element) if name == "AXRole" else None,
+    )
+
+    def visible_children(element: str) -> list[str]:
+        visited_children.append(element)
+        return children_map[element]
+
+    monkeypatch.setattr(ax, "visible_children", visible_children)
+    assert page_answer.web_area_in_window("window", None) == "web"
+    assert visited_children == ["window", "group"]
+
+
+@DARWIN_ONLY
+def test_rejected_hold_does_not_overwrite_press_state(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold rejected for an invalid shortcut must not bump pressed_at or clear seen."""
+    page, target, log, shown = chromium_page
+    window_key = (target.pid, target.window)
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: "next")
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        await page.elements(target)
+        first_pressed_at = page.clicked[window_key].pressed_at
+        shown.now += 5.0
+        with pytest.raises(PlaywrightError, match="Unknown macOS keys to hold"):
+            await page.act(
+                target, {"action": "hold", "key": "Space+NotARealKey", "ms": 20}
+            )
+        assert page.clicked[window_key].pressed_at == first_pressed_at
+        assert page.clicked[window_key].seen is True
+
+    asyncio.run(run())
+    assert "key" not in log
+
+
+@DARWIN_ONLY
+def test_window_focus_does_not_traverse_chrome_children_in_telling_things(
+    chromium_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When focus is AXWindow with many chrome children and known is None, telling_things must probe page controls."""
+    page, target, log, shown = chromium_page
+    chrome_tree: dict[str, tuple[str, tuple[int, int, int, int], str | None]] = {
+        "app": ("AXApplication", (0, 0, 100, 100), None),
+        "window": ("AXWindow", (0, 0, 100, 100), "app"),
+        "toolbar": ("AXGroup", (0, 0, 100, 9), "window"),
+        **{
+            f"bar {group}": ("AXGroup", (0, 0, 100, 9), "toolbar") for group in range(7)
+        },
+        **{
+            f"tab {group}-{index}": (
+                "AXGroup",
+                (index, 0, index + 1, 2),
+                f"bar {group}",
+            )
+            for group in range(7)
+            for index in range(10)
+        },
+        "page": ("AXWebArea", (0, 10, 100, 100), "window"),
+        "next": ("AXButton", (10, 20, 40, 40), "page"),
+        "other": ("AXButton", (60, 60, 90, 80), "page"),
+    }
+    shown.tree = chrome_tree
+    window_key = (target.pid, target.window)
+
+    def attribute(element: str, name: str) -> str | list[str] | None:
+        if element == "app" and name == "AXFocusedWindow":
+            return "window"
+        else:
+            return shown.attribute(element, name)
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "focus", lambda pid: "window")
+
+    async def run() -> None:
+        await page.act(target, {"action": "enter"})
+        assert page.clicked[window_key].telling is not None
+        assert page.clicked[window_key].telling[0] in ("next", "other")
+        shown.hangs = True
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match="nothing was pressed"):
+            await page.act(target, {"action": "enter"})
+
+    asyncio.run(run())
+    assert log.count("key") == 1
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_speech_during_hover_prevents_click(
     quartz_page, monkeypatch: pytest.MonkeyPatch

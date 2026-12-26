@@ -37,7 +37,12 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
-from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
+from gateway.desktop.page_answer import (
+    PAGE_HANG_S,
+    ClickedPage,
+    focus_web_pages,
+    page_answers,
+)
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     LEAVES,
@@ -463,7 +468,7 @@ class DesktopPage:
         self.asked: set[int] = set()
         self.building: set[int] = set()
         self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
-        self.clicked: dict[int, ClickedPage] = {}
+        self.clicked: dict[tuple[int, int], ClickedPage] = {}
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -595,8 +600,11 @@ class DesktopPage:
                 return image
 
     async def elements(self, target: Target) -> list[ax.Control]:
-        if target.pid in self.clicked:
-            self.clicked[target.pid].seen = True
+        window_key = (target.pid, target.window)
+        if window_key in self.clicked:
+            self.clicked[window_key].seen = True
+        else:
+            pass
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
@@ -1159,24 +1167,111 @@ class DesktopPage:
             await asyncio.sleep(READ_STOP_S)
             check_input()
 
+        window_key = (target.pid, target.window)
+
         async def page_is_ours() -> None:
-            """The last check before a click. A page of Chromium must have answered since the click before."""
+            """The last check before a pointer press. A page of Chromium must have answered since the click before."""
+            page = None
             if is_chromium(target.pid):
-                page = self.clicked.setdefault(target.pid, ClickedPage())
-                point = target.point(action["x"], action["y"])
-                answers = await page_answers(target.pid, point, page, check_input)
-                if (
-                    answers is False
-                    and page.pressed_at < time.monotonic() - PAGE_HANG_S
-                ):
-                    answers = page.telling = None
-                if not (answers or (answers is None and seen)):
-                    raise PlaywrightError(
-                        "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
+                page = self.clicked.setdefault(window_key, ClickedPage())
+                points = (
+                    (
+                        target.point(action["x"], action["y"]),
+                        target.point(action["to_x"], action["to_y"]),
                     )
+                    if kind == "drag"
+                    else (target.point(action["x"], action["y"]),)
+                )
+                for point in points:
+                    answers = await page_answers(target.pid, point, page, check_input)
+                    expired = page.pressed_at < time.monotonic() - PAGE_HANG_S
+                    if answers is False and expired:
+                        answers = page.telling = None
+                    else:
+                        pass
+                    if not (answers or (answers is None and (seen or expired))):
+                        raise PlaywrightError(
+                            "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
+                        )
+                    else:
+                        pass
+            else:
+                pass
+            await still_ours()
+            if page is not None:
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
+            else:
+                pass
+
+        async def key_page_is_ours(record_press: bool, verb: str) -> ClickedPage | None:
+            """Wait until a Chromium web page has reacted before sending keyboard input into it."""
+            if not is_chromium(target.pid):
+                return None
+            else:
+                pass
+            page = self.clicked.get(window_key)
+            if page is None and not record_press:
+                return None
+            else:
+                pass
+            seen_before = page is None or page.seen
+            expired_before = (
+                page is not None and page.pressed_at < time.monotonic() - PAGE_HANG_S
+            )
+            if not record_press and expired_before:
+                return None
+            else:
+                pass
+            focus_before = ax.focus(target.pid)
+            focus_pages: list[AX.AXUIElementRef] = []
+            if focus_before is not None:
+                focus_pages, is_chrome = focus_web_pages(focus_before)
+                if not focus_pages and is_chrome:
+                    return None
+                else:
+                    pass
+            else:
+                pass
+            if page is None:
+                page = self.clicked.setdefault(window_key, ClickedPage())
+            else:
+                pass
+            answers = await page_answers(
+                target.pid,
+                None,
+                page,
+                check_input,
+                focus=focus_before,
+                focus_pages=focus_pages,
+                window_bounds=target.bounds,
+                for_keyboard=True,
+            )
+            expired = page.pressed_at < time.monotonic() - PAGE_HANG_S
+            if answers is False and expired:
+                answers = page.telling = None
+            else:
+                pass
+            if not (answers or (answers is None and (seen_before or expired))):
+                raise PlaywrightError(
+                    f"The page has not reacted since the last click, so nothing was {verb}; wait, then look again"
+                )
+            else:
+                pass
             await still_ours()
+            current_focus = ax.focus(target.pid)
+            approved_focus = (
+                expected_text_focus if expected_text_focus is not None else focus_before
+            )
+            if current_focus != approved_focus and not (
+                accept_rebuilt_field
+                and approved_focus is not None
+                and self.is_rebuilt_focus(approved_focus, current_focus)
+            ):
+                raise PlaywrightError("Keyboard focus changed; action cancelled")
+            else:
+                pass
+            return page if record_press else None
 
         async with self.pointer_guard(target, action):
             await still_ours()
@@ -1184,6 +1279,7 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
+                await key_page_is_ours(record_press=False, verb="typed")
                 was_rebuilt = await self.type_text(
                     target,
                     action["text"],
@@ -1194,6 +1290,9 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
+                pressed_page = await key_page_is_ours(
+                    record_press=presses_focused(action), verb="pressed"
+                )
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)
                 if (
@@ -1201,19 +1300,47 @@ class DesktopPage:
                     and current_focus != expected_text_focus
                 ):
                     raise PlaywrightError("Keyboard focus changed; action cancelled")
+                else:
+                    pass
                 key = "Enter" if kind == "enter" else action["key"]
                 keypress(key)
+                if pressed_page is not None:
+                    pressed_page.pressed_at = time.monotonic()
+                    pressed_page.seen = kind == "press_key"
+                else:
+                    pass
                 modifiers, name = split_shortcut(key)
                 fast = not modifiers and name not in SLOW_KEYS
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind == "hold":
                 check_hold_time(action["ms"])
+                pressed_page = await key_page_is_ours(
+                    record_press=presses_focused(action), verb="pressed"
+                )
                 ax.check_input(ax.focus(target.pid))
-                await hold(action["key"], action["ms"], check_target)
+                recorded_hold = False
+
+                def record_hold_press() -> None:
+                    nonlocal recorded_hold
+                    if pressed_page is not None and not recorded_hold:
+                        recorded_hold = True
+                        pressed_page.pressed_at, pressed_page.seen = (
+                            time.monotonic(),
+                            False,
+                        )
+                    else:
+                        pass
+
+                def check_hold_target() -> None:
+                    record_hold_press()
+                    check_target()
+
+                await hold(action["key"], action["ms"], check_hold_target)
+                record_hold_press()
                 await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 # From before this click, which can check twice.
-                seen = target.pid not in self.clicked or self.clicked[target.pid].seen
+                seen = window_key not in self.clicked or self.clicked[window_key].seen
                 double = kind == "double_click"
                 # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
                 held = [
@@ -1354,9 +1481,10 @@ class DesktopPage:
                     "desktop_point": target.point(action["x"], action["y"]),
                 }
             elif kind == "drag":
+                seen = window_key not in self.clicked or self.clicked[window_key].seen
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                await drag(start_x, start_y, end_x, end_y, still_ours)
+                await drag(start_x, start_y, end_x, end_y, page_is_ours)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
