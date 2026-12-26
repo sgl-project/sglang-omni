@@ -1200,6 +1200,25 @@ class Routing:
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
+                if not DESKTOP:
+                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                    try:
+                        async with asyncio.timeout(0.6):
+                            while self.executor.may_act.is_set():
+                                try:
+                                    focused = await self.executor.read_pressed(
+                                        "e=>[!!e&&!e.matches('body,html')]"
+                                    )
+                                except PlaywrightError:
+                                    focused = []
+                                if focused == [True]:
+                                    break
+                                else:
+                                    await asyncio.sleep(0.02)
+                    except TimeoutError:
+                        pass
+                    if self.executor.stopped.is_set():
+                        return
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
