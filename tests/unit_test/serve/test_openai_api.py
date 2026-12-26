@@ -30,6 +30,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.config import ResolvedAudioChunking
+from sglang_omni.pipeline.control_plane import serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
@@ -820,6 +821,64 @@ def test_non_streaming_queue_full_returns_503(endpoint: str) -> None:
 
     assert response.status_code == 503
     assert response.json()["detail"] == QueueFullError.MESSAGE
+
+
+class SerializingControlPlane(RecordingCoordinatorControlPlane):
+    """Serialize each submitted message as the ZMQ control plane does before a send."""
+
+    async def submit_to_stage(self, stage: str, endpoint: str, msg: Any) -> None:
+        serialize_message(msg)
+        await super().submit_to_stage(stage, endpoint, msg)
+
+
+# A client that cuts a string inside an emoji sends one half of a surrogate pair.
+UNPAIRED_SURROGATE_TEXT = "hello \ud83d"
+UNPAIRED_SURROGATE_CHAT = {
+    "messages": [{"role": "user", "content": UNPAIRED_SURROGATE_TEXT}]
+}
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "body"),
+    [
+        pytest.param("/v1/chat/completions", UNPAIRED_SURROGATE_CHAT, id="chat"),
+        pytest.param("/generate", UNPAIRED_SURROGATE_CHAT, id="generate"),
+        pytest.param(
+            "/v1/audio/speech", {"input": UNPAIRED_SURROGATE_TEXT}, id="speech"
+        ),
+    ],
+)
+def test_text_with_unpaired_surrogate_returns_400(
+    endpoint: str, body: dict[str, object]
+) -> None:
+    client, _, control_plane = streaming_client(SerializingControlPlane())
+
+    response = TestClient(create_app(client, model_name="qwen3-omni")).post(
+        endpoint, content=json.dumps(body), headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 400
+    assert "surrogates not allowed" in response.text
+    assert control_plane.submitted == []
+
+
+def test_chat_stream_text_with_unpaired_surrogate_reports_client_error() -> None:
+    client, _, control_plane = streaming_client(SerializingControlPlane())
+
+    response = TestClient(create_app(client, model_name="qwen3-omni")).post(
+        "/v1/chat/completions",
+        content=json.dumps({**UNPAIRED_SURROGATE_CHAT, "stream": True}),
+        headers={"Content-Type": "application/json"},
+    )
+    events = [
+        json.loads(line[len("data: ") :])
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+    ]
+
+    assert [event["error"]["code"] for event in events] == [400]
+    assert events[0]["error"]["type"] == "invalid_request_error"
+    assert control_plane.submitted == []
 
 
 @pytest.mark.parametrize(
