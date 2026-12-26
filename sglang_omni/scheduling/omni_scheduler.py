@@ -2755,6 +2755,15 @@ class OmniScheduler(Generic[RequestDataT]):
         req_data.max_new_tokens = int(req.sampling_params.max_new_tokens)
         return None
 
+    def process_ready_requests(self, new_requests: list[StagePayload]) -> None:
+        deferred = self.take_deferred_request_payloads()
+        if deferred and self.max_queued_requests is not None:
+            # note (shichangs): Deferred streams already own queue slots, so new arrivals must not claim them during recheck.
+            new_requests[:0] = deferred
+        else:
+            new_requests.extend(deferred)
+        self.process_input_requests(new_requests)
+
     def take_deferred_request_payloads(self) -> list[StagePayload]:
         if not self.dirty_deferred_request_ids:
             return []
@@ -5955,8 +5964,7 @@ class OmniScheduler(Generic[RequestDataT]):
         received_requests = self.recv_requests()
         # note (wangzihao): A local stop must not leave peers alone in this step's collectives.
         if self.running or self.tp_size > 1:
-            received_requests.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(received_requests)
+            self.process_ready_requests(received_requests)
         else:
             pass
 
@@ -6035,8 +6043,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 break
             else:
                 pass
-            received_requests.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(received_requests)
+            self.process_ready_requests(received_requests)
             if self.pause_state.paused:
                 self.resolve_pending_async()
                 time.sleep(0.001)
@@ -6419,8 +6426,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.increment_scheduler_iterations()
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
-            recv_reqs.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(recv_reqs)
+            self.process_ready_requests(recv_reqs)
             if self.pause_state.paused:
                 self.process_admin_requests()
                 self.resolve_pending_async()

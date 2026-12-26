@@ -1462,6 +1462,49 @@ def test_single_row_waiting_timeout_without_metrics(
     ]
 
 
+@pytest.mark.parametrize(
+    "loop_name",
+    ["event_loop_normal", "event_loop_async_decode", "event_loop_spec_overlap"],
+)
+def test_deferred_stream_keeps_its_queue_slot_when_a_new_request_arrives(
+    monkeypatch: pytest.MonkeyPatch, loop_name: str
+) -> None:
+    """A new arrival displaced a queued stream in the pass that received its final chunk."""
+    scheduler, _, aborts = enqueue_limit_scheduler(monkeypatch)
+    init_sync_request_build_state(scheduler)
+    scheduler.tp_size = 1
+    scheduler.inbox = Queue()
+    scheduler.idle_wait_message = None
+    scheduler.completed_request_ids = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
+    scheduler.is_request_build_ready = (
+        lambda payload, *, pending_stream_done: pending_stream_done
+    )
+    scheduler.request_builder = lambda payload: SGLangARRequestData(
+        req=admission_req(payload.request_id, [1]), enforce_request_limits=False
+    )
+    scheduler.process_input_requests([new_stage_payload("stream")])
+    assert scheduler.waiting_queue_is_full()
+    scheduler.inbox.put(IncomingMessage("stream", "stream_done"))
+    scheduler.inbox.put(IncomingMessage("new", "new_request", new_stage_payload("new")))
+
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.should_process_last_batch_early = lambda batch: False
+    scheduler.prefill_drain_below_batch_size = 1
+    scheduler.get_next_batch_to_run = Mock(side_effect=StopIteration)
+    with pytest.raises(StopIteration):
+        getattr(scheduler, loop_name)()
+
+    assert [request.rid for request in scheduler.waiting_queue] == ["stream"]
+    assert aborts == ["new"]
+    error = scheduler.outbox.get_nowait()
+    assert error.request_id == "new"
+    assert isinstance(error.data, QueueFullError)
+
+
 def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> None:
     scheduler, events, aborts = enqueue_limit_scheduler(monkeypatch)
     req = admission_req("req-empty", [])
