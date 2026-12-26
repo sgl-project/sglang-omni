@@ -228,6 +228,7 @@ func TestTaskAskWarns(t *testing.T) {
 		{"write", `"file_path":"/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
 		{"edit", `"file_path":"/Users/u/.ssh/config","new_string":"x"`, true},
 		{"write", `"file_path":"/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
+		{"write", `"file_path":"/Users/u/go/bin/check","content":"x"`, true},
 		{"write", `"file_path":"/Users/u/.local/bin/run","content":"x"`, true},
 		{"write", `"file_path":"` + script + `","content":"x"`, true}, // already runnable
 	} {

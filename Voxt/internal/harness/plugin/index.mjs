@@ -64,11 +64,11 @@ export function protect(ctx, roots, cwd, pluginDir) {
   // Only direct, absolute invocations of a single installed tool qualify.
   // Never make the containing directory or a symlink target readable.
   const home = realpathSync.native(homedir());
-  const toolDirs = [resolve(home, 'bin'), resolve(home, '.local/bin')];
+  const toolDir = /^(?:bin|\.local\/bin|\.cargo\/bin|go\/bin|\.nvm\/versions\/node\/v[0-9]+\.[0-9]+\.[0-9]+\/bin|\.pyenv\/versions\/[0-9]+\.[0-9]+\.[0-9]+\/bin)$/;
   function executable(command) {
     if (typeof command !== 'string' || !/^\/[\w./+-]+(?: +[\w./+=:@-]+)*$/.test(command)) return;
     const path = command.split(' ', 1)[0];
-    if (!toolDirs.includes(dirname(path)) || inside(path)) return;
+    if (!toolDir.test(relative(home, dirname(path))) || inside(path)) return;
     try {
       if (checkPath(path) !== path) return;
       const info = lstatSync(path, { bigint: true });
