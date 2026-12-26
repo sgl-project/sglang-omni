@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import sys
+import weakref
 from types import SimpleNamespace
 from typing import Any
 
@@ -224,6 +225,35 @@ async def test_partial_is_replaced_by_one_final_segment(
     assert completed["type"] == "transcription.completed"
     assert completed["text"] == "hello world"
     assert session.decode_worker_task.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amplitude", [1000, 0])
+async def test_idle_worker_releases_partial_and_final_audio(
+    monkeypatch: pytest.MonkeyPatch, amplitude: int
+) -> None:
+    """An open session kept the last partial and final audio even after committing the segment."""
+    session, websocket, _client = await make_session(monkeypatch)
+    read_samples = session.audio_buffer.slice
+    audio_slices: list[weakref.ReferenceType[memoryview]] = []
+
+    def track_samples(start_sample: int, end_sample: int | None = None) -> memoryview:
+        samples = memoryview(read_samples(start_sample, end_sample))
+        audio_slices.append(weakref.ref(samples))
+        return samples
+
+    monkeypatch.setattr(session.audio_buffer, "slice", track_samples)
+    try:
+        await session.dispatch(audio_event(make_pcm(2.0, amplitude)))
+        await asyncio.sleep(0)
+        assert audio_slices
+        await session.dispatch({"type": "input_audio_buffer.commit"})
+        await asyncio.gather(*session.final_waiters)
+        assert websocket.events[-1]["is_final"]
+        assert not session.decode_worker_task.done()
+        assert all(samples() is None for samples in audio_slices)
+    finally:
+        await session.teardown()
 
 
 @pytest.mark.asyncio

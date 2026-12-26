@@ -695,6 +695,8 @@ class RealtimeTranscriptionSession:
                         final.done.set_result(None)
                     else:
                         pass
+                # note (shichangs): The worker can wait indefinitely with the last segment's PCM and WAV still in scope.
+                del final
 
             segment = self.active_segment
             if segment is None:
@@ -708,16 +710,16 @@ class RealtimeTranscriptionSession:
                 pass
             segment.next_refresh_sample = end_sample + self.refresh_interval_samples
             pcm = self.audio_buffer.slice(segment.start_sample, end_sample)
-            if self.is_silent(pcm):
-                continue
+            if not self.is_silent(pcm):
+                await self.decode_and_emit(
+                    segment,
+                    self.audio_buffer.pcm_to_wav_bytes(pcm),
+                    end_sample=end_sample,
+                    is_final=False,
+                )
             else:
                 pass
-            await self.decode_and_emit(
-                segment,
-                self.audio_buffer.pcm_to_wav_bytes(pcm),
-                end_sample=end_sample,
-                is_final=False,
-            )
+            del pcm
 
     @staticmethod
     def is_silent(pcm: bytes) -> bool:
