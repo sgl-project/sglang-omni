@@ -35,6 +35,9 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+CONVERSATION_GENERATION: ContextVar[int | None] = ContextVar(
+    "CONVERSATION_GENERATION", default=None
+)
 MAX_REQUEST_ID_CHARACTERS = 64
 
 
