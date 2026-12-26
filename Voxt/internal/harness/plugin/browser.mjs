@@ -326,11 +326,11 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
     return { run, close, preview, resume, verify };
 }
 
-export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels) {
+export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
     const extension = labels?.extension === 'true';
     if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser();
     let lifetime = new AbortController();
-    let loginBlocked = false, extensionStopped = false;
+    let loginBlocked = false;
     const refusedPages = new Set();
     let browser, closing, lastRead,
         busy = false;
@@ -342,7 +342,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     };
     const close = () => {
         loginBlocked = false;
-        extensionStopped = false;
+        turn.extensionStopped = false;
         refusedPages.clear();
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
@@ -455,11 +455,11 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                     const proof = args.action === 'read' ? await browser?.verify?.(url, signal) : undefined;
                     if (extension) {
-                        if (extensionStopped) throw Error('Chrome task stopped. Wait for a new user request.');
+                        if (turn.extensionStopped) throw Error('Chrome task stopped. Wait for a new user request.');
                         if (browser) browser.check(args);
                         else (await import('./browser-extension.mjs')).checkAction(args);
                         check();
-                        extensionStopped = true;
+                        turn.extensionStopped = true;
                     }
                     await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
                         proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
@@ -469,7 +469,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         const result = await browser.run(args, signal, review, proof);
                         check();
                         if (!result?.login) {
-                            extensionStopped = false;
+                            turn.extensionStopped = false;
                             if (args.action !== 'read') return result;
                             lastRead = { url: url.href, result };
                             if (previous?.url === url.href && previous.result === result)
@@ -519,7 +519,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                 } catch (error) {
                     // The model must not reopen the popup after either side refuses.
-                    if (extensionStopped && !signal.aborted) await dispose();
+                    if (turn.extensionStopped && !signal.aborted) await dispose();
                     throw error;
                 } finally {
                     exec.signal.removeEventListener('abort', close);

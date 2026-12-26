@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { extensionBrowser } from './browser-extension.mjs';
+import { program } from './computer.mjs';
 import { registerBrowser } from './browser.mjs';
 
 const url = 'https://example.org/';
@@ -82,6 +83,8 @@ test('Chrome extension refuses mismatched replies and never falls back to a diff
 
 test('Chrome extension asks only for possible actions and stops retrying refusals until the next turn', options, async t => {
     let tool, asks = 0, opens = 0;
+    const turn = {};
+    const readApp = app => program({ app, action: 'read' }, undefined, turn);
     await host(t, ({ id, session, action }) => {
         assert.equal(action, 'open');
         opens++;
@@ -93,7 +96,7 @@ test('Chrome extension asks only for possible actions and stops retrying refusal
             asks++;
             return asks === 1 || asks === 4 ? 'denied' : 'allowed-once';
         },
-    }, x => x, x => x, () => assert.fail('fallback'), { extension: 'true' });
+    }, x => x, x => x, () => assert.fail('fallback'), { extension: 'true' }, turn);
     t.after(end);
     const invoke = (action, target = url) => tool.execute({ action, url: target }, {
         callId: 'id', agent: { session: { header: {} } }, signal: AbortSignal.timeout(3500),
@@ -105,10 +108,15 @@ test('Chrome extension asks only for possible actions and stops retrying refusal
     await assert.rejects(invoke('open'), /declined/);
     await assert.rejects(invoke('open'), /new user request/);
     assert.equal(asks, 1);
+    for (const app of ['com.apple.Safari', 'com.apple.SafariTechnologyPreview', 'org.mozilla.firefox'])
+        assert.throws(() => readApp(app), /new user request/);
+    assert.doesNotThrow(() => readApp('com.apple.mail'));
     await end();
+    assert.doesNotThrow(() => readApp('org.mozilla.firefox'));
     await assert.rejects(invoke('open'), /blocked/);
     await assert.rejects(invoke('open'), /new user request/);
     assert.equal(asks, 2);
+    assert.throws(() => readApp('com.apple.Safari'), /new user request/);
     await end();
     await invoke('open');
     await assert.rejects(invoke('open'));

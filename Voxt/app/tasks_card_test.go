@@ -493,6 +493,17 @@ func TestTaskComputerSetting(t *testing.T) {
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
 	}
+	for _, enabled := range []bool{false, true, false} {
+		if a.tasksSettingsModel().Extension != enabled {
+			if err := tt.ClickControl("Read pages in my Chrome (extension)"); err != nil {
+				t.Fatal(err)
+			}
+			frames(tt)
+		}
+		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember mailbox sign-in") == enabled {
+			t.Fatalf("extension %v: %v", enabled, tt.Texts())
+		}
+	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
 	frames(tt)
 	if !has(tt, "Allowed") || !has(tt, "Check again") || has(tt, "Request permissions in order") || has(tt, "Open Accessibility") || has(tt, "Open Screen Recording") {
