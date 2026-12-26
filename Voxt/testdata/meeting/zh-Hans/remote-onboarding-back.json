@@ -3,46 +3,7 @@
   "kind": "remote",
   "remote": {
     "back_bar": {
-      "text": "设置引导停在“模型”这一步。"
-    },
-    "wait": {
-      "value": "",
-      "options": [
-        {
-          "title": "自动",
-          "value": ""
-        },
-        {
-          "title": "1 分钟",
-          "value": "1m"
-        },
-        {
-          "title": "2 分钟",
-          "value": "2m"
-        },
-        {
-          "title": "5 分钟",
-          "value": "5m"
-        },
-        {
-          "title": "10 分钟",
-          "value": "10m"
-        },
-        {
-          "title": "30 分钟",
-          "value": "30m"
-        },
-        {
-          "title": "60 分钟",
-          "value": "60m"
-        },
-        {
-          "title": "不限",
-          "value": "none"
-        }
-      ],
-      "selected": "自动",
-      "token": "\u0000zh-Hans"
+      "text": "设置引导停在“模型”这一步"
     },
     "cards": {
       "kind": "llm",
@@ -66,10 +27,10 @@
               "key_status": "neutral",
               "test": {
                 "state": "success",
-                "text": "412 毫秒",
-                "long_text": "连接正常 · 412 毫秒",
-                "tooltip": "412 毫秒",
-                "long_tooltip": "连接正常 · 412 毫秒"
+                "text": "0.4 秒回复",
+                "long_text": "已连接，0.4 秒回复",
+                "tooltip": "0.4 秒回复",
+                "long_tooltip": "已连接，0.4 秒回复"
               }
             }
           ]
@@ -77,7 +38,7 @@
         {
           "key": "remote-here",
           "title": "本机",
-          "caption": "免费，文字不离开这台 Mac。",
+          "caption": "免费，文字不离开这台 Mac",
           "cards": [
             {
               "kind": "llm",

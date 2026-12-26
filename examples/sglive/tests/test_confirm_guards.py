@@ -8,12 +8,19 @@ import httpx
 import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
-from gateway.executor.actions import is_checkout, is_command, parse_action
+from gateway.executor.actions import (
+    is_checkout,
+    is_command,
+    is_risky_key,
+    parse_action,
+    presses_enter,
+    presses_focused,
+)
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
@@ -61,6 +68,39 @@ def test_key_on_focused_send_asks_first(action: dict) -> None:
         assert await page.title() == ""
 
     run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize(
+    "selector, asks",
+    [
+        ("#row", True),
+        ("body", True),
+        ("#check", True),
+        ("#line", False),
+        ("#area", False),
+        ("#rich", False),
+        ("#shadow", False),
+        ("iframe", False),
+    ],
+)
+def test_backspace_asks_unless_it_edits_a_text(selector: str, asks: bool) -> None:
+    content = """<div id=row tabindex=0>A message</div><input type=checkbox id=check>
+    <input id=line><textarea id=area></textarea><div id=rich contenteditable>x</div><div id=shadow></div>
+    <iframe srcdoc="<body contenteditable>x</body>"></iframe>
+    <script>shadow.attachShadow({mode:'open',delegatesFocus:true}).innerHTML='<input>'</script>"""
+
+    async def check(page) -> None:
+        if selector == "iframe":
+            await page.frame_locator("iframe").locator("body").focus()
+        elif selector != "body":
+            await page.focus(selector)
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": "Backspace"}, None)
+        assert (allowed, confirm.await_count) == (not asks, int(asks))
+
+    run_on_page(content, check)
 
 
 def test_enter_after_clicking_send_is_flagged() -> None:
@@ -184,6 +224,24 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
         "<footer><input value=other@x.org></footer>",
         check,
     )
+
+
+def test_send_rechecks_the_address_after_confirmation() -> None:
+    """A confirmation for the original recipient allowed sending to a different one."""
+
+    async def check(page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert "a@b.c" in question["target"]
+            await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(MAIL, check)
 
 
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
@@ -326,6 +384,34 @@ def shadow(host: str, inside: str) -> str:
 
 def frame(content: str, sandbox: str = "") -> str:
     return f'<iframe {sandbox} style="{PLACE};width:400px;height:300px;border:0" srcdoc="{html.escape(content)}"></iframe>'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        frame("<textarea></textarea>", "sandbox=allow-scripts"),
+        shadow("<div id=host></div>", "<textarea></textarea>"),
+    ],
+)
+def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
+    """Alt+Left took the browser back instead of reaching the focused editor."""
+
+    async def check(page: Page) -> None:
+        await page.evaluate(
+            "history.replaceState(null, '', '#start'); history.pushState(null, '', '#editing')"
+        )
+        editor = page.frames[-1].locator("textarea")
+        await editor.focus()
+        await editor.evaluate("e => e.onkeydown = event => e.value = event.key")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert page.url.endswith("#editing")
+        assert await editor.input_value() == "ArrowLeft"
+        await editor.blur()
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert not page.url.endswith("#editing")
+
+    run_on_page(content, check)
 
 
 NESTED = {
@@ -480,7 +566,94 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
-@pytest.mark.parametrize("option", ["B", "missing"])
+@pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
+def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
+    """A reload discarded a draft even though its editor asked before unloading."""
+
+    async def check(page: Page) -> None:
+        editor = page.frame_locator("iframe").locator("textarea")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": "F5"}, None)
+        await editor.fill("draft")
+        assert not await runner.allowed({"action": "key", "key": "F5"}, None)
+
+    run_on_page(
+        frame(
+            "<textarea></textarea><script>onbeforeunload = event => {"
+            "if (document.querySelector('textarea').value) event.preventDefault()"
+            "}</script>",
+            sandbox,
+        ),
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "dropdown,greyed",
+    [
+        ("<select disabled {}><option>A<option>B</select>", "the dropdown"),
+        (
+            "<fieldset disabled><select {}><option>A<option>B</select></fieldset>",
+            "the dropdown",
+        ),
+        ("<select aria-disabled=true {}><option>A<option>B</select>", "the dropdown"),
+        ("<select {}><option>A<option disabled>B</select>", "the option 'B'"),
+        (
+            "<select {}><option>A<optgroup label=C disabled><option>B</optgroup></select>",
+            "the option 'B'",
+        ),
+    ],
+)
+def test_select_of_something_greyed_out_fails_at_once(
+    dropdown: str, greyed: str
+) -> None:
+    """Playwright waited 30 s for it, and the model read only that the time was over."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match=f"^{greyed} is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+@pytest.mark.parametrize(
+    "dropdown",
+    [
+        "<select {}><option disabled>A<option>B</select>",
+        "<div aria-disabled=true><select aria-disabled=false {}><option>A<option>B</select></div>",
+    ],
+)
+def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.locator("select").input_value() == "B"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
+    async def check(page) -> None:
+        # The page greys the dropdown out after the gateway has looked at it.
+        await page.evaluate(
+            "() => { const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'options').get;"
+            "const select = document.querySelector('select');"
+            "Object.defineProperty(select, 'options', {get() { setTimeout(() => { select.disabled = true });"
+            "return options.call(this) }}) }"
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match="Timeout 5000ms"):
+            await asyncio.wait_for(runner.execute(action), timeout=8)
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+
+
+@pytest.mark.parametrize("option", ["B", "missing", "C", "greyed dropdown"])
 def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
     """The open picker covered the next checkbox when the model retried a selection."""
 
@@ -498,12 +671,76 @@ def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) ->
             with pytest.raises(PlaywrightError, match="no option"):
                 await runner.execute(action)
             assert await dropdown.input_value() == "A"
+        elif option == "C":
+            with pytest.raises(PlaywrightError, match="greyed out"):
+                await runner.execute(action)
+            assert await dropdown.input_value() == "A"
+        elif option == "greyed dropdown":
+            await dropdown.evaluate("e=>e.setAttribute('aria-disabled','true')")
+            with pytest.raises(PlaywrightError, match="the dropdown is greyed out"):
+                await runner.execute(action | {"option": "B"})
+            assert await dropdown.input_value() == "A"
         else:
             await runner.execute(action)
             assert await dropdown.input_value() == option
         assert not await dropdown.evaluate("e=>e.matches(':open')")
 
-    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>B<option disabled>C</select>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("closes", ["popup.hidden = true", "popup.remove()"])
+def test_select_in_a_popup_that_closes_when_the_focus_leaves(closes: str) -> None:
+    """Closing the picker takes the focus away for a moment, and such a popup was gone before the option was chosen."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.title() == "B"
+
+    run_on_page(
+        f'<div id=popup><select style="{PLACE}"><option>A<option>B</select></div>'
+        "<script>popup.onchange = event => document.title = event.target.value;"
+        f"popup.addEventListener('focusout', () => {{ {closes} }})</script>",
+        check,
+    )
+
+
+def test_select_of_an_option_that_opens_another_page() -> None:
+    """The page that had the picker is gone by then, and there is nothing left to close."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        await page.route(
+            "http://jump.test/*",
+            lambda route: route.fulfill(
+                content_type="text/html", body="<title>there</title>"
+            ),
+        )
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        await page.wait_for_url("http://jump.test/b")
+
+    run_on_page(
+        f'<select style="{PLACE}" onchange="location=this.value">'
+        "<option value=http://jump.test/a>A<option value=http://jump.test/b>B</select>",
+        check,
+    )
 
 
 def test_select_leaves_a_closed_picker_alone() -> None:
@@ -873,3 +1110,261 @@ def test_a_marked_action_ends_a_typed_text_but_a_sentence_does_not() -> None:
         assert is_command(line, in_text=True)
     for line in ("ask key customers for feedback", "ask open questions first"):
         assert not is_command(line, in_text=True)
+
+
+@pytest.mark.parametrize(
+    "action, expected_focused, expected_enter",
+    [
+        ({"action": "enter"}, True, True),
+        ({"action": "key", "key": "Shift+Space"}, True, False),
+        ({"action": "key", "key": "Control+Space"}, True, False),
+        ({"action": "key", "key": "Alt+Space"}, True, False),
+        ({"action": "key", "key": "Meta+Space"}, True, False),
+        ({"action": "key", "key": "Command+Space"}, True, False),
+        ({"action": "key", "key": "ControlOrMeta+Space"}, True, False),
+        ({"action": "key", "key": "Shift + Space"}, True, False),
+        ({"action": "key", "key": "Shift+ "}, True, False),
+        ({"action": "key", "key": "Shift + "}, True, False),
+        ({"action": "key", "key": " "}, True, False),
+        ({"action": "key", "key": "++ "}, True, False),
+        ({"action": "key", "key": " + + "}, True, False),
+        ({"action": "key", "key": "Shift+++ "}, True, False),
+        ({"action": "key", "key": "Shift+ + + "}, True, False),
+        ({"action": "key", "key": "Control+++ "}, True, False),
+        ({"action": "key", "key": "Space+Shift"}, True, False),
+        ({"action": "key", "key": "Space+a"}, True, False),
+        ({"action": "key", "key": "Shift+Space+a"}, True, False),
+        ({"action": "press_key", "key": "Shift+Space"}, True, False),
+        ({"action": "press_key", "key": "++ "}, True, False),
+        ({"action": "key", "key": "Shift+Enter"}, True, True),
+        ({"action": "key", "key": "Control+Return"}, True, True),
+        ({"action": "key", "key": "Command+NumpadEnter"}, True, True),
+        ({"action": "key", "key": "\n"}, True, True),
+        ({"action": "key", "key": "\r"}, True, True),
+        ({"action": "key", "key": "Shift+\n"}, True, True),
+        ({"action": "key", "key": "Control+\n"}, True, True),
+        ({"action": "key", "key": "Control+\r"}, True, True),
+        ({"action": "key", "key": "Meta+\r"}, True, True),
+        ({"action": "key", "key": "++\n"}, True, True),
+        ({"action": "key", "key": "++\r"}, True, True),
+        ({"action": "key", "key": "Shift+++\n"}, True, True),
+        ({"action": "press_key", "key": "\n"}, True, True),
+        ({"action": "press_key", "key": "Shift+\n"}, True, True),
+        ({"action": "key", "key": "+"}, False, False),
+        ({"action": "key", "key": "Command++"}, False, False),
+        ({"action": "key", "key": "Command++ "}, False, False),
+        ({"action": "key", "key": "Shift++"}, False, False),
+        ({"action": "key", "key": "Command + +"}, False, False),
+        ({"action": "key", "key": " + a"}, False, False),
+        ({"action": "key", "key": "Shift + + a"}, False, False),
+        ({"action": "key", "key": "Shift+a"}, False, False),
+        ({"action": "key", "key": ""}, False, False),
+        ({"action": "key", "key": "\t"}, False, False),
+        ({"action": "hold", "key": "+", "ms": 100}, False, False),
+        ({"action": "hold", "key": "Shift++", "ms": 100}, False, False),
+        ({"action": "hold", "key": "Shift+Space", "ms": 100}, True, False),
+        ({"action": "hold", "key": "\n", "ms": 100}, True, True),
+        ({"action": "hold", "key": "\r", "ms": 100}, True, True),
+        ({"action": "hold", "key": "Shift+\n", "ms": 100}, True, True),
+        ({"action": "hold", "key": "Shift+\r", "ms": 100}, True, True),
+        ({"action": "click", "x": 10, "y": 10}, False, False),
+    ],
+)
+def test_presses_focused_and_enter_recognize_modified_activation_shortcuts(
+    action: dict[str, object], expected_focused: bool, expected_enter: bool
+) -> None:
+    """Modified Space and Enter shortcuts must classify as activating without matching literal plus."""
+    assert presses_focused(action) is expected_focused
+    assert presses_enter(action) is expected_enter
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_risky",
+    [
+        ("\n", False),
+        ("\r", False),
+        ("Command++", False),
+        ("Command++ ", False),
+        ("Control+\n", True),
+        ("Meta+\r", True),
+        ("Shift+\n", True),
+        ("Shift+++\n", True),
+        ("Control+++\n", True),
+    ],
+)
+def test_is_risky_key_recognizes_modified_enter_aliases(
+    shortcut: str, expected_risky: bool
+) -> None:
+    """Modified Playwright Enter aliases must be classified as risky while bare aliases stay focused-checked."""
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "key", "key": "Shift+Space"},
+        {"action": "key", "key": "Control+Space"},
+        {"action": "key", "key": "Alt+Space"},
+        {"action": "key", "key": "Meta+Space"},
+        {"action": "key", "key": "Command+Space"},
+        {"action": "key", "key": "Shift+ "},
+        {"action": "key", "key": "Space+Shift"},
+        {"action": "key", "key": "++ "},
+        {"action": "key", "key": " + + "},
+        {"action": "key", "key": "Shift+++ "},
+        {"action": "key", "key": "Shift+ + + "},
+        {"action": "key", "key": "Control+++ "},
+        {"action": "key", "key": "\n"},
+        {"action": "key", "key": "\r"},
+        {"action": "key", "key": "Shift+\n"},
+        {"action": "key", "key": "++\n"},
+        {"action": "key", "key": "Shift+++\n"},
+        {"action": "press_key", "key": "Shift+Space"},
+        {"action": "press_key", "key": "++ "},
+        {"action": "press_key", "key": "\n"},
+    ],
+)
+def test_activation_shortcuts_on_focused_send_ask_first(
+    action: dict[str, str],
+) -> None:
+    """Modified Space and Enter-alias shortcuts activate focused Chromium buttons and must ask first."""
+
+    async def check(page) -> None:
+        await page.focus("#send")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed(dict(action), None)
+        assert confirm.await_count == 1
+        assert await page.title() == ""
+
+        # Confirm that the same activation shortcut actually triggers the focused button when approved.
+        approved_confirm = AsyncMock(return_value=True)
+        approved_runner = Executor("", "", Tabs([page]), no_events, approved_confirm)
+        approved_runner.may_act.set()
+        assert await approved_runner.allowed(dict(action), None)
+        assert approved_confirm.await_count == 1
+        await executor_browser.press_shortcut(page, action["key"])
+        assert await page.title() == "sent 1"
+
+    run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize("key", ["Shift+Space", "Control+Space", "Shift+ "])
+def test_modified_space_in_text_fields_and_checkout_buttons(key: str) -> None:
+    """Modified Space must ask on checkout buttons while staying allowed inside text fields."""
+
+    async def check_form(page) -> None:
+        await page.focus("textarea")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 0
+
+    run_on_page(
+        '<form method="post"><textarea></textarea><button>Send</button></form>',
+        check_form,
+    )
+
+    async def check_checkout_button(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 1
+
+    on_shop({SHOP: START}, check_checkout_button)
+
+    async def check_checkout_input(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 0
+
+    on_shop({SHOP: "<input>"}, check_checkout_input)
+
+
+@pytest.mark.parametrize("key", ["\n", "\r", "Shift+\n"])
+def test_enter_aliases_in_inputs_and_holds_ask_first(key: str) -> None:
+    """Playwright Enter aliases in text inputs, checkout inputs, and holds must ask before submitting."""
+
+    async def check_form_input(page) -> None:
+        await page.focus("#to")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert not await runner.allowed({"action": "hold", "key": key, "ms": 100}, None)
+        assert confirm.await_count == 2
+        assert await page.title() == ""
+
+        await executor_browser.press_shortcut(page, key)
+        assert await page.title() == "sent 1"
+
+    run_on_page(MAIL, check_form_input)
+
+    async def check_checkout_input(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 1
+
+    on_shop({SHOP: "<input>"}, check_checkout_input)
+
+
+def test_windows_desktop_modified_space_on_focused_risky_control_asks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows desktop confirmation checks must inspect focused controls on modified Space."""
+
+    class WindowsDesktop:
+        def foreground(self) -> int:
+            return 1
+
+        async def focused_label(self) -> str:
+            return "Delete"
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run_windows() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([WindowsDesktop()]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": "Shift+Space"}, 1)
+        assert not await runner.allowed(
+            {"action": "press_key", "key": "Control+Space"}, 1
+        )
+        assert confirm.await_count == 2
+
+    asyncio.run(run_windows())
+
+
+def test_no_question_opens_while_the_user_speaks() -> None:
+    """A stop said while the risk was judged became the answer to a question that the user had not seen."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+
+        async def addresses(action: dict) -> list[str]:
+            runner.may_act.clear()
+            return []
+
+        runner.addresses = addresses
+        await page.focus("#send")
+        asking = asyncio.create_task(runner.allowed({"action": "enter"}, None))
+        await asyncio.sleep(0.3)
+        assert not asking.done() and confirm.await_count == 0
+        runner.stopped.set()
+        runner.may_act.set()
+        assert not await asking and confirm.await_count == 0
+
+    run_on_page(MAIL, check)

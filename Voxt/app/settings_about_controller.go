@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +49,7 @@ type aboutState struct {
 
 	checks       []selfCheck
 	selfChecking bool
+	reporting    bool // the report's preview is open
 }
 
 // selfCheck is one check's outcome.
@@ -151,7 +153,7 @@ func (a *app) selfCheckWith() {
 			if free := diskFree(data); free > 0 && free < 1<<30 {
 				add("data", translator.T("Data folder"), "warn", translator.T("Only %s free.", uitext.HumanBytes(free)))
 			} else {
-				add("data", translator.T("Data folder"), "pass", translator.T("Writable · %s free", uitext.HumanBytes(free)))
+				add("data", translator.T("Data folder"), "pass", translator.T("Writable, %s free", uitext.HumanBytes(free)))
 			}
 		}
 		// The models and their runtimes.
@@ -262,13 +264,51 @@ func (a *app) saveBundle() {
 	}()
 }
 
+// reportMax bounds what a report puts in an issue's address.
+const reportMax = 5000
+
+// reportDiagnostics is what a report sends, as its preview shows it: the
+// diagnostics, then the log's last lines that fit. The home folder, which
+// names the user, is written as ~.
+func (a *app) reportDiagnostics() string {
+	home, _ := os.UserHomeDir()
+	short := func(text string) string {
+		if home != "" {
+			text = strings.ReplaceAll(text, home, "~")
+		}
+		return text
+	}
+	text := short(a.diagnosticsText())
+	if len(text) > reportMax {
+		return strings.ToValidUTF8(text[:reportMax], "")
+	}
+	const heading = "\nLog\n"
+	room, lines := reportMax-len(text)-len(heading), []string(nil)
+	entries := a.logs.Tail(200, "")
+	for _, entry := range slices.Backward(entries) {
+		line := short(fmt.Sprintf("%s %s %s: %s\n", entry.Time.Format(time.TimeOnly), entry.Level, entry.Source, entry.Message))
+		if room -= len(line); room < 0 {
+			break
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return text
+	}
+	slices.Reverse(lines)
+	return text + heading + strings.Join(lines, "")
+}
+
+func (a *app) openReport() {
+	a.reporting = true
+	a.runSelfCheck()
+}
+
+func (a *app) closeReport() { a.reporting = false }
+
 // bugReportURL is a new GitHub issue with the diagnostics filled in.
 func (a *app) bugReportURL() string {
-	diag := a.diagnosticsText()
-	if len(diag) > 5000 {
-		diag = diag[:5000]
-	}
-	body := "### What happened\n\n\n### What you expected\n\n\n### Steps to reproduce\n\n1. \n\n### Diagnostics\n\n```\n" + diag + "```\n"
+	body := "### What happened\n\n\n### What you expected\n\n\n### Steps to reproduce\n\n1. \n\n### Diagnostics\n\n```\n" + a.reportDiagnostics() + "```\n"
 	q := url.Values{"body": {body}, "labels": {"bug"}}
 	return issuesURL + "?" + q.Encode()
 }
@@ -278,24 +318,18 @@ func (a *app) aboutSettingsModel() settingsAboutViewState {
 	if status := a.helperStatus(); status.Hello != nil {
 		helperVersion = status.Hello.Version
 	}
+	report := ""
+	if a.reporting {
+		report = a.reportDiagnostics()
+	}
 	return buildSettingsAboutViewState(i18n.CurrentTranslator(), settingsAboutStateInput{
 		Version: a.version, HelperVersion: helperVersion, SystemInfo: a.sys,
-		SelfChecking: a.selfChecking, Checks: a.checks, Announced: a.announceCurrent.Version,
+		SelfChecking: a.selfChecking, Report: report, Checks: a.checks,
 	})
 }
 
-func (a *app) openWhatsNew() {
-	if n := a.announceCurrent; n.Version != "" {
-		a.announceShown, a.announceShownOpen = n, true
-	}
-}
-
-func (a *app) copyDiagnostics(services aboutServices) {
-	services.WriteClipboard(a.diagnosticsText())
-	a.toast(i18n.T("Diagnostics copied"))
-}
-
 func (a *app) reportBug(services aboutServices) {
+	a.reporting = false
 	reportURL := a.bugReportURL()
 	if a.win == nil {
 		services.OpenURL(reportURL)

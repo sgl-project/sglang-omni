@@ -51,7 +51,7 @@ func saveTestVersion(t *testing.T, a *app, item *taskItem) string {
 
 // TestTasksFiles: a card lists what its last turn changed in the folder,
 // and not what another task or the user did there between two turns; a
-// click shows the file where it is now.
+// double click opens the file where it is now.
 func TestTasksFiles(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	var shown []string
@@ -72,9 +72,45 @@ func TestTasksFiles(t *testing.T) {
 		t.Errorf("the files: %s; %q", got, tt.Texts())
 	}
 	click(t, tt, "Show previous versions")
+	var opened []string
+	oldOpen := openTaskDocument
+	openTaskDocument = func(path string) error { opened = append(opened, path); return nil }
+	t.Cleanup(func() { openTaskDocument = oldOpen })
+	var copied string
+	a.copyText = func(text string) error { copied = text; return nil }
 	click(t, tt, "old-name.txt")
+	if len(shown) != 1 || len(opened) != 0 {
+		t.Fatal("single click launched or revealed a file")
+	}
+	click(t, tt, "old-name.txt")
+	openMenu(t, tt, "edit.txt")
+	choose(t, tt, "Open")
+	if !slices.Equal(opened, []string{filepath.Join(dir, "new-name.txt"), filepath.Join(dir, "edit.txt")}) {
+		t.Fatalf("opened %q", opened)
+	}
+	openMenu(t, tt, "old-name.txt")
+	choose(t, tt, "Copy path")
+	if copied != filepath.Join(dir, "new-name.txt") {
+		t.Fatal(copied)
+	}
+	openMenu(t, tt, "old-name.txt")
+	choose(t, tt, "Copy file name")
+	if copied != "new-name.txt" {
+		t.Fatal(copied)
+	}
+	openMenu(t, tt, "old-name.txt")
+	choose(t, tt, "Show in Finder")
+	a.openTaskFile(item.id, "../elsewhere.txt")
+	a.openTaskFile(item.id, "old-name.txt")
+	if err := os.Chmod(filepath.Join(dir, "edit.txt"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	a.openTaskFile(item.id, "edit.txt")
+	if len(opened) != 2 {
+		t.Fatalf("unexpected launches %v", opened)
+	}
 	a.showTaskFile(item.id, "../elsewhere.txt") // not in its folder: nothing
-	if !slices.Equal(shown, []string{versions, filepath.Join(dir, "new-name.txt")}) {
+	if !slices.Equal(shown, []string{versions, filepath.Join(dir, "new-name.txt"), filepath.Join(dir, "edit.txt")}) {
 		t.Errorf("shown in Finder: %q", shown)
 	}
 
@@ -285,5 +321,26 @@ func TestTaskFolderAliasChanges(t *testing.T) {
 	answer(a, task, "Saved.")
 	if got := filesOf(task); got != "new notes.txt" {
 		t.Fatalf("alias changes: %q", got)
+	}
+}
+
+func TestTaskProgramsFinderOnly(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "create programs")
+	dir := folderOf(t, a, map[string]string{"binary": "binary", "script": "#!/bin/sh\nexit 0\n", "job.command": "test"})
+	for _, name := range []string{"binary", "script"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer(a, item, "Created.")
+	tt = openListedTask(t, a, tt, item)
+	if has(tt, "Run file") {
+		t.Fatal("task program is runnable")
+	}
+	for _, name := range []string{"binary", "script", "job.command"} {
+		if got := openMenu(t, tt, name); !slices.Equal(got, []string{"Show in Finder", "-", "Copy path", "Copy file name"}) {
+			t.Errorf("%s menu %q", name, got)
+		}
 	}
 }

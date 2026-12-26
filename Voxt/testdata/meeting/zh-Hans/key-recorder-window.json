@@ -1,0 +1,11 @@
+{
+  "name": "key-recorder-window",
+  "kind": "key-recorder",
+  "key_recorder": {
+    "id": "note/0",
+    "label": "笔记",
+    "text": "请按快捷键…",
+    "listening": true,
+    "window": true
+  }
+}

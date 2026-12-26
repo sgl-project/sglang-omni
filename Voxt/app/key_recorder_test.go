@@ -1,159 +1,257 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestKeyRecorder: Custom… takes the keys as they are pressed, with the
-// app's shortcuts off meanwhile; the keys are saved at once, show as
-// macOS writes them, and still do once the page opens again. A key the
-// grammar has no name for is refused; Tab moves the focus on.
-func TestKeyRecorder(t *testing.T) {
-	a, tt := trTester(t)
-	saved := func() string { return a.lib.settings.Get().Features.Transcribe.Hotkeys[0].Keys }
-	if err := tt.ClickControl("Keys of shortcut 1"); err != nil {
-		t.Fatal(err)
-	}
-	click(t, tt, "Custom…")
-	if !tt.Focused("Custom keys of shortcut 1") || !a.keysListening {
-		t.Fatalf("the recorder has no focus (%v) or the shortcuts stay on (%v)", tt.Focused("Custom keys of shortcut 1"), a.keysListening)
-	}
-	if p := a.hotkeyPlan(); len(p.Bindings) == 0 {
-		t.Fatal("the settings' plan is empty") // only what is sent is
-	}
-
-	tt.Key(ui.Alt, ui.KeySpace)
+// shortcutsTester is Settings → Shortcuts; later holds what is due later.
+func shortcutsTester(t *testing.T) (a *app, tt *ui.Tester, later func(time.Duration)) {
+	t.Helper()
+	a, _, tt = newTestApp(t)
+	due := map[time.Duration][]func(){}
+	a.laterHook = func(d time.Duration, fn func()) { due[d] = append(due[d], fn) }
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
 	frames(tt)
-	if saved() != "Option+Space" || !hasExact(tt, "⌥Space") {
-		t.Fatalf("pressed ⌥Space: saved %q, shown %q", saved(), tt.Texts())
+	return a, tt, func(d time.Duration) {
+		fns := due[d]
+		due[d] = nil
+		for _, fn := range fns {
+			fn()
+		}
+		frames(tt)
+	}
+}
+
+func noteKeys(a *app) string { return a.lib.settings.Get().Features.Note.Keys }
+
+// A click records in place; free keys are saved and leave the recorder.
+func TestKeyRecorder(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	clickControl(t, tt, "Save a note Right ⌘")
+	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Save a note Type shortcut…") {
+		t.Fatalf("not recording: %+v, %q", a.keyRec, tt.Texts())
 	}
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
 	frames(tt)
-	if saved() != "Control+Shift+Command+K" || !hasExact(tt, "⌃⇧⌘K") {
-		t.Fatalf("pressed ⌃⇧⌘K: saved %q", saved())
-	}
-
-	tt.Key(0, ui.KeyContextMenu)
-	frames(tt)
-	if saved() != "Control+Shift+Command+K" || !has(tt, "Voxt cannot use that key. Press another, or type the keys instead.") {
-		t.Errorf("an unknown key: saved %q, %q", saved(), tt.Texts())
-	}
-	tt.Key(0, ui.KeyTab)
-	frames(tt)
-	if saved() != "Control+Shift+Command+K" || tt.Focused("Custom keys of shortcut 1") {
-		t.Errorf("Tab was recorded (%q) or kept the focus", saved())
-	}
-	if a.keysListening {
-		t.Error("the shortcuts stay off after the recorder lost the focus")
-	}
-
-	a.navigate("/translate")
-	a.navigate("/transcribe")
-	if !hasExact(tt, "⌃⇧⌘K") {
-		t.Errorf("opened again: %q", tt.Texts())
+	if noteKeys(a) != "Control+Shift+Command+K" || a.keyRec.ID != "" || !hasExact(tt, "⌃⇧⌘K") {
+		t.Fatalf("saved %q, %+v", noteKeys(a), a.keyRec)
 	}
 }
 
-// A rejected bare key must not mask a later unknown key or outlive focus.
-func TestKeyRecorderWarningClears(t *testing.T) {
-	for _, feature := range []bool{false, true} {
-		name := "shared"
-		if feature {
-			name = "feature"
+// Keys that cannot be a shortcut's are refused: the old ones stay, the
+// button says why for a while and goes on listening.
+func TestKeyRecorderRefuses(t *testing.T) {
+	a, tt, later := shortcutsTester(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerDouble}}
+	})
+	clickControl(t, tt, "Save a note Right ⌘")
+	for _, press := range []struct {
+		mods ui.Modifiers
+		key  ui.Key
+		says string
+	}{
+		{ui.Ctrl | ui.Alt, ui.KeyT, "Used by Translate"}, // pressed twice, but a key is one feature's
+		{ui.Super, ui.KeySpace, "Used by macOS"},
+		{0, ui.KeyA, "Add ⌃, ⌥, ⇧ or ⌘"},
+		{0, ui.KeyContextMenu, "Can’t use that key"},
+	} {
+		tt.Key(press.mods, press.key)
+		frames(tt)
+		if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, press.says) {
+			t.Fatalf("%s: saved %q, %+v, %q", press.says, noteKeys(a), a.keyRec, tt.Texts())
 		}
-		t.Run(name, func(t *testing.T) {
-			a, _, _ := newTestApp(t)
-			row := keyRow{text: "Option+Space"}
-			saved := 0
-			save := func(string) { saved++ }
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					if feature {
-						state := buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), row)
-						featureKeyRecorder(c, &row, "Shortcut", &state, false, a, save)
-					} else {
-						state := buildKeyRecorderViewState(i18n.CurrentTranslator(), false, row.text)
-						keyRecorder(c, &row, "Shortcut", save, state, a)
-					}
-					ui.Button(c.Key("leave"), "Leave")
-				})
-			}, 800, 400)
-			frames(tester)
-			const bareWarning = "A single key would be taken from every app."
-			tester.Key(0, ui.KeyBackspace)
-			frames(tester)
-			if !row.refused || !has(tester, bareWarning) {
-				t.Fatal("bare key was not rejected")
-			}
-			tester.Key(0, ui.KeyContextMenu)
-			frames(tester)
-			if row.refused || !row.unknown || has(tester, bareWarning) || !has(tester, "Voxt cannot use that key.") {
-				t.Errorf("old warning masks unknown key: refused=%v unknown=%v texts=%q", row.refused, row.unknown, tester.Texts())
-			}
-			tester.Key(0, ui.KeyBackspace)
-			frames(tester)
-			if !row.refused {
-				t.Fatal("second bare key was not rejected")
-			}
-			click(t, tester, "Leave")
-			if row.refused || has(tester, bareWarning) {
-				t.Error("bare-key warning survived losing focus")
-			}
-			row.refused, row.recFocused = true, false // a helper result arriving after focus left
-			frames(tester)
-			if row.refused || has(tester, bareWarning) {
-				t.Error("late rejection remained visible outside the recorder")
-			}
-			if saved != 0 || row.text != "Option+Space" {
-				t.Error("rejected keys changed the saved shortcut")
-			}
-		})
+		later(refusalShows)
+		if !hasExact(tt, "Type shortcut…") {
+			t.Fatalf("%s stays: %q", press.says, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "" {
+		t.Fatalf("Escape: saved %q, %+v", noteKeys(a), a.keyRec)
 	}
 }
 
-// TestKeyRecorderHidden: the shortcuts come back when the page with the
-// focused recorder goes away.
-func TestKeyRecorderHidden(t *testing.T) {
-	a, tt := trTester(t)
-	row := &a.fui(hotkey.Transcribe).rows[0]
-	row.sel = "Custom…"
-	row.custom = true
+// Keys another app of the family has are refused under its name.
+func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	conflictPeers(t, a)
+	a.scPrompt = nil
 	frames(tt)
-	if !a.keysListening {
-		t.Fatal("not listening")
-	}
-	a.navigate("/home")
+	clickControl(t, tt, "Save a note Right ⌘")
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
-	if a.keysListening {
-		t.Error("the shortcuts stay off on Home")
+	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, "Used by Auralink") {
+		t.Fatalf("saved %q, %+v, %q", noteKeys(a), a.keyRec, tt.Texts())
 	}
 }
 
-// TestCancelKeysEsc: Cancel transcription's select offers Esc, by its
-// name, and shows it so once chosen.
-func TestCancelKeysEsc(t *testing.T) {
-	a, tt := trTester(t)
-	click(t, tt, "Keys to cancel recording")
-	click(t, tt, "Off")
-	if k := a.lib.settings.Get().Features.Cancel.Keys; k != "" {
-		t.Fatalf("turned off: %q", k)
+// Every way out ends the recording and keeps the keys; Delete clears them.
+func TestKeyRecorderLeaves(t *testing.T) {
+	for name, leave := range map[string]func(a *app, tt *ui.Tester, later func(time.Duration)){
+		"timeout":     func(_ *app, _ *ui.Tester, later func(time.Duration)) { later(keysTimeout) },
+		"other page":  func(a *app, _ *ui.Tester, _ func(time.Duration)) { a.navigate("/home") },
+		"its button":  func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Type shortcut…") },
+		"another key": func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Second keys and press style") },
+	} {
+		a, tt, later := shortcutsTester(t)
+		clickControl(t, tt, "Save a note Right ⌘")
+		leave(a, tt, later)
+		frames(tt)
+		if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote {
+			t.Errorf("%s: %+v, saved %q", name, a.keyRec, noteKeys(a))
+		}
 	}
-	opts, byLabel := keyOptionsFor(i18n.CurrentTranslator(), "", true, settings.DefaultCancel)
-	if i := slices.Index(opts, "Esc"); i != 1 || byLabel["Esc"] != "Escape" {
-		t.Fatalf("options %q", opts)
-	}
-	click(t, tt, "Keys to cancel recording")
-	click(t, tt, "Esc")
+	a, tt, _ := shortcutsTester(t)
+	clickControl(t, tt, "Save a note Right ⌘")
+	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
-	if k := a.lib.settings.Get().Features.Cancel.Keys; k != "Escape" || a.fui(hotkey.Transcribe).cancel.sel != "Esc" || !hasExact(tt, "Esc") {
-		t.Errorf("chose Esc: saved %q, shown %q", k, a.fui(hotkey.Transcribe).cancel.sel)
+	if noteKeys(a) != "" || a.keyRec.ID != "" || !hasExact(tt, "Not set") {
+		t.Errorf("Delete: saved %q, %+v", noteKeys(a), a.keyRec)
+	}
+}
+
+// Cancel's keys are taken only while a session records, so Escape is one.
+func TestKeyRecorderCancelTakesEscape(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Cancel = settings.Hotkey{} })
+	frames(tt)
+	clickControl(t, tt, "Cancel Not set")
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	if keys := a.lib.settings.Get().Features.Cancel.Keys; keys != "Escape" {
+		t.Errorf("saved %q", keys)
+	}
+}
+
+// The helper records: Voxt's shortcuts pause first, go on once it is over,
+// and one that was on its way starts nothing.
+func TestKeyRecorderHelper(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	answers := []proto.HotkeyRecordResult{{Keys: settings.DefaultTranscribe}, {Keys: "RightOption+Space"}}
+	var calls []string
+	fs.handlers[proto.MethodHotkeyPause] = func(raw json.RawMessage) (any, error) {
+		var p proto.HotkeyPauseParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		calls = append(calls, map[bool]string{true: "pause", false: "resume"}[p.Paused])
+		if p.Sequence != a.keyRec.sequence {
+			t.Errorf("sequence %d, want %d", p.Sequence, a.keyRec.sequence)
+		}
+		return proto.Empty{}, nil
+	}
+	fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
+		calls = append(calls, "record")
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.ID(hotkey.Transcribe, 0), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: selfFront()})
+		if a.sess.ID != "" {
+			t.Error("a shortcut started a session while keys are recorded")
+		}
+		if len(answers) == 0 {
+			return nil, proto.Errorf(proto.CodeTimeout, "Recording timed out")
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	fs.handlers[proto.MethodHotkeyCancelRecord] = func(json.RawMessage) (any, error) { return proto.Empty{}, nil }
+	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	clickControl(t, tt, "Save a note Right ⌘")
+	frames(tt)
+	if got := strings.Join(calls, " "); got != "pause record record resume" || noteKeys(a) != "RightOption+Space" {
+		t.Errorf("calls %q, saved %q", got, noteKeys(a))
+	}
+}
+
+// A side button the helper hears is saved, shows by its name and goes to the
+// helper as its number.
+func TestTranscribeMouseButton(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
+		return proto.HotkeyRecordResult{Keys: "Mouse4"}, nil
+	}
+	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	clickControl(t, tt, "Transcribe Right ⌥")
+	frames(tt)
+	if b, _ := json.Marshal(a.hotkeyPlan().Bindings[0]); string(b) != `{"id":"transcribe/0","modifiers":{},"button":3,"behavior":"tap"}` {
+		t.Errorf("sent the helper %s", b)
+	}
+	if !slices.Contains(tt.AccessLabels(), "Transcribe Mouse button 4") {
+		t.Errorf("the page does not name the button: %q", tt.AccessLabels())
+	}
+}
+
+// Speak a task has no keys at first; its row takes some, and its press style.
+func TestTaskCustomShortcut(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Task = settings.Hotkey{} })
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	clickControl(t, tt, "Speak a task Not set")
+	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
+	frames(tt)
+	a.setShortcutTrigger("task/0", 2)
+	if task := a.settings.Get().Features.Task; task != (settings.Hotkey{Keys: "Control+Shift+Command+K", Trigger: settings.TriggerLong}) {
+		t.Errorf("saved %+v", task)
+	}
+}
+
+// Without Accessibility the helper hears nothing, so the window does.
+func TestKeyRecorderNoAccessibility(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
+		return nil, proto.Errorf(proto.CodePermissionDenied, "Accessibility is required")
+	}
+	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	clickControl(t, tt, "Save a note Right ⌘")
+	tt.Key(ui.Alt, ui.KeySpace)
+	frames(tt)
+	if noteKeys(a) != "Option+Space" {
+		t.Errorf("saved %q, %+v", noteKeys(a), a.keyRec)
+	}
+}
+
+// Second keys and press style: another shortcut, its press style, removal.
+func TestSecondKeys(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	saved := func() []settings.Hotkey { return a.lib.settings.Get().Features.Transcribe.Hotkeys }
+	click(t, tt, "Second keys and press style")
+	clickControl(t, tt, "Add a shortcut: Transcribe")
+	if len(saved()) != 1 || a.keyRec.ID == "" {
+		t.Fatalf("saved before a key: %+v, %+v", saved(), a.keyRec)
+	}
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
+	frames(tt)
+	if hs := saved(); len(hs) != 2 || hs[1] != (settings.Hotkey{Keys: "Control+Option+K", Trigger: settings.TriggerTap}) {
+		t.Fatalf("added %+v", hs)
+	}
+	click(t, tt, "Double tap") // the first one's
+	if hs := saved(); hs[0].Trigger != settings.TriggerDouble {
+		t.Fatalf("trigger %+v", hs)
+	}
+	click(t, tt, "Remove shortcut 1")
+	if hs := saved(); len(hs) != 1 || hs[0].Keys != "Control+Option+K" {
+		t.Fatalf("after remove %+v", hs)
 	}
 }
 
@@ -200,90 +298,4 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 	}
 	checks++
 	t.Logf("%d UI-input checks matched hotkey.Parse canonicalization", checks)
-}
-
-func openTaskShortcutRecorder(t *testing.T) (*app, *ui.Tester) {
-	t.Helper()
-	a, tt, _ := newTasksApp(t)
-	tt.SetFocused(true)
-	a.navigate(tasksSettingsPath)
-	frames(tt)
-	if err := tt.ClickControl("Keys to speak a task"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if !hasExact(tt, "Custom…") {
-		t.Fatal("missing Custom shortcut option")
-	}
-	// Select the last entry without depending on popup coordinates or font metrics.
-	tt.Key(0, ui.KeyEnd)
-	frames(tt)
-	tt.Key(0, ui.KeyEnter)
-	frames(tt)
-	if a.shownPath() != tasksSettingsPath || !a.settingsForm.taskShortcut.custom {
-		t.Fatalf("custom recorder did not open on %s", a.shownPath())
-	}
-	return a, tt
-}
-
-func TestTaskCustomShortcut(t *testing.T) {
-	a, tt := openTaskShortcutRecorder(t)
-	if !a.keysListening {
-		t.Fatal("task shortcut recorder did not take focus")
-	}
-	tt.Key(0, ui.KeyA)
-	frames(tt)
-	if !a.keysListening || a.settings.Get().Features.Task.Keys != "" {
-		t.Fatal("invalid key closed the recorder or changed the shortcut")
-	}
-	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
-	frames(tt)
-	saved := func() string { return a.settings.Get().Features.Task.Keys }
-	if saved() != "Control+Shift+Command+K" {
-		t.Fatalf("recorded %q", saved())
-	}
-	for _, mode := range []struct{ label, trigger string }{
-		{"Double tap", settings.TriggerDouble}, {"Tap", settings.TriggerTap}, {"Long press", settings.TriggerLong},
-	} {
-		click(t, tt, mode.label)
-		if got := a.settings.Get().Features.Task.Trigger; got != mode.trigger {
-			t.Fatalf("%s saved %q", mode.label, got)
-		}
-	}
-	for _, revisit := range []bool{false, true} {
-		if revisit {
-			a.navigate("/history")
-			frames(tt)
-			a.navigate("/settings/tasks")
-			frames(tt)
-		}
-		tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyJ)
-		frames(tt)
-		if saved() != "Control+Shift+Command+K" || a.keysListening || a.settingsForm.taskShortcut.custom {
-			t.Fatalf("recorder stayed active after save (revisited=%v): keys=%q listening=%v", revisit, saved(), a.keysListening)
-		}
-	}
-	if err := tt.ClickControl("Keys to speak a task"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyHome)
-	frames(tt)
-	tt.Key(0, ui.KeyEnter)
-	frames(tt)
-	if saved() != "" || a.keysListening {
-		t.Fatalf("Off left %q or recorder active", saved())
-	}
-}
-
-func TestTaskTypedShortcut(t *testing.T) {
-	a, tt := openTaskShortcutRecorder(t)
-	click(t, tt, "Type the keys instead")
-	click(t, tt, "Custom keys to speak a task")
-	tt.Type("Control+Option+K")
-	frames(tt)
-	tt.Key(0, ui.KeyEnter)
-	frames(tt)
-	if a.settings.Get().Features.Task.Keys != "Control+Option+K" || a.settingsForm.taskShortcut.custom || a.keysListening {
-		t.Fatal("typed shortcut did not save and exit the editor")
-	}
 }

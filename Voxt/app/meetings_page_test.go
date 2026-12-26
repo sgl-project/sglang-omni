@@ -73,18 +73,11 @@ func TestMeetingsInReleaseBuild(t *testing.T) {
 	}
 	a.navigate("/meetings")
 	frames(tt)
-	if !has(tt, "No meetings yet.") {
+	if !has(tt, "No meetings yet") {
 		t.Fatalf("the Meetings page: %q", firstTexts(tt))
 	}
-	// 11-15: the empty state repeated the header's settings button.
-	settings := 0
-	for _, l := range tt.AccessLabels() {
-		if l == "Meeting settings" {
-			settings++
-		}
-	}
-	if settings != 1 {
-		t.Fatalf("%d Meeting settings buttons, want the header's one", settings)
+	if settings := slices.Contains(tt.AccessLabels(), "Meeting settings"); settings {
+		t.Fatal("the empty page has more than Start meeting")
 	}
 }
 
@@ -93,7 +86,7 @@ func TestMeetingsPageSearchPaginationEmpty(t *testing.T) {
 	tt.SetSize(windowWidth, 1400) // Linux's taller lines put the pager near 1200
 	a.navigate("/meetings")
 	frames(tt)
-	if !has(tt, "No meetings yet.") {
+	if !has(tt, "No meetings yet") {
 		t.Fatalf("empty list: %q", firstTexts(tt))
 	}
 
@@ -153,7 +146,7 @@ func TestMeetingsPageListsMeetingInProgress(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/meetings")
 	frames(tt)
-	if !has(tt, "No meetings yet.") {
+	if !has(tt, "No meetings yet") {
 		t.Fatalf("empty list: %q", firstTexts(tt))
 	}
 	// The manager writes the row, then reports the recording state.
@@ -165,10 +158,10 @@ func TestMeetingsPageListsMeetingInProgress(t *testing.T) {
 	}
 	a.meetingChanged(meeting.Snapshot{ID: "live", State: meeting.StateRecording, Elapsed: 3 * time.Minute})
 	frames(tt)
-	if has(tt, "No meetings yet.") || !hasExact(tt, "In progress") || !hasExact(tt, "3 min") {
+	if has(tt, "No meetings yet") || !hasExact(tt, "Recording") {
 		t.Fatalf("meeting in progress: %q", firstTexts(tt))
 	}
-	// Ending it updates the row: no "In progress", the stored length.
+	// Ending it updates the row: no "Recording", the stored length.
 	if err := a.lib.store.Meetings().UpdateMeeting(context.Background(), store.Meeting{
 		Seq: rec.Seq, ID: "live", CreatedAt: rec.CreatedAt, Status: store.MeetingDone, Mode: store.MeetingModeMeeting, DurationMS: (5 * time.Minute).Milliseconds(),
 	}); err != nil {
@@ -176,7 +169,7 @@ func TestMeetingsPageListsMeetingInProgress(t *testing.T) {
 	}
 	a.meetingChanged(meeting.Snapshot{ID: "live", State: meeting.StateDone, Elapsed: 5 * time.Minute})
 	frames(tt)
-	if hasExact(tt, "In progress") || !hasExact(tt, "5 min") {
+	if hasExact(tt, "Recording") || !has(tt, "5 min") {
 		t.Fatalf("ended meeting: %q", firstTexts(tt))
 	}
 }
@@ -196,7 +189,7 @@ func TestMeetingDetailFollowsRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := meeting.Segment{ID: "s0", Source: meeting.SourceSystem, End: time.Second, Text: "first line", Final: true}
-	snap := meeting.Snapshot{ID: "live", State: meeting.StateRecording, Segments: []meeting.Segment{first}}
+	snap := meeting.Snapshot{ID: "live", State: meeting.StateRecording, Translate: "zh-Hans", Segments: []meeting.Segment{first}}
 	a.meetingChanged(snap)
 	a.navigate("/meetings")
 	a.openMeetingDetail("live")
@@ -269,10 +262,11 @@ func TestMeetingDetailFollowsRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.meetingUpdated("live")
+	a.mvUI.detail.tab = meetingSummaryTab
 	for i := 0; i < 50 && !has(tt, "We agreed the plan."); i++ {
 		frames(tt)
 	}
-	if !has(tt, "We agreed the plan.") || has(tt, "No summary yet.") {
+	if !has(tt, "We agreed the plan.") || has(tt, "No summary yet") {
 		t.Fatalf("the details missed the summary: %q", firstTexts(tt))
 	}
 }

@@ -72,7 +72,7 @@
           "text": "No language model is set up.",
           "more": "",
           "action": "language",
-          "action_label": "Open Language models"
+          "action_label": "Open Models"
         },
         "failure_text": "",
         "show_result": false,

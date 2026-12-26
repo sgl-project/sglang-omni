@@ -267,7 +267,7 @@ install(TARGETS cohere_transcribe_server cohere_transcribe RUNTIME DESTINATION b
 add_library(cohere2_asr STATIC src/cohere2/cohere2_model.cpp src/cohere2/cohere2_transcriber.cpp
   src/cohere2/cohere2_realtime.cpp)
 target_link_libraries(cohere2_asr PUBLIC common)
-target_compile_options(cohere2_asr PRIVATE -Wall -Wextra)
+target_compile_options(cohere2_asr PRIVATE ${OMNI_WARNINGS})
 add_executable(cohere2_transcribe_server src/cohere2/cohere2_transcribe_server.cpp)
 target_link_libraries(cohere2_transcribe_server PRIVATE cohere2_asr asr_service)
 add_executable(cohere2_transcribe tools/cohere2_transcribe.cpp)
@@ -716,7 +716,7 @@ set_target_properties(gpt_sovits_generator_test PROPERTIES
 
 add_executable(cohere2_realtime_test EXCLUDE_FROM_ALL tests/cohere2_realtime_test.cpp)
 target_link_libraries(cohere2_realtime_test PRIVATE cohere2_asr)
-target_compile_options(cohere2_realtime_test PRIVATE -Wall -Wextra)
+target_compile_options(cohere2_realtime_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(cohere2_realtime_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 

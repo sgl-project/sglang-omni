@@ -1,77 +1,47 @@
 package main
 
-// The card that offers to record a detected meeting: what was found, a
-// button that starts a meeting, a menu beside it (ask later, start by
-// itself from now on, the settings) and a close button on its corner
-// while the pointer is over it. Its window is meeting_ask_window.go's.
+// The card that offers to record a detected meeting, at the top right of
+// the screen as a notification. Its window is meeting_ask_window.go's.
 
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 const (
-	meetingAskFaceW    = 392
-	meetingAskFaceH    = 64
-	meetingAskCompactH = 40
-	meetingAskRadius   = 16
-	meetingAskPadX     = 14
-	meetingAskBadge    = 30
-	meetingAskButtonH  = 36
-	meetingAskMenuRowH = 30
-	meetingAskMenuGap  = 2
-	meetingAskMenuPad  = 6
-	meetingAskClose    = 22
+	meetingAskFaceW    = 344
+	meetingAskFaceH    = 12 + meetingAskButtonsY + meetingCardBtnH + 12
+	meetingAskButtonsY = meetingCardTitleH + 2 + meetingCardSubH + 10 // under the padding
+	meetingAskMenuW    = 240
+	meetingAskMenuY    = 12 + meetingAskButtonsY + meetingCardBtnH + 4
+	meetingAskBadge    = 34
+	meetingAskTop      = 8 // under the menu bar
 )
-
-var meetingAskLive = ui.RGB(48, 209, 88)
 
 type meetingAskActions interface {
 	startDetectedMeeting()
 	dismissMeetingAsk()
 	toggleMeetingAskMenu()
 	chooseMeetingAskMenu(id string)
-	meetingAskHovered()
 }
 
-// meetingAskLayout is the window's size for a state: the face and the
-// shadow's margin around it.
-type meetingAskLayout struct {
-	Width, Height int
-}
-
-func meetingAskLayoutModel(state meetingAskViewState) meetingAskLayout {
+// meetingAskHeight is the window's: the face, or down to its open menu's end.
+func meetingAskHeight(state meetingAskViewState) int {
 	height := meetingAskFaceH
-	switch {
-	case state.Compact:
-		height = meetingAskCompactH
-	case state.MenuOpen:
-		height += meetingAskMenuHeight(len(state.Menu))
+	if state.MenuOpen {
+		height = max(height, meetingAskMenuY+len(state.Menu)*meetingMenuRowH+2*meetingMenuPad)
 	}
-	return meetingAskLayout{Width: meetingAskFaceW + 2*layout.Pad, Height: height + 2*layout.Pad}
+	return height + 2*layout.Pad
 }
 
-// meetingAskMenuHeight is the menu's rows, its padding and the line under it.
-func meetingAskMenuHeight(rows int) int {
-	if rows == 0 {
-		return 0
+func meetingAskFrame(area mygo.Rectangle, state meetingAskViewState) mygo.Rectangle {
+	return mygo.Rectangle{
+		X: area.X + area.Width - meetingCardRight - meetingAskFaceW - layout.Pad, Y: area.Y + meetingAskTop - layout.Pad,
+		Width: meetingAskFaceW + 2*layout.Pad, Height: meetingAskHeight(state),
 	}
-	rules := 2 // under the first item, and between the menu and the card's row
-	return rows*meetingAskMenuRowH + (rows-1)*meetingAskMenuGap + 2*meetingAskMenuPad + rules + meetingAskMenuGap
-}
-
-// meetingAskFrame is where the card goes in area: at first on the left
-// edge, a little below the middle; after that where it is (at: the user
-// may have dragged it), growing upwards, as its menu opens above its row.
-func meetingAskFrame(at, area mygo.Rectangle, width, height int) mygo.Rectangle {
-	if at.Width == 0 {
-		return mygo.Rectangle{X: area.X + 8, Y: area.Y + area.Height*56/100 - height, Width: width, Height: height}
-	}
-	x := max(min(at.X, area.X+area.Width-width+layout.Pad), area.X-layout.Pad)
-	y := max(min(at.Y+at.Height-height, area.Y+area.Height-height+layout.Pad), area.Y-layout.Pad)
-	return mygo.Rectangle{X: x, Y: y, Width: width, Height: height}
 }
 
 func meetingAskContent(state func() meetingAskViewState, actions meetingAskActions, style func() meetingOverlayFaceStyle) mygo.Content {
@@ -86,151 +56,69 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 	if !state.Visible {
 		return
 	}
-	root := ui.Box(c.Key("ask")).Fill().Padding(layout.Pad)
-	over := root.Hovered()
-	if over {
-		actions.meetingAskHovered()
-	}
-	root.Children(func() {
-		face := faceStyle(c, ui.Column(c.Key("ask-face")), meetingAskRadius, style.alpha).DragWindow().Label(state.Title + " · " + state.App)
+	k := tok(c.Theme())
+	ui.Column(c.Key("ask")).Fill().Padding(layout.Pad).Children(func() {
+		face := faceStyle(c, ui.Row(c.Key("ask-face")), meetingCardRadius, style.alpha).Height(meetingAskFaceH).Shrink(0).
+			Padding(12-layout.Border, 12-layout.Border, 12-layout.Border, 14-layout.Border).Gap(12).AlignItems(ui.Start).Label(state.Title)
 		face.Children(func() {
-			if state.Compact {
-				meetingAskCompactRow(c, state)
-				return
-			}
-			if state.MenuOpen {
-				meetingAskMenu(c, state, actions)
-			}
-			meetingAskRow(c, state, actions)
-		})
-		if (over || state.MenuOpen || state.End) && !state.Compact {
-			overlayCloseButton(c, state.CloseLabel, false, actions.dismissMeetingAsk)
-		}
-	})
-}
-
-func meetingAskBadgeIcon(c *ui.Context, size float32) {
-	ui.Box(c).Size(size, size).Radius(size / 2).Background(tok(c.Theme()).Accent).Center().Shrink(0).Children(func() {
-		ui.Icon(c, meetingIcon.Bold).Size(size/2, size/2).TextColor(ui.RGB(255, 255, 255)).Shrink(0)
-	})
-}
-
-// meetingAskLiveLine is the card's second line behind a dot: green for
-// the app that records, grey when the card asks whether the meeting ended.
-func meetingAskLiveLine(c *ui.Context, app string, ended bool) {
-	dot := meetingAskLive
-	if ended {
-		dot = ovText2(c)
-	}
-	ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
-		cardHint(c, app).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-	})
-}
-
-func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskActions) {
-	ui.Row(c).Height(meetingAskFaceH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
-		meetingAskBadgeIcon(c, meetingAskBadge)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			cardHead(c, state.Title).SingleLine().Ellipsis("…")
-			meetingAskLiveLine(c, state.App, state.End)
-		})
-		ui.Row(c).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
-			start := ui.ButtonBase(c.Key("ask-start")).Height(meetingAskButtonH).Padding(0, 12).Radius(9).Center().Shrink(0).Label(state.StartLabel)
-			start.Background(meetingAskButtonFill(c, start.Hovered()))
-			if start.Children(func() {
+			ui.Box(c).Size(meetingAskBadge, meetingAskBadge).Radius(9).Background(k.Accent.Alpha(.16)).Center().Shrink(0).Children(func() {
+				icon := icons.LineVideo
+				if state.Captions {
+					icon = icons.LineCaptions
+				}
+				ui.Icon(c, icon.Linear).Size(16, 16).TextColor(k.AccentInk).Shrink(0)
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+				cardRow(c, state.Title).FontWeight(600).FixedLineHeight(meetingCardTitleH).SingleLine()
+				cardNote(c, state.Detail).FixedLineHeight(meetingCardSubH).SingleLine().Ellipsis("…").Margin(2, 0, 10)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					icon := icons.VoxtMicrophone
-					if state.End {
-						icon = icons.Stop
+					if meetingCardIconButton(c.Key("ask-more"), icons.LineMore, i18n.T("More options"), k.Ink(.7)).Width(24).Checked(state.MenuOpen).Clicked() {
+						actions.toggleMeetingAskMenu()
 					}
-					ui.Icon(c, icon.Bold).Size(14, 14).TextColor(meetingAskButtonInk(c)).Shrink(0)
-					cardLabel(c, state.StartLabel, meetingAskButtonInk(c)).SingleLine()
+					ui.Box(c).Grow(1)
+					if meetingCardButton(c.Key("ask-no"), nil, i18n.T("Not now"), meetingButtonPlain).Clicked() {
+						actions.dismissMeetingAsk()
+					}
+					if meetingCardButton(c.Key("ask-start"), nil, state.Start, meetingButtonPrimary).Clicked() {
+						actions.startDetectedMeeting()
+					}
 				})
-			}).Clicked() {
-				actions.startDetectedMeeting()
-			}
-			if len(state.Menu) == 0 {
-				return
-			}
-			chevron := icons.AltArrowUp
-			if state.MenuOpen {
-				chevron = icons.AltArrowDown
-			}
-			menu := ui.ButtonBase(c.Key("ask-menu")).Size(26, meetingAskButtonH).Radius(9).Center().Shrink(0).Label(state.MenuLabel).Tooltip(state.MenuLabel).Checked(state.MenuOpen)
-			menu.Background(meetingAskButtonFill(c, menu.Hovered() || state.MenuOpen))
-			if menu.Children(func() {
-				ui.Icon(c, chevron.Linear).Size(12, 12).TextColor(meetingAskButtonInk(c)).Shrink(0)
-			}).Clicked() {
-				actions.toggleMeetingAskMenu()
-			}
+			})
 		})
 	})
-}
-
-// note (luojiaxuan): meetingAskButtonFill is the start button's: a light chip on the dark
-// face, the accent on the light one.
-func meetingAskButtonFill(c *ui.Context, over bool) ui.Color {
-	if !c.Theme().Dark {
-		if over {
-			return c.Theme().AccentHover
-		}
-		return c.Theme().Accent
+	if !state.MenuOpen {
+		return
 	}
-	if over {
-		return ui.RGB(255, 255, 255)
-	}
-	return ui.RGB(245, 245, 247)
-}
-
-func meetingAskButtonInk(c *ui.Context) ui.Color {
-	if !c.Theme().Dark {
-		return c.Theme().AccentText
-	}
-	return ui.RGB(22, 22, 26)
-}
-
-func meetingAskCompactRow(c *ui.Context, state meetingAskViewState) {
-	ui.Row(c).Height(meetingAskCompactH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
-		meetingAskBadgeIcon(c, 20)
-		cardHead(c, state.Title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-		meetingAskLiveLine(c, state.App, state.End)
-	})
-}
-
-func meetingAskMenu(c *ui.Context, state meetingAskViewState, actions meetingAskActions) {
-	line := tok(c.Theme()).OverlayLine
-	ui.Column(c.Key("ask-menu-rows")).Shrink(0).Padding(meetingAskMenuPad, meetingAskMenuPad, 0).Gap(meetingAskMenuGap).Children(func() {
+	ui.Column(c.Key("ask-menu")).Absolute().Left(layout.Pad+14+meetingAskBadge+12).Top(layout.Pad+meetingAskMenuY).Width(meetingAskMenuW).
+		Padding(meetingMenuPad).Radius(9).Background(k.Pop).Shadow(0, 0, 0, hairline, k.PopLine).Shadow(0, 12, 36, 0, k.Shade(.5)).Children(func() {
 		for _, item := range state.Menu {
-			if menuRow(c.Key("ask-item-"+item.ID), item.Label, "", false, false) {
+			if meetingMenuRow(c.Key("ask-item-"+item.ID), nil, item.Label, "", false, false).Clicked() {
 				actions.chooseMeetingAskMenu(item.ID)
 			}
-			if item.Rule {
-				ui.Box(c).Height(1).Shrink(0).Background(line)
-			}
 		}
 	})
-	ui.Box(c).Height(1).Shrink(0).Margin(meetingAskMenuPad, 0, 0).Background(line)
 }
+
+const overlayCloseSize = 22
 
 // overlayCloseButton sits on the card's top corner, half outside
 // it, in the shadow's margin.
 func overlayCloseButton(c *ui.Context, label string, right bool, dismiss func()) {
 	k := tok(c.Theme())
-	offset := float32(layout.Pad) - meetingAskClose/2 + 2
-	button := ui.ButtonBase(c.Key("ask-close")).Absolute().Top(offset).Size(meetingAskClose, meetingAskClose).
-		Radius(meetingAskClose/2).Center().Label(label).Tooltip(label).Border(1, k.OverlayLine)
+	offset := float32(layout.Pad) - overlayCloseSize/2 + 2
+	button := ui.ButtonBase(c.Key("ask-close")).Absolute().Top(offset).Size(overlayCloseSize, overlayCloseSize).
+		Radius(overlayCloseSize/2).Center().Label(label).Tooltip(label).Border(hairline, k.PopLine)
 	if right {
 		button.Right(offset)
 	} else {
 		button.Left(offset)
 	}
-	fill := k.OverlayFace
+	fill := popAt(k, 1)
 	if button.Hovered() {
-		fill = k.OverlayFace.Mix(ovInk(c, 1), 0.16)
+		fill = k.Fill.Over(fill)
 	}
 	if button.Background(fill).Children(func() {
-		ui.Icon(c, icons.Close.Linear).Size(11, 11).TextColor(ovText(c)).Shrink(0)
+		ui.Icon(c, icons.Close.Linear).Size(11, 11).TextColor(tok(c.Theme()).Text).Shrink(0)
 	}).Clicked() {
 		dismiss()
 	}

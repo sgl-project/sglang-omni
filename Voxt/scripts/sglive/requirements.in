@@ -1,0 +1,17 @@
+# What the SGLive gateway inside Voxt for Mac imports (scripts/build-sglive.sh). After a change, write requirements.txt again:
+#   uv pip compile --no-config --default-index https://pypi.org/simple --generate-hashes --only-binary :all: \
+#     --python-version 3.12 --python-platform aarch64-apple-darwin --no-annotate \
+#     scripts/sglive/requirements.in -o scripts/sglive/requirements.txt
+anthropic
+fastapi
+httpx
+pillow
+playwright
+pydantic
+pyobjc-framework-ApplicationServices
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz
+pyobjc-framework-ScreenCaptureKit
+pyyaml
+uvicorn
+websockets

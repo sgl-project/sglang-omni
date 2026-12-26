@@ -36,7 +36,7 @@ func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look task
 			switch {
 			case capsule.Hint != "" && capsule.Tone == toneNeed:
 				// The one capsule the user must see at once: its key in the accent.
-				ui.Text(c, capsule.Hint).FontSize(11).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).Padding(1, 6).Radius(5).Background(k.Accent).SingleLine().Shrink(0)
+				ui.Text(c, capsule.Hint).FontSize(11).FontWeight(600).TextColor(k.OnAccent).Padding(1, 6).Radius(5).Background(k.Accent).SingleLine().Shrink(0)
 			case capsule.Hint != "":
 				ui.Text(c, capsule.Hint).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(ovInk(c, 0.1)).SingleLine().Shrink(0)
 			}

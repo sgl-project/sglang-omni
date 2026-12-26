@@ -14,10 +14,10 @@ import (
 
 func TestRemoteFixtureCoverage(t *testing.T) {
 	requiredScenarios := []string{
-		"remote-page-empty", "remote-page-loading", "remote-page-normal", "remote-page-error",
+		"remote-page-loading", "remote-page-normal", "remote-page-error",
 		"remote-dialog-empty", "remote-dialog-loading", "remote-dialog-normal", "remote-dialog-error",
 		"remote-debug-empty", "remote-debug-loading", "remote-debug-transcribe", "remote-debug-error",
-		"remote-wait-custom", "remote-dialog-speech-realtime", "remote-dialog-speech-upload", "remote-cards-normal",
+		"remote-dialog-speech-realtime", "remote-dialog-speech-upload", "remote-cards-normal",
 	}
 	for _, locale := range i18n.Supported() {
 		fixtures := readMeetingFixtures(t, locale)
@@ -28,21 +28,12 @@ func TestRemoteFixtureCoverage(t *testing.T) {
 		}
 		cardKinds, dialogKinds, missing := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		llmProblems, speechProblems, chatProblems := map[string]bool{}, map[string]bool{}, map[string]bool{}
-		thinking, efforts, formats, verbositySet, apis, waits := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		thinking, efforts, formats, verbositySet, apis := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		translator := i18n.NewTranslator(locale)
 		for _, fixture := range fixtures {
 			if fixture.Remote != nil {
 				remote := fixture.Remote
 				cardKinds[remote.Cards.Kind] = true
-				for _, option := range remote.Wait.Options {
-					if option.Title == remote.Wait.Selected {
-						if option.Custom {
-							waits[remote.Wait.Value] = true
-						} else {
-							waits[option.Value] = true
-						}
-					}
-				}
 				for _, group := range remote.Cards.Groups {
 					for _, card := range group.Cards {
 						if card.Missing != "" {
@@ -117,16 +108,13 @@ func TestRemoteFixtureCoverage(t *testing.T) {
 		assertMeetingFixtureSet(t, locale+" remote response formats", requiredFormats, formats)
 		assertMeetingFixtureSet(t, locale+" remote verbosity", remoteStringSet(verbosities), verbositySet)
 		assertMeetingFixtureSet(t, locale+" remote API formats", remoteStringSet(apiFormats), apis)
-		requiredWaits := remoteStringSet(settings.WaitChoices)
-		requiredWaits["45m"] = true
-		assertMeetingFixtureSet(t, locale+" remote waits", requiredWaits, waits)
 	}
 }
 
 func TestRemoteNoKeyTestVariants(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	test := providerTest{res: providers.TestResult{Err: &llm.Error{Code: llm.CodeNoKey}, At: meetingFixtureNow}, detail: "redacted"}
-	state := buildRemoteTestViewState(translator, test)
+	state := buildRemoteTestViewState(translator, test, service{}, settings.Provider{})
 	if !strings.Contains(state.Tooltip, "No API key is saved for the remote model") || strings.Contains(state.Tooltip, "above") {
 		t.Fatalf("card tooltip %q", state.Tooltip)
 	}

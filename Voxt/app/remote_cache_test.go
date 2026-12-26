@@ -18,7 +18,7 @@ func TestRemotePageViewCache(t *testing.T) {
 	if !reflect.DeepEqual(first, second) {
 		t.Fatal("identical inputs produced different remote page state")
 	}
-	if &first.Wait.Options[0] != &second.Wait.Options[0] || &first.Cards.Groups[0] != &second.Cards.Groups[0] {
+	if &first.Cards.Groups[0] != &second.Cards.Groups[0] {
 		t.Fatal("stable inputs rebuilt the remote page DTOs")
 	}
 	speechFirst, speechSecond := a.remoteCardsModel(local.ASR), a.remoteCardsModel(local.ASR)
@@ -26,10 +26,6 @@ func TestRemotePageViewCache(t *testing.T) {
 		t.Fatal("stable inputs rebuilt the speech card DTOs")
 	}
 
-	a.prefs.Models.LLMWait = settings.Wait5Min
-	if got := a.remotePageModel().Wait.Value; got != settings.Wait5Min {
-		t.Fatalf("wait cache was not invalidated: %q", got)
-	}
 	a.ob.awayTo = remotePath
 	if got := a.remotePageModel().BackBar; got == nil {
 		t.Fatal("onboarding cache was not invalidated")

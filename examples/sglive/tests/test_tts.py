@@ -295,6 +295,97 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
         ]
 
+    async def test_switching_conversations_keeps_interrupted_speech_with_its_reply(
+        self,
+    ) -> None:
+        """Stopping on a new card put words from the previous reply in its memory."""
+        await self.gateway.open_conversation("first")
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        self.events.clear()
+        await self.gateway.open_conversation("first")
+        assert not self.events
+
+        await self.gateway.open_conversation("second")
+        await self.gateway.stop("button")
+        assert self.gateway.memory.lines() == []
+        assert [event for event in self.events if event["type"] == "tts_stop"] == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
+        ]
+        await self.gateway.open_conversation("first")
+        assert self.gateway.memory.lines() == [
+            "  you: done Hello world.",
+            '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
+        ]
+
+    async def test_switching_conversations_stops_late_audio_without_an_interruption(
+        self,
+    ) -> None:
+        """A browser can still have the previous card's audio queued after its estimated end."""
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        self.elapsed_seconds = 1.1
+        self.events.clear()
+        await self.gateway.open_conversation("next")
+        assert self.events == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
+        ]
+        await self.gateway.open_conversation(None)
+        assert self.gateway.memory.lines() == []
+
+    async def test_stop_during_conversation_switch_ends_the_waiting_request(
+        self,
+    ) -> None:
+        """A request waiting for the previous audio to stop could run after another client pressed Stop."""
+        await self.check_cancelled_switch(disconnect=False)
+
+    async def test_losing_the_requesting_browser_during_a_switch(self) -> None:
+        """A failed write to the requesting browser let its command run for the remaining browser."""
+        await self.check_cancelled_switch(disconnect=True)
+
+    async def check_cancelled_switch(self, *, disconnect: bool) -> None:
+        await self.gateway.open_conversation("first")
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        other = AsyncMock(spec=WebSocket, headers={})
+        request = {"type": "text", "conversation": "next", "id": "b", "text": "open"}
+        other.receive.side_effect = [
+            {"type": "websocket.receive", "text": json.dumps(request)},
+            {"type": "websocket.disconnect"},
+        ]
+        stop: asyncio.Task[None] | None = None
+
+        async def receive(text: str) -> None:
+            nonlocal stop
+            self.receive_text(text)
+            if self.events[-1]["type"] != "tts_stop":
+                return
+            elif disconnect:
+                raise OSError("browser closed")
+            else:
+                stop = asyncio.create_task(self.gateway.stop("button"))
+                await asyncio.sleep(0)
+
+        if disconnect:
+            other.send_text.side_effect = receive
+        else:
+            self.socket.send_text.side_effect = receive
+        with (
+            patch.object(server, "gateway", self.gateway),
+            patch("gateway.browser_sender.EVENT_HIGH_WATER", 1),
+        ):
+            await asyncio.wait_for(server.client_socket(other), timeout=5)
+        if not disconnect:
+            assert stop is not None
+            await asyncio.wait_for(stop, timeout=5)
+        else:
+            pass
+        assert self.gateway.conversation == "first"
+        assert [event for event in self.events if event.get("request") == "b"] == [
+            {"type": "ended", "request": "b"}
+        ]
+
     async def test_mic_interrupts_audio_after_a_gap_in_the_stream(self) -> None:
         """A gap counted as playback left the last audio playing over the listener."""
 
@@ -316,6 +407,43 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert self.gateway.memory.lines() == [
             '  conversation: Assistant speech interrupted after 0.6s (heard: "Hello...")'
         ]
+
+    async def test_barge_in_stops_audio_delivered_late_to_the_browser(self) -> None:
+        """A delayed browser kept playing after the gateway thought the reply had ended."""
+        release = asyncio.Event()
+
+        async def delayed_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = delayed_send
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+        self.addAsyncCleanup(sender.stop)
+        self.response = httpx.Response(200, content=bytes(24000))
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        assert not self.events
+
+        self.elapsed_seconds = 0.2
+        release.set()
+        assert sender.writer is not None
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events[-1] == {
+            "type": "tts_done",
+            "speech_id": 1,
+            "duration_s": 0.5,
+        }
+        self.events.clear()
+
+        self.elapsed_seconds = 0.55
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.lines() == []
 
     async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
         """A notification sound must not cut off a reply before it lasts long enough."""

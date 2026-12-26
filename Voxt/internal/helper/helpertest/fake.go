@@ -56,6 +56,7 @@ package helpertest
 //	events=PATH      once the tap is installed, play a script: JSON lines
 //	                 {"afterMs":N,"method":"hotkey.event","params":{…}}, any notification;
 //	                 an app.activated line also brings its app to the front (the user moved on)
+//	events-once      a restarted helper does not play events= again
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
@@ -221,6 +222,7 @@ type fake struct {
 	speechPerm string
 	trusted    bool
 	screen     bool // Screen Recording
+	listens    bool // Input Monitoring
 	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
 	sysAudio   string
 	bindings   int
@@ -440,7 +442,7 @@ func (f *fake) serve(m proto.Message) {
 		f.result(m.ID, f.hotkeyStatus())
 	case proto.MethodHotkeyRecord:
 		f.hotkeyRecord(m)
-	case proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
+	case proto.MethodHotkeyPause, proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
 		f.result(m.ID, proto.Empty{})
 	case proto.MethodAppFrontmost:
 		f.result(m.ID, f.front())
@@ -507,7 +509,7 @@ func (f *fake) serve(m proto.Message) {
 		}
 	case proto.MethodScreenLook:
 		f.screenLook(m)
-	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+	case proto.MethodScreenWatch, proto.MethodScreenFollow, proto.MethodScreenTarget, proto.MethodScreenAct:
 		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {

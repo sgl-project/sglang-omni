@@ -2,6 +2,7 @@
 """Utterance transcripts cut at the speech end or a commit from an ASR stage that streams one running text."""
 
 from collections.abc import AsyncIterator
+from typing import ClassVar
 
 from pydantic import Field
 
@@ -25,6 +26,8 @@ TRAILING_PUNCTUATION = " .,!?;:"
 
 class RunningTranscriptConfig(ComponentConfig):
     """Utterances cut from an ASR stage's one running text at the VAD's speech end or a client commit."""
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"tail_ms"})
 
     kind: str = "running_transcript"
     tail_ms: float = Field(default=400, ge=0)

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"runtime"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -8,12 +10,33 @@ import (
 
 // System Settings panes.
 const (
-	privacyScreenCapture = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 	privacyMicrophone    = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 	privacyAccessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+	privacyListenEvent   = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
 	privacySpeech        = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+	privacyScreenCapture = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 	privacyAudioCapture  = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
 )
+
+// systemSettingsURL is the page of the current OS's settings for a macOS pane.
+func systemSettingsURL(pane string) string { return systemSettingsURLOn(runtime.GOOS, pane) }
+
+func systemSettingsURLOn(goos, pane string) string {
+	if goos != "windows" {
+		return pane
+	}
+	switch pane {
+	case privacyMicrophone:
+		return "ms-settings:privacy-microphone"
+	case privacySpeech:
+		return "ms-settings:privacy-speech"
+	case privacyAudioCapture, soundInputURL:
+		return "ms-settings:sound"
+	case storageSettingsURL:
+		return "ms-settings:storagesense"
+	}
+	return "ms-settings:privacy"
+}
 
 type permissionRowViewState struct {
 	PermissionID string `json:"permission_id"`
@@ -34,6 +57,8 @@ type permissionsViewState struct {
 	Accessibility     permissionRowViewState `json:"accessibility"`
 	SystemAudio       permissionRowViewState `json:"system_audio"`
 	SpeechRecognition permissionRowViewState `json:"speech_recognition"`
+	// ScreenRecording is nil where Voxt cannot take a window's picture.
+	ScreenRecording *permissionRowViewState `json:"screen_recording,omitempty"`
 }
 
 type permissionsStateInput struct {
@@ -41,7 +66,9 @@ type permissionsStateInput struct {
 	Accessibility     bool
 	SpeechRecognition permission.State
 	SystemAudio       string // settings.Setup.SystemAudio
-	Checking          bool   // System Audio Recording's self-test runs
+	CanRecordScreen   bool   // the helper takes a window's picture
+	ScreenRecording   bool
+	Checking          bool // System Audio Recording's self-test runs
 }
 
 func buildPermissionsViewState(translator *i18n.Translator, input permissionsStateInput) permissionsViewState {
@@ -51,25 +78,38 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 		accessibilityText = translator.T("Allowed")
 	}
 	speechText, speechAllowed := permissionStatusText(translator, input.SpeechRecognition)
-	return permissionsViewState{
+	state := permissionsViewState{
 		AskRequired: input.Microphone == permission.NotDetermined || !input.Accessibility,
 		Microphone: permissionRowViewState{
 			PermissionID: proto.PermissionMicrophone, SettingsURL: privacyMicrophone,
 			Status: microphoneText, Allowed: microphoneAllowed, Known: true,
-			Ask: input.Microphone == permission.NotDetermined, Open: !microphoneAllowed,
+			Open: !microphoneAllowed && input.Microphone != permission.NotDetermined, // else the notice above asks
 		},
 		Accessibility: permissionRowViewState{
 			PermissionID: proto.PermissionAccessibility, SettingsURL: privacyAccessibility,
 			Status: accessibilityText, Allowed: input.Accessibility, Known: true,
-			Ask: !input.Accessibility, Open: !input.Accessibility,
+			Open: !input.Accessibility,
 		},
 		SystemAudio: systemAudioPermission(translator, input.SystemAudio, input.Checking),
 		SpeechRecognition: permissionRowViewState{
 			PermissionID: proto.PermissionSpeechRecognition, SettingsURL: privacySpeech,
 			Status: speechText, Allowed: speechAllowed, Known: true,
-			Ask: input.SpeechRecognition == permission.NotDetermined, Open: !speechAllowed,
+			Ask: input.SpeechRecognition == permission.NotDetermined, Open: !speechAllowed && input.SpeechRecognition != permission.NotDetermined,
 		},
 	}
+	if input.CanRecordScreen {
+		// macOS does not tell a permission never asked for from a denied one.
+		row := permissionRowViewState{
+			PermissionID: proto.PermissionScreenRecording, SettingsURL: privacyScreenCapture,
+			Status: translator.T("Not allowed"), Allowed: input.ScreenRecording, Known: true,
+			Ask: !input.ScreenRecording, // asks, and opens System Settings, as macOS asks only once
+		}
+		if input.ScreenRecording {
+			row.Status = translator.T("Allowed")
+		}
+		state.ScreenRecording = &row
+	}
+	return state
 }
 
 // systemAudioPermission is the System Audio Recording row from what Voxt
@@ -79,6 +119,9 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 // checking: the test runs now, and the row keeps what it said until then.
 func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
 	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
+	if runtime.GOOS == "windows" { // needs no permission
+		found = proto.PermGranted
+	}
 	switch found {
 	case "":
 		row.Status, row.Ask = translator.T("Not asked yet"), true
