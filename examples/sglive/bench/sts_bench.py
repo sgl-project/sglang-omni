@@ -163,4 +163,7 @@ async def main(image_path, runs, *models):
                 )
 
 
+# The lines quote the cards the model read, named in Chinese; written to a file or a pipe on Windows, stdout would
+# otherwise use the locale encoding and the first such line would end the bench with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

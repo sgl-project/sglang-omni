@@ -18,7 +18,7 @@ type echoChat struct{ prompts []string }
 func (c *echoChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 	prompt := req.Messages[0].Content
 	c.prompts = append(c.prompts, prompt)
-	_, body, _ := strings.Cut(prompt, "\n\n")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		if strings.ContainsAny(line, "好的") {
@@ -56,7 +56,7 @@ func TestLiveTranslatorSkipsEchoes(t *testing.T) {
 	if len(got) != 2 || got[1] != "译:Ship it." || got[3] != "译:Then test." {
 		t.Fatalf("translations %v, want lines 1 and 3 only", got)
 	}
-	if !strings.Contains(chat.prompts[0], "into Simplified Chinese") {
+	if !strings.Contains(chat.prompts[0], "Simplified Chinese") {
 		t.Fatalf("prompt %q does not name the language", chat.prompts[0])
 	}
 }
@@ -73,8 +73,11 @@ func (c *langChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 	c.mu.Lock()
 	c.prompts = append(c.prompts, prompt)
 	c.mu.Unlock()
-	head, body, _ := strings.Cut(prompt, "\n\n")
-	name := strings.TrimPrefix(strings.SplitN(head, ".", 2)[0], "Translate each line into ")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
+	name := "English"
+	if strings.Contains(prompt, "Simplified Chinese") {
+		name = "Simplified Chinese"
+	}
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		out = append(out, name+":"+line)

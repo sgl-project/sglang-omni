@@ -5,7 +5,7 @@ Zyphra's Zonos3 models generate **44.1 kHz** speech through the OpenAI-compatibl
 | Model | Serves | GPUs |
 |---|---|---|
 | [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Speech synthesis and voice cloning | One GPU |
-| [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Speech and sound generation, transcription, translation and audio chat | 115 GB of bf16 weights: two H100s or one H200 |
+| [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Speech and sound generation, transcription, translation and audio chat | Two H100s or one H200 for BF16 inference |
 
 The quick start below uses Mini. For Small, see [ZONOS3-Small](#zonos3-small).
 
@@ -95,8 +95,10 @@ Text, reference audio, and the generation budget must fit the server's default 8
 ## ZONOS3-Small
 
 ```bash
-sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
+CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
 ```
+
+The released checkpoint stores expert weights in NVFP4. SGLang-Omni expands them to BF16 during loading. Allow about 114 GiB for the weights alone, plus memory for the encoders, vocoder, CUDA graphs and runtime state. The command above exposes two GPUs. Check the [health endpoint](#start-the-server-and-check-readiness) before sending requests.
 
 The server picks the GPU layout from the visible devices:
 
@@ -104,7 +106,17 @@ The server picks the GPU layout from the visible devices:
 - **One H200:** all three stages share GPU 0 (TP=1).
 - To run on a single GPU with enough memory, expose only that device before starting the server. If you override tensor parallelism, set the engine device list and process placement together.
 
-Small also loads the `Zyphra/ZONOS3-Mini` autoencoder, so the server must reach it locally or through Hugging Face.
+The [released Small checkpoint](https://huggingface.co/Zyphra/ZONOS3-Small/tree/42c2fedc4a5e3905054f16fa429c058b45470124) includes its own `autoencoder/`. For a local copy, point `--model-path` at the directory containing `lm/`, `autoencoder/` and `registries/`. Keep `wave_encoder.safetensors` beside `params.json` in `lm/zonos3/`. Older exports with a `serving/` directory and no bundled autoencoder also need access to the Mini autoencoder.
+
+### Audio inputs
+
+Send audio for voice cloning, transcription, translation, captioning and audio chat. Small uses the wave encoder named in `params.json` to encode each clip at its original amplitude. It produces 15 frames per second. Supplying `vq_codes` for these inputs returns a request error.
+
+| Input | How Small uses the audio |
+|---|---|
+| Voice reference | Two wave encoder frames per prompt row (`refcomp_x_tts`) |
+| Transcription, translation, captioning or audio chat | Four wave encoder frames per prompt row (`refcomp_x_asr`) |
+| Earlier speech in `history` or a clip for `continue_audio` | Codec audio tokens. These spans also accept `vq_codes` |
 
 ### Speech synthesis
 
@@ -121,14 +133,18 @@ Without `max_new_tokens`, the server estimates a budget from the text: 4 seconds
 Text tasks return text through `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/chat/completions` and `/generate`. The shared [ASR](../basic_usage/asr.md), [audio translation](../basic_usage/audio_translations.md) and [omni](../basic_usage/omni.md) guides show the request formats.
 
 ```bash
-curl -X POST http://localhost:8000/v1/audio/transcriptions \
+curl -fS -X POST http://localhost:8000/v1/audio/transcriptions \
   -F model=Zyphra/ZONOS3-Small \
   -F file=@tests/data/query_to_cars.wav
 ```
 
+If you launch from a local directory, use the model ID reported by `GET /v1/models` in place of `Zyphra/ZONOS3-Small`.
+
 `/v1/audio/translations` translates into English. For another language, send the clip to `/v1/chat/completions` with `"stage_params": {"preprocessing": {"task": "translate", "target_language": "French"}}`.
 
 `/v1/chat/completions` serves every task and defaults to `chat`. For audio chat, put the clip in an `input_audio` content part of the user message. For a task other than `chat` or `caption`, the last message carries the input text and its first `input_audio` part is the clip. Voice references go in `stage_params.preprocessing.references` as `{"data": <base64>, "media_type": "audio/wav", "text": <optional transcript>}`.
+
+For an audio description, set `"stage_params": {"preprocessing": {"task": "caption"}}` and add a text part such as `{"type": "text", "text": "Describe the sounds and speech in this recording."}` after the audio part. With audio alone, the model can answer a question in the recording instead of describing what it hears.
 
 With `"stream": true` and `"modalities": ["text", "audio"]`, text arrives as `delta.content` and audio as `delta.audio.data` chunks in the requested `audio.format` (`pcm` is 16-bit 44.1 kHz mono):
 
@@ -163,12 +179,12 @@ Small-specific options go in `stage_params.preprocessing`:
 
 ### Text-only serving with a DFlash draft
 
-A DFlash2 draft speeds up greedy text generation. The server downloads the pinned draft when you opt in:
+A DFlash2 draft supports greedy text generation. The server downloads the pinned draft when you opt in:
 
 ```bash
 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000 \
     --tts_engine.engine.speculative_algorithm DFLASH \
-    --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Zonos3-Small-DFlash2-draft
+    --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/ZONOS3-Small-dflash2
 ```
 
 Speculative decoding is **off by default** because a drafted server serves only greedy text:
@@ -178,7 +194,7 @@ Speculative decoding is **off by default** because a drafted server serves only 
 - **Concurrency:** a drafted engine runs at most 4 requests at once on one H200, 12 on two H100s and 32 on two H200s. Further requests wait in the queue.
 - **Answers:** greedy answers can differ slightly between ordinary and speculative decoding, as they already do across batch sizes.
 
-On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:
+On one H200, the default limit makes chat slower than no draft at 16 clients. On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:
 
 ```bash
 --tts_engine.gpu_memory_fraction 0.91 --tts_engine.engine.max_running_requests 12
@@ -215,17 +231,13 @@ The original runs did not record an immutable checkpoint revision. Treat these f
 
 ### ZONOS3-Small with a DFlash draft
 
-The DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft) with CUDA graphs and `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine's limit (4 on one H200 by default, 12 on two H100s), extra requests wait in the queue. Each cell is output tokens per second with the draft, and in parentheses the speedup over the same GPUs without one:
+The Apache-2.0 DFlash2 draft [wilsonzheng0327/ZONOS3-Small-dflash2](https://huggingface.co/wilsonzheng0327/ZONOS3-Small-dflash2) is trained on the released checkpoint. Measured on one H200 with sglang-omni `c3b49b0b5`, `Zyphra/ZONOS3-Small` at revision `39209811e793187767dc8cd633aee2314c5b44ae`, CUDA graphs and `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, none of them used in training, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine's limit, extra requests wait in the queue. Each cell is output tokens per second with the draft, averaged over one run on each of two GPUs, and in parentheses the speedup over a server without a draft at its default settings:
 
-| Workload | GPUs | 1 | 4 | 8 | 16 | 32 |
-|---|---|---|---|---|---|---|
-| Chat | 1x H200, 4 requests (default) | 299 (2.09x) | 664 (1.81x) | 678 (1.29x) | 674 (1.17x) | - |
-| Chat | 1x H200, 12 requests | 297 (2.07x) | 660 (1.80x) | 884 (1.68x) | 1102 (1.91x) | - |
-| ASR | 1x H200, 4 requests (default) | 350 (2.62x) | 672 (2.05x) | 729 (1.54x) | 722 (1.14x) | - |
-| ASR | 1x H200, 12 requests | 344 (2.58x) | 669 (2.04x) | 896 (1.90x) | 1127 (1.77x) | - |
-| Chat | 2x H200 | 372 (2.36x) | 917 (2.11x) | 1356 (2.10x) | 1950 (2.06x) | 2389 (3.18x) |
-| ASR | 2x H200 | 404 (2.89x) | 852 (2.34x) | 1163 (2.18x) | 1575 (2.10x) | 1934 (1.97x) |
-| Chat | 2x H100 | 333 (2.22x) | 779 (1.96x) | 1081 (1.89x) | 1411 (1.77x) | 1300 (1.63x) |
-| ASR | 2x H100 | 361 (2.64x) | 764 (2.22x) | 1076 (2.10x) | 1355 (1.92x) | 1349 (1.54x) |
+| Workload | Draft setting | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| Chat | 4 requests (default) | 254 (1.71x) | 605 (1.50x) | 612 (0.99x) | 616 (0.69x) |
+| Chat | 12 requests | 254 (1.70x) | 610 (1.51x) | 842 (1.36x) | 1105 (1.24x) |
+| ASR | 4 requests (default) | 353 (2.70x) | 663 (2.11x) | 714 (1.59x) | 713 (1.17x) |
+| ASR | 12 requests | 356 (2.72x) | 673 (2.14x) | 899 (2.00x) | 1134 (1.85x) |
 
-Without the draft, chat on two H200s at 32 clients runs slower than at 16 (752 and 947 tokens per second), which inflates that speedup. LibriSpeech WER is 2.2-2.3% with and without the draft on two GPUs.
+With the 12-request setting, GSM8K accuracy over all 1,319 test questions is 85.7% with the draft and 85.2% without, and WER on the 200 clips is 1.2-1.3% with and without the draft. The draft has not been measured on two GPUs or on H100.

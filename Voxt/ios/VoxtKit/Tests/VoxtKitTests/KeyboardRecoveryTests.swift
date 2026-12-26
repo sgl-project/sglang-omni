@@ -35,6 +35,7 @@ struct KeyboardAndHost {
         host = DictationHost(channel: channel, session: session, microphone: microphone ?? recorder, microphoneAllowed: { true },
                              describe: { "problem: \($0)" })
         host.beat = .seconds(3600)  // the tests read and write the state themselves
+        host.beatLife = 30
         host.appDictating = { false }  // this host is the whole app: no AppModel of another test makes it busy
         await host.activate()
         keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })

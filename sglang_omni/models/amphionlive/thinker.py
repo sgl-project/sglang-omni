@@ -12,7 +12,10 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.amphionlive.fusion import DuplexHeads
+from sglang_omni.models.amphionlive.fusion import (
+    BFLOAT16_AUTOCAST_DEVICE_TYPES,
+    DuplexHeads,
+)
 from sglang_omni.models.amphionlive.prefill_fusion import extract_unit_request_data
 from sglang_omni.models.amphionlive.prompt_layout import SessionPromptLayout
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, YieldReadoutMode
@@ -223,7 +226,9 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
             with (
                 torch.inference_mode(),
                 torch.autocast(
-                    device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+                    device.type,
+                    dtype=torch.bfloat16,
+                    enabled=device.type in BFLOAT16_AUTOCAST_DEVICE_TYPES,
                 ),
             ):
                 batched_yield = self.heads.readout_yield_logits_batched(

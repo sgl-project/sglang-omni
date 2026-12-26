@@ -13,7 +13,10 @@ from pydantic import Field, model_validator
 from sglang_omni.config.schema import FactoryArgs, PipelineConfig, StageConfig
 from sglang_omni.models.auk import constants as C
 from sglang_omni.platforms import current_platform
-from sglang_omni.scheduling.stage_residency import offload_environment
+from sglang_omni.scheduling.stage_residency import (
+    OFFLOAD_DEVICE_TYPES,
+    offload_environment,
+)
 
 _PKG = "sglang_omni.models.auk"
 PREPROCESSING_STAGE = "preprocessing"
@@ -140,8 +143,10 @@ class AuKPipelineConfig(PipelineConfig):
             raise ValueError("AuK offload requires every stage in the same process")
         elif any(process.num_replicas != 1 for process in self.processes.values()):
             raise ValueError("AuK offload requires a single process replica")
-        elif any(stage.factory.device != "cuda" for stage in gpu_stages):
-            raise ValueError("AuK offload requires CUDA devices")
+        elif any(
+            stage.factory.device not in OFFLOAD_DEVICE_TYPES for stage in gpu_stages
+        ):
+            raise ValueError("AuK offload requires CUDA or XPU devices")
         elif any(
             stage.factory.max_batch_size != 1
             or stage.factory.max_concurrency is not None
