@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 0f866727b79c. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/qwen3_omni.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/qwen3_omni.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>14 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-qwen3-omni">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit da9d216b2a8a. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/qwen3_omni.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/qwen3_omni.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-qwen3-omni">
 <h1 data-eq="1">Qwen3-Omni</h1>
 <p data-eq="2"><a class="reference external" href="https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct">Qwen3-Omni</a> accepts text, images, audio, and video, and can return text alone or with audio. Use the generator for a hardware-specific launch command, then check the tables for supported configurations.</p>
 <p data-eq="3">For shared request examples, response formats, SSE clients, and error handling, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. This page documents Qwen3-Omni deployment, model-specific parameters, and realtime profiles.</p>
@@ -293,76 +293,127 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <li><p data-eq="77"><strong>Accuracy at ultra-low bit widths</strong>: maintains high accuracy even at 2–4 bits, requiring minimal tuning effort thanks to its sign-gradient descent optimization.</p></li>
 </ul>
 </section>
-<section id="b-server-readiness">
-<h2 data-eq="78">Server Readiness</h2>
-<p data-eq="79">Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See <a class="reference internal" href="../../../basic_usage/omni.html#server-readiness"><span class="std std-ref">Server Readiness</span></a> for health status, replica coverage, timeout, and the skip option.</p>
-</section>
-<section id="b-input-output-modalities">
-<span id="b-input--output-modalities"></span><h2 data-eq="80">Input / Output Modalities</h2>
-<p data-eq="81">Qwen3-Omni accepts text, image, audio, and video input in both text-only and speech deployments. The <a class="reference internal" href="../../../basic_usage/omni.html#general-usage"><span class="std std-ref">shared request examples</span></a> cover image questions, spoken questions with images or video, and text-and-speech replies. For speech output requirements and text-only server behavior, see <a class="reference internal" href="../../../basic_usage/omni.html#speech-output"><span class="std std-ref">Speech Output</span></a>. Realtime audio negotiation has a separate contract described below.</p>
-<section id="b-sampling-parameters">
-<h3 data-eq="82">Sampling Parameters</h3>
-<p data-eq="83">The <a class="reference internal" href="../../../basic_usage/omni.html#request-parameters"><span class="std std-ref">shared request parameters</span></a> document standard sampling fields, output formats, per-stage overrides, and video controls. The table below lists Qwen3-Omni sampling defaults and its talker-specific fields. Standard sampling parameters apply to the thinker; talker parameters apply when <code class="docutils literal notranslate"><span class="pre">modalities</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code>.</p>
+<section id="b-mxfp4-thinker-experts-on-intel-xpu">
+<h2 data-eq="78">MXFP4 Thinker Experts on Intel XPU</h2>
+<p data-eq="79">Only the Thinker’s routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.</p>
+<p data-eq="80"><strong>Checkpoint.</strong> Export the Thinker’s expert <code class="docutils literal notranslate"><span class="pre">gate_proj</span></code>, <code class="docutils literal notranslate"><span class="pre">up_proj</span></code>, and <code class="docutils literal notranslate"><span class="pre">down_proj</span></code> as compressed-tensors <code class="docutils literal notranslate"><span class="pre">mxfp4-pack-quantized</span></code> with <code class="docutils literal notranslate"><span class="pre">expert_layout:</span> <span class="pre">split</span></code> and group size 32. E8M0 scales must be stored as <code class="docutils literal notranslate"><span class="pre">uint8</span></code>. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not <code class="docutils literal notranslate"><span class="pre">uint8</span></code>, instead of casting them.</p>
+<p data-eq="81">Write <code class="docutils literal notranslate"><span class="pre">config_groups.*.targets</span></code> and <code class="docutils literal notranslate"><span class="pre">ignore</span></code> in checkpoint names (<code class="docutils literal notranslate"><span class="pre">thinker.model.layers...</span></code>). Each stage localizes them before SGLang matches runtime names: a leading <code class="docutils literal notranslate"><span class="pre">thinker.</span></code>, <code class="docutils literal notranslate"><span class="pre">.*thinker\.</span></code>, or <code class="docutils literal notranslate"><span class="pre">(?:thinker\.)?</span></code> (optionally after <code class="docutils literal notranslate"><span class="pre">^</span></code> or inside a leading <code class="docutils literal notranslate"><span class="pre">(?!...).*</span></code> exclusion) is stripped for the Thinker, and a bare <code class="docutils literal notranslate"><span class="pre">thinker\.</span></code> regex matches the whole stage. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all <code class="docutils literal notranslate"><span class="pre">ignore</span></code> for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="82"><span></span><span class="nt">"quantization_config"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"quant_method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"compressed-tensors"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mxfp4-pack-quantized"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"expert_layout"</span><span class="p">:</span><span class="w"> </span><span class="s2">"split"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"ignore"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"re:(?!(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$).*"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"config_groups"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"thinker_experts"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"targets"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"re:(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$"</span><span class="p">],</span>
+<span class="w">      </span><span class="nt">"weights"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"num_bits"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float"</span><span class="p">,</span><span class="w"> </span><span class="nt">"symmetric"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"strategy"</span><span class="p">:</span><span class="w"> </span><span class="s2">"group"</span><span class="p">,</span><span class="w"> </span><span class="nt">"group_size"</span><span class="p">:</span><span class="w"> </span><span class="mi">32</span><span class="p">,</span><span class="w"> </span><span class="nt">"dynamic"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"scale_dtype"</span><span class="p">:</span><span class="w"> </span><span class="s2">"torch.uint8"</span><span class="p">},</span>
+<span class="w">      </span><span class="nt">"input_activations"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p data-eq="83">For W4A4, set <code class="docutils literal notranslate"><span class="pre">input_activations</span></code> to the same 4-bit float group-32 scheme with <code class="docutils literal notranslate"><span class="pre">&quot;dynamic&quot;:</span> <span class="pre">true</span></code>.</p>
+<p data-eq="84"><strong>Activation precision.</strong></p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="84"><th class="head"><p>Parameter</p></th>
+<tr class="row-odd" data-eq="85"><th class="head"><p>Checkpoint activation metadata</p></th>
+<th class="head"><p>Intel Arc Pro B60/B70 (Xe2)</p></th>
+<th class="head"><p>Intel CRI (Xe3P)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="86"><td><p>None (weight-only)</p></td>
+<td><p>W4A16 grouped GEMM</p></td>
+<td><p>W4A16 grouped GEMM</p></td>
+</tr>
+<tr class="row-odd" data-eq="87"><td><p>Dynamic group-32 MXFP4</p></td>
+<td><p>W4A16 fallback</p></td>
+<td><p>Native W4A4 grouped GEMM</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="88"><strong>Runtime.</strong> Follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> with SGLang 1.0.1 or later, which includes the split MXFP4 loader from <a class="reference external" href="https://github.com/sgl-project/sglang/pull/35441">sgl-project/sglang#35441</a>. The SGLang 1.0.0 pin in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> does not load this layout, but a plain upgrade to 1.0.1 is not enough yet: <a class="reference external" href="https://github.com/sgl-project/sglang/pull/52002">sgl-project/sglang#52002</a> removed <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penaltylib</span></code>, which the Thinker still imports through <code class="docutils literal notranslate"><span class="pre">sglang_omni/sampling/sampler_compile.py</span></code>. Serving these checkpoints requires the Omni compatibility port that moves to <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penalties</span></code>, which ships with the Omni SGLang 1.0.1 bump. Native W4A4 on CRI also requires a CRI-enabled <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code> build that provides <code class="docutils literal notranslate"><span class="pre">torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm</span></code>.</p>
+<p data-eq="89"><strong>Launch.</strong> Start from the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">multi-XPU text-only launch</span></a> and replace its model path, <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span></code>, and <code class="docutils literal notranslate"><span class="pre">--thinker.gpu</span></code> values (keep <code class="docutils literal notranslate"><span class="pre">--thinker.process</span> <span class="pre">thinker</span></code>). Then add the remaining flags:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="90"><span></span>--text-only<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s1">'[0, 1]'</span><span class="w"> </span><span class="se">\</span>
+--thinker.engine.attention_backend<span class="w"> </span>intel_xpu<span class="w"> </span>--thinker.engine.page_size<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
+--thinker.engine.disable_radix_cache<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--thinker.engine.disable_overlap_schedule<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+--thinker.engine.disable_cuda_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--thinker.engine.cuda_graph_backend_prefill<span class="w"> </span>disabled
+</pre></div>
+</div>
+<p data-eq="91">At startup, check the log for <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">weight-only</span> <span class="pre">MXFP4</span> <span class="pre">MoE</span></code> (W4A16) or <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">native</span> <span class="pre">MXFP4</span> <span class="pre">W4A4</span> <span class="pre">MoE</span></code> (W4A4), then send a text request.</p>
+</section>
+<section id="b-server-readiness">
+<h2 data-eq="92">Server Readiness</h2>
+<p data-eq="93">Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See <a class="reference internal" href="../../../basic_usage/omni.html#server-readiness"><span class="std std-ref">Server Readiness</span></a> for health status, replica coverage, timeout, and the skip option.</p>
+</section>
+<section id="b-input-output-modalities">
+<span id="b-input--output-modalities"></span><h2 data-eq="94">Input / Output Modalities</h2>
+<p data-eq="95">Qwen3-Omni accepts text, image, audio, and video input in both text-only and speech deployments. The <a class="reference internal" href="../../../basic_usage/omni.html#general-usage"><span class="std std-ref">shared request examples</span></a> cover image questions, spoken questions with images or video, and text-and-speech replies. For speech output requirements and text-only server behavior, see <a class="reference internal" href="../../../basic_usage/omni.html#speech-output"><span class="std std-ref">Speech Output</span></a>. Realtime audio negotiation has a separate contract described below.</p>
+<section id="b-sampling-parameters">
+<h3 data-eq="96">Sampling Parameters</h3>
+<p data-eq="97">The <a class="reference internal" href="../../../basic_usage/omni.html#request-parameters"><span class="std std-ref">shared request parameters</span></a> document standard sampling fields, output formats, per-stage overrides, and video controls. The table below lists Qwen3-Omni sampling defaults and its talker-specific fields. Standard sampling parameters apply to the thinker; talker parameters apply when <code class="docutils literal notranslate"><span class="pre">modalities</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="98"><th class="head"><p>Parameter</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Applies to</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<tr class="row-even" data-eq="99"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code> (greedy)</p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<tr class="row-odd" data-eq="100"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<tr class="row-even" data-eq="101"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">-1</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">min_p</span></code></p></td>
+<tr class="row-odd" data-eq="102"><td><p><code class="docutils literal notranslate"><span class="pre">min_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<tr class="row-even" data-eq="103"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="90"><td><p><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">2048</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="91"><td><p><code class="docutils literal notranslate"><span class="pre">talker_temperature</span></code></p></td>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">talker_temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-odd" data-eq="92"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_p</span></code></p></td>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-even" data-eq="93"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_k</span></code></p></td>
+<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">50</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-odd" data-eq="94"><td><p><code class="docutils literal notranslate"><span class="pre">talker_repetition_penalty</span></code></p></td>
+<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">talker_repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.05</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-even" data-eq="95"><td><p><code class="docutils literal notranslate"><span class="pre">talker_max_new_tokens</span></code></p></td>
+<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">talker_max_new_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
@@ -370,22 +421,22 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 </tbody>
 </table>
 </div>
-<p data-eq="96">With <code class="docutils literal notranslate"><span class="pre">use_audio_in_video:</span> <span class="pre">true</span></code>, requests where all videos lack audio use video-only processing; mixing videos with and without audio is rejected. Audio decoding errors are reported.</p>
-<p data-eq="97">For HTTP and SSE errors, see <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p>
+<p data-eq="110">With <code class="docutils literal notranslate"><span class="pre">use_audio_in_video:</span> <span class="pre">true</span></code>, requests where all videos lack audio use video-only processing; mixing videos with and without audio is rejected. Audio decoding errors are reported.</p>
+<p data-eq="111">For HTTP and SSE errors, see <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p>
 </section>
 </section>
 <section id="b-realtime-speech-with-server-side-turn-detection">
-<h2 data-eq="98">Realtime Speech with Server-Side Turn Detection</h2>
-<p data-eq="99">The speech pipeline also streams spoken responses over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, with server-side turn detection and barge-in. Its protocol is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#realtime-on-the-speech-pipeline"><span class="std std-ref">Realtime on the speech pipeline</span></a>; the Session graph that most realtime clients use is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Turn-Based: Qwen3-Omni</span></a>.</p>
+<h2 data-eq="112">Realtime Speech with Server-Side Turn Detection</h2>
+<p data-eq="113">The speech pipeline also streams spoken responses over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, with server-side turn detection and barge-in. Its protocol is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#realtime-on-the-speech-pipeline"><span class="std std-ref">Realtime on the speech pipeline</span></a>; the Session graph that most realtime clients use is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Turn-Based: Qwen3-Omni</span></a>.</p>
 </section>
 <section id="b-qwen3-omni-persistent-session-stages">
-<h2 data-eq="100">Qwen3-Omni persistent session stages</h2>
-<p data-eq="101">The session profile serves Qwen3-Omni as a turn-based realtime voice assistant on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>: a VAD node ends each user turn and the model answers it with the conversation so far. Launching on H100 or H200, settings, the protocol and benchmarking are in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<h2 data-eq="114">Qwen3-Omni persistent session stages</h2>
+<p data-eq="115">The session profile serves Qwen3-Omni as a turn-based realtime voice assistant on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>: a VAD node ends each user turn and the model answers it with the conversation so far. Launching on H100 or H200, settings, the protocol and benchmarking are in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 </section>
 <section id="b-speculative-decoding">
-<h2 data-eq="102">Speculative Decoding</h2>
-<p data-eq="103">The thinker can verify tokens proposed by SpeechSpec’s DFlash draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8</span></code></a> or EAGLE3 draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio</span></code></a>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="104"><span></span><span class="c1"># DFlash: one 8-token block per step</span>
+<h2 data-eq="116">Speculative Decoding</h2>
+<p data-eq="117">The thinker can verify tokens proposed by SpeechSpec’s DFlash draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8</span></code></a> or EAGLE3 draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio</span></code></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="118"><span></span><span class="c1"># DFlash: one 8-token block per step</span>
 sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--text-only<span class="w"> </span><span class="se">\</span>
@@ -407,8 +458,8 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="105">Our DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash</span></code></a> is Apache-2.0 and keeps the thinker’s 65,536-token context, so it needs no <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> cap:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="106"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<p data-eq="119">Our DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash</span></code></a> is Apache-2.0 and keeps the thinker’s 65,536-token context, so it needs no <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> cap:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="120"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--text-only<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
@@ -419,23 +470,23 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </pre></div>
 </div>
 <ul class="simple">
-<li><p data-eq="107"><strong>Acceptance statistics.</strong> Set <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> to include thinker draft statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p></li>
-<li><p data-eq="108"><strong>Context.</strong> SpeechSpec’s drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to reject oversized prompts early.</p></li>
-<li><p class="mk mk-chg" data-mk="b-34388"><strong>Sampling.</strong> On CUDA, DFlash and EAGLE3 with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_eagle_topk</span> <span class="pre">1</span></code> apply <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> exactly as decoding without the draft does; a wider EAGLE3 tree needs <code class="docutils literal notranslate"><span class="pre">repetition_penalty=1</span></code> and <code class="docutils literal notranslate"><span class="pre">presence_penalty=0</span></code>, because the runner takes no ownership of either there. <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash: the scheduler takes the value over at admission, so SGLang’s own relaxed presence never reaches the verify rows, and a prefill after a retraction gets it over the output the request kept. Another model’s chat stage ignores the field as it did before. Use <code class="docutils literal notranslate"><span class="pre">frequency_penalty=0</span></code>. DFlash on CUDA also applies <code class="docutils literal notranslate"><span class="pre">min_p</span></code> exactly. Under EAGLE3 a sampled request needs <code class="docutils literal notranslate"><span class="pre">min_p=0</span></code>, except on CUDA with <code class="docutils literal notranslate"><span class="pre">top_p=1</span></code> and no logprobs, where <code class="docutils literal notranslate"><span class="pre">min_p</span></code> applies exactly; a greedy request keeps <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, in that order, and before top-k, top-p and <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Disable <code class="docutils literal notranslate"><span class="pre">return_hidden_states</span></code>.</p></li>
-<li><p data-eq="109"><strong>Scheduling.</strong> With the DFlash draft, a request server overlaps each verify round with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap EAGLE3. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
-<li><p data-eq="110"><strong>Prefill drain.</strong> With overlap, the scheduler processes every prefill’s result before it chooses the next batch by default, so a new request’s first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.</p></li>
-<li><p data-eq="111"><strong>Preprocessing.</strong> The DFlash command above and <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1958">#1958</a>); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.</p></li>
-<li><p data-eq="112"><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.</p></li>
-<li><p data-eq="113"><strong>Prefill boundary.</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1</span></code> before launch to process a prefill batch’s result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow <code class="docutils literal notranslate"><span class="pre">async_decode_min_batch_size</span></code>.</p></li>
-<li><p data-eq="114"><strong>Execution failure.</strong> A failure during speculative overlap stops the pipeline and fails pending requests.</p></li>
-<li><p data-eq="115"><strong>Speech output.</strong> The commands above serve text only; drop <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker’s final layer is unsupported with a draft; <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code> reads layer 24 of 48.</p></li>
-<li><p data-eq="116"><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
+<li><p data-eq="121"><strong>Acceptance statistics.</strong> Set <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> to include thinker draft statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p></li>
+<li><p data-eq="122"><strong>Context.</strong> SpeechSpec’s drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to reject oversized prompts early.</p></li>
+<li><p class="mk mk-chg" data-mk="b-44776"><strong>Sampling.</strong> On CUDA, DFlash and EAGLE3 with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_eagle_topk</span> <span class="pre">1</span></code> apply <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> exactly as decoding without the draft does; a wider EAGLE3 tree needs <code class="docutils literal notranslate"><span class="pre">repetition_penalty=1</span></code> and <code class="docutils literal notranslate"><span class="pre">presence_penalty=0</span></code>, because the runner takes no ownership of either there. <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash: the scheduler takes the value over at admission, so SGLang’s own relaxed presence never reaches the verify rows, and a prefill after a retraction gets it over the output the request kept. Another model’s chat stage ignores the field as it did before. Use <code class="docutils literal notranslate"><span class="pre">frequency_penalty=0</span></code>. DFlash on CUDA also applies <code class="docutils literal notranslate"><span class="pre">min_p</span></code> exactly. Under EAGLE3 a sampled request needs <code class="docutils literal notranslate"><span class="pre">min_p=0</span></code>, except on CUDA with <code class="docutils literal notranslate"><span class="pre">top_p=1</span></code> and no logprobs, where <code class="docutils literal notranslate"><span class="pre">min_p</span></code> applies exactly; a greedy request keeps <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, in that order, and before top-k, top-p and <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Disable <code class="docutils literal notranslate"><span class="pre">return_hidden_states</span></code>.</p></li>
+<li><p data-eq="123"><strong>Scheduling.</strong> With the DFlash draft, a request server overlaps each verify round with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap EAGLE3. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
+<li><p data-eq="124"><strong>Prefill drain.</strong> With overlap, the scheduler processes every prefill’s result before it chooses the next batch by default, so a new request’s first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.</p></li>
+<li><p data-eq="125"><strong>Preprocessing.</strong> The DFlash command above and <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1958">#1958</a>); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.</p></li>
+<li><p data-eq="126"><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.</p></li>
+<li><p data-eq="127"><strong>Prefill boundary.</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1</span></code> before launch to process a prefill batch’s result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow <code class="docutils literal notranslate"><span class="pre">async_decode_min_batch_size</span></code>.</p></li>
+<li><p data-eq="128"><strong>Execution failure.</strong> A failure during speculative overlap stops the pipeline and fails pending requests.</p></li>
+<li><p data-eq="129"><strong>Speech output.</strong> The commands above serve text only; drop <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker’s final layer is unsupported with a draft; <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code> reads layer 24 of 48.</p></li>
+<li><p data-eq="130"><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
 </ul>
-<p data-eq="117">On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.80 and the draft at 0.80 and 0.68. The <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
-<p data-eq="118">DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
+<p data-eq="131">On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.80 and the draft at 0.80 and 0.68. The <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
+<p data-eq="132">DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="119"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="133"><th class="head"><p>Dataset</p></th>
 <th class="head"><p>Scheduling</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
 <th class="head text-right"><p>4</p></th>
@@ -444,42 +495,42 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="120"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="134"><td><p>MMMU</p></td>
 <td><p>Synchronous</p></td>
 <td class="text-right"><p>1.29x, -41 ms</p></td>
 <td class="text-right"><p>1.31x, -16 ms</p></td>
 <td class="text-right"><p>1.34x, +101 ms</p></td>
 <td class="text-right"><p>1.44x, +68 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="121"><td><p>MMMU</p></td>
+<tr class="row-odd" data-eq="135"><td><p>MMMU</p></td>
 <td><p>Overlap</p></td>
 <td class="text-right"><p>1.43x, +29 ms</p></td>
 <td class="text-right"><p>1.48x, +3 ms</p></td>
 <td class="text-right"><p>1.49x, +62 ms</p></td>
 <td class="text-right"><p>1.65x, +214 ms</p></td>
 </tr>
-<tr class="row-even" data-eq="122"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="136"><td><p>MMMU</p></td>
 <td><p>Default (overlap and drain)</p></td>
 <td class="text-right"><p>1.43x, +2 ms</p></td>
 <td class="text-right"><p>1.43x, -46 ms</p></td>
 <td class="text-right"><p>1.48x, +29 ms</p></td>
 <td class="text-right"><p>1.60x, +118 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="123"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="137"><td><p>MMSU</p></td>
 <td><p>Synchronous</p></td>
 <td class="text-right"><p>0.91x, +0 ms</p></td>
 <td class="text-right"><p>0.89x, +6 ms</p></td>
 <td class="text-right"><p>0.85x, +14 ms</p></td>
 <td class="text-right"><p>0.77x, +29 ms</p></td>
 </tr>
-<tr class="row-even" data-eq="124"><td><p>MMSU</p></td>
+<tr class="row-even" data-eq="138"><td><p>MMSU</p></td>
 <td><p>Overlap</p></td>
 <td class="text-right"><p>0.88x, +3 ms</p></td>
 <td class="text-right"><p>0.88x, +6 ms</p></td>
 <td class="text-right"><p>0.85x, +15 ms</p></td>
 <td class="text-right"><p>0.77x, +36 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="125"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="139"><td><p>MMSU</p></td>
 <td><p>Default (overlap and drain)</p></td>
 <td class="text-right"><p>0.86x, +1 ms</p></td>
 <td class="text-right"><p>0.86x, +2 ms</p></td>
@@ -490,13 +541,13 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </table>
 </div>
 <ul class="simple">
-<li><p data-eq="126"><strong>MMMU.</strong> First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default’s delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.</p></li>
-<li><p data-eq="127"><strong>MMSU.</strong> The answers are short, so the draft does not pay off in any scheduling mode.</p></li>
+<li><p data-eq="140"><strong>MMMU.</strong> First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default’s delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.</p></li>
+<li><p data-eq="141"><strong>MMSU.</strong> The answers are short, so the draft does not pay off in any scheduling mode.</p></li>
 </ul>
-<p data-eq="128">Our draft in a separate run, against the same server without a draft, on one H200 with the default scheduling, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code> on both servers, streamed text and the prefix cache off. MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>, the client’s default. Each cell is the mean of 2 runs per side (no draft, draft, draft, no draft): the throughput ratio, then the first-text p95 difference.</p>
+<p data-eq="142">Our draft in a separate run, against the same server without a draft, on one H200 with the default scheduling, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code> on both servers, streamed text and the prefix cache off. MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>, the client’s default. Each cell is the mean of 2 runs per side (no draft, draft, draft, no draft): the throughput ratio, then the first-text p95 difference.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="129"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="143"><th class="head"><p>Dataset</p></th>
 <th class="head text-right"><p>Accepted per round</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
 <th class="head text-right"><p>4</p></th>
@@ -505,14 +556,14 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="130"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="144"><td><p>MMMU</p></td>
 <td class="text-right"><p>3.47</p></td>
 <td class="text-right"><p>1.60x, +6 ms</p></td>
 <td class="text-right"><p>1.60x, -22 ms</p></td>
 <td class="text-right"><p>1.70x, +0 ms</p></td>
 <td class="text-right"><p>1.81x, -16 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="131"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="145"><td><p>MMSU</p></td>
 <td class="text-right"><p>1.11</p></td>
 <td class="text-right"><p>0.90x, -2 ms</p></td>
 <td class="text-right"><p>1.00x, -6 ms</p></td>
@@ -522,11 +573,11 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tbody>
 </table>
 </div>
-<p data-eq="132">Accuracy matched: MMMU 61.50–66.50% on both sides, MMSU 72.00–72.60% without the draft and 71.90–72.70% with it. MMSU answers are about one token, so no draft can save a decode step there.</p>
-<p data-eq="133">The three drafts side by side, each on one H100 with the same settings: the thinker at <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> 0.92 and <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> 8192, both encoders at 0.03, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>, streamed text and the prefix cache off. Each draft runs against the same server without a draft (no draft, draft, draft, no draft); MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>. Each cell is the throughput ratio.</p>
+<p data-eq="146">Accuracy matched: MMMU 61.50–66.50% on both sides, MMSU 72.00–72.60% without the draft and 71.90–72.70% with it. MMSU answers are about one token, so no draft can save a decode step there.</p>
+<p data-eq="147">The three drafts side by side, each on one H100 with the same settings: the thinker at <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> 0.92 and <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> 8192, both encoders at 0.03, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>, streamed text and the prefix cache off. Each draft runs against the same server without a draft (no draft, draft, draft, no draft); MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>. Each cell is the throughput ratio.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="134"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="148"><th class="head"><p>Dataset</p></th>
 <th class="head"><p>Draft</p></th>
 <th class="head text-right"><p>Accepted per round</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
@@ -536,7 +587,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="135"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="149"><td><p>MMMU</p></td>
 <td><p>Ours</p></td>
 <td class="text-right"><p>3.42</p></td>
 <td class="text-right"><p>1.46x</p></td>
@@ -544,7 +595,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>1.66x</p></td>
 <td class="text-right"><p>1.96x</p></td>
 </tr>
-<tr class="row-odd" data-eq="136"><td><p>MMMU</p></td>
+<tr class="row-odd" data-eq="150"><td><p>MMMU</p></td>
 <td><p>SpeechSpec DFlash</p></td>
 <td class="text-right"><p>2.93</p></td>
 <td class="text-right"><p>1.31x</p></td>
@@ -552,7 +603,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>1.56x</p></td>
 <td class="text-right"><p>1.73x</p></td>
 </tr>
-<tr class="row-even" data-eq="137"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="151"><td><p>MMMU</p></td>
 <td><p>SpeechSpec EAGLE3</p></td>
 <td class="text-right"><p>1.09</p></td>
 <td class="text-right"><p>0.58x</p></td>
@@ -560,7 +611,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.66x</p></td>
 <td class="text-right"><p>0.73x</p></td>
 </tr>
-<tr class="row-odd" data-eq="138"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="152"><td><p>MMSU</p></td>
 <td><p>Ours</p></td>
 <td class="text-right"><p>1.11</p></td>
 <td class="text-right"><p>0.88x</p></td>
@@ -568,7 +619,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.94x</p></td>
 <td class="text-right"><p>0.89x</p></td>
 </tr>
-<tr class="row-even" data-eq="139"><td><p>MMSU</p></td>
+<tr class="row-even" data-eq="153"><td><p>MMSU</p></td>
 <td><p>SpeechSpec DFlash</p></td>
 <td class="text-right"><p>1.47</p></td>
 <td class="text-right"><p>0.83x</p></td>
@@ -576,7 +627,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.91x</p></td>
 <td class="text-right"><p>0.88x</p></td>
 </tr>
-<tr class="row-odd" data-eq="140"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="154"><td><p>MMSU</p></td>
 <td><p>SpeechSpec EAGLE3</p></td>
 <td class="text-right"><p>1.02</p></td>
 <td class="text-right"><p>0.92x</p></td>
@@ -587,30 +638,30 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tbody>
 </table>
 </div>
-<p data-eq="141">On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec’s DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
-<p data-eq="142">The shared speculative sweep, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code>, supports <code class="docutils literal notranslate"><span class="pre">omni/mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni/mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="143"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>omni/mmmu<span class="w"> </span><span class="se">\</span>
+<p data-eq="155">On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec’s DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
+<p data-eq="156">The shared speculative sweep, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code>, supports <code class="docutils literal notranslate"><span class="pre">omni/mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni/mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="157"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>omni/mmmu<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--draft-config<span class="w"> </span>examples/configs/qwen3_omni_dflash.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/sweep/qwen3_omni_dflash_smoke<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2<span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--max-samples<span class="w"> </span><span class="m">4</span><span class="w"> </span>--order<span class="w"> </span>AB<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--skip-gpu-cleanup<span class="w"> </span>--<span class="w"> </span>--dataset-source<span class="w"> </span>zhaochenyang20/mmmu-ci-50<span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">128</span>
 </pre></div>
 </div>
-<p data-eq="144"><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
-<p data-eq="145">The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.</p>
+<p data-eq="158"><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
+<p data-eq="159">The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.</p>
 </section>
 <section id="b-known-limitations">
-<h2 data-eq="146">Known Limitations</h2>
+<h2 data-eq="160">Known Limitations</h2>
 <ul class="simple">
-<li><p data-eq="147"><strong>Use the same frame sampling rate for videos in one request.</strong> This is how many frames the model reads per second, not the original video frame rate. Different sampling rates in the same request cause an error.</p></li>
-<li><p data-eq="148"><strong>Check the deployment layout when using multiple GPUs.</strong> The colocated layout does not support splitting the text-generation model across two GPUs. If you need that setup, choose the disaggregated layout in <a class="reference internal" href="#b-server-configuration"><span class="std std-ref">Server Configuration</span></a>.</p></li>
-<li><p data-eq="149"><strong>Long inputs leave less room for the answer.</strong> The model has a limit on how much input and output it can handle together. If a request is too long, shorten the input or ask for a shorter answer. A long spoken question can also cause the audio reply to stop before the text reply finishes.</p></li>
+<li><p data-eq="161"><strong>Use the same frame sampling rate for videos in one request.</strong> This is how many frames the model reads per second, not the original video frame rate. Different sampling rates in the same request cause an error.</p></li>
+<li><p data-eq="162"><strong>Check the deployment layout when using multiple GPUs.</strong> The colocated layout does not support splitting the text-generation model across two GPUs. If you need that setup, choose the disaggregated layout in <a class="reference internal" href="#b-server-configuration"><span class="std std-ref">Server Configuration</span></a>.</p></li>
+<li><p data-eq="163"><strong>Long inputs leave less room for the answer.</strong> The model has a limit on how much input and output it can handle together. If a request is too long, shorten the input or ask for a shorter answer. A long spoken question can also cause the audio reply to stop before the text reply finishes.</p></li>
 </ul>
 </section>
 <section id="b-advanced-guides">
-<h2 data-eq="150">Advanced Guides</h2>
+<h2 data-eq="164">Advanced Guides</h2>
 <ul class="simple">
-<li><p data-eq="151"><a class="reference internal" href="../../../cookbook/qwen3_omni/tuning.html"><span class="std std-doc">Speech tuning</span></a>: speech chunking, Code2Wav GPU optimizations, and stage placement measurements.</p></li>
+<li><p data-eq="165"><a class="reference internal" href="../../../cookbook/qwen3_omni/tuning.html"><span class="std std-doc">Speech tuning</span></a>: speech chunking, Code2Wav GPU optimizations, and stage placement measurements.</p></li>
 </ul>
 </section>
 </section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-qwen3-omni">
@@ -855,11 +906,11 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </ul>
 </section>
 <section id="h-mxfp4-thinker-experts-on-intel-xpu">
-<h2 class="mk mk-add" data-mk="h-21757">MXFP4 Thinker Experts on Intel XPU</h2>
-<p class="mk mk-add" data-mk="h-21801">Only the Thinker’s routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.</p>
-<p class="mk mk-add" data-mk="h-21981"><strong>Checkpoint.</strong> Export the Thinker’s expert <code class="docutils literal notranslate"><span class="pre">gate_proj</span></code>, <code class="docutils literal notranslate"><span class="pre">up_proj</span></code>, and <code class="docutils literal notranslate"><span class="pre">down_proj</span></code> as compressed-tensors <code class="docutils literal notranslate"><span class="pre">mxfp4-pack-quantized</span></code> with <code class="docutils literal notranslate"><span class="pre">expert_layout:</span> <span class="pre">split</span></code> and group size 32. E8M0 scales must be stored as <code class="docutils literal notranslate"><span class="pre">uint8</span></code>. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not <code class="docutils literal notranslate"><span class="pre">uint8</span></code>, instead of casting them.</p>
-<p class="mk mk-add" data-mk="h-22961">Write <code class="docutils literal notranslate"><span class="pre">config_groups.*.targets</span></code> and <code class="docutils literal notranslate"><span class="pre">ignore</span></code> in checkpoint names (<code class="docutils literal notranslate"><span class="pre">thinker.model.layers...</span></code>). Each stage localizes them before SGLang matches runtime names: a leading <code class="docutils literal notranslate"><span class="pre">thinker.</span></code>, <code class="docutils literal notranslate"><span class="pre">.*thinker\.</span></code>, or <code class="docutils literal notranslate"><span class="pre">(?:thinker\.)?</span></code> (optionally after <code class="docutils literal notranslate"><span class="pre">^</span></code> or inside a leading <code class="docutils literal notranslate"><span class="pre">(?!...).*</span></code> exclusion) is stripped for the Thinker, and a bare <code class="docutils literal notranslate"><span class="pre">thinker\.</span></code> regex matches the whole stage. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all <code class="docutils literal notranslate"><span class="pre">ignore</span></code> for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-24314"><span></span><span class="nt">"quantization_config"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<h2 data-eq="78">MXFP4 Thinker Experts on Intel XPU</h2>
+<p data-eq="79">Only the Thinker’s routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.</p>
+<p data-eq="80"><strong>Checkpoint.</strong> Export the Thinker’s expert <code class="docutils literal notranslate"><span class="pre">gate_proj</span></code>, <code class="docutils literal notranslate"><span class="pre">up_proj</span></code>, and <code class="docutils literal notranslate"><span class="pre">down_proj</span></code> as compressed-tensors <code class="docutils literal notranslate"><span class="pre">mxfp4-pack-quantized</span></code> with <code class="docutils literal notranslate"><span class="pre">expert_layout:</span> <span class="pre">split</span></code> and group size 32. E8M0 scales must be stored as <code class="docutils literal notranslate"><span class="pre">uint8</span></code>. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not <code class="docutils literal notranslate"><span class="pre">uint8</span></code>, instead of casting them.</p>
+<p data-eq="81">Write <code class="docutils literal notranslate"><span class="pre">config_groups.*.targets</span></code> and <code class="docutils literal notranslate"><span class="pre">ignore</span></code> in checkpoint names (<code class="docutils literal notranslate"><span class="pre">thinker.model.layers...</span></code>). Each stage localizes them before SGLang matches runtime names: a leading <code class="docutils literal notranslate"><span class="pre">thinker.</span></code>, <code class="docutils literal notranslate"><span class="pre">.*thinker\.</span></code>, or <code class="docutils literal notranslate"><span class="pre">(?:thinker\.)?</span></code> (optionally after <code class="docutils literal notranslate"><span class="pre">^</span></code> or inside a leading <code class="docutils literal notranslate"><span class="pre">(?!...).*</span></code> exclusion) is stripped for the Thinker, and a bare <code class="docutils literal notranslate"><span class="pre">thinker\.</span></code> regex matches the whole stage. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all <code class="docutils literal notranslate"><span class="pre">ignore</span></code> for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="82"><span></span><span class="nt">"quantization_config"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"quant_method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"compressed-tensors"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mxfp4-pack-quantized"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"expert_layout"</span><span class="p">:</span><span class="w"> </span><span class="s2">"split"</span><span class="p">,</span>
@@ -874,107 +925,107 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <span class="p">}</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-27321">For W4A4, set <code class="docutils literal notranslate"><span class="pre">input_activations</span></code> to the same 4-bit float group-32 scheme with <code class="docutils literal notranslate"><span class="pre">&quot;dynamic&quot;:</span> <span class="pre">true</span></code>.</p>
-<p class="mk mk-add" data-mk="h-27607"><strong>Activation precision.</strong></p>
+<p data-eq="83">For W4A4, set <code class="docutils literal notranslate"><span class="pre">input_activations</span></code> to the same 4-bit float group-32 scheme with <code class="docutils literal notranslate"><span class="pre">&quot;dynamic&quot;:</span> <span class="pre">true</span></code>.</p>
+<p data-eq="84"><strong>Activation precision.</strong></p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-27727"><th class="head"><p>Checkpoint activation metadata</p></th>
+<tr class="row-odd" data-eq="85"><th class="head"><p>Checkpoint activation metadata</p></th>
 <th class="head"><p>Intel Arc Pro B60/B70 (Xe2)</p></th>
 <th class="head"><p>Intel CRI (Xe3P)</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-27933"><td><p>None (weight-only)</p></td>
+<tr class="row-even" data-eq="86"><td><p>None (weight-only)</p></td>
 <td><p>W4A16 grouped GEMM</p></td>
 <td><p>W4A16 grouped GEMM</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-28065"><td><p>Dynamic group-32 MXFP4</p></td>
+<tr class="row-odd" data-eq="87"><td><p>Dynamic group-32 MXFP4</p></td>
 <td><p>W4A16 fallback</p></td>
 <td><p>Native W4A4 grouped GEMM</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-28227"><strong>Runtime.</strong> Follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> with SGLang 1.0.1 or later, which includes the split MXFP4 loader from <a class="reference external" href="https://github.com/sgl-project/sglang/pull/35441">sgl-project/sglang#35441</a>. The SGLang 1.0.0 pin in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> does not load this layout, but a plain upgrade to 1.0.1 is not enough yet: <a class="reference external" href="https://github.com/sgl-project/sglang/pull/52002">sgl-project/sglang#52002</a> removed <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penaltylib</span></code>, which the Thinker still imports through <code class="docutils literal notranslate"><span class="pre">sglang_omni/sampling/sampler_compile.py</span></code>. Serving these checkpoints requires the Omni compatibility port that moves to <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penalties</span></code>, which ships with the Omni SGLang 1.0.1 bump. Native W4A4 on CRI also requires a CRI-enabled <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code> build that provides <code class="docutils literal notranslate"><span class="pre">torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm</span></code>.</p>
-<p class="mk mk-add" data-mk="h-29690"><strong>Launch.</strong> Start from the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">multi-XPU text-only launch</span></a> and replace its model path, <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span></code>, and <code class="docutils literal notranslate"><span class="pre">--thinker.gpu</span></code> values (keep <code class="docutils literal notranslate"><span class="pre">--thinker.process</span> <span class="pre">thinker</span></code>). Then add the remaining flags:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-30377"><span></span>--text-only<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s1">'[0, 1]'</span><span class="w"> </span><span class="se">\</span>
+<p data-eq="88"><strong>Runtime.</strong> Follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> with SGLang 1.0.1 or later, which includes the split MXFP4 loader from <a class="reference external" href="https://github.com/sgl-project/sglang/pull/35441">sgl-project/sglang#35441</a>. The SGLang 1.0.0 pin in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> does not load this layout, but a plain upgrade to 1.0.1 is not enough yet: <a class="reference external" href="https://github.com/sgl-project/sglang/pull/52002">sgl-project/sglang#52002</a> removed <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penaltylib</span></code>, which the Thinker still imports through <code class="docutils literal notranslate"><span class="pre">sglang_omni/sampling/sampler_compile.py</span></code>. Serving these checkpoints requires the Omni compatibility port that moves to <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penalties</span></code>, which ships with the Omni SGLang 1.0.1 bump. Native W4A4 on CRI also requires a CRI-enabled <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code> build that provides <code class="docutils literal notranslate"><span class="pre">torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm</span></code>.</p>
+<p data-eq="89"><strong>Launch.</strong> Start from the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">multi-XPU text-only launch</span></a> and replace its model path, <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span></code>, and <code class="docutils literal notranslate"><span class="pre">--thinker.gpu</span></code> values (keep <code class="docutils literal notranslate"><span class="pre">--thinker.process</span> <span class="pre">thinker</span></code>). Then add the remaining flags:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="90"><span></span>--text-only<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s1">'[0, 1]'</span><span class="w"> </span><span class="se">\</span>
 --thinker.engine.attention_backend<span class="w"> </span>intel_xpu<span class="w"> </span>--thinker.engine.page_size<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
 --thinker.engine.disable_radix_cache<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--thinker.engine.disable_overlap_schedule<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
 --thinker.engine.disable_cuda_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--thinker.engine.cuda_graph_backend_prefill<span class="w"> </span>disabled
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-31317">At startup, check the log for <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">weight-only</span> <span class="pre">MXFP4</span> <span class="pre">MoE</span></code> (W4A16) or <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">native</span> <span class="pre">MXFP4</span> <span class="pre">W4A4</span> <span class="pre">MoE</span></code> (W4A4), then send a text request.</p>
+<p data-eq="91">At startup, check the log for <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">weight-only</span> <span class="pre">MXFP4</span> <span class="pre">MoE</span></code> (W4A16) or <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">Intel</span> <span class="pre">XPU</span> <span class="pre">grouped</span> <span class="pre">GEMM</span> <span class="pre">for</span> <span class="pre">native</span> <span class="pre">MXFP4</span> <span class="pre">W4A4</span> <span class="pre">MoE</span></code> (W4A4), then send a text request.</p>
 </section>
 <section id="h-server-readiness">
-<h2 data-eq="78">Server Readiness</h2>
-<p data-eq="79">Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See <a class="reference internal" href="../../../basic_usage/omni.html#server-readiness"><span class="std std-ref">Server Readiness</span></a> for health status, replica coverage, timeout, and the skip option.</p>
+<h2 data-eq="92">Server Readiness</h2>
+<p data-eq="93">Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See <a class="reference internal" href="../../../basic_usage/omni.html#server-readiness"><span class="std std-ref">Server Readiness</span></a> for health status, replica coverage, timeout, and the skip option.</p>
 </section>
 <section id="h-input-output-modalities">
-<span id="h-input--output-modalities"></span><h2 data-eq="80">Input / Output Modalities</h2>
-<p data-eq="81">Qwen3-Omni accepts text, image, audio, and video input in both text-only and speech deployments. The <a class="reference internal" href="../../../basic_usage/omni.html#general-usage"><span class="std std-ref">shared request examples</span></a> cover image questions, spoken questions with images or video, and text-and-speech replies. For speech output requirements and text-only server behavior, see <a class="reference internal" href="../../../basic_usage/omni.html#speech-output"><span class="std std-ref">Speech Output</span></a>. Realtime audio negotiation has a separate contract described below.</p>
+<span id="h-input--output-modalities"></span><h2 data-eq="94">Input / Output Modalities</h2>
+<p data-eq="95">Qwen3-Omni accepts text, image, audio, and video input in both text-only and speech deployments. The <a class="reference internal" href="../../../basic_usage/omni.html#general-usage"><span class="std std-ref">shared request examples</span></a> cover image questions, spoken questions with images or video, and text-and-speech replies. For speech output requirements and text-only server behavior, see <a class="reference internal" href="../../../basic_usage/omni.html#speech-output"><span class="std std-ref">Speech Output</span></a>. Realtime audio negotiation has a separate contract described below.</p>
 <section id="h-sampling-parameters">
-<h3 data-eq="82">Sampling Parameters</h3>
-<p data-eq="83">The <a class="reference internal" href="../../../basic_usage/omni.html#request-parameters"><span class="std std-ref">shared request parameters</span></a> document standard sampling fields, output formats, per-stage overrides, and video controls. The table below lists Qwen3-Omni sampling defaults and its talker-specific fields. Standard sampling parameters apply to the thinker; talker parameters apply when <code class="docutils literal notranslate"><span class="pre">modalities</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code>.</p>
+<h3 data-eq="96">Sampling Parameters</h3>
+<p data-eq="97">The <a class="reference internal" href="../../../basic_usage/omni.html#request-parameters"><span class="std std-ref">shared request parameters</span></a> document standard sampling fields, output formats, per-stage overrides, and video controls. The table below lists Qwen3-Omni sampling defaults and its talker-specific fields. Standard sampling parameters apply to the thinker; talker parameters apply when <code class="docutils literal notranslate"><span class="pre">modalities</span></code> includes <code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="84"><th class="head"><p>Parameter</p></th>
+<tr class="row-odd" data-eq="98"><th class="head"><p>Parameter</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Applies to</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<tr class="row-even" data-eq="99"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code> (greedy)</p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<tr class="row-odd" data-eq="100"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<tr class="row-even" data-eq="101"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">-1</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">min_p</span></code></p></td>
+<tr class="row-odd" data-eq="102"><td><p><code class="docutils literal notranslate"><span class="pre">min_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<tr class="row-even" data-eq="103"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-odd" data-eq="90"><td><p><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">2048</span></code></p></td>
 <td><p>Thinker</p></td>
 </tr>
-<tr class="row-even" data-eq="91"><td><p><code class="docutils literal notranslate"><span class="pre">talker_temperature</span></code></p></td>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">talker_temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-odd" data-eq="92"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_p</span></code></p></td>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-even" data-eq="93"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_k</span></code></p></td>
+<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">talker_top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">50</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-odd" data-eq="94"><td><p><code class="docutils literal notranslate"><span class="pre">talker_repetition_penalty</span></code></p></td>
+<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">talker_repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.05</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
 </tr>
-<tr class="row-even" data-eq="95"><td><p><code class="docutils literal notranslate"><span class="pre">talker_max_new_tokens</span></code></p></td>
+<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">talker_max_new_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
 <td><p>Talker (audio output only)</p></td>
@@ -982,22 +1033,22 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tbody>
 </table>
 </div>
-<p data-eq="96">With <code class="docutils literal notranslate"><span class="pre">use_audio_in_video:</span> <span class="pre">true</span></code>, requests where all videos lack audio use video-only processing; mixing videos with and without audio is rejected. Audio decoding errors are reported.</p>
-<p data-eq="97">For HTTP and SSE errors, see <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p>
+<p data-eq="110">With <code class="docutils literal notranslate"><span class="pre">use_audio_in_video:</span> <span class="pre">true</span></code>, requests where all videos lack audio use video-only processing; mixing videos with and without audio is rejected. Audio decoding errors are reported.</p>
+<p data-eq="111">For HTTP and SSE errors, see <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p>
 </section>
 </section>
 <section id="h-realtime-speech-with-server-side-turn-detection">
-<h2 data-eq="98">Realtime Speech with Server-Side Turn Detection</h2>
-<p data-eq="99">The speech pipeline also streams spoken responses over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, with server-side turn detection and barge-in. Its protocol is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#realtime-on-the-speech-pipeline"><span class="std std-ref">Realtime on the speech pipeline</span></a>; the Session graph that most realtime clients use is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Turn-Based: Qwen3-Omni</span></a>.</p>
+<h2 data-eq="112">Realtime Speech with Server-Side Turn Detection</h2>
+<p data-eq="113">The speech pipeline also streams spoken responses over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, with server-side turn detection and barge-in. Its protocol is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#realtime-on-the-speech-pipeline"><span class="std std-ref">Realtime on the speech pipeline</span></a>; the Session graph that most realtime clients use is in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Turn-Based: Qwen3-Omni</span></a>.</p>
 </section>
 <section id="h-qwen3-omni-persistent-session-stages">
-<h2 data-eq="100">Qwen3-Omni persistent session stages</h2>
-<p data-eq="101">The session profile serves Qwen3-Omni as a turn-based realtime voice assistant on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>: a VAD node ends each user turn and the model answers it with the conversation so far. Launching on H100 or H200, settings, the protocol and benchmarking are in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<h2 data-eq="114">Qwen3-Omni persistent session stages</h2>
+<p data-eq="115">The session profile serves Qwen3-Omni as a turn-based realtime voice assistant on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>: a VAD node ends each user turn and the model answers it with the conversation so far. Launching on H100 or H200, settings, the protocol and benchmarking are in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#turn-based-qwen3-omni"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 </section>
 <section id="h-speculative-decoding">
-<h2 data-eq="102">Speculative Decoding</h2>
-<p data-eq="103">The thinker can verify tokens proposed by SpeechSpec’s DFlash draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8</span></code></a> or EAGLE3 draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio</span></code></a>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="104"><span></span><span class="c1"># DFlash: one 8-token block per step</span>
+<h2 data-eq="116">Speculative Decoding</h2>
+<p data-eq="117">The thinker can verify tokens proposed by SpeechSpec’s DFlash draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8</span></code></a> or EAGLE3 draft <a class="reference external" href="https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio"><code class="docutils literal notranslate"><span class="pre">yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio</span></code></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="118"><span></span><span class="c1"># DFlash: one 8-token block per step</span>
 sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--text-only<span class="w"> </span><span class="se">\</span>
@@ -1019,8 +1070,8 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="105">Our DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash</span></code></a> is Apache-2.0 and keeps the thinker’s 65,536-token context, so it needs no <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> cap:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="106"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<p data-eq="119">Our DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash</span></code></a> is Apache-2.0 and keeps the thinker’s 65,536-token context, so it needs no <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> cap:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="120"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--text-only<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
@@ -1031,23 +1082,23 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </pre></div>
 </div>
 <ul class="simple">
-<li><p data-eq="107"><strong>Acceptance statistics.</strong> Set <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> to include thinker draft statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p></li>
-<li><p data-eq="108"><strong>Context.</strong> SpeechSpec’s drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to reject oversized prompts early.</p></li>
+<li><p data-eq="121"><strong>Acceptance statistics.</strong> Set <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> to include thinker draft statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p></li>
+<li><p data-eq="122"><strong>Context.</strong> SpeechSpec’s drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to reject oversized prompts early.</p></li>
 <li><p class="mk mk-chg" data-mk="h-44776"><strong>Sampling.</strong> On CUDA, DFlash and EAGLE3 with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_eagle_topk</span> <span class="pre">1</span></code> apply <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> exactly as decoding without the draft does; a wider EAGLE3 tree needs <code class="docutils literal notranslate"><span class="pre">repetition_penalty=1</span></code> and <code class="docutils literal notranslate"><span class="pre">presence_penalty=0</span></code>, because the runner takes no ownership of either there. <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash, and a prefill after a retraction gets it over the output the request kept. Another model’s chat stage ignores the field as it did before. Use <code class="docutils literal notranslate"><span class="pre">frequency_penalty=0</span></code>. Every draft applies <code class="docutils literal notranslate"><span class="pre">min_p</span></code> exactly. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, in that order, and before top-k, top-p and <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Disable <code class="docutils literal notranslate"><span class="pre">return_hidden_states</span></code>.</p></li>
-<li><p data-eq="109"><strong>Scheduling.</strong> With the DFlash draft, a request server overlaps each verify round with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap EAGLE3. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
-<li><p data-eq="110"><strong>Prefill drain.</strong> With overlap, the scheduler processes every prefill’s result before it chooses the next batch by default, so a new request’s first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.</p></li>
-<li><p data-eq="111"><strong>Preprocessing.</strong> The DFlash command above and <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1958">#1958</a>); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.</p></li>
-<li><p data-eq="112"><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.</p></li>
-<li><p data-eq="113"><strong>Prefill boundary.</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1</span></code> before launch to process a prefill batch’s result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow <code class="docutils literal notranslate"><span class="pre">async_decode_min_batch_size</span></code>.</p></li>
-<li><p data-eq="114"><strong>Execution failure.</strong> A failure during speculative overlap stops the pipeline and fails pending requests.</p></li>
-<li><p data-eq="115"><strong>Speech output.</strong> The commands above serve text only; drop <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker’s final layer is unsupported with a draft; <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code> reads layer 24 of 48.</p></li>
-<li><p data-eq="116"><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
+<li><p data-eq="123"><strong>Scheduling.</strong> With the DFlash draft, a request server overlaps each verify round with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap EAGLE3. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
+<li><p data-eq="124"><strong>Prefill drain.</strong> With overlap, the scheduler processes every prefill’s result before it chooses the next batch by default, so a new request’s first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.</p></li>
+<li><p data-eq="125"><strong>Preprocessing.</strong> The DFlash command above and <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1958">#1958</a>); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.</p></li>
+<li><p data-eq="126"><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.</p></li>
+<li><p data-eq="127"><strong>Prefill boundary.</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1</span></code> before launch to process a prefill batch’s result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow <code class="docutils literal notranslate"><span class="pre">async_decode_min_batch_size</span></code>.</p></li>
+<li><p data-eq="128"><strong>Execution failure.</strong> A failure during speculative overlap stops the pipeline and fails pending requests.</p></li>
+<li><p data-eq="129"><strong>Speech output.</strong> The commands above serve text only; drop <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker’s final layer is unsupported with a draft; <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code> reads layer 24 of 48.</p></li>
+<li><p data-eq="130"><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
 </ul>
-<p data-eq="117">On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.80 and the draft at 0.80 and 0.68. The <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
-<p data-eq="118">DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
+<p data-eq="131">On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.80 and the draft at 0.80 and 0.68. The <a class="reference internal" href="../../../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
+<p data-eq="132">DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="119"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="133"><th class="head"><p>Dataset</p></th>
 <th class="head"><p>Scheduling</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
 <th class="head text-right"><p>4</p></th>
@@ -1056,42 +1107,42 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="120"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="134"><td><p>MMMU</p></td>
 <td><p>Synchronous</p></td>
 <td class="text-right"><p>1.29x, -41 ms</p></td>
 <td class="text-right"><p>1.31x, -16 ms</p></td>
 <td class="text-right"><p>1.34x, +101 ms</p></td>
 <td class="text-right"><p>1.44x, +68 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="121"><td><p>MMMU</p></td>
+<tr class="row-odd" data-eq="135"><td><p>MMMU</p></td>
 <td><p>Overlap</p></td>
 <td class="text-right"><p>1.43x, +29 ms</p></td>
 <td class="text-right"><p>1.48x, +3 ms</p></td>
 <td class="text-right"><p>1.49x, +62 ms</p></td>
 <td class="text-right"><p>1.65x, +214 ms</p></td>
 </tr>
-<tr class="row-even" data-eq="122"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="136"><td><p>MMMU</p></td>
 <td><p>Default (overlap and drain)</p></td>
 <td class="text-right"><p>1.43x, +2 ms</p></td>
 <td class="text-right"><p>1.43x, -46 ms</p></td>
 <td class="text-right"><p>1.48x, +29 ms</p></td>
 <td class="text-right"><p>1.60x, +118 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="123"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="137"><td><p>MMSU</p></td>
 <td><p>Synchronous</p></td>
 <td class="text-right"><p>0.91x, +0 ms</p></td>
 <td class="text-right"><p>0.89x, +6 ms</p></td>
 <td class="text-right"><p>0.85x, +14 ms</p></td>
 <td class="text-right"><p>0.77x, +29 ms</p></td>
 </tr>
-<tr class="row-even" data-eq="124"><td><p>MMSU</p></td>
+<tr class="row-even" data-eq="138"><td><p>MMSU</p></td>
 <td><p>Overlap</p></td>
 <td class="text-right"><p>0.88x, +3 ms</p></td>
 <td class="text-right"><p>0.88x, +6 ms</p></td>
 <td class="text-right"><p>0.85x, +15 ms</p></td>
 <td class="text-right"><p>0.77x, +36 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="125"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="139"><td><p>MMSU</p></td>
 <td><p>Default (overlap and drain)</p></td>
 <td class="text-right"><p>0.86x, +1 ms</p></td>
 <td class="text-right"><p>0.86x, +2 ms</p></td>
@@ -1102,13 +1153,13 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </table>
 </div>
 <ul class="simple">
-<li><p data-eq="126"><strong>MMMU.</strong> First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default’s delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.</p></li>
-<li><p data-eq="127"><strong>MMSU.</strong> The answers are short, so the draft does not pay off in any scheduling mode.</p></li>
+<li><p data-eq="140"><strong>MMMU.</strong> First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default’s delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.</p></li>
+<li><p data-eq="141"><strong>MMSU.</strong> The answers are short, so the draft does not pay off in any scheduling mode.</p></li>
 </ul>
-<p data-eq="128">Our draft in a separate run, against the same server without a draft, on one H200 with the default scheduling, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code> on both servers, streamed text and the prefix cache off. MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>, the client’s default. Each cell is the mean of 2 runs per side (no draft, draft, draft, no draft): the throughput ratio, then the first-text p95 difference.</p>
+<p data-eq="142">Our draft in a separate run, against the same server without a draft, on one H200 with the default scheduling, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code> on both servers, streamed text and the prefix cache off. MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>, the client’s default. Each cell is the mean of 2 runs per side (no draft, draft, draft, no draft): the throughput ratio, then the first-text p95 difference.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="129"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="143"><th class="head"><p>Dataset</p></th>
 <th class="head text-right"><p>Accepted per round</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
 <th class="head text-right"><p>4</p></th>
@@ -1117,14 +1168,14 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="130"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="144"><td><p>MMMU</p></td>
 <td class="text-right"><p>3.47</p></td>
 <td class="text-right"><p>1.60x, +6 ms</p></td>
 <td class="text-right"><p>1.60x, -22 ms</p></td>
 <td class="text-right"><p>1.70x, +0 ms</p></td>
 <td class="text-right"><p>1.81x, -16 ms</p></td>
 </tr>
-<tr class="row-odd" data-eq="131"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="145"><td><p>MMSU</p></td>
 <td class="text-right"><p>1.11</p></td>
 <td class="text-right"><p>0.90x, -2 ms</p></td>
 <td class="text-right"><p>1.00x, -6 ms</p></td>
@@ -1134,11 +1185,11 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tbody>
 </table>
 </div>
-<p data-eq="132">Accuracy matched: MMMU 61.50–66.50% on both sides, MMSU 72.00–72.60% without the draft and 71.90–72.70% with it. MMSU answers are about one token, so no draft can save a decode step there.</p>
-<p data-eq="133">The three drafts side by side, each on one H100 with the same settings: the thinker at <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> 0.92 and <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> 8192, both encoders at 0.03, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>, streamed text and the prefix cache off. Each draft runs against the same server without a draft (no draft, draft, draft, no draft); MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>. Each cell is the throughput ratio.</p>
+<p data-eq="146">Accuracy matched: MMMU 61.50–66.50% on both sides, MMSU 72.00–72.60% without the draft and 71.90–72.70% with it. MMSU answers are about one token, so no draft can save a decode step there.</p>
+<p data-eq="147">The three drafts side by side, each on one H100 with the same settings: the thinker at <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> 0.92 and <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> 8192, both encoders at 0.03, <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>, streamed text and the prefix cache off. Each draft runs against the same server without a draft (no draft, draft, draft, no draft); MMMU uses its first 200 samples and MMSU the first 500 of <code class="docutils literal notranslate"><span class="pre">ddwang2000/MMSU</span></code>. Each cell is the throughput ratio.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="134"><th class="head"><p>Dataset</p></th>
+<tr class="row-odd" data-eq="148"><th class="head"><p>Dataset</p></th>
 <th class="head"><p>Draft</p></th>
 <th class="head text-right"><p>Accepted per round</p></th>
 <th class="head text-right"><p>Concurrency 1</p></th>
@@ -1148,7 +1199,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="135"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="149"><td><p>MMMU</p></td>
 <td><p>Ours</p></td>
 <td class="text-right"><p>3.42</p></td>
 <td class="text-right"><p>1.46x</p></td>
@@ -1156,7 +1207,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>1.66x</p></td>
 <td class="text-right"><p>1.96x</p></td>
 </tr>
-<tr class="row-odd" data-eq="136"><td><p>MMMU</p></td>
+<tr class="row-odd" data-eq="150"><td><p>MMMU</p></td>
 <td><p>SpeechSpec DFlash</p></td>
 <td class="text-right"><p>2.93</p></td>
 <td class="text-right"><p>1.31x</p></td>
@@ -1164,7 +1215,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>1.56x</p></td>
 <td class="text-right"><p>1.73x</p></td>
 </tr>
-<tr class="row-even" data-eq="137"><td><p>MMMU</p></td>
+<tr class="row-even" data-eq="151"><td><p>MMMU</p></td>
 <td><p>SpeechSpec EAGLE3</p></td>
 <td class="text-right"><p>1.09</p></td>
 <td class="text-right"><p>0.58x</p></td>
@@ -1172,7 +1223,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.66x</p></td>
 <td class="text-right"><p>0.73x</p></td>
 </tr>
-<tr class="row-odd" data-eq="138"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="152"><td><p>MMSU</p></td>
 <td><p>Ours</p></td>
 <td class="text-right"><p>1.11</p></td>
 <td class="text-right"><p>0.88x</p></td>
@@ -1180,7 +1231,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.94x</p></td>
 <td class="text-right"><p>0.89x</p></td>
 </tr>
-<tr class="row-even" data-eq="139"><td><p>MMSU</p></td>
+<tr class="row-even" data-eq="153"><td><p>MMSU</p></td>
 <td><p>SpeechSpec DFlash</p></td>
 <td class="text-right"><p>1.47</p></td>
 <td class="text-right"><p>0.83x</p></td>
@@ -1188,7 +1239,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <td class="text-right"><p>0.91x</p></td>
 <td class="text-right"><p>0.88x</p></td>
 </tr>
-<tr class="row-odd" data-eq="140"><td><p>MMSU</p></td>
+<tr class="row-odd" data-eq="154"><td><p>MMSU</p></td>
 <td><p>SpeechSpec EAGLE3</p></td>
 <td class="text-right"><p>1.02</p></td>
 <td class="text-right"><p>0.92x</p></td>
@@ -1199,33 +1250,33 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </tbody>
 </table>
 </div>
-<p data-eq="141">On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec’s DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
-<p data-eq="142">The shared speculative sweep, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code>, supports <code class="docutils literal notranslate"><span class="pre">omni/mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni/mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="143"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>omni/mmmu<span class="w"> </span><span class="se">\</span>
+<p data-eq="155">On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec’s DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
+<p data-eq="156">The shared speculative sweep, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code>, supports <code class="docutils literal notranslate"><span class="pre">omni/mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni/mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="157"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>omni/mmmu<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--draft-config<span class="w"> </span>examples/configs/qwen3_omni_dflash.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/sweep/qwen3_omni_dflash_smoke<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2<span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--max-samples<span class="w"> </span><span class="m">4</span><span class="w"> </span>--order<span class="w"> </span>AB<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--skip-gpu-cleanup<span class="w"> </span>--<span class="w"> </span>--dataset-source<span class="w"> </span>zhaochenyang20/mmmu-ci-50<span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">128</span>
 </pre></div>
 </div>
-<p data-eq="144"><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
-<p data-eq="145">The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.</p>
+<p data-eq="158"><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
+<p data-eq="159">The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.</p>
 </section>
 <section id="h-known-limitations">
-<h2 data-eq="146">Known Limitations</h2>
+<h2 data-eq="160">Known Limitations</h2>
 <ul class="simple">
-<li><p data-eq="147"><strong>Use the same frame sampling rate for videos in one request.</strong> This is how many frames the model reads per second, not the original video frame rate. Different sampling rates in the same request cause an error.</p></li>
-<li><p data-eq="148"><strong>Check the deployment layout when using multiple GPUs.</strong> The colocated layout does not support splitting the text-generation model across two GPUs. If you need that setup, choose the disaggregated layout in <a class="reference internal" href="#h-server-configuration"><span class="std std-ref">Server Configuration</span></a>.</p></li>
-<li><p data-eq="149"><strong>Long inputs leave less room for the answer.</strong> The model has a limit on how much input and output it can handle together. If a request is too long, shorten the input or ask for a shorter answer. A long spoken question can also cause the audio reply to stop before the text reply finishes.</p></li>
+<li><p data-eq="161"><strong>Use the same frame sampling rate for videos in one request.</strong> This is how many frames the model reads per second, not the original video frame rate. Different sampling rates in the same request cause an error.</p></li>
+<li><p data-eq="162"><strong>Check the deployment layout when using multiple GPUs.</strong> The colocated layout does not support splitting the text-generation model across two GPUs. If you need that setup, choose the disaggregated layout in <a class="reference internal" href="#h-server-configuration"><span class="std std-ref">Server Configuration</span></a>.</p></li>
+<li><p data-eq="163"><strong>Long inputs leave less room for the answer.</strong> The model has a limit on how much input and output it can handle together. If a request is too long, shorten the input or ask for a shorter answer. A long spoken question can also cause the audio reply to stop before the text reply finishes.</p></li>
 </ul>
 </section>
 <section id="h-advanced-guides">
-<h2 data-eq="150">Advanced Guides</h2>
+<h2 data-eq="164">Advanced Guides</h2>
 <ul class="simple">
-<li><p data-eq="151"><a class="reference internal" href="../../../cookbook/qwen3_omni/tuning.html"><span class="std std-doc">Speech tuning</span></a>: speech chunking, Code2Wav GPU optimizations, and stage placement measurements.</p></li>
+<li><p data-eq="165"><a class="reference internal" href="../../../cookbook/qwen3_omni/tuning.html"><span class="std std-doc">Speech tuning</span></a>: speech chunking, Code2Wav GPU optimizations, and stage placement measurements.</p></li>
 </ul>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-44776", "b-34388"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-44776", "b-44776"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};

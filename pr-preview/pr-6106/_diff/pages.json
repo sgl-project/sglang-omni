@@ -19,15 +19,9 @@
       "removed": 1
     },
     {
-      "page": "cookbook/nemotron3_5_asr.html",
-      "title": "Nemotron 3.5 ASR",
-      "added": 9,
-      "removed": 0
-    },
-    {
       "page": "cookbook/qwen3_omni.html",
       "title": "Qwen3-Omni",
-      "added": 21,
+      "added": 1,
       "removed": 1
     },
     {
@@ -35,18 +29,6 @@
       "title": "Qwen3-TTS Reference",
       "added": 1,
       "removed": 1
-    },
-    {
-      "page": "cookbook/sophon_realtime.html",
-      "title": "Sophon-Realtime",
-      "added": 13,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/zonos3.html",
-      "title": "Zonos3",
-      "added": 25,
-      "removed": 59
     },
     {
       "page": "developer_reference/asr_bench.html",
