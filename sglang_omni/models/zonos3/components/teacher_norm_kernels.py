@@ -109,7 +109,7 @@ def residual_layer_norm(
     The sum is update * update_scale + residual in residual's dtype, or residual itself without an update; norms are float32, and SiLU, when applied, acts on the first norm's float32 output. Non-CUDA tensors run the same math in torch ops.
     """
     width = residual.shape[-1]
-    if residual.is_cuda:
+    if residual.device.type == "cuda":
         if update is None:
             sum_states = residual
         else:

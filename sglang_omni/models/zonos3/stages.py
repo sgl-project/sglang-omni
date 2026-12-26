@@ -60,7 +60,7 @@ def create_preprocessing_executor(
     reference_encoder = Zonos3CodecEncoder.from_model_directory(
         snapshot_directory, encoder_device
     )
-    if reference_encoder.input_conv.weight.is_cuda:
+    if reference_encoder.input_conv.weight.device.type == "cuda":
         reference_encoder.capture_encode_graphs()
     else:
         pass

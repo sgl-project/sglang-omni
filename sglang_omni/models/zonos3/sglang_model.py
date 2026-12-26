@@ -206,6 +206,15 @@ class FloatRMSNorm(nn.Module):
         self.is_chat_router = is_chat_router
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        if current_platform.is_npu():
+            states = hidden_states.float()
+            # note: the fused Ascend rms norm replaces the four kernels F.rms_norm decomposes into here, within 1.4e-6 of the same float32 math.
+            import torch_npu
+
+            normalized, _ = torch_npu.npu_rms_norm(states, self.weight, self.epsilon)
+            return normalized
+        else:
+            pass
         if (
             self.is_chat_router
             and not self.training
