@@ -438,7 +438,7 @@ class BrowserActions:
             session = await page.context.new_cdp_session(page)
             try:
                 # By now the next request may be opening a page, and the stop would cancel that.
-                if not late:
+                if not late and not self.is_superseded:
                     # The reply may come after the wait below has ended.
                     sent = True
                     await session.send("Page.stopLoading")

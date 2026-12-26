@@ -536,7 +536,12 @@ class Routing:
         self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.delegate_received_at = None
+        previous_executor = self.executor
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        if previous_executor is not None and previous_executor is not self.executor:
+            previous_executor.is_superseded = True
+        else:
+            pass
         self.executor.click_count = click_count
         if self.composing:
             self.executor.may_act.clear()
