@@ -15,22 +15,32 @@ from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.models.llada2_uni.cfg_attention_backend import (
-    CFG_ATTENTION_BACKEND,
-    register_llada2_cfg_flashinfer_backend,
-)
-from sglang_omni.models.llada2_uni.cfg_attention_backend_triton import (
-    TRITON_CFG_ATTENTION_BACKEND,
-    register_llada2_cfg_triton_backend,
-)
-from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
 from sglang_omni.models.llada2_uni.request_builders import (
     make_dllm_thinker_scheduler_adapters,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.dllm_scheduler import DllmScheduler
 from sglang_omni.vendor.sglang.server_args import override_server_args
+
+ASCEND_ATTENTION_BACKEND = "ascend"
+
+
+def cfg_backends() -> tuple[str, str]:
+    """FlashInfer and Triton backend names, imported only off Ascend.
+
+    Both modules pull in a CUDA-only attention stack at import time, so the
+    NPU build can never reach them.
+    """
+    from sglang_omni.models.llada2_uni.cfg_attention_backend import (
+        CFG_ATTENTION_BACKEND,
+    )
+    from sglang_omni.models.llada2_uni.cfg_attention_backend_triton import (
+        TRITON_CFG_ATTENTION_BACKEND,
+    )
+
+    return CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND
 
 
 def register_llada2_uni_cfg() -> None:
@@ -38,9 +48,40 @@ def register_llada2_uni_cfg() -> None:
 
     The text-only LowConfidence variant does not need this registration.
     """
+    from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
+
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
+    if current_platform.is_npu():
+        # The ascend attention backend is frozen by NPU argument resolution;
+        # the CFG variant is injected by wrapping its factory instead.
+        from sglang_omni.models.llada2_uni.cfg_attention_ascend import (
+            register_llada2_cfg_ascend_backend,
+        )
+
+        register_llada2_cfg_ascend_backend()
+        return
+    else:
+        pass
+    from sglang_omni.models.llada2_uni.cfg_attention_backend import (
+        register_llada2_cfg_flashinfer_backend,
+    )
+    from sglang_omni.models.llada2_uni.cfg_attention_backend_triton import (
+        register_llada2_cfg_triton_backend,
+    )
+
     register_llada2_cfg_flashinfer_backend()
     register_llada2_cfg_triton_backend()
+
+
+def cfg_attention_backend_name(device_type: str | None = None) -> str:
+    """Attention backend that satisfies the LowConfidenceCFG contract."""
+    if current_platform.is_npu():
+        return ASCEND_ATTENTION_BACKEND
+    else:
+        pass
+    flashinfer_backend, triton_backend = cfg_backends()
+
+    return triton_backend if device_type == "xpu" else flashinfer_backend
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -50,13 +91,16 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg()
-    if any(
-        backend not in (CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND)
-        for backend in attention_backends_of(cfg)
-    ):
+    allowed = {cfg_attention_backend_name()}
+    if not current_platform.is_npu():
+        allowed.add(cfg_backends()[1])
+    else:
+        pass
+    unexpected = sorted(set(attention_backends_of(cfg)) - allowed)
+    if unexpected:
         raise ValueError(
-            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
-            f"{TRITON_CFG_ATTENTION_BACKEND}"
+            f"LowConfidenceCFG requires {' or '.join(sorted(allowed))}, "
+            f"not {', '.join(unexpected)}"
         )
     else:
         pass
@@ -65,11 +109,12 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     if (
-        TRITON_CFG_ATTENTION_BACKEND in attention_backends_of(cfg)
+        not current_platform.is_npu()
+        and cfg_backends()[1] in attention_backends_of(cfg)
         and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
     ):
         raise ValueError(
-            f"{TRITON_CFG_ATTENTION_BACKEND} masks CFG padding only in eager "
+            f"{cfg_backends()[1]} masks CFG padding only in eager "
             "mode; set disable_cuda_graph=true"
         )
     else:
