@@ -1,6 +1,6 @@
 """Compare screenshot-only and accessible desktop actions after buttons swap.
 
-From examples/sglive: DESKTOP=1 python -m bench.desktop_layout MODEL
+From examples/sglive: python -m bench.desktop_layout MODEL
 Each request is independent. Coordinates use the executor's 0-1000 scale.
 Only synthetic images and prompts are sent. No desktop actions are executed.
 """
@@ -13,8 +13,14 @@ import time
 from collections.abc import Iterator
 
 import httpx
-from gateway.executor import DESKTOP, SYSTEM_PROMPT, parse_action
+from gateway import config
 from PIL import Image, ImageDraw, ImageFont
+
+if __name__ == "__main__":
+    config.settings = config.settings.model_copy(update={"desktop": True})
+
+from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 
 BUTTONS = ("Save", "Cancel")
 BOXES = ((60, 100, 280, 180), (360, 100, 580, 180))
@@ -105,8 +111,6 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("--url", default="http://127.0.0.1:28900/v1")
     args = parser.parse_args()
-    if not DESKTOP:
-        parser.error("Set DESKTOP=1 to load the desktop prompt")
     with httpx.Client(timeout=60, trust_env=False) as client:
         for row in run(client, args.model, args.url):
             print(json.dumps(row), flush=True)
