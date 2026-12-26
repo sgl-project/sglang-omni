@@ -17,6 +17,7 @@ import os
 import queue as _queue_mod
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -286,7 +287,7 @@ class Stage:
                 pass
 
         self.running = False
-        self.aborted: set[str] = set()
+        self.aborted: OrderedDict[str, None] = OrderedDict()
         self.completed_requests: dict[str, int] = {}
         self.request_generations: dict[str, int] = {}
         self.active_requests: set[str] = set()
@@ -3613,13 +3614,12 @@ class Stage:
         return False
 
     @staticmethod
-    def record_bounded_request_id(ids: set[str], request_id: str) -> None:
-        ids.add(request_id)
+    def record_bounded_request_id(ids: OrderedDict[str, None], request_id: str) -> None:
+        ids[request_id] = None
+        ids.move_to_end(request_id)
         if len(ids) > 10000:
-            excess = len(ids) - 5000
-            it = iter(ids)
-            to_remove = [next(it) for _ in range(excess)]
-            ids -= set(to_remove)
+            for _ in range(len(ids) - 5000):
+                ids.popitem(last=False)
         else:
             pass
 

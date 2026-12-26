@@ -123,7 +123,7 @@ func TestLLMDebugViewCache(t *testing.T) {
 	if got := a.llmDebugModel(); !got.Edited {
 		t.Fatal("prompt edit cache was not invalidated")
 	}
-	a.llmDbg.preset = "Ask"
+	a.llmDbg.preset = "Rewrite"
 	if got := a.llmDebugModel(); !got.Instruction || got.SavedPrompt != "Rewrite saved" {
 		t.Fatalf("preset cache was not invalidated: %+v", got)
 	}

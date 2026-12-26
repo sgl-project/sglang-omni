@@ -16,7 +16,7 @@ from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched
+from patching import patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -110,7 +110,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
         self.page.on = MagicMock()
         self.page.remove_listener = MagicMock()
         self.page.is_closed = MagicMock(return_value=False)

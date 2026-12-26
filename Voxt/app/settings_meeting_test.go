@@ -112,7 +112,7 @@ func TestMeetingSettingsAutomaticNamesGatedModel(t *testing.T) {
 	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: Qwen3-ASR 1.7B (8bit))" {
 		t.Errorf("main ja: %q", got)
 	}
-	if got := a.usedBy(local.ASR, models.ASRAccurate); got != "Used by Transcribe, Translate, Ask, Meetings" {
+	if got := a.usedBy(local.ASR, models.ASRAccurate); got != "Used by Transcribe, Translate, Rewrite, Meetings" {
 		t.Errorf("main ja Used by = %q", got)
 	}
 	a.prefs.Features.Meeting.Lang = "zh"

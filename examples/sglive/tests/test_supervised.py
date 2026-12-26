@@ -373,6 +373,30 @@ def test_a_request_shape_replaces_the_sglang_fields(
     }
 
 
+@pytest.mark.parametrize("is_known_to_voxt", [False, True])
+@pytest.mark.parametrize(
+    ("model", "temperature"),
+    [
+        ("kimi-k3", None),
+        ("kimi-k3.1-pro", None),
+        ("moonshotai/Kimi-K3", None),
+        ("kimi-k2.6", 0),
+        ("Qwen/Qwen3.8-27B", 0),
+    ],
+)
+def test_kimi_k3_gets_no_temperature(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    temperature: int | None,
+    is_known_to_voxt: bool,
+) -> None:
+    """Moonshot answers with an error to any temperature but 1 for Kimi K3."""
+    shape = config.RequestShape() if is_known_to_voxt else None
+    monkeypatch.setattr(config, "request_shape", shape)
+    body = with_reasoning(line_body(model, "image", "text"), "low")
+    assert body.get("temperature") == temperature
+
+
 @pytest.mark.parametrize("temperature", [None, 1])
 def test_a_request_shape_keeps_its_token_field_for_openai_models(
     monkeypatch: pytest.MonkeyPatch, temperature: int | None
