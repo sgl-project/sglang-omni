@@ -17,7 +17,7 @@ from gateway.session import options, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.listen_ahead import AsrPartials, ListenAhead
 from gateway.session.memory import EventKind
-from patching import judge_by, patched
+from patching import judge_by, patched, unfocused_page
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -55,7 +55,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.patch("executor", "DRAFT_STEPS", False)
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
         self.page.screenshot.return_value = jpeg(100)
         # Nothing focused: no label, no form, not disabled.
         self.page.evaluate.return_value = ["", False, False]

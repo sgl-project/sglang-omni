@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -127,7 +127,7 @@
           {
             "id": "mouseMiddle",
             "title": "Middle mouse + fn ⇧",
-            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to ask. Mouse shortcuts need Accessibility."
+            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to rewrite. Mouse shortcuts need Accessibility."
           },
           {
             "id": "",
@@ -222,7 +222,7 @@
           "feature": "rewrite",
           "index": 0,
           "while_recording": false,
-          "title": "Ask",
+          "title": "Rewrite",
           "icon": "rewrite",
           "key_text": "A",
           "trigger_text": "Tap",
@@ -230,12 +230,12 @@
           "triggers": true,
           "key": {
             "id": "rewrite/0",
-            "label": "Ask",
+            "label": "Rewrite",
             "text": "A"
           },
           "second": {
             "id": "rewrite/0/second",
-            "label": "Shortcut 1: Ask",
+            "label": "Shortcut 1: Rewrite",
             "text": "A"
           },
           "has_shortcut": true,
@@ -367,7 +367,7 @@
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",
-          "label": "Ask",
+          "label": "Rewrite",
           "text": ""
         },
         "transcribe": {

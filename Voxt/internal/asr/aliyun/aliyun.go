@@ -53,6 +53,9 @@ const (
 // they take 8 kHz audio only and Voxt records at 16 kHz (New refuses
 // them).
 var Models = []string{
+	// Qwen3 ASR HTTP (chat/completions with native system context biasing).
+	"qwen3-asr-flash",
+	"qwen3-asr-flash-2025-09-08",
 	// Qwen-Audio ASR streaming (inference protocol, inline hot words).
 	"qwen-audio-3.0-asr-flash-streaming",
 	// Qwen3 ASR realtime (realtime protocol).
@@ -67,6 +70,49 @@ var Models = []string{
 	// Paraformer realtime (inference protocol).
 	"paraformer-realtime-v2",
 	"paraformer-realtime-v1",
+}
+
+// ChatCompletionsDefaultEndpoint is DashScope's OpenAI-compatible HTTP endpoint
+// used by non-realtime Qwen3 ASR models (qwen3-asr-flash).
+const ChatCompletionsDefaultEndpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+// IsHTTPChatModel reports whether model uses DashScope's HTTP chat/completions
+// input_audio endpoint (e.g. qwen3-asr-flash) rather than WebSocket streaming.
+func IsHTTPChatModel(model string) bool {
+	n := norm(model)
+	return strings.HasPrefix(n, "qwen3-asr-flash") && !strings.Contains(n, "realtime")
+}
+
+// ChatCompletionsEndpoint normalizes a DashScope endpoint (empty, bare host,
+// ws/wss inference/realtime URL, or HTTP compatible-mode root) into the
+// /compatible-mode/v1/chat/completions HTTP(S) URL.
+func ChatCompletionsEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ChatCompletionsDefaultEndpoint
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "wss":
+		u.Scheme = "https"
+	case "ws":
+		u.Scheme = "http"
+	}
+	low := strings.ToLower(strings.TrimRight(u.Path, "/"))
+	switch {
+	case strings.HasSuffix(low, "/chat/completions"):
+		// Keep explicit chat completions path as-is.
+	case low == "", strings.HasPrefix(low, "/api-ws/"), strings.HasPrefix(low, "/api/v1/"):
+		u.Path = "/compatible-mode/v1/chat/completions"
+	case strings.HasSuffix(low, "/compatible-mode/v1"), strings.HasSuffix(low, "/v1"):
+		u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
+	}
+	u.RawPath = ""
+	u.RawQuery = ""
+	return u.String()
 }
 
 // Protocol is the wire protocol a model speaks.

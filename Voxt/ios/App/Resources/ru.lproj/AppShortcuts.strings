@@ -1,0 +1,13 @@
+"Ask ${applicationName} about ${window}" = "Спросить ${applicationName} за ${window}";
+"Ask a question about my summary in ${applicationName}" = "Задать вопрос о сводке в ${applicationName}";
+"Ask my recent voice memory in ${applicationName}" = "Спросить недавнюю голосовую память в ${applicationName}";
+"Get my latest summary from ${applicationName}" = "Получить последнюю сводку из ${applicationName}";
+"Get my latest transcript from ${applicationName}" = "Получить последнюю расшифровку из ${applicationName}";
+"Record a voice note in ${applicationName}" = "Записать голосовую заметку в ${applicationName}";
+"Record with ${applicationName}" = "Записать через ${applicationName}";
+"Start recording with ${applicationName}" = "Начать запись в ${applicationName}";
+"Stop recording in ${applicationName}" = "Остановить запись в ${applicationName}";
+"Summarize my latest recording in ${applicationName}" = "Обобщить последнюю запись в ${applicationName}";
+"Summarize today's recordings in ${applicationName}" = "Подвести итог сегодняшних записей в ${applicationName}";
+"Toggle recording in ${applicationName}" = "Переключить запись в ${applicationName}";
+"Use ${applicationName} to start recording" = "Использовать ${applicationName} для начала записи";

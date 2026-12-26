@@ -38,7 +38,7 @@
     "card": {
       "id": "shot42",
       "kind": "rewrite",
-      "title": "提问",
+      "title": "改写",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "就此提问 R",
