@@ -310,7 +310,7 @@ def parse_action(line: str) -> dict:
             "key": hold_match.group(1),
             "ms": int(hold_match.group(2)),
         }
-    elif kind in ("progress", "question"):
+    elif kind in ("progress", "question", "note"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
         else:
@@ -319,14 +319,13 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind in ("goto", "type", "append", "note", "done"):
+    elif kind in ("goto", "type", "append", "done"):
         return {
             "action": kind,
             {
                 "goto": "url",
                 "type": "text",
                 "append": "text",
-                "note": "text",
                 "done": "answer",
             }[kind]: rest,
         }
