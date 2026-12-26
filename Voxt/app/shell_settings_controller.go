@@ -141,6 +141,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.syncHotkeys()          // session_hotkeys.go
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
+		if !reflect.DeepEqual(old.Features.Rewrite.Hotkeys, new.Features.Rewrite.Hotkeys) {
+			a.overlaySync() // Refresh the open card's follow-up and microphone hints.
+		}
 	}
 	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
