@@ -171,6 +171,23 @@ The SGLive gateway (VoxtNew.app/Contents/Resources/sglive)
     the file itself. PyObjC (Copyright Ronald Oussoren and others) is
     MIT, with its text in the folders of its Cocoa and Quartz packages.
 
+The SGLive gateway on Windows (<install dir>/sglive)
+  scripts/build-sglive-windows.sh builds it from the same sources, with the
+  same build of CPython for Windows (its licence is sglive/LICENSE.txt) and
+  the Python packages of scripts/sglive/requirements-windows.txt, unmodified
+  but for the parts that are left out; anthropic is in sglive/python312.zip.
+  Each has its licence in its
+  .dist-info folder in sglive/Lib/site-packages. Beyond what the one for the
+  Mac carries, there are:
+  - pynput 1.8.2, Copyright Moses Palmér, GNU Lesser General Public License
+    v3 (in its .dist-info folder; the GNU General Public License v3 that it
+    refers to is LICENSES/sglive-windows/gpl-3.0.txt, copied to
+    sglive/licenses). It is there as its source files, which can be
+    replaced by a changed version
+  - Tcl and Tk 8.6 (sglive/tcl/tk8.6/license.terms holds the terms of both)
+  - the Microsoft Visual C++ runtime (vcruntime140.dll, vcruntime140_1.dll),
+    redistributed with CPython
+
 The Omni native runtime on Windows (<install dir>/omni)
   bin/qwen3_asr_server.exe (and its copy bin/silero_vad_server.exe) is
   built from the same sources on MLX's CUDA backend by
