@@ -1,20 +1,59 @@
 package main
 
 import (
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-type settingsTasksViewState struct {
-	Address string                      `json:"address,omitempty"`
-	Model   string                      `json:"model,omitempty"`
-	Models  []settingsLanguageViewState `json:"models,omitempty"`
-	Busy    bool                        `json:"busy,omitempty"`
-	Folder  string                      `json:"folder"`
-	Ask     bool                        `json:"ask"`
-	Capsule bool                        `json:"capsule,omitempty"`
-	Backup  bool                        `json:"backup,omitempty"`
+type taskComputerSetup struct {
+	serial   uint64
+	awaiting string
+	Failed   bool `json:"failed,omitempty"`
+	Checking bool `json:"checking,omitempty"`
+	Checked  bool `json:"checked,omitempty"`
+	Access   bool `json:"access,omitempty"`
+	Screen   bool `json:"screen,omitempty"`
 }
 
-func buildSettingsTasksViewState(f settings.Features, folder string) settingsTasksViewState {
-	return settingsTasksViewState{Folder: folder, Ask: f.TaskAsk, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+type settingsTasksViewState struct {
+	Setup          *taskComputerSetup          `json:"setup,omitempty"`
+	Extension      bool                        `json:"extension,omitempty"`
+	RememberMail   bool                        `json:"remember_mail,omitempty"`
+	Computer       bool                        `json:"computer,omitempty"`
+	Address        string                      `json:"address,omitempty"`
+	Model          string                      `json:"model,omitempty"`
+	Models         []settingsLanguageViewState `json:"models,omitempty"`
+	Busy           bool                        `json:"busy,omitempty"`
+	Folder         string                      `json:"folder"`
+	Permission     string                      `json:"permission"`
+	Permissions    []settingsLanguageViewState `json:"permissions"`
+	CanRevoke      bool                        `json:"can_revoke,omitempty"`
+	PermissionNote string                      `json:"permission_note"`
+	Capsule        bool                        `json:"capsule,omitempty"`
+	Backup         bool                        `json:"backup,omitempty"`
+}
+
+func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
+	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Extension: f.TaskExtension, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state.Permissions = []settingsLanguageViewState{
+		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
+		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},
+		{Code: settings.TaskAll, Label: translator.T("Allow document changes")},
+	}
+	mode := settings.TaskMode(f.TaskPermission)
+	for _, option := range state.Permissions {
+		if option.Code == mode {
+			state.Permission = option.Label
+		}
+	}
+	switch mode {
+	case settings.TaskCritical:
+		state.PermissionNote = translator.T("Ask before overwriting existing documents.")
+	case settings.TaskAll:
+		state.PermissionNote = translator.T("Create and overwrite ordinary documents without asking.")
+	default:
+		state.PermissionNote = translator.T("Ask before changes outside the task and temporary folders.")
+	}
+
+	return state
 }

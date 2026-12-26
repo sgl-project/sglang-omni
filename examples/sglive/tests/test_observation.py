@@ -3,21 +3,66 @@
 import asyncio
 import io
 import random
+from types import SimpleNamespace
 
 import pytest
-from gateway.executor import screen, wait
+from gateway.executor import browser, screen, wait
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     action_visual_effect,
     classify_wait_change,
     looks_same,
+    ordinary_settle_ready,
     spatial_visual_change,
 )
 from PIL import Image, ImageDraw
 
 CENTER_REGION = (0.44, 0.40, 0.56, 0.60)
 TILE = (57, 33, 70, 46)
+
+
+@pytest.mark.parametrize(
+    "change,ready",
+    [
+        ("same", False),
+        ("ticker", False),
+        ("hover", False),
+        ("periodic", False),
+        ("random", False),
+        ("control", True),
+        ("remote", True),
+    ],
+)
+def test_ordinary_settle_requires_visual_evidence(change, ready):
+    before = structured_loading_frame(0, nonrepeating=True)
+    region = (0.5 - 48 / 1280, 0.5 - 48 / 800, 0.5 + 48 / 1280, 0.5 + 48 / 800)
+    if change == "same":
+        after = before
+    elif change == "ticker":
+        after = with_ticker(before, 150)
+    elif change == "hover":
+        before = plain_frame(20)
+        after = box_frame(20, (0, 0, 64, 79), (55,) * 3)
+    elif change == "periodic":
+        before = structured_loading_frame(0, nonrepeating=False)
+        after = structured_loading_frame(1, nonrepeating=False)
+    elif change == "random":
+        after = structured_loading_frame(1, nonrepeating=True)
+    elif change == "control":
+        after = ready_control_frame(1)
+    else:
+        before = plain_frame(20)
+        after = box_frame(20, (90, 10, 115, 30), (240,) * 3)
+        region = (0.1, 0.4, 0.3, 0.6)
+    assert ordinary_settle_ready(before, after, region) is ready
+    if change == "remote":
+        assert ordinary_settle_ready(
+            before, after, None
+        )  # Structural evidence is sufficient.
+        assert not ordinary_settle_ready(before, plain_frame(100), None)
+    else:
+        pass
 
 
 def jpeg_frame(image: Image.Image) -> ScreenSample:
@@ -83,6 +128,47 @@ def structured_loading_frame(phase: int, *, nonrepeating: bool) -> ScreenSample:
     draw.rectangle((35, 22, 92, 57), fill=(30,) * 3)
     draw.text((42, 26), "Loading", fill="white")
     draw.rectangle((47, 42, 82, 52), fill=(90,) * 3)
+    return jpeg_frame(image)
+
+
+def structured_chroma_frame(
+    phase: int,
+    *,
+    nonrepeating: bool,
+    ready: bool = False,
+    colored: bool = False,
+) -> ScreenSample:
+    image = Image.new("RGB", (1280, 800))
+    draw = ImageDraw.Draw(image)
+    seed = ((phase + 1) * 2654435761) & 0xFFFFFFFF
+    for x in range(8):
+        for y in range(5):
+            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+            shade = 25 + 40 * (seed >> 30 if nonrepeating else (x + y + phase) % 4)
+            fill = (
+                (
+                    shade,
+                    (shade + 40 + 20 * (phase % 3)) % 256,
+                    (shade + 80 + 30 * (phase % 3)) % 256,
+                )
+                if colored
+                else (shade,) * 3
+            )
+            draw.rectangle((x * 160, y * 160, x * 160 + 159, y * 160 + 159), fill=fill)
+    draw.rectangle((346, 216, 934, 584), fill=(18, 109, 50) if ready else (30,) * 3)
+    draw.rectangle((530, 474, 750, 554), fill=(0, 255, 0) if ready else (101,) * 3)
+    return jpeg_frame(image)
+
+
+def ready_control_frame(phase: int) -> ScreenSample:
+    image = Image.open(
+        io.BytesIO(structured_loading_frame(phase, nonrepeating=True).data)
+    ).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((35, 22, 92, 57), fill="white")
+    draw.text((42, 26), "Ready", fill="black")
+    draw.rectangle((47, 42, 82, 52), fill="black")
+    draw.text((49, 42), "Go", fill="white")
     return jpeg_frame(image)
 
 
@@ -511,6 +597,14 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
     ]
     + [
         pytest.param(
+            1.0,
+            0.3,
+            24.70,
+            "structured-random-settle-hit",
+            True,
+            id="adaptive-structured-random-settle-hit",
+        ),
+        pytest.param(
             0.3,
             0.22,
             26.65,
@@ -529,12 +623,23 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
     ],
 )
 def test_long_wait_task_finishes_within_25_steps(
-    virtual_clock, update_s, reply_s, ready_s, refresh_reply, adaptive
+    virtual_clock, monkeypatch, update_s, reply_s, ready_s, refresh_reply, adaptive
 ):
     now, advance = virtual_clock
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=now))
+    monkeypatch.setattr(
+        browser, "asyncio", SimpleNamespace(sleep=advance, timeout=asyncio.timeout)
+    )
     progress = [plain_frame(shade) for shade in (0, 64, 128, 192)]
     refreshed_progress = [plain_frame(shade) for shade in (32, 96, 160, 224)]
-    actionable = plain_frame(255)
+    settle_hit_case = refresh_reply == "structured-random-settle-hit"
+    actionable = (
+        ready_control_frame(int(ready_s / update_s))
+        if settle_hit_case
+        else plain_frame(255)
+    )
+    settle_hits = []
+    settle_misses = []
     refreshes = 0
     feedback_at = float("inf")
     probe_times = []
@@ -546,6 +651,7 @@ def test_long_wait_task_finishes_within_25_steps(
         "structured-periodic-late",
         "structured-random",
         "structured-random-early",
+        "structured-random-settle-hit",
     )
     loading = [loading_frame(shade) for shade in (20, 65, 110, 155)]
     assert all(
@@ -608,6 +714,9 @@ def test_long_wait_task_finishes_within_25_steps(
                 assert pacing.episode_saved_wait_s == saved_before_decision
             await advance(reply_s)
             if clicked:
+                if settle_hit_case:
+                    assert len(settle_hits) == 1
+                    assert len(settle_misses) == 10
                 if adaptive and refresh_reply:
                     assert fast_waits and credit_delayed_waits
                 if delayed_local_feedback:
@@ -639,11 +748,44 @@ def test_long_wait_task_finishes_within_25_steps(
                         pacing.action_succeeded(origin=None, surface="tab")
                     else:
                         pacing.action_succeeded(
-                            CENTER_REGION, origin=frame, surface="tab"
+                            CENTER_REGION,
+                            origin=(current_frame() if settle_hit_case else frame),
+                            surface="tab",
                         )
                 if not mixed_reply:
-                    await advance(0.4)
-                    frame = current_frame()
+                    if (
+                        adaptive
+                        and (structured_animation or delayed_local_feedback)
+                        and pacing.action_origin is not None
+                    ):
+                        started = now()
+                        saved_wait_s = pacing.saved_wait_s
+                        episode_saved_wait_s = pacing.episode_saved_wait_s
+                        released = await browser.BrowserActions.observe_settle(
+                            None,
+                            SimpleNamespace(capture=capture),
+                            pacing.action_origin,
+                            pacing.action_region,
+                            started + browser.ANSWERED_AT_S,
+                            started + browser.SETTLE_S,
+                        )
+                        assert pacing.saved_wait_s == saved_wait_s
+                        assert pacing.episode_saved_wait_s == episode_saved_wait_s
+                        if released is not None:
+                            settle_hits.append(now())
+                            if settle_hit_case:
+                                assert released is actionable
+                                assert now() == pytest.approx(
+                                    started + browser.ANSWERED_AT_S
+                                )
+                                assert now() == pytest.approx(24.80)
+                                assert step == 21
+                        else:
+                            settle_misses.append(now())
+                        frame = released if released is not None else current_frame()
+                    else:
+                        await advance(0.4)
+                        frame = current_frame()
                     awaiting_wait_reply = True
                     continue
             awaiting_wait_reply = False
@@ -1526,5 +1668,103 @@ def test_weak_wake_coalesces_only_with_a_provisional_mixed_effect(
         assert pacing.last_wake_change is VisualChange.WEAK
         assert pacing.pressure == 1
         assert pacing.episode_saved_wait_s == pytest.approx(debt_s + 1.5 - now())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("nonrepeating", "ready_s", "colored"),
+    [
+        (False, 2.58, False),
+        (True, 2.58, False),
+        (False, None, False),
+        (True, None, False),
+        (False, None, True),
+        (True, None, True),
+    ],
+    ids=[
+        "periodic-ready",
+        "random-ready",
+        "periodic-pending",
+        "random-pending",
+        "colored-periodic-pending",
+        "colored-random-pending",
+    ],
+)
+def test_protected_wait_confirms_chroma_progress(
+    virtual_clock, monkeypatch, nonrepeating, ready_s, colored
+):
+    now, _ = virtual_clock
+    frames = [
+        structured_chroma_frame(phase, nonrepeating=nonrepeating, colored=colored)
+        for phase in range(14)
+    ]
+    origin, baseline, *ambient = frames
+    ready = structured_chroma_frame(
+        2, nonrepeating=nonrepeating, ready=True, colored=colored
+    )
+
+    assert all(not spatial_visual_change(baseline, frame) for frame in ambient)
+
+    if ready_s is not None:
+        assert classify_wait_change(baseline, ready) is VisualChange.STRONG
+        assert not screen.localized_visual_change(baseline, ready)
+        assert not screen.structural_change(screen.structural_residual(baseline, ready))
+        assert spatial_visual_change(baseline, ready)
+    else:
+        pass
+
+    if not nonrepeating and ready_s is None and not colored:
+        image = Image.open(io.BytesIO(ambient[0].data)).convert("RGB")
+        ImageDraw.Draw(image).rectangle((20, 20, 59, 59), fill=(255, 0, 0))
+        assert not spatial_visual_change(baseline, jpeg_frame(image))
+        white = jpeg_frame(Image.new("RGB", (1280, 800), "white"))
+        yellow = jpeg_frame(Image.new("RGB", (1280, 800), "yellow"))
+        assert not spatial_visual_change(white, yellow)
+    else:
+        pass
+
+    async def run():
+        pacing = wait.WaitPace(episode_saved_wait_s=0.74, saved_wait_s=0.5)
+        pacing.decision("tab", origin, remaining_steps=2)
+        pacing.action_succeeded((0.46, 0.58, 0.54, 0.70), origin=origin, surface="tab")
+        pacing.decision("tab", baseline, remaining_steps=2)
+
+        assert pacing.action_effect_sample is baseline
+        assert pacing.effect_needs_spatial_change
+        assert not pacing.progress_credit
+
+        reset_times = []
+        start_episode = pacing._start_episode
+
+        def observed_reset():
+            reset_times.append(now())
+            start_episode()
+
+        monkeypatch.setattr(pacing, "_start_episode", observed_reset)
+
+        async def capture(deadline):
+            assert now() < deadline
+            assert pacing.episode_saved_wait_s == pytest.approx(0.74)
+            if ready_s is not None and now() >= ready_s:
+                return ready
+            else:
+                return ambient[int(now() / 0.22) % len(ambient)]
+
+        released = await pacing.wait(capture)
+
+        if ready_s is not None:
+            assert released is ready
+            assert now() == pytest.approx(2.72)
+            assert reset_times == pytest.approx([2.72])
+            assert pacing.last_wake_change is VisualChange.STRONG
+        else:
+            assert released is None
+            assert now() == pytest.approx(3.5)
+            assert not reset_times
+
+        assert pacing.episode_saved_wait_s == pytest.approx(0)
+        assert not pacing.progress_credit
+        assert not pacing.late_wake_used
 
     asyncio.run(run())

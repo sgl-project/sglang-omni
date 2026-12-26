@@ -68,6 +68,21 @@ scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, ev
 
 The store's tests use MyGo's SQLite plugin, which downloads its library once (checked against its SHA-256) or uses `MYGO_SQLITE_LIBRARY`. On Linux the overlay's pixel checks of Chinese text need a CJK font (Ubuntu: `fonts-noto-cjk`).
 
+Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch`
+with the pinned, signed DeepSeek Harness installed in Applications. It runs
+the real SDK with a temporary home and a loopback model fixture. It checks
+file contents and request counts after an allowed write, a refusal and
+three budget stops. In both permission modes it checks whether a synthetic
+document outside the task folder reaches the model after approval or
+refusal. It also checks one-time execution of a synthetic home tool,
+replacement during approval and a fresh read after a long follow-up.
+Mock Chrome cookies and cache entries must stay private without
+an approval prompt. It needs no model account, browser or API key.
+
+```sh
+VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarnessDispatch$' ./internal/harness
+```
+
 ## Environment variables
 
 This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper or `scripts/` reads. `TestDocsEnvironmentVariables` fails when a variable has no row. When the table does not give a default, the variable is unset by default and the feature or test that it controls is off.
@@ -138,6 +153,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_REAL_CUSTOM` | Custom language model for `TestRealServices`, as `<address>\|<model>`. | Unset: the custom case skips |
 | `VOXTNEW_REAL_SERVICES` | `1` runs `TestRealServices` against the remote services whose keys are in the login Keychain (macOS). | Unset: the test skips |
 | `VOXTNEW_RUNTIME_DIR` | Directory with the runtimes that `scripts/mac-regress.sh` uses. | `~/voxtnew-runtime` |
+| `VOXTNEW_TEST_SIGNED_HARNESS` | Set to `1` to run the Mac SDK dispatch regression above before release or a Harness upgrade. | Unset (skipped) |
 | `VOXTNEW_SGLIVE` | Address of an SGLive gateway on this Mac, as `ws://127.0.0.1:8900/ws`. Tasks then go to it instead of DeepSeek Harness (`docs/sglive.md`). The user sets it to try the experiment, and for `go test` to run the SGLive tests against a real gateway. | Unset: DeepSeek Harness |
 | `VOXTNEW_SGLIVE_SPEAK` | `1` makes macOS read the answers of SGLive tasks aloud (`docs/sglive.md`). The user sets it together with `VOXTNEW_SGLIVE`. | Unset: silent |
 | `VOXTNEW_SHOTS_DRY` | `1` makes `scripts/mac-logs-shots.sh` only open the window, without moving the pointer. | Unset: the full run |

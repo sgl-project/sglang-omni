@@ -13,6 +13,7 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.admission import ContextExhaustedError
+from sglang_omni.models.amphionlive.config import AmphionLiveWindow
 from sglang_omni.models.amphionlive.frame_payloads import PerceptionFramePayload
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
 from sglang_omni.models.amphionlive.json_fields import read_bool
@@ -25,8 +26,8 @@ from sglang_omni.models.amphionlive.prompt_layout import SessionPromptLayout
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.models.amphionlive.thinker_backbone import AmphionLiveBackboneModel
 from sglang_omni.models.amphionlive.thinker_state import (
-    DEFAULT_MAX_TOOL_TOKENS,
     AmphionLiveSessionState,
+    frame_decode_budget,
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -41,6 +42,7 @@ class FrameCheckpoint:
     chunk: TimedChunk | None = None
     fusion_row_count: int = 0
     block_count: int = 0
+    frame_count: int = 0
     spare_inserts: list[list[int]] = field(default_factory=list)
     last_user: tuple[int, torch.Tensor, bool] | None = None
     evicted_user: tuple[int, torch.Tensor, bool] | None = None
@@ -55,6 +57,7 @@ class FrameCheckpoint:
         vars(self.saved).update(vars(state))
         self.fusion_row_count = len(state.fusion_rows)
         self.block_count = len(state.block_listening)
+        self.frame_count = len(state.frame_starts or [])
         if state.pending_inserts:
             self.spare_inserts.clear()
             state.pending_inserts, self.spare_inserts = (
@@ -83,6 +86,10 @@ class FrameCheckpoint:
             pass
         vars(state).update(vars(self.saved))
         del state.fusion_rows[self.fusion_row_count :]
+        if state.frame_starts is not None:
+            del state.frame_starts[self.frame_count :]
+        else:
+            pass
         del state.block_listening[self.block_count :]
         del state.block_talking_over[self.block_count :]
         users = state.recent_users
@@ -122,6 +129,7 @@ class SessionRequestsMixin:
     spec: AmphionLiveSpec
     states: dict[SessionIdentity, AmphionLiveSessionState]
     tokenizer: PreTrainedTokenizerBase
+    window: AmphionLiveWindow
 
     def next_frame_token_counts(
         self, state: AmphionLiveSessionState
@@ -131,8 +139,23 @@ class SessionRequestsMixin:
             int(tensor.shape[1]) for tensor in state.pending_replay_users or []
         )
         insert_tokens = sum(map(len, state.pending_inserts))
-        burst_tokens = len(self.layout.header_ids) + DEFAULT_MAX_TOOL_TOKENS + 4
+        burst_tokens = frame_decode_budget(len(self.layout.header_ids))
         return system_tokens + replay_tokens + insert_tokens + 1, burst_tokens
+
+    def frame_budget(self, state: AmphionLiveSessionState, burst_tokens: int) -> int:
+        available = self.context_length - burst_tokens
+        starts = state.frame_starts
+        if starts is None:
+            return available - state.position_count
+        else:
+            remaining = (
+                min(available, self.window.window_high_tokens) - state.position_count
+            )
+        if starts:
+            return remaining + starts[-1][0] - starts[0][0]
+        else:
+            # note (wangzihao): The first frame must leave a slot for its successor before it becomes droppable.
+            return remaining - 1
 
     def queue_insert_if_present(
         self,
@@ -152,14 +175,28 @@ class SessionRequestsMixin:
             else:
                 message_ids = self.layout.message_token_ids(raw_role, raw_text)
                 frame_tokens, burst_tokens = self.next_frame_token_counts(state)
-                remaining_tokens = (
-                    self.context_length
-                    - state.position_count
-                    - frame_tokens
-                    - burst_tokens
-                )
+                remaining_tokens = self.frame_budget(state, burst_tokens) - frame_tokens
+                if raw_role == "tool" and state.frame_starts is not None:
+                    # note (wangzihao): The next append must keep this entire frame, including its decode burst and carried token.
+                    prefix = len(state.system_ids) if state.position_count else 0
+                    remaining_tokens = min(
+                        remaining_tokens,
+                        self.window.window_high_tokens
+                        - prefix
+                        - frame_tokens
+                        - burst_tokens,
+                    )
+                else:
+                    pass
                 if raw_role == "tool" and len(message_ids) > remaining_tokens:
                     return False
+                elif (
+                    state.frame_starts is not None
+                    and len(message_ids) > remaining_tokens
+                ):
+                    raise ContextExhaustedError(
+                        f"{ContextExhaustedError.CODE}: insert exceeds AmphionLive window"
+                    )
                 else:
                     state.pending_inserts.append(message_ids)
                 state.is_idle_paused = False
@@ -247,13 +284,10 @@ class SessionRequestsMixin:
         ]
 
         new_position_count, max_burst_tokens = self.next_frame_token_counts(state)
-        if (
-            state.position_count + new_position_count + max_burst_tokens
-            > self.context_length
-        ):
+        if new_position_count > self.frame_budget(state, max_burst_tokens):
             raise ContextExhaustedError(
-                f"{ContextExhaustedError.CODE}: AmphionLive Thinker session reached context limit "
-                f"{self.context_length}"
+                f"{ContextExhaustedError.CODE}: AmphionLive Thinker cannot fit the next frame "
+                "and decode burst in the available context"
             )
         else:
             pass

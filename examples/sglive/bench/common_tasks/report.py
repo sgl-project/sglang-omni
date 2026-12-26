@@ -154,6 +154,23 @@ def show_success(runs: Runs) -> None:
     table(["family", *runs], by_family + shares(lambda row: ["**all**"]))
     table(["tag", *runs], shares(lambda row: row["tags"]))
 
+    for group, field, label in (
+        ("office forms", "identical_resubmits", "identical resubmits"),
+        ("chat", "identical_chat_sends", "identical chat sends"),
+    ):
+        repeats = [
+            [n for row in rows if (n := row.get(field)) is not None] for rows in sides
+        ]
+        if any(repeats):
+            totals = [str(sum(side)) if side else "-" for side in repeats]
+            table(
+                [group, *runs],
+                [
+                    [label, *totals],
+                    ["runs checked", *(str(len(side)) for side in repeats)],
+                ],
+            )
+
     def count(test) -> list[str]:
         return [str(sum(bool(test(row)) for row in rows)) for rows in sides]
 
@@ -261,6 +278,14 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
     ):
         found.append("the runs were not equally parallel, so their times differ anyway")
 
+    def sharing(side: str) -> set:
+        return values(side, lambda row: row.get("session") is not None)
+
+    if len(sharing(base)) > 1 or sharing(base) != sharing(other):
+        found.append("tasks that shared a session are set against tasks that did not")
+    else:
+        pass
+
     def limits(side: str) -> set:
         return values(side, lambda row: (row["task"], row["time_limit_s"]))
 
@@ -304,13 +329,26 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path, help="JSON lines of run.py")
+    parser.add_argument(
+        "--recall", action="store_true", help="the runs of recall, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
     args = parser.parse_args()
     runs: Runs = defaultdict(lambda: defaultdict(list))
+    other_count = 0
     for path in args.files:
         for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
-            runs[row["variant"]][row["task"]].append(row)
+            if row["task"].startswith("recall.") == args.recall:
+                runs[row["variant"]][row["task"]].append(row)
+            else:
+                other_count += 1
+    if other_count and args.recall:
+        print(f"Without the {other_count} runs of other families.\n")
+    elif other_count:
+        print(f"Without the {other_count} runs of recall, which --recall shows.\n")
+    else:
+        pass
     base = args.base or next(iter(runs), None)
     if base not in runs:
         parser.error(f"no such variant: {base}; there are {', '.join(runs) or 'none'}")
