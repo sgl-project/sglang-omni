@@ -147,7 +147,7 @@ Each cache size ran in a fresh process on one A800-SXM4-80GB with the same seede
 
 ## Apple Silicon
 
-`amphionlive_server` from the native MLX runtime (`sglang_omni_mlx/native`) runs AmphionLive-1.0 (`9B` hybrid Qwen3.5 and `4B`/`1.7B` dense Qwen3) on an Apple Silicon Mac as one C++ process without PyTorch or Python. It reads the published `AmphionLive/AmphionLive-1.0-{9B,4B,1.7B}-MLX-4bit` bundles or `scripts/export_amphionlive.py` bundles directly, and serves the same `/v1/realtime` and `/v1/realtime/capabilities` protocol.
+`amphionlive_server` from the native MLX runtime (`sglang_omni_mlx/native`) runs AmphionLive-1.0 (`9B` hybrid Qwen3.5 and `4B`/`1.7B` dense Qwen3) on an Apple Silicon Mac as one C++ process without PyTorch or Python. It loads the published `AmphionLive/AmphionLive-1.0-{9B,4B,1.7B}-MLX-4bit` bundles or `scripts/export_amphionlive.py` bundles directly, and serves the same `/v1/realtime` and `/v1/realtime/capabilities` protocol. `9B-MLX-4bit` with `Qwen3-TTS-0.6B` uses about 7.2 GiB of unified memory (16 GB Mac or more); `1.7B-MLX-4bit` uses about 3.2 GiB.
 
 ```bash
 sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
@@ -167,16 +167,15 @@ hf download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --local-dir models/qwen3-tts-0.
   --port 8080
 ```
 
-The native server differs from the CUDA server in that:
+Differences from the CUDA server:
 
-- Speech synthesis is text-decoupled and skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (reuses native `Qwen3-TTS-12Hz-0.6B-CustomVoice` on the same GPU with incremental dual-track streaming, cached static speaker/language prefix KV, an O(1) stateful causal vocoder, and deadline-aware scheduling) or `none` (transcripts and tool calls only). Output defaults to 24 kHz PCM16 (pass `--output-sample-rate 48000` for 48 kHz parity).
-- The Nemotron FastConformer encoder runs in float16 with 8-bit linear layers and precomputed steady-state relative position keys, and `DuplexHeads` uses an O(1) causal banded KV cache in unquantized precision (`heads_bits=0`). Pass `--full-precision` to keep the encoder in float32 without quantization as well.
-- By default the Thinker enables fused projections, custom Metal decode kernels (`FusedQ4LmHeadArgmax`, fused GDN pre/post and attention prep), two-stage exact closed-slot 3-row control `lm_head` pruning, T=6 speculative header co-prefill, and T=2 dual-frame closed-slot lookahead.
-- Clients that stream 20 ms PCM sub-blocks trigger Nemotron perception as soon as the 256-sample lookahead boundary arrives, hiding encoder compute behind the idle window before the 80 ms Thinker tick.
-- Pass `--idle-pause 1` to pause the Thinker after ~3 s of silence while keeping Silero VAD and Nemotron perception warm for immediate wake-up on speech or tool results (cuts 9B silent-listening GPU+RAM power on M5 from 5.08 W to 0.83 W).
-- Requests run one session at a time on unified memory (additional concurrent connections are rejected cleanly while a session is active).
+- Speech synthesis skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (co-resident streaming `Qwen3-TTS-12Hz-0.6B-CustomVoice` on the same GPU) or `none` (transcripts and tool calls only). Audio output defaults to 24 kHz PCM16; pass `--output-sample-rate 48000` for 48 kHz parity.
+- The Nemotron perception encoder runs in float16 with 8-bit linear layers by default, while the duplex heads stay unquantized. Pass `--full-precision` to keep the encoder in float32 without quantization.
+- Clients streaming 20 ms PCM chunks trigger perception as soon as each 80 ms frame's lookahead arrives, overlapping encoding with the Thinker tick.
+- Pass `--idle-pause 1` to pause the Thinker after ~3 s of silence while keeping VAD and perception warm for immediate wake-up (reduces 9B idle listening GPU+RAM power on M5 from 5.08 W to 0.83 W).
+- The server handles one active session at a time on unified memory and rejects extra concurrent connections while busy.
 
-Measured on an Apple M5 (10-core GPU, 32 GiB unified memory) with the pinned MLX 0.32.5 runtime (`scripts/build_runtime.sh`) and the optional `amphionlive_probe` target (`cmake --build <build> --target amphionlive_probe`) on spoken-dialogue clips (`barge_in_en`: 158 frames, 2 replies, 1 barge-in yield; `delegation_en`: 72 frames with a `delegate` tool call; `qa_en`: 69 frames):
+Measured on an Apple M5 (10-core GPU, 32 GiB unified memory) with the pinned MLX 0.32.5 runtime (`scripts/build_runtime.sh`) and `amphionlive_probe` on spoken-dialogue clips (`barge_in_en`: 158 frames, 2 replies, 1 barge-in yield; `delegation_en`: 72 frames with a `delegate` tool call; `qa_en`: 69 frames):
 
 | Model and mode | Mean (ms) | p50 (ms) | p99 (ms) | Max (ms) | Miss >80 ms | Prefill (ms) | Peak MLX memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -186,7 +185,7 @@ Measured on an Apple M5 (10-core GPU, 32 GiB unified memory) with the pinned MLX
 | 9B-MLX-4bit + Qwen3-TTS-0.6B `delegation_en` (paced, 20 ms) | 47.30 | 41.57 | 353.74 | 1083.48 | 1/72 (tool burst) | 976.3 | 7.13 GiB |
 | 1.7B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 10.69 | 11.48 | 25.76 | 26.79 | 0/158 (0.00%) | 32.8 | 3.24 GiB |
 
-With incremental dual-track streaming and the O(1) stateful causal vocoder, co-resident `Qwen3-TTS-0.6B` achieves 88–102 ms Talker TTFA on 9B and 1.7B (`qa_en` / `barge_in_en` / `delegation_en`) while keeping 0% Thinker misses on `qa_en` and `barge_in_en` and leaving `Qwen3TtsModel`'s existing batch synthesis path unchanged. On newer MLX builds targeting Metal 4 NAX (macOS 26.2+), prompt prefill drops by ~3.9x (`delegation_en` ~976 ms to ~248 ms) while steady-state 80 ms frame decode changes little (~29.4 ms vs 30.2 ms mean).
+With streaming `Qwen3-TTS-0.6B`, Talker TTFA is 88–102 ms on both 9B and 1.7B across `qa_en`, `barge_in_en`, and `delegation_en` with 0% Thinker misses on `qa_en` and `barge_in_en`.
 
 ## Citation
 
