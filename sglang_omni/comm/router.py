@@ -395,12 +395,18 @@ class CommRouter:
         else:
             pass
         if kind is TransportKind.SHM:
+            is_npu = current_platform.device_type == "npu"
+            if is_npu and (slot_size_mb <= 0 or credits <= 0):
+                raise ValueError("NPU SHM requires positive slot_size_mb and credits")
+            else:
+                pass
             return create_relay(
                 "shm",
                 engine_id=engine_id,
                 device="cpu",
                 slot_size_mb=slot_size_mb,
                 credits=credits,
+                enforce_limit=is_npu and "slot_size_mb" in cfg,
             )
         else:
             pass

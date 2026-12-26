@@ -294,7 +294,7 @@ def apply_engine_writes(
     else:
         pass
     config_cls = type(pipeline_config)
-    data = pipeline_config.model_dump()
+    data = pipeline_config.dump_for_rebuild()
     for path_text, value in writes.items():
         ConfigPath.parse(path_text, config_cls).write(data, value)
     return config_cls(**data)

@@ -14,6 +14,25 @@ from sglang_omni.relay.shm import ShmRelay
 from tests.unit_test.fixtures.pipeline_fakes import make_stage_payload
 
 
+def test_shm_limit_checks_all_bytes_before_allocating() -> None:
+    async def run() -> None:
+        relay = ShmRelay("sender", slot_size_mb=1, credits=1, enforce_limit=True)
+        block = torch.zeros(1024 * 1024, dtype=torch.uint8)
+        with pytest.raises(ValueError, match="exceeds slot size"):
+            await relay.put_async(block.view(torch.int32).repeat(2))
+        with pytest.raises(ValueError, match="exceeds slot size"):
+            await relay.put_chunks_async([block, block[:1]])
+        operation = await relay.put_async(block)
+        received = torch.empty_like(block)
+        read = await relay.get_async(operation.metadata, received)
+        await read.wait_for_completion()
+        operation.mark_receiver_done()
+        await operation.wait_for_completion()
+        assert torch.equal(received, block)
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
 def test_shm_put_timeout_unlinks_block_and_releases_credit() -> None:
     async def run() -> None:
         relay = ShmRelay(engine_id="sender", device="cpu", credits=1)

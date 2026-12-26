@@ -175,29 +175,7 @@ def prepare_pipeline_runtime(
 def build_comm_config(
     stage_cfg: StageConfig,
 ) -> dict:
-    comm_cfg = stage_cfg.comm
-    if comm_cfg is not None:
-        return {
-            "slot_size_mb": comm_cfg.slot_size_mb,
-            "credits": comm_cfg.credits,
-            "cuda_ipc_slot_size_kb": comm_cfg.cuda_ipc_slot_size_kb,
-            "cuda_ipc_pool_size_mb": comm_cfg.cuda_ipc_pool_size_mb,
-            "mooncake_protocol": comm_cfg.mooncake_protocol,
-            "mooncake_hostname": comm_cfg.mooncake_hostname,
-            "mooncake_device_name": comm_cfg.mooncake_device_name,
-        }
-    else:
-        pass
-
-    return {
-        "slot_size_mb": 512,
-        "credits": 2,
-        "cuda_ipc_slot_size_kb": 64,
-        "cuda_ipc_pool_size_mb": None,
-        "mooncake_protocol": "rdma",
-        "mooncake_hostname": None,
-        "mooncake_device_name": "",
-    }
+    return stage_cfg.comm.model_dump(exclude_unset=True) if stage_cfg.comm else {}
 
 
 def allocate_endpoints(
