@@ -12,33 +12,34 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/secrets"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type remoteDialogViewState struct {
-	Open              bool                       `json:"open"`
-	Kind              string                     `json:"kind"`
-	ID                string                     `json:"id"`
-	Account           string                     `json:"account"`
-	Name              string                     `json:"name"`
-	Subtitle          string                     `json:"subtitle"`
-	What              string                     `json:"what"`
-	HasKeyURL         bool                       `json:"has_key_url,omitempty"`
-	ShowAppID         bool                       `json:"show_app_id,omitempty"`
-	ChatGPT           *remoteChatGPTViewState    `json:"chatgpt,omitempty"`
-	Key               *remoteKeyViewState        `json:"key,omitempty"`
-	Endpoint          *remoteEndpointViewState   `json:"endpoint,omitempty"`
-	ModelOptions      []string                   `json:"model_options"`
-	OtherModel        string                     `json:"other_model"`
-	RecognitionPrompt bool                       `json:"recognition_prompt,omitempty"`
-	Generation        *remoteGenerationViewState `json:"generation,omitempty"`
-	Error             string                     `json:"error,omitempty"`
-	ErrorMore         string                     `json:"error_more,omitempty"`
-	CanTest           bool                       `json:"can_test"`
-	Test              remoteTestViewState        `json:"test"`
-	ShowRemove        bool                       `json:"show_remove"`
-	Saving            bool                       `json:"saving"`
-	Unsaved           bool                       `json:"unsaved"`
-	Form              remoteDialogFormViewState  `json:"form"`
+	Open         bool                       `json:"open"`
+	Kind         string                     `json:"kind"`
+	ID           string                     `json:"id"`
+	Account      string                     `json:"account"`
+	Name         string                     `json:"name"`
+	Subtitle     string                     `json:"subtitle"`
+	What         string                     `json:"what"`
+	TaskKey      bool                       `json:"task_key,omitempty"`
+	HasKeyURL    bool                       `json:"has_key_url,omitempty"`
+	ShowAppID    bool                       `json:"show_app_id,omitempty"`
+	ChatGPT      *remoteChatGPTViewState    `json:"chatgpt,omitempty"`
+	Key          *remoteKeyViewState        `json:"key,omitempty"`
+	Endpoint     *remoteEndpointViewState   `json:"endpoint,omitempty"`
+	ModelOptions []string                   `json:"model_options"`
+	OtherModel   string                     `json:"other_model"`
+	Generation   *remoteGenerationViewState `json:"generation,omitempty"`
+	Error        string                     `json:"error,omitempty"`
+	ErrorMore    string                     `json:"error_more,omitempty"`
+	CanTest      bool                       `json:"can_test"`
+	Test         remoteTestViewState        `json:"test"`
+	ShowRemove   bool                       `json:"show_remove"`
+	Saving       bool                       `json:"saving"`
+	Unsaved      bool                       `json:"unsaved"`
+	Form         remoteDialogFormViewState  `json:"form"`
 }
 
 type remoteDialogFormViewState struct {
@@ -81,22 +82,6 @@ type remoteGenerationViewState struct {
 	EffortOptions         []remoteOptionViewState       `json:"effort_options,omitempty"`
 	EffortSelection       string                        `json:"effort_selection,omitempty"`
 	ShortUnderPlaceholder string                        `json:"short_under_placeholder,omitempty"`
-	ShowMax               bool                          `json:"show_max,omitempty"`
-	VerbosityOptions      []remoteOptionViewState       `json:"verbosity_options,omitempty"`
-	ShowKeepAlive         bool                          `json:"show_keep_alive,omitempty"`
-	ShowUsage             bool                          `json:"show_usage,omitempty"`
-	APIOptions            []remoteOptionViewState       `json:"api_options,omitempty"`
-	ServiceDefault        string                        `json:"service_default"`
-	ShowTemperature       bool                          `json:"show_temperature,omitempty"`
-	ShowTopP              bool                          `json:"show_top_p,omitempty"`
-	ShowTopK              bool                          `json:"show_top_k,omitempty"`
-	ShowMinP              bool                          `json:"show_min_p,omitempty"`
-	FrequencyOnly         bool                          `json:"frequency_only,omitempty"`
-	ShowPenalties         bool                          `json:"show_penalties,omitempty"`
-	ShowSeed              bool                          `json:"show_seed,omitempty"`
-	ResponseFormatOptions []remoteOptionViewState       `json:"response_format_options,omitempty"`
-	LogprobsCap           bool                          `json:"logprobs_cap,omitempty"`
-	StopCap               bool                          `json:"stop_cap,omitempty"`
 	ShowExtraBody         bool                          `json:"show_extra_body,omitempty"`
 	ExtraBodyExample      string                        `json:"extra_body_example,omitempty"`
 	Form                  remoteGenerationFormViewState `json:"form"`
@@ -126,7 +111,6 @@ type remoteGenerationFormViewState struct {
 	KeepAlive   string `json:"keep_alive,omitempty"`
 	Usage       bool   `json:"usage"`
 	ExtraBody   string `json:"extra_body,omitempty"`
-	Advanced    bool   `json:"advanced,omitempty"`
 	API         string `json:"api,omitempty"`
 	PromptCache bool   `json:"prompt_cache,omitempty"`
 	WarmUp      bool   `json:"warm_up,omitempty"`
@@ -151,22 +135,21 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 	streams := d.kind == local.ASR && sv.speech.Streams(model)
 	state := remoteDialogViewState{
 		Open: d.open, Kind: string(d.kind), ID: d.id, Account: providers.Account(d.kind, d.id), Name: sv.name,
-		Subtitle:  translator.T("Remote language model · OpenAI-compatible API"),
+		Subtitle:  translator.T("Online language model with an OpenAI-compatible API"),
 		What:      translator.T("Recognised and selected text is sent to %s.", sv.name),
 		HasKeyURL: sv.keyURL != "", ShowAppID: sv.appID,
 		ModelOptions: remoteModelOptions(sv.models, d.served, d.model, otherModelFor(translator)), OtherModel: otherModelFor(translator),
-		RecognitionPrompt: d.kind == local.ASR,
-		Error:             d.err, ErrorMore: d.errMore, CanTest: !d.test.running && !d.saving && (!sv.signIn || input.ChatEmail != ""),
-		Test: buildRemoteTestViewState(translator, d.test), ShowRemove: d.exists, Saving: d.saving, Unsaved: input.Unsaved,
+		Error: d.err, ErrorMore: d.errMore, CanTest: !d.test.running && !d.saving && (!sv.signIn || input.ChatEmail != ""),
+		Test: buildRemoteTestViewState(translator, d.test, sv, settings.Provider{Endpoint: d.endpoint}), ShowRemove: d.exists, Saving: d.saving, Unsaved: input.Unsaved,
 		Form: remoteDialogFormStateOf(d),
 	}
 	switch {
 	case sv.signIn:
-		state.Subtitle = translator.T("Remote language model · your ChatGPT plan")
+		state.Subtitle = translator.T("Online language model, on your ChatGPT plan")
 	case streams:
-		state.Subtitle = translator.T("Remote speech recognition · realtime, while you speak")
+		state.Subtitle = translator.T("Online speech recognition while you speak")
 	case d.kind == local.ASR:
-		state.Subtitle = translator.T("Remote speech recognition · the recording, once you stop")
+		state.Subtitle = translator.T("Online speech recognition once you stop")
 	}
 	if d.kind == local.ASR {
 		state.What = translator.T("Your recordings are sent to %s to be recognised.", sv.name)
@@ -177,13 +160,13 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		state.ChatGPT = &remoteChatGPTViewState{Running: input.ChatLogin.running, SignedIn: input.ChatEmail != "", Email: input.ChatEmail,
 			Error: input.ChatLogin.err, ErrorMore: input.ChatLogin.more, Code: input.ChatLogin.code}
 	} else {
-		keyInfo := translator.T("Saved in this Mac's Keychain.")
+		keyInfo := i18n.PlatformFor(translator, "Saved in this Mac's Keychain.", "Saved in this PC's Credential Manager.")
 		if sv.keyOptional {
-			keyInfo = translator.T("Optional for a server on this Mac. Saved in this Mac's Keychain.")
+			keyInfo = i18n.PlatformFor(translator, "Optional for a server on this Mac. Saved in this Mac's Keychain.", "Optional for a server on this PC. Saved in this PC's Credential Manager.")
 		}
 		placeholder := translator.T("Paste the key")
 		if input.Mask != "" && !d.removeKey {
-			placeholder = translator.T("Saved: %s · paste a new one to replace it", input.Mask)
+			placeholder = translator.T("Saved: %s. Paste a new one to replace it", input.Mask)
 		}
 		state.Key = &remoteKeyViewState{Info: keyInfo, Placeholder: placeholder, HasSaved: input.Mask != "" && !d.removeKey}
 		_, inner := secrets.Clean(d.key)
@@ -195,12 +178,25 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		case d.key == "" && input.KeySpaced:
 			state.Key.Warning = translator.T("The saved key has a space or line break in it, so the service refuses it. Paste the key again.")
 		}
+		if d.taskKeyOnly {
+			state.TaskKey = true
+			state.Subtitle = translator.T("For Tasks")
+			state.What = translator.T("Save your DeepSeek key to return to your draft.")
+			if d.endpoint != "" {
+				state.What = translator.T("DeepSeek in Models shares this key. Check its custom address before replacing the key.")
+			} else if d.exists {
+				state.What = translator.T("Replacing this key also updates DeepSeek in Models. Your draft stays unsent.")
+			}
+			state.CanTest, state.ShowRemove = false, false
+			state.ModelOptions = nil
+			return state
+		}
 		endpointInfo := translator.T("The API root, ending in /v1. Leave it empty for the service's own. HTTP sends the API key and text without encryption.")
 		switch {
 		case streams:
-			endpointInfo = translator.T("Leave it empty for the service's own. Only wss://, or ws:// to this Mac.")
+			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only wss://, or ws:// to this Mac.", "Leave it empty for the service's own. Only wss://, or ws:// to this PC.")
 		case d.kind == local.ASR:
-			endpointInfo = translator.T("Leave it empty for the service's own. Only https://, or http:// to this Mac.")
+			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only https://, or http:// to this Mac.", "Leave it empty for the service's own. Only https://, or http:// to this PC.")
 		case sv.endpoint == "":
 			endpointInfo = translator.T("The API root of any OpenAI-compatible server, ending in /v1. HTTP sends the API key and text without encryption.")
 		}
@@ -249,13 +245,8 @@ func buildRemoteGenerationViewState(translator *i18n.Translator, form genForm, c
 	state := remoteGenerationViewState{
 		ThinkOptions:          remoteOptions(caps.ThinkModes, func(value string) string { return thinkTitleFor(translator, value) }),
 		EffortOptions:         remoteOptions(caps.Efforts, func(value string) string { return effortTitleFor(translator, value) }),
-		ShortUnderPlaceholder: strconv.Itoa(shortUnderDefault), ShowMax: caps.MaxOutputTokens,
-		VerbosityOptions: remoteOptions(verbosities, func(value string) string { return verbosityTitleFor(translator, value) }),
-		ShowKeepAlive:    caps.KeepAlive, ShowUsage: caps.IncludeUsage,
-		APIOptions: remoteOptions(caps.APIFormats, apiFormatTitle), ServiceDefault: translator.T("Service default"),
-		ShowTemperature: caps.Temperature, ShowTopP: caps.TopP, ShowTopK: caps.TopK, ShowMinP: caps.MinP,
-		FrequencyOnly: caps.FrequencyOnly, ShowPenalties: caps.Penalties, ShowSeed: caps.Seed,
-		ShowExtraBody: caps.ExtraBody, Form: remoteGenerationFormStateOf(form),
+		ShortUnderPlaceholder: strconv.Itoa(shortUnderDefault),
+		ShowExtraBody:         caps.ExtraBody, Form: remoteGenerationFormStateOf(form),
 	}
 	state.Thinking = valueOf(form.think, caps.ThinkModes, func(value string) string { return thinkTitleFor(translator, value) })
 	state.EffortSelection = effortTitleFor(translator, form.effort)
@@ -266,21 +257,6 @@ func buildRemoteGenerationViewState(translator *i18n.Translator, form genForm, c
 		}
 		state.EffortSelection = effortTitleFor(translator, effort)
 	}
-	if !caps.Verbosity {
-		state.VerbosityOptions = nil
-	}
-	if len(caps.APIFormats) == 0 {
-		state.APIOptions = nil
-	}
-	formats := responseFormats[:2]
-	if caps.JSONSchema {
-		formats = responseFormats
-	}
-	if caps.ResponseFormat {
-		state.ResponseFormatOptions = remoteOptions(formats, func(value string) string { return formatTitleFor(translator, value) })
-	}
-	state.LogprobsCap = caps.Logprobs
-	state.StopCap = caps.Stop
 	if caps.ExtraBody {
 		state.ExtraBodyExample = `{"user": "me"}`
 		if caps.KeepAlive {
@@ -296,7 +272,7 @@ func remoteGenerationFormStateOf(form genForm) remoteGenerationFormViewState {
 		MaxTokens: form.maxTokens, Temperature: form.temperature, TopP: form.topP, TopK: form.topK, MinP: form.minP, Seed: form.seed,
 		Presence: form.presence, Frequency: form.frequency, Repetition: form.repetition, Logprobs: form.logprobs,
 		TopLogprobs: form.topLogprobs, Format: form.format, Schema: form.schema, Stop: form.stop, Verbosity: form.verbosity,
-		KeepAlive: form.keepAlive, Usage: form.usage, ExtraBody: form.extraBody, Advanced: form.advanced, API: form.api,
+		KeepAlive: form.keepAlive, Usage: form.usage, ExtraBody: form.extraBody, API: form.api,
 		PromptCache: form.promptCache, WarmUp: form.warmUp, OutputCap: form.outputCap,
 	}
 }
@@ -307,7 +283,7 @@ func remoteGenerationLocalState(state remoteGenerationFormViewState) genForm {
 		maxTokens: state.MaxTokens, temperature: state.Temperature, topP: state.TopP, topK: state.TopK, minP: state.MinP, seed: state.Seed,
 		presence: state.Presence, frequency: state.Frequency, repetition: state.Repetition, logprobs: state.Logprobs,
 		topLogprobs: state.TopLogprobs, format: state.Format, schema: state.Schema, stop: state.Stop, verbosity: state.Verbosity,
-		keepAlive: state.KeepAlive, usage: state.Usage, extraBody: state.ExtraBody, advanced: state.Advanced, api: state.API,
+		keepAlive: state.KeepAlive, usage: state.Usage, extraBody: state.ExtraBody, api: state.API,
 		promptCache: state.PromptCache, warmUp: state.WarmUp, outputCap: state.OutputCap,
 	}
 }

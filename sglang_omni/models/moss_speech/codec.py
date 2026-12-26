@@ -35,8 +35,8 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.serve.speech_limits import MAX_REFERENCE_AUDIO_BYTES
 from sglang_omni.utils.audio import (
     audio_request_timeout,
+    decode_audio,
     decode_audio_data_uri,
-    load_audio_with_sample_rate,
 )
 
 SAMPLE_RATE_HZ = 24000
@@ -245,11 +245,16 @@ class MossSpeechCodec:
             if scheme
             else connector.load_local_path(source, media_io)
         )
-        return load_audio_with_sample_rate(
+        waveform, sample_rate = decode_audio(
             encoded,
             source_name="reference audio" if reference else "speech input",
-            mono=reference,
+            mono=False,
         )
+        if reference and waveform.shape[0] > 1:
+            waveform = waveform.mean(dim=0, keepdim=True)
+        else:
+            pass
+        return waveform, sample_rate
 
     def encode_audio(self, source: str) -> list[int]:
         waveform, sample_rate = self.load_speech_audio(source, reference=False)

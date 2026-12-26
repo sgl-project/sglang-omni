@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.zip
+results/
+wavs/
+bench/sts/
+bench/sgs/
+*.webm
+*.mp4
+*.wav

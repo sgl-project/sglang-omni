@@ -33,19 +33,18 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "Nothing was heard.",
-      "tone": "warning"
+      "text": "Didn’t hear anything",
+      "tone": "quiet"
     }
   },
   "session_ui": {
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
       "live_lines": false

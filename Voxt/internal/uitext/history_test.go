@@ -1,6 +1,7 @@
 package uitext
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,9 @@ func TestHistoryFormat(t *testing.T) {
 		failed bool
 	}{
 		{store.Entry{Result: "\n  first  \nsecond"}, "first", false},
-		{store.Entry{Status: store.StatusFailed, Error: "boom\nmore"}, "boom", true},
+		{store.Entry{Status: store.StatusFailed, Error: "boom\nmore"}, "Nothing came through", true},
 		{store.Entry{RawText: "heard"}, "heard", false},
-		{store.Entry{}, "No text", true},
+		{store.Entry{}, "Nothing came through", true},
 	} {
 		if title, failed := EntryTitleFor(i18n.CurrentTranslator(), c.e); title != c.title || failed != c.failed {
 			t.Errorf("EntryTitleFor(i18n.CurrentTranslator(), %+v) = %q, %v", c.e, title, failed)
@@ -82,10 +83,14 @@ func TestAppEnhancementTextFor(t *testing.T) {
 	if got := SourceTextFor(translator, appctx.SourceApp, ""); got != "按 App" {
 		t.Errorf("SourceTextFor = %q", got)
 	}
-	if got := PatternErrorTextFor(translator, appctx.ErrPatternSpace); got != "网站规则里不能有空格。" {
+	if got := PatternErrorTextFor(translator, appctx.ErrPatternSpace); got != "网站规则里不能有空格" {
 		t.Errorf("PatternErrorTextFor = %q", got)
 	}
-	if got := AutoKeyLabelFor(translator, "Command+Return"); got != "⌘回车" {
-		t.Errorf("AutoKeyLabelFor = %q", got)
+	want := "⌘回车"
+	if runtime.GOOS == "windows" {
+		want = "Win 回车"
+	}
+	if got := AutoKeyLabelFor(translator, "Command+Return"); got != want {
+		t.Errorf("AutoKeyLabelFor = %q, want %q", got, want)
 	}
 }

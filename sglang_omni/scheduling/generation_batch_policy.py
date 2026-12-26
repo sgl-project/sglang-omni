@@ -381,7 +381,7 @@ def validate_generation_batch_policy(
         model_buffer_bs: the model's own batch capacity, when it has one, so
             the decode graph ladder is checked against what the model can hold.
         allowed_prefill_backends: prefill CUDA graph backends this model has
-            adopted, on top of ``disabled``. A stage that builds its own
+            adopted, on top of disabled. A stage that builds its own
             server args gets the default; an engine builder widens the set
             from the model capability.
     """
@@ -442,7 +442,7 @@ def validate_generation_batch_policy(
     )
 
     torch_compile_enabled = bool(cfg.enable_torch_compile)
-    torch_compile_max_bs = validate_positive_int(
+    validate_positive_int(
         "torch_compile_max_bs",
         cfg.torch_compile_max_bs,
         errors,

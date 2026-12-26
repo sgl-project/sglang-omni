@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestStorageModels(t *testing.T) {
 	if r == nil || r.modelsShared != fast.Size() || r.modelsMine != vad.Size()+tr.Size() {
 		t.Fatalf("usage: %+v (want shared %d, mine %d)", r, fast.Size(), vad.Size()+tr.Size())
 	}
-	for _, s := range []string{"Model folder", "Shared by all apps that use this model library", "Only Voxt", "Shared with other apps that use this model library"} {
+	for _, s := range []string{"Model library", "Space used"} {
 		if !has(tt, s) {
 			t.Errorf("no %q", s)
 		}
@@ -52,13 +53,8 @@ func TestStorageModels(t *testing.T) {
 	appRelaunch = func() { relaunched = true }
 	defer func() { appRelaunch = old }()
 	tt.SetSize(windowWidth, 1400)
-	// Erase is below the settings dialog's fold since the Time Machine
-	// row (spec §7.12): its button's action.
-	if !hasExact(tt, "Erase") {
-		t.Fatal("no Erase")
-	}
-	a.askErase()
-	frames(tt)
+	clickControl(t, tt, "Reset Voxt…")
+	choose(t, tt, "Everything…")
 	if !has(tt, "Other apps also use these models, so they are kept: Qwen3-ASR 0.6B (4bit) (712.8 MB)") {
 		t.Fatalf("no kept models: %q", tt.Texts())
 	}
@@ -121,10 +117,18 @@ func TestEraseStopsWhenRecordingsStay(t *testing.T) {
 	if err := h.Put(context.Background(), store.Entry{ID: "e1", Kind: store.KindTranscribe, CreatedAt: time.Now(), Result: "x", Audio: "e1.wav"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		recording, err := os.Open(filepath.Join(locked, "e1.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { recording.Close() })
+	} else {
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	relaunched := false
 	old := appRelaunch
 	appRelaunch = func() { relaunched = true }
@@ -167,7 +171,9 @@ func TestModelFolderChange(t *testing.T) {
 	chooseDir = func(_ *app, _, _ string, then func(string)) { then(chosen) }
 	appRelaunch = func() { relaunched = true }
 	defer func() { chooseDir, appRelaunch = oldChoose, oldRelaunch }()
+	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
+	clickControl(t, tt, "Model library")
 	click(t, tt, "Change…")
 	if relaunched || !toasted(a, tt, "The models are already there") {
 		t.Fatalf("the same folder: relaunched %v, toasts %q", relaunched, a.toasts)
@@ -235,7 +241,9 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 	chooseDir = func(_ *app, _, _ string, then func(string)) { then(dir) }
 	appRelaunch = func() {}
 	defer func() { chooseDir, appRelaunch = oldChoose, oldRelaunch }()
+	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
+	clickControl(t, tt, "Model library")
 	click(t, tt, "Change…")
 	frames(tt)
 	if root, _ := a.fam.Shared().Get(actnow.KeyModelsRoot); !fammodels.SameHub(root, dir) {
@@ -252,17 +260,17 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 	}
 }
 
-// TestTimeMachineSwitch: VoiceOver names Storage's Time Machine switch
-// and can turn it on; it had no label, so it read as a bare "switch".
+// TestTimeMachineSwitch: the switch puts the models in Time Machine and
+// takes them out; VoiceOver names it.
 func TestTimeMachineSwitch(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	const name = "Back up models with Time Machine"
 	a.navigate("/settings/storage")
-	frames(tt)
 	if a.fam.Backup() {
-		t.Fatal("Time Machine is on by default")
+		t.Fatal("on by default")
 	}
-	if err := tt.ClickControl("Back up models with Time Machine"); err != nil {
-		t.Fatal(err)
-	}
+	clickControl(t, tt, name)
 	eventually(t, "the family's models.backup on", func() bool { return a.fam.ReadBackup() })
+	clickControl(t, tt, name)
+	eventually(t, "the family's models.backup off", func() bool { return !a.fam.ReadBackup() })
 }

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Utilities shared across the Higgs TTS pipeline.
 
-- Delay pattern: :func:`apply_delay_pattern` (forward) shifts codebook ``c``
-  by ``c`` steps with BOC/EOC padding inside the codebook vocab (ids 1024 /
+- Delay pattern: apply_delay_pattern (forward) shifts codebook c
+  by c steps with BOC/EOC padding inside the codebook vocab (ids 1024 /
   1025 for the default 1026 vocab). The reverse (de-delay) transform is shared
-  in :func:`sglang_omni.utils.codec_delay.reverse_delay_pattern`.
-- :func:`truncate_rope_to_bf16` matches sglang's fp32 RoPE cache to Higgs's
+  in sglang_omni.utils.codec_delay.reverse_delay_pattern.
+- truncate_rope_to_bf16 matches sglang's fp32 RoPE cache to Higgs's
   bf16 training-time RoPE.
 - Stage helpers: checkpoint snapshot, codec cache, ref-codes coercion,
   ref-audio loading from path / URL / bytes / base64.
@@ -36,7 +36,7 @@ _CODEC_CACHE: dict[tuple[str, str, str], HiggsAudioCodec] = {}
 
 
 def apply_delay_pattern(codes_TN: torch.Tensor) -> torch.Tensor:
-    """``[T, N]`` raw codes → ``[T + N - 1, N]`` delayed, BOC/EOC padded."""
+    """[T, N] raw codes → [T + N - 1, N] delayed, BOC/EOC padded."""
     if codes_TN.ndim != 2:
         raise ValueError(
             f"codes_TN must be 2-D [T, N], got shape {tuple(codes_TN.shape)}"
@@ -59,7 +59,7 @@ def delay_pattern_action_mask(
     *,
     eoc_id: int = EOC_ID,
 ) -> torch.Tensor:
-    """``[L, N]`` boolean mask: ``True`` at trainable real-audio actions."""
+    """[L, N] boolean mask: True at trainable real-audio actions."""
     if delayed_LN.ndim != 2:
         raise ValueError(
             f"delayed_LN must be 2-D [L, N], got shape {tuple(delayed_LN.shape)}"
@@ -78,7 +78,7 @@ def delay_pattern_action_mask(
 
 
 def truncate_rope_to_bf16(model: torch.nn.Module) -> None:
-    """bf16-truncate sglang's fp32 ``cos_sin_cache`` in-place (stored as fp32)
+    """bf16-truncate sglang's fp32 cos_sin_cache in-place (stored as fp32)
     to match Higgs's bf16 training-time RoPE.
     """
     for module in model.modules():
@@ -91,7 +91,7 @@ def truncate_rope_to_bf16(model: torch.nn.Module) -> None:
 
 
 def get_or_load_codec(path: str, device: str, dtype: str) -> HiggsAudioCodec:
-    """Process-wide cached :class:`HiggsAudioCodec` per (path, device, dtype)."""
+    """Process-wide cached HiggsAudioCodec per (path, device, dtype)."""
     key = (str(path), str(device), str(dtype))
     cached = _CODEC_CACHE.get(key)
     if cached is not None:
@@ -108,7 +108,7 @@ def get_or_load_codec(path: str, device: str, dtype: str) -> HiggsAudioCodec:
 def to_codes_TN(
     raw: ArrayLike | torch.Tensor | None, num_codebooks: int
 ) -> torch.Tensor | None:
-    """Coerce client-supplied ``reference_codes`` to a ``[T, N]`` int64 tensor."""
+    """Coerce client-supplied reference_codes to a [T, N] int64 tensor."""
     if raw is None:
         return None
     else:
@@ -130,9 +130,9 @@ def to_codes_TN(
 def load_audio_to_24k(
     reference_audio: str | Path | Mapping[str, object],
 ) -> tuple[np.ndarray, int]:
-    """Load ``inputs["reference_audio"]`` as 24 kHz mono float32.
+    """Load inputs["reference_audio"] as 24 kHz mono float32.
 
-    Accepts local path, HTTP/HTTPS URL, or ``{audio_path|path|bytes|base64|data}`` dict.
+    Accepts local path, HTTP/HTTPS URL, or {audio_path|path|bytes|base64|data} dict.
     """
     io = AudioMediaIO(target_sr=HiggsAudioCodec.SAMPLE_RATE)
 

@@ -3,12 +3,15 @@
 // JSON line each, for parity checks against the reference implementation.
 //
 //   funasr_transcribe --model-path DIR [--language L] [--prompt HOTWORDS]
-//     [--max-new-tokens N] [--repetition-penalty P] a.wav...
+//     [--max-new-tokens N] [--repetition-penalty P]
+//     [--draft-model-path DIR [--draft-bits 4|6|8]
+//     [--draft-policy adaptive|fixed]] a.wav...
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,6 +23,8 @@
 
 int main(int argc, char **argv) {
   std::string model_path;
+  omni_common::DraftOptions draft;
+  const auto draft_flags = draft.Flags();
   funasr::FunAsrOptions options;
   std::vector<std::string> files;
   for (int i = 1; i < argc; ++i) {
@@ -30,6 +35,8 @@ int main(int argc, char **argv) {
       return 2;
     } else if (argument == "--model-path") {
       model_path = argv[++i];
+    } else if (draft_flags.count(argument) != 0) {
+      draft_flags.at(argument)(argv[++i]);
     } else if (argument == "--language") {
       options.language = argv[++i];
     } else if (argument == "--prompt") {
@@ -45,8 +52,14 @@ int main(int argc, char **argv) {
       files.push_back(argument);
     }
   }
+  try {
+    draft.Check();
+  } catch (const std::invalid_argument &error) {
+    std::cerr << argv[0] << ": " << error.what() << "\n";
+    return 2;
+  }
   const auto load_started = std::chrono::steady_clock::now();
-  const funasr::FunAsrTranscriber transcriber(model_path);
+  const funasr::FunAsrTranscriber transcriber(model_path, draft);
   std::cerr << "loaded in "
             << std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                              load_started)
@@ -68,6 +81,11 @@ int main(int argc, char **argv) {
                          : nlohmann::json()},
         {"generated_token_count", result.generated_token_count},
         {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
+        {"verify_rounds", result.draft_statistics.verify_round_count},
+        {"proposed_draft_token_count",
+         result.draft_statistics.proposed_token_count},
+        {"accepted_draft_token_count",
+         result.draft_statistics.accepted_token_count},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
                         .count()},

@@ -1099,7 +1099,7 @@ def test_ark_get_audio_feature_masks_pre_padded_garbage():
 
 
 def test_ark_suppressed_token_ids():
-    """The generation-suppression set must cover every ``<...>`` added/special
+    """The generation-suppression set must cover every <...> added/special
     token except EOS (mirrors the checkpoint's bad_words_ids), so markers like
     <|audio|> / <tool_call> cannot leak into transcripts."""
 

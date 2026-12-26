@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"slices"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -88,13 +89,10 @@ func TestHistoryAccessOff(t *testing.T) {
 		t.Error("a socket exists while off")
 	}
 	openPrivacy(t, a, tt)
-	for _, s := range []string{"Other programs", accessTitle, "Also include the text you selected"} {
+	for _, s := range []string{"Other programs", accessTitle} {
 		if !has(tt, s) {
 			t.Errorf("no %q", s)
 		}
-	}
-	if has(tt, "Command line") {
-		t.Error("the command shows while off")
 	}
 }
 
@@ -126,16 +124,13 @@ func TestHistoryAccessFlow(t *testing.T) {
 	openPrivacy(t, a, tt)
 	turnOnAccess(t, a, tt, drain)
 	fi, err := os.Stat(a.historySocket())
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v %v", fi, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !has(tt, "Command line") || !has(tt, "history export --day") {
-		t.Errorf("no command: %q", tt.Texts())
-	}
-	for _, label := range []string{"Allow reading", "Include selected text", "Copy"} {
-		if !slices.Contains(tt.AccessLabels(), label) {
-			t.Errorf("no access label %q in %q", label, tt.AccessLabels())
-		}
+	if runtime.GOOS == "windows" {
+		t.Log("skipping the socket mode assertion: Windows does not expose Unix permission bits")
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
 	}
 
 	read := func(as string) {
@@ -178,13 +173,6 @@ func TestHistoryAccessFlow(t *testing.T) {
 	if strings.Contains(string(data), "history text secret") {
 		t.Errorf("the log has the text: %s", data)
 	}
-
-	// Read log dialog lists them.
-	a.histAccessUI.listOpen = true
-	if !has(tt, "Read log") {
-		t.Errorf("no dialog: %q", firstTexts(tt))
-	}
-	a.histAccessUI.listOpen = false
 
 	// Off: the socket goes and reading is unavailable.
 	frames(tt)
@@ -245,7 +233,7 @@ func TestHistoryAccessQuit(t *testing.T) {
 func TestHistorySocketInDefaultFolder(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.dataHome = "/default/home"
-	if got := a.historySocket(); got != "/default/home/"+historyapi.SocketName {
+	if got := a.historySocket(); got != filepath.Join(a.dataHome, historyapi.SocketName) {
 		t.Errorf("socket at %s", got)
 	}
 }
@@ -273,7 +261,7 @@ func TestSelectionNeedsItsSwitch(t *testing.T) {
 	if s := get(); s != "" {
 		t.Errorf("selection went out: %q", s)
 	}
-	click(t, tt, "Include selected text")
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.HistorySelection = true }) // only in the settings file
 	drain()
 	if s := get(); s != "selected-secret" {
 		t.Errorf("selection %q", s)

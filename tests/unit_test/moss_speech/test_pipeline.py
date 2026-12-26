@@ -45,7 +45,6 @@ from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.serve.launcher import model_capabilities_log_summary
 from sglang_omni.serve.openai_api import create_app
-from sglang_omni.utils.audio import load_audio_with_sample_rate
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.moss_speech import (
     AUDIO_PAD,
@@ -399,7 +398,7 @@ def test_stereo_reference_downmix_preserves_native_sample_rate(tmp_path: Path) -
     samples = np.random.default_rng(42).uniform(-0.2, 0.2, (4410, 2)).astype(np.float32)
     path = tmp_path / "stereo.wav"
     soundfile.write(path, samples, 44100, subtype="FLOAT")
-    waveform, sample_rate = load_audio_with_sample_rate(str(path))
+    waveform, sample_rate = MossSpeechCodec.load_speech_audio(str(path), reference=True)
     assert sample_rate == 44100
     torch.testing.assert_close(
         waveform, torch.from_numpy(samples.T).mean(dim=0, keepdim=True), rtol=0, atol=0

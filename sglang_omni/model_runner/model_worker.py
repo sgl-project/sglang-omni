@@ -16,6 +16,7 @@ from sglang_omni.quantization import (
     needs_quant_config_normalization,
     normalize_quant_config,
     resolve_quant_config,
+    rewrite_stage_module_exclusions,
 )
 from sglang_omni.utils.misc import model_config_has_moe
 from sglang_omni.vendor.sglang.server_args import override_server_args
@@ -70,6 +71,7 @@ _ARCH_CONFIG_MAP: dict[str, tuple[str, str | None]] = {
     "Qwen3OmniTalker": ("talker_config", "text_config"),
     "Qwen3OmniThinkerForCausalLM": ("thinker_config", "text_config"),
     "Qwen3ASRForConditionalGeneration": ("thinker_config", "text_config"),
+    "DuplexJevForConditionalGeneration": ("text_config", None),
     "FunAsrNanoForConditionalGeneration": ("text_config", None),
     "Qwen3TTSTalker": ("talker_config", None),
     "MossTTSDelaySGLangModel": ("language_config", None),
@@ -125,6 +127,7 @@ class ModelWorker:
             self.nccl_port = resolve_nccl_port()
         else:
             pass
+        current_platform.prepare_engine_runtime(bootstrap)
         bootstrap.init_parallel_runtime(
             server_args=self.server_args,
             device=get_device().device,
@@ -170,6 +173,14 @@ class ModelWorker:
             )
 
             register_minicpm_o_hf_config()
+        else:
+            pass
+        if self.model_arch_override == "DuplexJevForConditionalGeneration":
+            from sglang_omni.models.sophon_realtime.hf_config import (
+                register_sophon_realtime_hf_config,
+            )
+
+            register_sophon_realtime_hf_config()
         else:
             pass
         if self.model_arch_override == "DotsTTSForConditionalGeneration":
@@ -694,8 +705,16 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     SGLang owns detection, config parsing, layer construction, and post-load
     hooks. The only Omni-specific step needed here is stage-local checkpoint
     name normalization for methods whose per-block quant names are matched
-    against runtime module names, currently AutoRound.
+    against runtime module names, currently AutoRound and compressed-tensors.
     """
+    # A stage that loads its checkpoint weights under another runtime root
+    # must rewrite module exclusions naming its checkpoint prefix, whatever
+    # the quant method: the MiniCPM-o AWQ checkpoint leaves the talker in
+    # bf16 (modules_to_not_convert names it "tts") while the stage serves
+    # those weights from the stripped model. root of its Llama decoder
+    # (#4665).
+    rewrite_stage_module_exclusions(model_config)
+
     quant_dict = resolve_quant_config(model_config.hf_config)
     if quant_dict is None:
         return
