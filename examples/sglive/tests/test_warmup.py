@@ -14,11 +14,12 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
-from gateway import server
+from gateway import server, warmup
 from gateway.executor import executor, options
 from gateway.session import gateway as session_gateway
 from gateway.session import routing, speech
 from gateway.session.gateway import Gateway
+from gateway.tick import TickConfig, system_prompt
 from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
@@ -182,6 +183,35 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
         assert {Image.open(io.BytesIO(image(body))).size for body in models.steps} == {
             tuple(options.VIEWPORT.values())
         }
+
+    asyncio.run(run())
+
+
+def test_the_tick_policy_is_warmed_with_requests_of_its_own_shape(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
+) -> None:
+    """The first request with an image waits 1.3 s for the server's image decoder, which is six ticks."""
+    patch_all(monkeypatch, "session", "STYLE", "tick")
+    monkeypatch.setattr(warmup, "STYLE", "tick")
+    config = TickConfig()
+
+    async def run() -> None:
+        models = ModelServer()
+        await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            assert "router warm, executor warm" in await warm_up_line(capsys)
+        assert (len(models.routes), len(models.steps)) == (4, 2)
+        for body in models.steps:
+            system, request = body["messages"]
+            assert system["content"] == system_prompt(config)
+            frames = [
+                part["image_url"]["url"].partition(",")[2]
+                for part in request["content"]
+                if part["type"] == "image_url"
+            ]
+            assert [
+                Image.open(io.BytesIO(base64.b64decode(frame))).size for frame in frames
+            ] == [config.frame_box] * config.frames
 
     asyncio.run(run())
 

@@ -14,10 +14,11 @@ from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
-from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers
 from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import TITLE_TIMEOUT_S
+from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
 from gateway.router import (
@@ -78,9 +79,18 @@ MAX_TITLE_LENGTH = 200
 # A yes long after the question was probably said to somebody else.
 OFFER_S = 60
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
-SPECULATE = settings.speculate
+SPECULATE = settings.speculate and STYLE != "tick"
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
+
+
+# In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
+NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
+
+
+async def known_route(action: str) -> dict[str, str]:
+    """A route that needs no router."""
+    return {"action": action}
 
 
 class Routing:
@@ -379,12 +389,15 @@ class Routing:
                     "call_id": call_id,
                 }
             )
-            prompt = (
-                f"Session so far:\n{session}\n"
-                f'The user now asks: "{task_text}"\n'
-                f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
-                "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
-            )
+            if STYLE == "tick":
+                prompt = task_text
+            else:
+                prompt = (
+                    f"Session so far:\n{session}\n"
+                    f'The user now asks: "{task_text}"\n'
+                    f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
+                    "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
+                )
             result = await self.executor.run(prompt)
             if result is IGNORED:
                 if (
@@ -481,7 +494,8 @@ class Routing:
                 pass
             return await self.ask_user(question, executor)
 
-        executor = Executor(
+        kind = TickExecutor if vision and STYLE == "tick" else Executor
+        executor = kind(
             VISION_URL if vision else EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
@@ -1095,7 +1109,11 @@ class Routing:
                 self.speculation["started"] += 1
                 run.add_done_callback(speculation.task_done)
             try:
-                if locked is not None:
+                if STYLE == "tick" and QUESTION_FILLER.fullmatch(in_simplified(text)):
+                    routing = known_route("ignore")
+                elif STYLE == "tick" and not is_busy:
+                    routing = known_route("look")
+                elif locked is not None:
                     self.judging = asyncio.current_task()
                     routing = self.route_during_task(
                         text, locked, final, resume_question=recovery is not None
@@ -1120,10 +1138,23 @@ class Routing:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
+                except httpx.HTTPError as exc:
+                    if STYLE != "tick":
+                        raise
+                    else:
+                        # note (XXXXRT666): the tick style also runs without a router; words during a task are then a new request.
+                        logger.warning(
+                            f"No router to judge words during a task: {exc!r}"
+                        )
+                        route = {"action": "look"}
                 except ValueError:
                     # A reply that cannot be read is a reply too.
                     await self.model_answered("router")
                     raise
+                if STYLE == "tick" and route["action"] not in NO_REQUEST:
+                    route = {"action": "look"}
+                else:
+                    pass
                 if (
                     route["action"] not in ("look", "stop")
                     and self.judging is asyncio.current_task()
@@ -1285,7 +1316,8 @@ class Routing:
                     run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
                     executor = run = None
-                staged = look and bool(earlier) and run is None
+                # Note (Runtong Zhong): only the router can ignore a correction in tick mode. The policy never calls accept_request.
+                staged = look and bool(earlier) and run is None and STYLE != "tick"
                 task_adopted = False
                 previous_memory, request_number = None, None
                 task = ""
@@ -1493,6 +1525,11 @@ class Routing:
     def look_task(
         self, text: str, earlier: list[str] | None = None, *, superseding: bool = False
     ) -> str:
+        if STYLE == "tick":
+            # note (luojiaxuan): the tick policy reads the request as its task, word for word.
+            return text
+        else:
+            pass
         # Note (rickymao-apple): the planner must see the old task as interrupted, but ignore or failure can still leave it running.
         if superseding:
             memory = deepcopy(self.memory)

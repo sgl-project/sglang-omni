@@ -16,7 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
@@ -200,13 +200,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     channel="chromium",
                     headless=not HEADED,
                     args=debug,
-                    viewport=VIEWPORT,
+                    **CONTEXT,
                 )
             else:
                 browser = await playwright.chromium.launch(
                     headless=not HEADED, args=debug
                 )
-                context = await browser.new_context(viewport=VIEWPORT)
+                context = await browser.new_context(**CONTEXT)
             # A browser with a profile opens with a blank tab.
             blank = list(context.pages)
             pages = []

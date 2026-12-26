@@ -6,20 +6,28 @@ import sys
 from pathlib import Path
 
 from gateway.config import settings
+from gateway.tick import phone_context
 
 # Note (Jiaxin Deng): MACOS stays false with CLIENT, because the client touches the Mac and this process must not. Only
 # the words of the prompts and the names of the keys are those of a Mac.
 CLIENT = settings.client_screen
 DESKTOP = settings.desktop or CLIENT
 MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
-VIEWPORT = {"width": 1280, "height": 800}
+# "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
+# note (luojiaxuan): "tick" drives the streaming tick policy of gateway.tick on a phone-sized page.
+STYLE = settings.executor_style
+# note (luojiaxuan): the isolated browser's context; the tick policy sees the phone screen it was trained on.
+CONTEXT = (
+    phone_context() if STYLE == "tick" else {"viewport": {"width": 1280, "height": 800}}
+)
+VIEWPORT = CONTEXT["viewport"]
+# note (luojiaxuan): the phone page renders at three device pixels per CSS pixel; the client gets CSS-sized frames, the size action positions are given in.
+PREVIEW_SCALE = {"scale": "css"} if STYLE == "tick" else {}
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = settings.dump_dir
 if DUMP_DIR:
     Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 
-# "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
-STYLE = settings.executor_style
 # Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
 NOTES = settings.executor_notes and STYLE == "line"
 

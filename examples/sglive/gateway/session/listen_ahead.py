@@ -27,6 +27,10 @@ from playwright.async_api import Error as PlaywrightError
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
+elif LISTEN_AHEAD and STYLE == "tick":
+    raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
+else:
+    pass
 # A new partial transcript every this much speech.
 # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
 PARTIAL_EVERY_S = 1.0

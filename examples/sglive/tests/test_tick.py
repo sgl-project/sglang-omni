@@ -1,0 +1,528 @@
+"""Exercise the tick policy's request layout, decision parsing, streamed actions and place in the gateway without a model server."""
+
+import asyncio
+import json
+import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Protocol
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from gateway.executor.tabs import Tabs
+from gateway.executor.tick_executor import gated
+from gateway.session import gateway as session_gateway
+from gateway.session.gateway import Gateway
+from gateway.tick import (
+    Phone,
+    TickConfig,
+    TickEpisode,
+    TickPolicy,
+    decision,
+    messages,
+    phone_context,
+    system_prompt,
+)
+from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, async_playwright
+
+
+def stream(text: str, step: int = 3) -> str:
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"content": text[i : i + step]}}]}
+        for i in range(0, len(text), step)
+    ]
+    chunks.append(
+        {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 20}}
+    )
+    return (
+        "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+        + "data: [DONE]\n\n"
+    )
+
+
+class DecisionTest(unittest.TestCase):
+    def test_kinds(self):
+        self.assertEqual(decision("WAIT"), ("wait", None))
+        self.assertEqual(decision('{"action": "wait"}'), ("wait", None))
+        self.assertEqual(
+            decision('{"action": "COMPLETE"}'), ("done", {"action": "COMPLETE"})
+        )
+        self.assertEqual(
+            decision('{"action": "ABORT"}'), ("done", {"action": "COMPLETE"})
+        )
+        self.assertEqual(decision("click the box"), ("invalid", None))
+        self.assertEqual(decision('{"action": "FLY"}'), ("invalid", None))
+
+    def test_actions(self):
+        self.assertEqual(
+            decision('{"action": "TAP", "point": [120, 640]}'),
+            ("act", {"action": "CLICK", "point": [120, 640]}),
+        )
+        # note (luojiaxuan): fields keep the event log's order whatever order the policy wrote them in.
+        self.assertEqual(
+            decision(
+                '{"clear": true, "value": "482913", "point": [500, 230], "action": "TYPE"}'
+            ),
+            (
+                "act",
+                {
+                    "action": "TYPE",
+                    "point": [500, 230],
+                    "value": "482913",
+                    "clear": True,
+                },
+            ),
+        )
+        self.assertEqual(
+            decision('{"action": "TYPE", "clear": false}'),
+            ("act", {"action": "TYPE", "value": ""}),
+        )
+        self.assertEqual(
+            decision('{"action": "SLIDE", "start": [500, 800], "end": [500, 200]}'),
+            ("act", {"action": "SWIPE", "point1": [500, 800], "point2": [500, 200]}),
+        )
+        self.assertEqual(
+            decision('then {"action": "ENTER"} trailing'), ("act", {"action": "ENTER"})
+        )
+        self.assertEqual(
+            decision('{"action": "CLICK", "point": ["a", 3]}'), ("invalid", None)
+        )
+
+    def test_gate_actions(self):
+        self.assertEqual(
+            gated({"action": "CLICK", "point": [10, 20]}),
+            {"action": "click", "x": 10, "y": 20},
+        )
+        self.assertEqual(
+            gated({"action": "TYPE", "value": "hi"}), {"action": "type", "text": "hi"}
+        )
+        self.assertEqual(gated({"action": "ENTER"}), {"action": "enter"})
+
+
+class MessagesTest(unittest.TestCase):
+    def test_layout(self):
+        system = system_prompt(TickConfig())
+        self.assertIn("每 0.2 秒采样一帧", system)
+        self.assertIn("最近 4 帧", system)
+        chat = messages(
+            system, "Verify", ["t=1.0s 备忘：等验证码"], [(0.8, "a"), (1.0, "b")], 1.0
+        )
+        content = chat[1]["content"]
+        self.assertEqual(
+            content[0]["text"], "[任务]\nVerify\n\n[事件记录]\nt=1.0s 备忘：等验证码"
+        )
+        self.assertEqual(
+            [part.get("text") or part["image_url"]["url"] for part in content[1:]],
+            ["t=0.8s", "a", "t=1.0s", "b", "现在 t=1.0s。"],
+        )
+        self.assertEqual(
+            messages(system, "Verify", [], [], 0.0)[1]["content"][0]["text"],
+            "[任务]\nVerify\n\n[事件记录]\n（无）",
+        )
+
+
+class StreamTest(unittest.IsolatedAsyncioTestCase):
+    async def play(self, reply: str, gate=None, may_act=None):
+        policy = TickPolicy("https://example.org/v1", "test")
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=reply)
+            )
+        )
+        phone = AsyncMock()
+        times = iter([1.0, 1.3, 1.6, 1.9])
+        episode = policy.episode(
+            AsyncMock(),
+            "Verify",
+            phone=phone,
+            clock=AsyncMock(side_effect=lambda: next(times)),
+            gate=gate,
+            may_act=may_act,
+            client=client,
+        )
+        done = await episode.decide(5, [(1.0, "data:image/jpeg;base64,")], [None], 1.0)
+        await client.aclose()
+        return done, episode, phone
+
+    async def test_action_before_memo(self):
+        done, episode, phone = await self.play(
+            stream(
+                '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>\n<MEMO>点了输入框</MEMO>'
+            )
+        )
+        self.assertFalse(done)
+        phone.run.assert_awaited_once_with({"action": "CLICK", "point": [500, 300]})
+        self.assertEqual(
+            episode.log,
+            [
+                't=1.0s 动作：{"action": "CLICK", "point": [500, 300]}',
+                "t=1.0s 备忘：点了输入框",
+            ],
+        )
+        rec = episode.requests[0]
+        self.assertEqual((rec["kind"], rec["prompt_tokens"]), ("act", 900))
+        self.assertLessEqual(rec["answer_s"], rec["latency"])
+
+    async def test_open_answer_and_done(self):
+        _, episode, phone = await self.play(
+            stream('<ANSWER>{"action": "ENTER"}\n<MEMO>提交')
+        )
+        phone.run.assert_awaited_once_with({"action": "ENTER"})
+        self.assertEqual(episode.log[-1], "t=1.0s 备忘：提交")
+        done, _, phone = await self.play(
+            stream('<ANSWER>{"action": "COMPLETE"}</ANSWER>')
+        )
+        self.assertTrue(done)
+        phone.run.assert_not_awaited()
+
+    async def test_an_action_after_its_name_on_a_line_of_its_own(self):
+        _, _, phone = await self.play(
+            stream(
+                '<ANSWER>SWIPE\n{"action": "SWIPE", "point1": [500, 700], "point2": [500, 200]}\n</ANSWER>'
+            )
+        )
+        phone.run.assert_awaited_once_with(
+            {"action": "SWIPE", "point1": [500, 700], "point2": [500, 200]}
+        )
+
+    async def test_gate_holds_the_action(self):
+        _, episode, phone = await self.play(
+            stream('<ANSWER>{"action": "CLICK", "point": [1, 2]}</ANSWER>'),
+            gate=AsyncMock(return_value=False),
+        )
+        phone.run.assert_not_awaited()
+        self.assertEqual(episode.log, [])
+        self.assertTrue(episode.requests[0]["held"])
+
+    async def test_a_decision_made_while_the_user_speaks_is_dropped(self):
+        _, episode, phone = await self.play(
+            stream(f"{CLICK}<MEMO>接了电话</MEMO>"), may_act=asyncio.Event()
+        )
+        phone.run.assert_not_awaited()
+        self.assertEqual(episode.log, [])
+
+
+class LoopTest(unittest.IsolatedAsyncioTestCase):
+    async def play(
+        self, late_start_s: float, returns_after: str
+    ) -> tuple[TickEpisode, list[str]]:
+        """Five requests, each of which returns with a new screen as soon as the episode's count returns_after has grown."""
+        screens: list[str] = []
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            content = json.loads(request.content)["messages"][1]["content"]
+            screens.append(content[-2]["image_url"]["url"])
+            count = getattr(episode, returns_after)
+            while getattr(episode, returns_after) == count:
+                await asyncio.sleep(0.001)
+            episode.cast.latest = f"screen {len(screens)}"
+            reply = COMPLETE if len(screens) == 5 else "<ANSWER>WAIT</ANSWER>"
+            return httpx.Response(200, text=stream(reply))
+
+        policy = TickPolicy(
+            "https://example.org/v1",
+            "test",
+            TickConfig(tick_s=0.02, late_start_s=late_start_s),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            episode = policy.episode(
+                AsyncMock(), "Verify", phone=AsyncMock(), client=client
+            )
+            episode.cast = AsyncMock(latest="screen 0", latest_wall=None)
+            async with asyncio.timeout(10):
+                await episode.play()
+        return episode, screens
+
+    async def test_a_reply_just_after_a_tick_starts_it_late(self):
+        episode, screens = await self.play(late_start_s=5.0, returns_after="ticks")
+        self.assertEqual((episode.late, episode.skipped), (5, 0))
+        # A late request carries the screen and the time of its sending, not those of its tick.
+        self.assertEqual(screens, [f"screen {number}" for number in range(5)])
+        sent = [request["t_send"] for request in episode.requests]
+        self.assertEqual([r["frame_t"][-1] for r in episode.requests], sent)
+
+    async def test_a_reply_after_the_late_start_skips_the_tick(self):
+        episode, _ = await self.play(late_start_s=0.01, returns_after="skipped")
+        self.assertGreaterEqual(episode.skipped, 5)
+
+
+CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
+COMPLETE = '<ANSWER>{"action": "COMPLETE"}</ANSWER>'
+
+
+class Screencast:
+    """The DevTools session of a page that shows one frame."""
+
+    def on(self, name: str, listener) -> None:
+        self.listener = listener
+
+    async def send(self, method: str, parameters: dict | None = None) -> None:
+        if method == "Page.startScreencast":
+            self.listener({"data": "", "sessionId": 1, "metadata": {}})
+        else:
+            pass
+
+    async def detach(self) -> None:
+        pass
+
+
+class Client:
+    """A connected client that keeps the events and declines every confirmation."""
+
+    def __init__(self, gateway: Gateway) -> None:
+        self.gateway = gateway
+        self.events: list[dict] = []
+
+    async def send_text(self, text: str) -> None:
+        event = json.loads(text)
+        self.events.append(event)
+        if event["type"] == "confirm_request":
+            asyncio.get_running_loop().call_soon(
+                self.gateway.pending_confirm.set_result, False
+            )
+        else:
+            pass
+
+    def of(self, kind: str) -> list[dict]:
+        return [event for event in self.events if event["type"] == kind]
+
+
+@pytest.fixture(autouse=True)
+def tick_style(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    patch_all(monkeypatch, "session", "STYLE", "tick")
+    patch_all(monkeypatch, "session", "SPECULATE", False)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+
+@asynccontextmanager
+async def session(
+    replies: list[str], label: str = "", route: str | None = None
+) -> AsyncIterator[tuple[Gateway, Client, AsyncMock]]:
+    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label. A reply that ends with <MEMO> never finishes. The router answers with route, or is down without one."""
+    page = AsyncMock(
+        frames=[], url="http://phone.test/", viewport_size={"width": 360, "height": 800}
+    )
+    page.context.new_cdp_session.return_value = Screencast()
+    page.evaluate.return_value = [label, False, False]
+    page.is_closed = lambda: False
+    gateway = Gateway()
+    await gateway.http.aclose()
+
+    async def written(reply: str) -> AsyncIterator[bytes]:
+        yield stream(reply).removesuffix("data: [DONE]\n\n").encode()
+        if reply.endswith("<MEMO>"):
+            await asyncio.Event().wait()
+        else:
+            yield b"data: [DONE]\n\n"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            reply = replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>"
+            return httpx.Response(200, content=written(reply))
+        elif route is None:
+            raise httpx.ConnectError("no router")
+        else:
+            message = {"content": f"<function={route}></function>"}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        gateway.http, gateway.tabs = http, Tabs([page])
+        client = Client(gateway)
+        gateway.clients.add(client)
+        yield gateway, client, page
+
+
+async def finished(gateway: Gateway) -> None:
+    async with asyncio.timeout(5):
+        await gateway.pending
+
+
+def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
+    """The first action used to end the task with a TypeError."""
+
+    async def run() -> None:
+        async with session([CLICK, COMPLETE], label="Keypad") as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.start_text("Answer the call", 0.0)
+            await finished(gateway)
+        page.touchscreen.tap.assert_awaited_once_with(180, 240)
+        [action] = client.of("action")
+        assert (action["action"], action["status"]) == (
+            {"action": "click", "x": 500, "y": 300, "target": "Keypad"},
+            "succeeded",
+        )
+        [done] = client.of("done")
+        assert done["status"] == "completed"
+        assert client.of("error") == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        '{"action": "CLICK", "point": [500, 300]}',
+        '{"action": "LONGPRESS"}',
+        '{"action": "DRAG"}',
+        '{"action": "ENTER"}',
+        '{"action": "SWIPE", "point1": [500, 300], "point2": [500, 310]}',
+        '{"action": "TYPE", "point": [500, 300], "value": "hi"}',
+        '{"action": "TYPE", "value": "hi\\n"}',
+    ],
+)
+def test_a_declined_action_ends_the_task(action: str) -> None:
+    """The policy used to decide on the same action again and again, each time with a new question. A TYPE that taps Send or ends with a newline sent without a question, and one without a point ended the task with a KeyError."""
+
+    async def run() -> None:
+        replies = [f"<ANSWER>{action}</ANSWER>"] * 5
+        async with session(replies, label="Send") as (gateway, client, page):
+            gateway.start_text("Say hello", 0.0)
+            await finished(gateway)
+        assert client.of("error") == []
+        assert len(client.of("confirm_request")) == len(client.of("declined")) == 1
+        page.touchscreen.tap.assert_not_awaited()
+        page.mouse.down.assert_not_awaited()
+        page.keyboard.press.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words, route, tasks",
+    [
+        ("嗯", None, ["Answer the call"]),
+        ("I will be with you in a minute", "ignore", ["Answer the call"]),
+        ("What is the weather tomorrow", "other", ["Answer the call"]),
+        ("Hang up", "change", ["Answer the call", "Hang up"]),
+        ("Hang up", None, ["Answer the call", "Hang up"]),
+    ],
+)
+def test_only_a_change_replaces_the_running_task(
+    words: str, route: str | None, tasks: list[str]
+) -> None:
+    """Any words during a task, a hum included, used to end it and become the next one."""
+
+    async def run() -> None:
+        async with session([], route=route) as (gateway, client, page):
+            gateway.start_text("Answer the call", 0.0)
+            while gateway.task is None:
+                await asyncio.sleep(0)
+            gateway.start_text(words, 0.0)
+            heard = gateway.pending
+            async with asyncio.timeout(5):
+                while not heard.done() and gateway.task is not heard:
+                    await asyncio.sleep(0)
+            assert not gateway.task.done() and gateway.executor.may_act.is_set()
+            assert [event["text"] for event in client.of("task")] == tasks
+            assert list(gateway.waiting) == ([words] if route == "other" else [])
+            await gateway.stop("button")
+
+    asyncio.run(run())
+
+
+def test_a_stop_ends_the_typing_of_an_unfinished_reply() -> None:
+    """The action used to go on after a stop, and typed the rest of its text."""
+
+    async def run() -> None:
+        typed: list[str] = []
+        typing = asyncio.Event()
+
+        async def press(text: str) -> None:
+            typed.append(text)
+            typing.set()
+            await asyncio.sleep(0)
+
+        reply = f'<ANSWER>{{"action": "TYPE", "value": "{"a" * 500}"}}</ANSWER><MEMO>'
+        async with session([reply]) as (gateway, client, page):
+            page.keyboard.type = press
+            gateway.start_text("Write a letter", 0.0)
+            async with asyncio.timeout(5):
+                await typing.wait()
+                await gateway.stop("button")
+            count = len("".join(typed))
+            await asyncio.sleep(0.05)
+        assert len("".join(typed)) == count < 500
+
+    asyncio.run(run())
+
+
+class PhoneCheck(Protocol):
+    async def __call__(self, phone: Phone, page: Page) -> None: ...
+
+
+def on_a_phone(content: str, check: PhoneCheck) -> None:
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except PlaywrightError as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            context = await browser.new_context(**phone_context())
+            page = await context.new_page()
+            await page.route(
+                "http://phone.test/**",
+                lambda route: route.fulfill(
+                    body=f"<meta name=viewport content=width=device-width>{content}",
+                    content_type="text/html",
+                ),
+            )
+            await page.goto("http://phone.test/")
+            await check(Phone(page), page)
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_a_swipe_scrolls_the_page() -> None:
+    """A swipe used to move the mouse, which left the page where it was."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        await phone.run({"action": "SWIPE", "point1": [500, 750], "point2": [500, 250]})
+        assert 350 < await page.evaluate("scrollY") < 450
+
+    on_a_phone("<body style='height:9000px'>", check)
+
+
+def test_back_stays_on_the_first_page() -> None:
+    """BACK on the first page of a task used to leave the phone on a blank page for good."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        first = page.url
+        await phone.run({"action": "BACK"})
+        assert page.url == first
+        await page.goto(f"{first}next")
+        await phone.run({"action": "BACK"})
+        assert page.url == first
+
+    on_a_phone("", check)
+
+
+@pytest.mark.parametrize("action", ["SWIPE", "LONGPRESS", "DRAG"])
+def test_a_cancelled_action_lets_go_of_the_page(action: str) -> None:
+    """The mouse button or the finger used to stay down after a stop."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        acting = asyncio.create_task(
+            phone.run({"action": action, "point1": [500, 700], "point2": [500, 300]})
+        )
+        await page.wait_for_function("window.held === true")
+        acting.cancel()
+        await asyncio.gather(acting, return_exceptions=True)
+        await page.wait_for_function("window.held === false", timeout=1000)
+
+    on_a_phone(
+        "<body style='touch-action:none;height:800px'>"
+        "<script>ontouchstart=onmousedown=()=>held=true;ontouchcancel=ontouchend=onmouseup=()=>held=false</script>",
+        check,
+    )
+
+
+if __name__ == "__main__":
+    unittest.main()
