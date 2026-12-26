@@ -43,6 +43,7 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	draft         askDraft
 	// conv is the conversation of the card it last closed: switching
 	// back, or a restart, rebuilds that card from History (wall 164).
 	conv string
@@ -115,7 +116,10 @@ func (a *app) switchSlot(id int) {
 		from.followUp = a.followUp
 	}
 	to := &a.slots[n]
+	// Only the active session owns the shared Ask editor and its restart draft.
+	from.draft, a.askDraft, to.draft = a.askDraft, to.draft, askDraft{}
 	a.slot = id
+	a.persistAskDraft()
 	a.answer, a.under, a.followUp = to.answer, to.under, to.followUp
 	to.answer, to.under, to.followUp = answerCard{}, answerCard{}, ""
 	a.notice, a.renaming = nil, false

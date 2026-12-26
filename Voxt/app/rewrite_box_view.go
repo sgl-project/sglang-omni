@@ -135,6 +135,10 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				}
 			})
 			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) // no rule under the header
+			// Switching a chip can replace the editor during this draw.
+			if !actions.current() {
+				return
+			}
 
 			if state.Subtitle != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -270,7 +274,9 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			cardResizeEdges(context, cardEdgeLeft|cardEdgeRight, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
-	actions.textChanged(local.text)
+	if actions.current() {
+		actions.textChanged(local.text)
+	}
 }
 
 // The task card labels the microphone. The Rewrite box keeps its compact icon.
