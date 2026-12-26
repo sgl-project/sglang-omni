@@ -52,6 +52,8 @@ _BAD_REQUEST_MARKERS = (
     "chat content part",
     "max_new_tokens must be",
     "Fun-ASR Apple currently requires temperature=0",
+    "Nemotron 3.5 ASR supports greedy RNN-T decoding only; temperature must be 0",
+    "Nemotron 3.5 ASR does not support a text prompt",
     "supports only greedy decoding",
     "Audar-TTS temperature must be non-negative",
     "Audar-TTS top_p must be in (0, 1]",
@@ -100,6 +102,7 @@ _BAD_REQUEST_PATTERNS = (
         r"\bAuK (?:nfe|cfg_strength|sway_sampling_coef|max_seconds) is a server-level setting"
     ),
     re.compile(r"^Could not decode .+ audio input$"),
+    re.compile(r"""^Unknown language=(['"]).+\1\. Supported values: \[[^]]+\]$"""),
     re.compile(r"^Request\s+\S+\s+exceeds the maximum number of tokens:"),
     re.compile(r"Request requires more tokens than the \S+ KV cache can hold"),
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),

@@ -109,6 +109,8 @@ def test_an_unrelated_failure_stays_internal() -> None:
         "AuK generated latent contains NaN/Inf",
         "internal cache size is a server-level setting",
         "index out of range in self",
+        "Nemotron 3.5 ASR encoder backend unavailable",
+        "Unknown language='zz-ZZ' while loading a checkpoint",
         "decoder said Media URL returned HTTP 404: internal",
         "Qwen3-TTS CustomVoice requires a checkpoint with configured spk_id",
         "Invalid request: session id s1 does not exist",
