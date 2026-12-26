@@ -241,6 +241,8 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     monkeypatch.setattr(stages, "load_codec", load_codec)
     decode_slots = Mock()
     monkeypatch.setattr(stages, "MimiDecodeSlots", decode_slots)
+    encode_slots = Mock()
+    monkeypatch.setattr(stages, "MimiEncodeSlots", encode_slots)
     prompt = stages.create_session_preprocessing_executor(
         str(tmp_path), max_open_sessions=3
     )
@@ -252,6 +254,7 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
         assert scheduler.max_open_sessions == 3
     assert all(scheduler.max_concurrency == 1 for scheduler in codecs)
     assert decode_slots.call_args.kwargs["num_slots"] == 3
+    assert encode_slots.call_args.kwargs["num_slots"] == 3
     assert loaded_modes == ["encode", "decode"]
 
 
@@ -315,15 +318,9 @@ def test_session_stage_settings_reach_their_factories(monkeypatch, tmp_path):
     config = resolve_session_config(
         str(tmp_path),
         preprocessing={"factory": {"voice_prompt_cache_bytes": 1024}},
-        mimi_encode={"factory": {"max_concurrency": 2}},
         code2wav={"factory": {"max_graph_frames": 0}},
         lm={"engine": {"max_running_requests": 8}},
     )
-    stage = config.stage_named("mimi_encode")
-    encode = stages.create_session_mimi_encode_executor(
-        **resolve_stage_factory_args(stage, config)
-    )
-    assert encode.max_concurrency == 2
     stage = config.stage_named("preprocessing")
     stages.create_session_preprocessing_executor(
         **resolve_stage_factory_args(stage, config)
