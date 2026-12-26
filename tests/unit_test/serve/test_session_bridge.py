@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 
 import numpy as np
@@ -47,6 +48,7 @@ from sglang_omni.proto.streams import (
     ImagePort,
     SessionPorts,
 )
+from sglang_omni.serve.realtime.control import Drained, Updated
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -66,7 +68,12 @@ from sglang_omni.serve.realtime.output import (
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.session_bridge import SessionBridge, capabilities_of
 from sglang_omni.serve.realtime.session_deployment import build_realtime_deployment
-from sglang_omni.serve.realtime.types import ProtocolError, RuntimeLimits, Unit
+from sglang_omni.serve.realtime.types import (
+    PCM16_BYTES_PER_SAMPLE,
+    ProtocolError,
+    RuntimeLimits,
+    Unit,
+)
 from tests.unit_test.fixtures.session_client import PORTS, FakeSessionClient
 
 BRIDGE_LOGGER_NAME = "sglang_omni.serve.realtime.session_bridge"
@@ -99,6 +106,17 @@ def unit(index, *, eos=False, samples=UNIT_SAMPLES):
 
 async def settle():
     await asyncio.sleep(0.01)
+
+
+async def wait_for_appends(client: FakeSessionClient, count: int) -> None:
+    """Until the session has got count chunks; a chunk too many fails."""
+
+    async def poll() -> None:
+        while len(client.appended) < count:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(poll(), 5)
+    assert len(client.appended) == count
 
 
 @pytest.mark.asyncio
@@ -624,6 +642,7 @@ async def test_runtime_updates_cancel_and_truncate_reach_the_session_client():
         }
         await runtime.update(updated, "changed")
         await runtime.update(updated, "repeated")
+        await wait_for_appends(h.client, 2)
         configure = h.client.appended[1:]
         assert len(configure) == 1
         assert (configure[0].modality, configure[0].format) == (
@@ -639,7 +658,7 @@ async def test_runtime_updates_cancel_and_truncate_reach_the_session_client():
         sampling = {"sglang": {"sampling": {"temperature": 0.7}}}
         await runtime.update(sampling, "sampling")
         await runtime.update(sampling, "sampling repeated")
-        assert len(h.client.appended) == 3
+        await wait_for_appends(h.client, 3)
         assert h.client.appended[-1].payload == {
             "type": CONFIGURE,
             "sampling": {"temperature": 0.7},
@@ -765,12 +784,13 @@ async def test_settings_the_nodes_would_refuse_are_answered_and_not_sent_on():
     await h.open()
     typo = {**CONFIG, "sglang": {"nodes": {"policy": {"fallbacks": 1.5}}}}
     with pytest.raises(ProtocolError) as refused:
-        await h.bridge.update(typo)
+        h.bridge.check_update(typo)
     assert (refused.value.code, refused.value.param) == ("invalid_value", "session")
     assert "fallbacks" in str(refused.value)
     assert h.client.appended == []
     # The next update is compared with the settings the Session still has.
     good = {**CONFIG, "sglang": {"nodes": {"policy": {"fallback_s": 1.5}}}}
+    h.bridge.check_update(good)
     await h.bridge.update(good)
     assert [chunk.payload for chunk in h.client.appended] == [
         {"type": CONFIGURE, "nodes": {"policy": {"fallback_s": 1.5}}}
@@ -810,6 +830,7 @@ async def test_a_null_turn_detection_reaches_the_session_as_manual_turns():
         assert h.client.opened[0][0].params == {"turn_detection": None}
         await runtime.update(server_vad, "vad")
         await runtime.update(manual, "manual")
+        await wait_for_appends(h.client, 2)
         assert [chunk.payload for chunk in h.client.appended] == [
             {"type": CONFIGURE, "turn_detection": {"type": "server_vad"}},
             {"type": CONFIGURE, "turn_detection": None},
@@ -824,6 +845,92 @@ async def test_a_null_turn_detection_reaches_the_session_as_manual_turns():
         {"type": CONFIGURE, "turn_detection": None}
     ]
     await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_commits_and_updates_keep_their_place_in_the_audio() -> None:
+    """Under a backlog an update used to pass the audio and the commits before it, and a commit came after the audio behind it or was lost with the end of the input."""
+
+    def refuse(settings: Mapping[str, object]) -> None:
+        if settings.get("instructions") == "refused":
+            raise ValueError("no such instructions")
+        else:
+            pass
+
+    ports = replace(
+        PORTS,
+        input=(*PORTS.input, ImagePort(IMAGE_FRAME)),
+        controls=frozenset({COMMIT, INTERRUPT}),
+        settings_check=refuse,
+    )
+    harness = Harness(ports, auto_done=False)
+    client = harness.client
+    runtime = SessionRuntime(
+        "m", capabilities_of(ports), lambda: harness.bridge, RuntimeLimits()
+    )
+    manual, server_vad = (
+        {"audio": {"input": {"turn_detection": detection}}}
+        for detection in (None, {"type": "server_vad"})
+    )
+
+    async def append(sequence: int, milliseconds: int) -> None:
+        pcm = bytes(milliseconds * RATE // 1000 * PCM16_BYTES_PER_SAMPLE)
+        await runtime.append(pcm, sequence, None, "audio")
+
+    async def updates_until_drained() -> int:
+        updates = 0
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Drained):
+                break
+            else:
+                updates += isinstance(envelope.event, Updated)
+        return updates
+
+    runtime.start()
+    try:
+        await runtime.update(manual, "open")
+        await append(0, 200)
+        await wait_for_appends(client, 1)
+        await append(1, 100)
+        await runtime.commit()
+        await runtime.update(server_vad, "vad")
+        await append(2, 250)
+        await runtime.append_image(b"\xff\xd8", 340, "image")
+        await runtime.update(manual, "manual")
+        await runtime.commit()
+        await runtime.append_image(b"\xff\xd8", 580, "image")
+        # note (Yanchuan): The client gets its answers and can cancel while the session still takes the first unit.
+        with pytest.raises(ProtocolError, match="no such instructions"):
+            await runtime.update({"instructions": "refused"}, "refused")
+        await runtime.end("end")
+        await runtime.cancel()
+        assert len(client.appended) == len(client.controlled) == 1
+
+        # note (Yanchuan): Commands come one at a time like audio, because a row of them would fill the session's input.
+        for count in (2, 3, 4, 6, 7, 8, 9, 10, 12):
+            client.done(client.appended[-1].seq)
+            await wait_for_appends(client, count)
+        client.done(client.appended[-1].seq)
+        assert await asyncio.wait_for(updates_until_drained(), 5) == 3
+        assert [
+            (chunk.t_start_ms, chunk.duration_ms or chunk.payload)
+            for chunk in client.appended
+        ] == [
+            (0, 200),
+            (200, 100),
+            (300, {"type": COMMIT}),
+            (300, {"type": CONFIGURE, "turn_detection": {"type": "server_vad"}}),
+            (300, b"\xff\xd8"),
+            (300, 200),
+            (500, 50),
+            (550, {"type": CONFIGURE, "turn_detection": None}),
+            (550, b""),
+            (550, {"type": COMMIT}),
+            (550, b"\xff\xd8"),
+            (550, b""),
+        ]
+    finally:
+        await runtime.close("client_closed")
 
 
 def test_an_image_port_grants_image_input_and_audio_only_ports_do_not():

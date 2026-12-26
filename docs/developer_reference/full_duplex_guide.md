@@ -1601,6 +1601,8 @@ The browser does not interpolate a caption through a stretch whose end is marked
 
 To end turns yourself instead of by silence, set `"turn_detection": null` in the first `session.update`; `input_audio_buffer.commit` then ends the utterance after the audio sent before it.
 
+Such a session takes commits and later `session.update` events in their place in the audio: a commit, and new `instructions`, `turn_detection` or `sglang` settings, take effect after the audio sent before them and before the audio sent after them, also when the server is still working on earlier audio. A commit ends its input unit, and the next unit starts there. `session.updated` answers when the server has accepted the settings, which can be before that point, and `output_modalities` change with that answer. At most 64 commits and updates can wait; one more is refused with `buffer_overflow`.
+
 Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_unit`) can change with a later `session.update` and apply from the next reply; a reply in progress keeps the settings it started with. Turn detection can change the same way and applies from the next audio unit. `session.updated` reports `supports_instruction_updates` and `supports_sampling_updates`, false in a profile whose nodes have no `system_prompt` or no `temperature` and `max_tokens`, respectively. {ref}`Session settings <session-settings>` lists every field.
 
 (turn-detection)=
