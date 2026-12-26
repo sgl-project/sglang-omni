@@ -23,7 +23,7 @@ func withExported(catalog []Model, system string) []Model {
 			continue
 		}
 		old := m
-		old.ID, old.Name, old.Default, old.Needs, old.Retired = m.ID+".mlx", m.Name+" MLX", false, nil, true
+		old.ID, old.Name, old.Default, old.Needs, old.Retired = m.ID+replacedSuffix, m.Name+" MLX", false, nil, true
 		retired, drafts[m.Draft] = append(retired, old), true
 		m.Name, m.Quant, m.Repo, m.Revision, m.Draft = e.Name, e.Quant, e.Repo, e.Revision, ""
 		m.Files = slices.DeleteFunc(slices.Clone(e.Files), func(f File) bool {
@@ -42,6 +42,16 @@ func withExported(catalog []Model, system string) []Model {
 	}
 	return append(out, retired...)
 }
+
+// replacedSuffix marks the MLX weights that exported programs replace.
+const replacedSuffix = ".mlx"
+
+// Current is the id that settings keep for model id: of MLX weights that
+// exported programs replace, the programs'.
+func Current(id string) string { return strings.TrimSuffix(id, replacedSuffix) }
+
+// UseSystem makes the catalogue another system's (a runtime.GOOS), for tests.
+func UseSystem(system string) { catalog = withExported(macCatalog, system) }
 
 // exportedRepo has a branch for each of exportedModels: a model is downloaded
 // and deleted by its commit, so two in the same one would go together.

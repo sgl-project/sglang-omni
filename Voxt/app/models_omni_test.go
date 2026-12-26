@@ -504,3 +504,24 @@ func TestOmniMeetingHoldNoWait(t *testing.T) {
 		t.Fatal("the meeting waited for its model to load")
 	}
 }
+
+// TestExportedModels: on Windows the setup guide's pack is the exported
+// speech model, whose programs include the draft, and a choice of the MLX
+// weights that it replaces is a choice of it.
+func TestExportedModels(t *testing.T) {
+	models.UseSystem("windows")
+	t.Cleanup(func() { models.UseSystem("darwin") })
+	a, _ := obTester(t)
+	if got, want := a.obPack(), []string{models.ASRAccurate, models.VADSilero}; !slices.Equal(got, want) {
+		t.Errorf("pack %v, want %v", got, want)
+	}
+	for repo, want := range map[string]string{
+		"mlx-community/Qwen3-ASR-1.7B-8bit":     models.ASRAccurate,
+		"mlx-community/Qwen3-ASR-0.6B-4bit":     models.ASRFast,
+		"OpenMOSS-Team/MOSS-Transcribe-Diarize": models.ASRMoss,
+	} {
+		if got := legacyLocalSpeech("mlx:" + repo); got != want {
+			t.Errorf("%s: %q, want %q", repo, got, want)
+		}
+	}
+}
