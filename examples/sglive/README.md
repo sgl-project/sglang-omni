@@ -149,6 +149,7 @@ The code is in `gateway/`:
   with `--enable-priority-scheduling` it does not wait behind queued executor steps. Run that server on sglang 1.0.1 or later
   (`LLM_PYTHON` in `scripts/serve_models.sh`): 1.0.0 reuses no prefix of a request that carries a screenshot.
   With `LLM_PYTHON` set, the script also serves Qwen3.8-27B with its own MTP head as the draft model. On one H200 the first action of a spoken task then came after 694 ms instead of 794 ms (p50, one session). On 4x RTX 4090 D it costs about 1.5 GB per card, and the server takes 11 requests at once instead of 16.
+  It also records the linear-attention prefill in the CUDA graphs and, where the cards can access each other's memory, keeps screenshots on the GPU. On 4x H200 with four tasks at a time, the first action of a typed request then came after 290 ms instead of 444 ms (p50). A spoken request starts no sooner, because it waits for 0.6 s of silence. Cards without that access, such as the RTX 4090, send screenshots through the host as before. 4x RTX 4090 D are not measured.
 * **Executor** (`gateway/executor/`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
   In browser mode, `draw X Y WHAT` asks the model once more, for the drawing alone, and moves the pen along the SVG
