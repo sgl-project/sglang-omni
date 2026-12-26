@@ -11,12 +11,13 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import websockets
 from gateway import server
 from gateway.config import Settings
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
-from patching import patch_all
+from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 
 TYPE = {"action": "type", "text": "hello"}
@@ -83,14 +84,20 @@ class Session:
         self.answer = "Friday"
 
     async def route(
-        self, http, url, model, words: str, *context, allow_progress: bool = False
+        self,
+        http,
+        url,
+        model,
+        words: str,
+        *context,
+        allow_stop: bool = False,
     ) -> dict:
         if words in ("route slowly", "work slowly"):
             await self.resume_route.wait()
         else:
             pass
         if words == "Any progress?":
-            return {"action": "progress" if allow_progress else "ignore"}
+            return {"action": "ignore"}
         else:
             return {"action": "ignore" if words == "chat" else "look"}
 
@@ -133,6 +140,7 @@ async def connected(
         "SPECULATE": speculate,
         "SESSION_LOG": tmp_path / "session.jsonl",
         "route_request": session.route,
+        "judge_for_task": judge_by(session.route),
     }.items():
         patch_all(monkeypatch, "session", name, value)
     monkeypatch.setattr(Executor, "run", lambda agent, task: session.run(agent, task))
@@ -313,6 +321,31 @@ def test_an_ignored_follow_up_leaves_the_task_running(
             session.steps.release()
             await until(lambda: session.acted == ["work"])
             assert socket.ended() == ["b"]
+
+    asyncio.run(run())
+
+
+def test_words_with_an_id_are_judged_against_the_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The router took a remark for a request, and the task that was running ended as superseded."""
+
+    async def judge(http, url, model, words: str, *context) -> str:
+        return {"nice weather": "ignore", "open": "other"}[words]
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            socket.send(text("nice weather", "b"))
+            await until(lambda: socket.ended() == ["b"])
+            socket.send(text("open", "c"))
+            await until(lambda: socket.ended() == ["b", "c"])
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            assert socket.ended() == ["b", "c"]
+            assert [event["request"] for event in socket.of("task")] == ["a"]
 
     asyncio.run(run())
 
@@ -576,6 +609,73 @@ def test_a_request_without_a_valid_id_gets_the_events_it_always_got(
                 {"type": "phase", "phase": "observing"},
                 {"type": "done", "status": "completed", "answer": "open"},
             ]
+
+    asyncio.run(run())
+
+
+def test_only_the_last_browser_leaving_ends_the_realtime_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A reconnect during TTS cleanup could receive the previous visitor's realtime captions."""
+
+    async def run() -> None:
+        fronts: asyncio.Queue[websockets.ServerConnection] = asyncio.Queue()
+
+        async def serve(front: websockets.ServerConnection) -> None:
+            await front.recv()
+            await front.send('{"type":"session.updated"}')
+            fronts.put_nowait(front)
+            await front.wait_closed()
+
+        async with (
+            websockets.serve(serve, "127.0.0.1", 0) as listener,
+            connected(monkeypatch, tmp_path) as (session, first),
+        ):
+            port = listener.sockets[0].getsockname()[1]
+            patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
+            await until(lambda: first.of("front_ready"))
+            old = fronts.get_nowait()
+            other = Socket()
+            other_task = asyncio.create_task(server.client_socket(other))
+            await until(lambda: other.of("ready"))
+            first.leave()
+            await until(lambda: first not in session.gateway.clients)
+            await old.send(
+                '{"type":"response.output_audio_transcript.delta","delta":"shared"}'
+            )
+            await until(lambda: other.of("front_text"))
+
+            closing = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def cancel(reason: str, **options: bool) -> None:
+                closing.set()
+                await resume.wait()
+
+            session.gateway.tts = AsyncMock()
+            session.gateway.tts.cancel.side_effect = cancel
+            other.leave()
+            await asyncio.wait_for(closing.wait(), timeout=2)
+            new = Socket()
+            serving = asyncio.create_task(server.client_socket(new))
+            try:
+                await until(lambda: new.of("ready"))
+                await asyncio.wait_for(old.wait_closed(), timeout=2)
+                resume.set()
+                await asyncio.wait_for(other_task, timeout=2)
+                await until(lambda: new.of("front_ready"))
+                current = fronts.get_nowait()
+                await current.send(
+                    '{"type":"response.output_audio_transcript.delta","delta":"fresh"}'
+                )
+                await until(lambda: new.of("front_text"))
+                assert new.of("front_text") == [{"type": "front_text", "text": "fresh"}]
+            finally:
+                resume.set()
+                new.leave()
+                await asyncio.wait_for(other_task, timeout=2)
+                await asyncio.wait_for(serving, timeout=2)
+                await session.gateway.close_front()
 
     asyncio.run(run())
 

@@ -105,11 +105,11 @@ func (a *app) speechServiceProblem(ctx context.Context, p settings.Provider, tes
 	name := setupName(local.ASR, p)
 	switch kind := asr.KindOf(result.Err); {
 	case kind == asr.KindAuth:
-		return i18n.T("%s refused the API key, so SGLive cannot hear you. Check it in Settings › AI and speech.", name)
+		return i18n.T("%s refused the API key, so SGLive cannot hear you. Check it in Settings › Models.", name)
 	case kind == asr.KindConfig:
-		return i18n.T("%s is not set up correctly, so SGLive cannot hear you. Check its address and model in Settings › AI and speech.", name)
+		return i18n.T("%s is not set up correctly, so SGLive cannot hear you. Check its address and model in Settings › Models.", name)
 	case kind == asr.KindNetwork && notConnected(result.Err):
-		return i18n.T("No connection to %s, so SGLive cannot hear you. Check the network, or its address in Settings › AI and speech.", name)
+		return i18n.T("No connection to %s, so SGLive cannot hear you. Check the network, or its address in Settings › Models.", name)
 	}
 	if slow(result.Err) {
 		a.post(func() { a.sgliveSlow(ctx, name, actionModels) })
@@ -126,7 +126,7 @@ func (a *app) localSpeechProblem(ctx context.Context, recognizers local.Services
 		return ""
 	}
 	a.logSGLive("warning", "the speech model "+id+" does not work: "+err.Error())
-	return i18n.T("%s could not be loaded, so SGLive cannot hear you. Check it in Settings › AI and speech.", name)
+	return i18n.T("%s could not be loaded, so SGLive cannot hear you. Check it in Settings › Models.", name)
 }
 
 // sgliveCannotWork closes the bar of ctx, if it is still there, and says why.

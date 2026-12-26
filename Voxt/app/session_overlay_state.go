@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -99,11 +100,15 @@ type sessionPillViewState struct {
 	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
 	// recording may change: the mode's icon switches the mode, the
 	// language opens its menu.
-	TabHint       string                `json:"tab_hint,omitempty"`
-	LangText      string                `json:"lang_text,omitempty"`
-	CanSwitch     bool                  `json:"can_switch,omitempty"`
-	Session       int                   `json:"session,omitempty"` // its number, in SceneText too
-	LiveText      string                `json:"live_text,omitempty"`
+	TabHint   string `json:"tab_hint,omitempty"`
+	LangText  string `json:"lang_text,omitempty"`
+	CanSwitch bool   `json:"can_switch,omitempty"`
+	Session   int    `json:"session,omitempty"` // its number, in SceneText too
+	LiveText  string `json:"live_text,omitempty"`
+	// LockedText is the live text as the recording ended, which stays in
+	// place while the session works on it (Overlay.LiveLines).
+	LockedText    string                `json:"locked_text,omitempty"`
+	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged the lines to
 	ElapsedText   string                `json:"elapsed_text"`
 	ThinkingLabel string                `json:"thinking_label,omitempty"`
 	Levels        [session.Bars]float64 `json:"levels"`
@@ -245,10 +250,15 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 	}
 }
 
-// pillSessionFor applies the overlay's privacy switch and temporary pill note.
+// pillSessionFor applies the overlay's privacy switch and temporary pill
+// note. The live text ends without its last punctuation: a speech model
+// closes each unfinished phrase, which its next words take back.
 func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteText string) session.Snapshot {
 	if hideLiveText {
 		snapshot.Partial, snapshot.Draft, snapshot.Selection = "", "", ""
+	}
+	if snapshot.State == session.Recording {
+		snapshot.Partial = strings.TrimRight(snapshot.Partial, " \n。．.！!？?，,、；;：:…")
 	}
 	if noteText != "" && noteID == snapshot.ID && snapshot.State == session.Recording {
 		snapshot.Partial = noteText
@@ -284,13 +294,13 @@ func limitNoteFor(translator *i18n.Translator, snapshot session.Snapshot, now ti
 	if snapshot.State != session.Recording {
 		return ""
 	}
-	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	switch {
-	case snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute:
-		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-elapsed)))
-	case snapshot.UploadLen > 0 && elapsed >= snapshot.UploadLen:
+	case snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute:
+		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-captured)))
+	case snapshot.UploadLen > 0 && captured >= snapshot.UploadLen:
 		return translator.T("Over the upload size limit: Voxt sends the recording in pieces")
-	case snapshot.UploadLen > 0 && snapshot.UploadLen-elapsed <= 30*time.Second:
+	case snapshot.UploadLen > 0 && snapshot.UploadLen-captured <= 30*time.Second:
 		return translator.T("Near the upload size limit: Voxt will send the recording in pieces")
 	}
 	return ""
@@ -403,6 +413,8 @@ type sessionOverlayProjection struct {
 	stillKey    sessionOverlayStillKey
 	held        sessionOverlayViewState
 	holding     bool
+	// lockedText is the live text lockedID's recording showed last.
+	lockedID, lockedText string
 }
 
 // holdWhileFading keeps the frame the window showed last while it fades
@@ -443,6 +455,7 @@ type sessionOverlayStillKey struct {
 func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now time.Time) sessionPillProjectionKey {
 	snapshot := input.Snapshot
 	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	key := sessionPillProjectionKey{
 		sessionID: snapshot.ID, kind: string(snapshot.Kind), state: string(snapshot.State),
 		partial: snapshot.Partial, spoken: snapshot.Spoken, selection: snapshot.Selection, waiting: string(snapshot.Waiting),
@@ -458,13 +471,13 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 	if input.ShowTime {
 		key.elapsedSecond = int(elapsed.Seconds())
 	}
-	if snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute {
+	if snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute {
 		key.lengthNear = true
-		key.lengthSecond = int(max(0, snapshot.MaxLen-elapsed).Seconds())
+		key.lengthSecond = int(max(0, snapshot.MaxLen-captured).Seconds())
 	}
 	if snapshot.UploadLen > 0 {
-		key.uploadOver = elapsed >= snapshot.UploadLen
-		key.uploadNear = snapshot.UploadLen-elapsed <= 30*time.Second
+		key.uploadOver = captured >= snapshot.UploadLen
+		key.uploadNear = snapshot.UploadLen-captured <= 30*time.Second
 	}
 	return key
 }
@@ -519,12 +532,20 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		key := sessionPillKeyFor(input, locale, now)
 		if !projection.pillReady || key != projection.pillKey {
 			next.Pill = buildSessionPillViewState(projection.translator, input, now)
+			switch {
+			case input.Mode == ovRecording:
+				projection.lockedID = a.sess.ID
+				projection.lockedText = liveLineText(pillSessionFor(a.sess, input.HideLiveText, "", ""))
+			case input.Mode == ovWorking && projection.lockedID == a.sess.ID && !input.HideLiveText:
+				next.Pill.LockedText = projection.lockedText
+			}
 			grew := projection.pillReady && key.slow && !projection.pillKey.slow
 			projection.pillKey, projection.pillReady = key, true
 			if grew { // time alone brought ×: the window is still as wide as the word
 				a.post(a.overlaySync)
 			}
 		}
+		next.Pill.Frame = a.cardFrame(recordingSizeKey)
 		copySessionLevels(&next.Pill.Levels, a.sess.Levels)
 	} else {
 		next.Pill = sessionPillViewState{}

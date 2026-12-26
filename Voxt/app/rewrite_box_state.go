@@ -136,15 +136,20 @@ func (a *app) cardVoice(recording bool) cardVoiceState {
 }
 
 func (a *app) boxActions() rewriteBoxActions {
+	slot, last := a.slot, a.box.last
 	return rewriteBoxActions{
+		current:   func() bool { return a.box.open && a.slot == slot && a.box.last == last },
 		viewState: a.boxViewState,
 		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
 		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, resetPlace: a.resetVoicePlace, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
 		dismissTip: a.dismissBoxTip, fit: a.boxFit, drawn: a.syncBoxMaterial,
 		textChanged: func(text string) {
-			if !a.box.open {
+			if !a.box.open || a.slot != slot || a.box.last != last {
 				return
+			}
+			if text != "" {
+				a.beginNextBoxInput()
 			}
 			a.box.text = text
 			a.boxShare.store(a.boxTextContent(), a.box.images)
@@ -329,13 +334,7 @@ func (a *app) boxDragged() {
 	if a.box.win == nil || !a.box.winShown || a.box.resize.edges != 0 {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.box.win, a.box.frame, a.hold.on, a.box.area)
-	if moved {
-		a.boxDraggedTo(bounds)
-	}
-	if !dragging {
-		a.releaseVoice()
-	}
+	a.cardDragged(a.box.win, a.box.frame, a.box.area, a.boxDraggedTo)
 }
 
 // boxDraggedTo keeps the card's window at bounds, on the display it was
@@ -344,14 +343,7 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	if bounds.X == a.box.frame.X && bounds.Y == a.box.frame.Y {
 		return // boxSync's own move
 	}
-	from := a.box.area
-	a.box.area = ovTestArea
-	if a.overlayNative() {
-		a.box.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	}
-	a.holdVoice(bounds, from, a.box.area)
-	a.box.frame.X, a.box.frame.Y = bounds.X, bounds.Y
-	if from != a.box.area {
+	if a.holdCard(bounds, &a.box.frame, &a.box.area) {
 		a.boxSync() // the Fill size is as wide as this display
 	}
 }
@@ -359,15 +351,16 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 // boxFace is the card's size: the one being dragged to, the one the user
 // gave Rewrite's card, or Rewrite's card size.
 func (a *app) boxFace() (int, int) {
-	if a.box.resize.edges != 0 {
-		return a.box.resize.frame.W, a.box.resize.frame.H
-	}
 	w := a.boxSizeW()
-	if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 && frame.H > 0 {
-		minW, minH := rewriteCardWindow{a}.minFace()
-		w, _ = fitFace(frame, minW, minH, a.box.area, a.prefs.Overlay.Margin)
+	if a.box.resize.edges != 0 {
+		w = a.box.resize.frame.W
+	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
+		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
 	}
-	return w, a.boxFitHeight()
+	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
+		w = a.sessionWidth(a.box.area)
+	}
+	return fitSessionFace(w, a.boxFitHeight(), a.box.area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no

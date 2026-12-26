@@ -80,7 +80,7 @@ func TestLLMDebugButtonsFit(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	for _, c := range []struct{ path, caption, label string }{
-		{llmDebugPath, "Try a prompt on your own text. Nothing is saved until you click Use this prompt.", "Open AI and speech"},
+		{llmDebugPath, "Try a prompt on your own text. Nothing is saved until you click Use this prompt.", "Open Models"},
 	} {
 		a.navigate(c.path)
 		frames(tt)

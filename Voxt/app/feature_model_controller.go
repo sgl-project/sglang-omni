@@ -185,6 +185,10 @@ func (a *app) setFeatureEnhance(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Enhance = on })
 }
 
+func (a *app) setFeatureCleanup(on bool) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Cleanup = on })
+}
+
 func (a *app) setFeatureStructure(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Structure = on })
 }

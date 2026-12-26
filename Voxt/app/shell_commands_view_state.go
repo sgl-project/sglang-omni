@@ -64,7 +64,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		return uitext.HotkeyGlyphs(hs[0].Keys)
 	}
 	return sheetViewState{Groups: []sheetGroupViewState{
-		{translator.T("Anywhere on the Mac"), []sheetRowViewState{
+		{i18n.PlatformFor(translator, "Anywhere on the Mac", "Anywhere in Windows"), []sheetRowViewState{
 			{first(features.Transcribe.Hotkeys), translator.T("Transcribe")},
 			{first(features.Translate.Hotkeys), translator.T("Translate")},
 			{first(features.Rewrite.Hotkeys), translator.X("voice feature", "Ask")},
@@ -72,7 +72,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
 			{"⌘K", translator.T("Command palette")},
-			{"⌘1 … ⌘6", translator.T("Home, History, Notes, Meetings, Dictionary, Lab")},
+			{"⌘1 … ⌘5", translator.T("Home, History, Notes, Meetings, Dictionary")},
 			{"⌘,", translator.T("Settings")},
 			{"⌘[  ⌘]", translator.T("Back, forward")},
 			{"⇧⌘L", translator.T("Show or hide the logs panel")},

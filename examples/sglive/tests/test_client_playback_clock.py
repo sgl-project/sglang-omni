@@ -325,10 +325,10 @@ console.log(JSON.stringify({ passed: true }));
 """
 )
 
-TTS_MIXED_BARGE_IN_JS = (
+TTS_MIXED_STOP_JS = (
     TTS_SETUP_JS
     + r"""
-const interrupt = speechId => emit({ type: "tts_stop", speech_id: speechId, reason: "speech_started" });
+const interrupt = speechId => emit({ type: "tts_stop", speech_id: speechId, reason: "__REASON__" });
 sendAudio(1);
 speak(1);
 speak(1);
@@ -1468,11 +1468,16 @@ console.log(JSON.stringify({ passed: true }));
     def test_speech_started_does_not_stop_tts_by_itself(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
 
-    def test_barge_in_keeps_front_audio_on_the_same_playback_clock(self) -> None:
+    def test_stopping_tts_keeps_front_audio_on_the_same_playback_clock(self) -> None:
         """An interruption stopped the front or missed TTS depending on which arrived last."""
-        self.assertEqual(
-            self.run_client_harness(TTS_MIXED_BARGE_IN_JS), {"passed": True}
-        )
+        for reason in ("speech_started", "other conversation"):
+            with self.subTest(reason=reason):
+                self.assertEqual(
+                    self.run_client_harness(
+                        TTS_MIXED_STOP_JS.replace("__REASON__", reason)
+                    ),
+                    {"passed": True},
+                )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)

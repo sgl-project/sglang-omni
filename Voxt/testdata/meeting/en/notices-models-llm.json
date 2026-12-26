@@ -7,7 +7,7 @@
       "severity": "warning",
       "title": "No language model",
       "body": "Translate and Ask need one. Without it, Transcribe types the text as recognised.",
-      "action_label": "Open AI and speech"
+      "action_label": "Open Models"
     }
   ]
 }

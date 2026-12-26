@@ -46,6 +46,31 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 	}
 }
 
+func TestSessionOverlayLimitUsesCapturedElapsed(t *testing.T) {
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	input := sessionOverlayProjectionInput{
+		Snapshot: session.Snapshot{
+			Rev: 8, ID: "s2", Kind: store.KindTranscribe, State: session.Recording,
+			CapturedAt: now.Add(-55 * time.Second),
+			HeardAt:    now.Add(-53 * time.Second),
+			MaxLen:     time.Minute,
+			UploadLen:  time.Minute,
+		},
+		Mode: ovRecording, ShowTime: true,
+	}
+	pill := buildSessionPillViewState(i18n.NewTranslator("en"), input, now)
+	if pill.ElapsedText != "0:53" {
+		t.Errorf("ElapsedText = %q, want 0:53 (from HeardAt)", pill.ElapsedText)
+	}
+	if pill.LiveText != "The length limit stops the recording in 0:05" || !pill.LiveHint {
+		t.Errorf("LiveText = %q (hint=%v), want 0:05 remaining (from CapturedAt)", pill.LiveText, pill.LiveHint)
+	}
+	key := sessionPillKeyFor(input, "en", now)
+	if key.elapsedSecond != 53 || !key.lengthNear || key.lengthSecond != 5 || !key.uploadNear || key.uploadOver {
+		t.Errorf("unexpected projection key: %+v", key)
+	}
+}
+
 func TestRecordingDurationFitsPastTenMinutes(t *testing.T) {
 	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	for _, test := range []struct {
@@ -138,10 +163,10 @@ func TestSessionOverlayProjectionNoticeToneAndAction(t *testing.T) {
 		action     string
 		actionText string
 	}{
-		{name: "error", notice: sessionNotice{text: "Recognition failed", action: actionModels}, tone: sessionNoticeError, action: actionModels, actionText: "Open AI and speech"},
+		{name: "error", notice: sessionNotice{text: "Recognition failed", action: actionModels}, tone: sessionNoticeError, action: actionModels, actionText: "Open Models"},
 		{name: "warning", notice: sessionNotice{text: "Nothing was heard", warn: true, action: actionRetry}, tone: sessionNoticeWarning, action: actionRetry, actionText: "Retry"},
 		{name: "success", notice: sessionNotice{text: "Saved", ok: true, warn: true}, tone: sessionNoticeSuccess},
-		{name: "info", notice: sessionNotice{text: "Draft kept", info: true, action: actionModels}, tone: sessionNoticeInfo, action: actionModels, actionText: "Open AI and speech"},
+		{name: "info", notice: sessionNotice{text: "Draft kept", info: true, action: actionModels}, tone: sessionNoticeInfo, action: actionModels, actionText: "Open Models"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := buildSessionNoticeViewState(translator, test.notice)
