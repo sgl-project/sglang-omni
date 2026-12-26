@@ -85,7 +85,9 @@ def perception_model(
     )
     model.preprocessor.featurizer.fb.uniform_(0.01, 0.1)
     model.preprocessor.featurizer.window.copy_(
-        torch.hann_window(model.preprocessor.win_length, device=execution_device)
+        torch.hann_window(
+            model.preprocessor.win_length, dtype=torch.float32, device=execution_device
+        )
     )
     return model
 
@@ -185,6 +187,16 @@ def test_a_clip_encodes_the_same_whatever_shares_its_batch(
     [
         pytest.param("cuda", marks=REQUIRES_CUDA),
         pytest.param("xpu", marks=REQUIRES_XPU),
+        pytest.param(
+            "npu:0",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not hasattr(torch, "npu") or not torch.npu.is_available(),
+                    reason="requires an Ascend NPU",
+                ),
+            ],
+        ),
     ],
     indirect=True,
 )
