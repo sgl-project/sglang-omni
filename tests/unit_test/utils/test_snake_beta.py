@@ -911,3 +911,29 @@ def test_fused_snake_beta_matches_eager_on_this_host(channels_last: bool) -> Non
         assert actual is not None, frames
         assert torch.equal(actual, expected), frames
         assert actual.stride() == x.stride(), frames
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="requires NVIDIA CUDA",
+)
+@torch.inference_mode()
+def test_fused_snake_replays_raw_alpha_and_epsilon() -> None:
+    """HiFT uses signed, linear alpha for both the sine and the reciprocal."""
+    torch.manual_seed(42)
+    alpha = torch.linspace(-3.0, 3.0, 65, device="cuda")
+    x = torch.randn(2, 65, 1025, device="cuda")
+    epsilon = 1e-6
+    assert snake_beta.fused_snake(x, alpha, epsilon) is not None
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        actual = snake_beta.fused_snake(x, alpha, epsilon)
+    x.normal_()
+    alpha.neg_()
+    graph.replay()
+    scale = alpha[None, :, None]
+    expected = x + 1.0 / (scale + epsilon) * torch.pow(torch.sin(x * scale), 2)
+    assert actual is not None
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert snake_beta.fused_snake(x[:, :, ::2], alpha, epsilon) is None
