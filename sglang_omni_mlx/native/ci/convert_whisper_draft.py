@@ -48,8 +48,46 @@ def convert(source: Path, destination: Path) -> None:
         ("encoder.layer_norm.", "encoder.ln_post."),
         ("decoder.layer_norm.", "decoder.ln."),
     )
+    index_path = source / "model.safetensors.index.json"
+    default_checkpoint = source / "model.safetensors"
+    if index_path.exists():
+        index = json.loads(index_path.read_text())
+        weight_map = index.get("weight_map") if isinstance(index, dict) else None
+        if (
+            not isinstance(weight_map, dict)
+            or not weight_map
+            or not all(isinstance(filename, str) for filename in weight_map.values())
+        ):
+            raise ValueError(f"invalid weight_map in {index_path}")
+        else:
+            checkpoints = []
+        source_directory = source.resolve()
+        for filename in sorted(set(weight_map.values())):
+            checkpoint = (source_directory / filename).resolve()
+            if not checkpoint.is_relative_to(source_directory):
+                raise ValueError(f"shard outside checkpoint directory: {filename}")
+            elif not checkpoint.is_file():
+                raise ValueError(f"missing shard in {index_path}: {filename}")
+            else:
+                checkpoints.append(checkpoint)
+    elif default_checkpoint.is_file():
+        checkpoints = [default_checkpoint]
+    else:
+        shard_digits = "[0-9]" * 5
+        shards = source.glob(f"model-{shard_digits}-of-{shard_digits}.safetensors")
+        checkpoints = sorted(shard for shard in shards if shard.is_file())
+        if not checkpoints or not all(
+            path.name == f"model-{number:05d}-of-{len(checkpoints):05d}.safetensors"
+            for number, path in enumerate(checkpoints, start=1)
+        ):
+            found_files = sorted(path.name for path in source.glob("*.safetensors"))
+            raise ValueError(
+                f"no default safetensors checkpoint in {source}; found {found_files}"
+            )
+        else:
+            pass
     weights: dict[str, mx.array] = {}
-    for checkpoint in sorted(source.glob("*.safetensors")):
+    for checkpoint in checkpoints:
         for name, weight in mx.load(str(checkpoint)).items():
             if name == "proj_out.weight":
                 continue
