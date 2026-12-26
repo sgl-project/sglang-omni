@@ -1,0 +1,330 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: other_platforms/installation_apple_silicon.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 0f866727b79c. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_apple_silicon.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_apple_silicon.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>3 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-apple-silicon">
+<span id="b-installation--apple-silicon"></span><h1 data-eq="1">Installation — Apple Silicon</h1>
+<p><a id="b-macos-apple-silicon"></a></p>
+<p data-eq="2">Choose the runtime you want to use on Apple Silicon:</p>
+<ul class="simple">
+<li><p data-eq="3"><strong>Torch MPS:</strong> Follow the <a class="reference internal" href="#b-prerequisites"><span class="std std-ref">installation steps on this page</span></a>
+to run Qwen3-ASR and Fun-ASR with PyTorch on macOS 14 or newer.</p></li>
+<li><p data-eq="4"><strong>Native MLX / Voxt:</strong> The C++ runtime in <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/</span></code> has its
+own build and run workflow. See <a class="reference internal" href="../../../developer_reference/mlx/index.html"><span class="std std-doc">Native MLX development</span></a>
+and <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md">Voxt’s README</a>.</p></li>
+</ul>
+<p data-eq="5">For NVIDIA GPUs, see the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">CUDA installation</span></a>.</p>
+<section id="b-prerequisites">
+<h2 data-eq="6">Prerequisites</h2>
+<p data-eq="7">Homebrew must be installed before running the script. If <code class="docutils literal notranslate"><span class="pre">brew</span></code> is missing, the
+script prints an error and exits; install it yourself from
+<a class="reference external" href="https://brew.sh">brew.sh</a>, then rerun. The installer never invokes <code class="docutils literal notranslate"><span class="pre">sudo</span></code> or
+Homebrew’s bootstrapper.</p>
+<p class="mk mk-chg" data-mk="b-1646">The installer uses Python 3.12 and requires the macOS 14 or newer arm64 wheels
+for <code class="docutils literal notranslate"><span class="pre">torch==2.14.1</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision==0.29.1</span></code>, and <code class="docutils literal notranslate"><span class="pre">torchcodec==0.17.0</span></code>.</p>
+</section>
+<section id="b-run-from-a-hosted-installer">
+<span id="b-install-with-the-hosted-installer"></span><h2 data-eq="8">Install with the hosted installer</h2>
+<p data-eq="9">The script also supports a downloaded or <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">|</span> <span class="pre">bash</span></code> invocation: when it is
+not inside an sglang-omni checkout, it clones the repository specified by
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REPO</span></code> and <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REF</span></code> into the cache and installs that
+checkout. Prefer downloading, reviewing, and then running a pinned script:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>curl<span class="w"> </span>-fsSLo<span class="w"> </span>/tmp/sglang-omni-install.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://raw.githubusercontent.com/sgl-project/sglang-omni/&lt;commit&gt;/install.sh
+less<span class="w"> </span>/tmp/sglang-omni-install.sh
+chmod<span class="w"> </span>+x<span class="w"> </span>/tmp/sglang-omni-install.sh
+<span class="nv">SGLANG_OMNI_REF</span><span class="o">=</span>&lt;commit&gt;<span class="w"> </span>/tmp/sglang-omni-install.sh
+</pre></div>
+</div>
+<p data-eq="11">Piping a remote script directly to Bash executes code without a review step;
+use it only when that trade-off is acceptable:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/sgl-project/sglang-omni/&lt;commit&gt;/install.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span><span class="nv">SGLANG_OMNI_REF</span><span class="o">=</span>&lt;commit&gt;<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="13">For a fork or an internal mirror, set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REPO</span></code> and
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REF</span></code> explicitly. The hosted mode stores the project checkout at
+<code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/sglang-omni-&lt;ref&gt;</span></code> by default; override it with
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_PROJECT_DIR</span></code>.</p>
+</section>
+<section id="b-install-from-a-checkout">
+<h2 data-eq="14">Install from a checkout</h2>
+<p data-eq="15">If you want to work from a local checkout, run the same installer from the
+repository root:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang-omni.git<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>sglang-omni
+./install.sh
+<span class="nb">source</span><span class="w"> </span>.venv-apple/bin/activate
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="b-5121">The script is idempotent and creates (or reuses) <code class="docutils literal notranslate"><span class="pre">.venv-apple</span></code>, installs the
+Homebrew formulae <code class="docutils literal notranslate"><span class="pre">ffmpeg&#64;7</span></code> and <code class="docutils literal notranslate"><span class="pre">uv</span></code> (and <code class="docutils literal notranslate"><span class="pre">git</span></code> only when a working git is not
+already available), installs SGLang <code class="docutils literal notranslate"><span class="pre">v1.0.0</span></code> from source with its <code class="docutils literal notranslate"><span class="pre">all_mps</span></code>
+extra, and installs this checkout with <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span></code>. SGLang’s optional Rust
+extensions are not needed by this Apple Silicon path and are skipped.</p>
+<p class="mk mk-chg" data-mk="b-6043">Use <code class="docutils literal notranslate"><span class="pre">--non-interactive</span></code> (or <code class="docutils literal notranslate"><span class="pre">NONINTERACTIVE=1</span></code>) to
+disable Homebrew auto-update in CI, <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_VENV=/path/to/venv</span></code> to choose a virtualenv, and
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_EXTRAS=audar-tts,fun-cosyvoice3</span></code> to enable optional extras.
+The persistent SGLang source checkout defaults to
+<code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/sglang-v1.0.0</span></code> and can be changed with
+<code class="docutils literal notranslate"><span class="pre">SGLANG_SOURCE_DIR</span></code>. Slow or proxied networks can override the installer’s uv
+defaults with <code class="docutils literal notranslate"><span class="pre">UV_HTTP_TIMEOUT</span></code> and <code class="docutils literal notranslate"><span class="pre">UV_HTTP_RETRIES</span></code>.</p>
+</section>
+<section id="b-next-steps">
+<h2 data-eq="17">Next steps</h2>
+<p data-eq="18">Activate the environment printed by the installer if it is not already active.</p>
+<p data-eq="19"><code class="docutils literal notranslate"><span class="pre">ffmpeg&#64;7</span></code> is intentional: the installer pins one FFmpeg major, and
+<code class="docutils literal notranslate"><span class="pre">torchcodec==0.17.0</span></code> ships loaders for FFmpeg 4 through 9. At runtime, expose its libraries:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="20"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">DYLD_LIBRARY_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>brew<span class="w"> </span>--prefix<span class="w"> </span>ffmpeg@7<span class="k">)</span><span class="s2">/lib</span><span class="si">${</span><span class="nv">DYLD_LIBRARY_PATH</span><span class="p">:+:</span><span class="nv">$DYLD_LIBRARY_PATH</span><span class="si">}</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p data-eq="21">macOS may remove <code class="docutils literal notranslate"><span class="pre">DYLD_*</span></code> variables when a SIP-protected system executable
+launches the server. Set <code class="docutils literal notranslate"><span class="pre">DYLD_LIBRARY_PATH</span></code> on the final <code class="docutils literal notranslate"><span class="pre">sgl-omni</span></code> process;
+for example, place <code class="docutils literal notranslate"><span class="pre">/usr/bin/env</span> <span class="pre">DYLD_LIBRARY_PATH=...</span></code> after wrappers such as
+<code class="docutils literal notranslate"><span class="pre">/usr/bin/time</span></code>. Test a compressed input such as M4A or MP3, since WAV decoding
+can succeed without loading FFmpeg.</p>
+<p data-eq="22">Before downloading a model, check that both Metal and FFmpeg load:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>python<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;'PY'</span>
+<span class="s">import torch</span>
+<span class="s">from torchcodec.decoders import AudioDecoder</span>
+
+<span class="s">assert torch.backends.mps.is_available()</span>
+<span class="s">print("PyTorch MPS and TorchCodec FFmpeg loading are available")</span>
+<span class="s">PY</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p data-eq="24"><a class="reference internal" href="../../../cookbook/qwen3_asr.html#apple-silicon"><span class="std std-ref">Run Qwen3-ASR with Torch/MPS</span></a>.</p></li>
+<li><p data-eq="25"><a class="reference internal" href="../../../cookbook/fun_asr.html#apple-silicon"><span class="std std-ref">Run Fun-ASR with Torch/MPS</span></a>.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-installation-apple-silicon">
+<span id="h-installation--apple-silicon"></span><h1 data-eq="1">Installation — Apple Silicon</h1>
+<p><a id="h-macos-apple-silicon"></a></p>
+<p data-eq="2">Choose the runtime you want to use on Apple Silicon:</p>
+<ul class="simple">
+<li><p data-eq="3"><strong>Torch MPS:</strong> Follow the <a class="reference internal" href="#h-prerequisites"><span class="std std-ref">installation steps on this page</span></a>
+to run Qwen3-ASR and Fun-ASR with PyTorch on macOS 14 or newer.</p></li>
+<li><p data-eq="4"><strong>Native MLX / Voxt:</strong> The C++ runtime in <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/</span></code> has its
+own build and run workflow. See <a class="reference internal" href="../../../developer_reference/mlx/index.html"><span class="std std-doc">Native MLX development</span></a>
+and <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md">Voxt’s README</a>.</p></li>
+</ul>
+<p data-eq="5">For NVIDIA GPUs, see the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">CUDA installation</span></a>.</p>
+<section id="h-prerequisites">
+<h2 data-eq="6">Prerequisites</h2>
+<p data-eq="7">Homebrew must be installed before running the script. If <code class="docutils literal notranslate"><span class="pre">brew</span></code> is missing, the
+script prints an error and exits; install it yourself from
+<a class="reference external" href="https://brew.sh">brew.sh</a>, then rerun. The installer never invokes <code class="docutils literal notranslate"><span class="pre">sudo</span></code> or
+Homebrew’s bootstrapper.</p>
+<p class="mk mk-chg" data-mk="h-1646">The installer uses Python 3.12 and requires the macOS 14 or newer arm64 wheels
+for <code class="docutils literal notranslate"><span class="pre">torch==2.15.0</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision==0.29.2</span></code>, and <code class="docutils literal notranslate"><span class="pre">torchcodec==0.17.0</span></code>.</p>
+</section>
+<section id="h-run-from-a-hosted-installer">
+<span id="h-install-with-the-hosted-installer"></span><h2 data-eq="8">Install with the hosted installer</h2>
+<p data-eq="9">The script also supports a downloaded or <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">|</span> <span class="pre">bash</span></code> invocation: when it is
+not inside an sglang-omni checkout, it clones the repository specified by
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REPO</span></code> and <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REF</span></code> into the cache and installs that
+checkout. Prefer downloading, reviewing, and then running a pinned script:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>curl<span class="w"> </span>-fsSLo<span class="w"> </span>/tmp/sglang-omni-install.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://raw.githubusercontent.com/sgl-project/sglang-omni/&lt;commit&gt;/install.sh
+less<span class="w"> </span>/tmp/sglang-omni-install.sh
+chmod<span class="w"> </span>+x<span class="w"> </span>/tmp/sglang-omni-install.sh
+<span class="nv">SGLANG_OMNI_REF</span><span class="o">=</span>&lt;commit&gt;<span class="w"> </span>/tmp/sglang-omni-install.sh
+</pre></div>
+</div>
+<p data-eq="11">Piping a remote script directly to Bash executes code without a review step;
+use it only when that trade-off is acceptable:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/sgl-project/sglang-omni/&lt;commit&gt;/install.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span><span class="nv">SGLANG_OMNI_REF</span><span class="o">=</span>&lt;commit&gt;<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="13">For a fork or an internal mirror, set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REPO</span></code> and
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_REF</span></code> explicitly. The hosted mode stores the project checkout at
+<code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/sglang-omni-&lt;ref&gt;</span></code> by default; override it with
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_PROJECT_DIR</span></code>.</p>
+</section>
+<section id="h-install-from-a-checkout">
+<h2 data-eq="14">Install from a checkout</h2>
+<p data-eq="15">If you want to work from a local checkout, run the same installer from the
+repository root:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang-omni.git<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>sglang-omni
+./install.sh
+<span class="nb">source</span><span class="w"> </span>.venv-apple/bin/activate
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="h-5121">The script is idempotent and creates (or reuses) <code class="docutils literal notranslate"><span class="pre">.venv-apple</span></code>, installs the
+Homebrew formulae <code class="docutils literal notranslate"><span class="pre">ffmpeg&#64;7</span></code> and <code class="docutils literal notranslate"><span class="pre">uv</span></code> (and <code class="docutils literal notranslate"><span class="pre">git</span></code> only when a working git is not
+already available), installs SGLang <code class="docutils literal notranslate"><span class="pre">v1.0.1</span></code> from source with its <code class="docutils literal notranslate"><span class="pre">all_mps</span></code>
+extra, and installs this checkout with <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span></code>. SGLang’s optional Rust
+extensions are not needed by this Apple Silicon path and are skipped.</p>
+<p class="mk mk-chg" data-mk="h-6043">Use <code class="docutils literal notranslate"><span class="pre">--non-interactive</span></code> (or <code class="docutils literal notranslate"><span class="pre">NONINTERACTIVE=1</span></code>) to
+disable Homebrew auto-update in CI, <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_VENV=/path/to/venv</span></code> to choose a virtualenv, and
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_EXTRAS=audar-tts,fun-cosyvoice3</span></code> to enable optional extras.
+The persistent SGLang source checkout defaults to
+<code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/sglang-v1.0.1</span></code> and can be changed with
+<code class="docutils literal notranslate"><span class="pre">SGLANG_SOURCE_DIR</span></code>. Slow or proxied networks can override the installer’s uv
+defaults with <code class="docutils literal notranslate"><span class="pre">UV_HTTP_TIMEOUT</span></code> and <code class="docutils literal notranslate"><span class="pre">UV_HTTP_RETRIES</span></code>.</p>
+</section>
+<section id="h-next-steps">
+<h2 data-eq="17">Next steps</h2>
+<p data-eq="18">Activate the environment printed by the installer if it is not already active.</p>
+<p data-eq="19"><code class="docutils literal notranslate"><span class="pre">ffmpeg&#64;7</span></code> is intentional: the installer pins one FFmpeg major, and
+<code class="docutils literal notranslate"><span class="pre">torchcodec==0.17.0</span></code> ships loaders for FFmpeg 4 through 9. At runtime, expose its libraries:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="20"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">DYLD_LIBRARY_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>brew<span class="w"> </span>--prefix<span class="w"> </span>ffmpeg@7<span class="k">)</span><span class="s2">/lib</span><span class="si">${</span><span class="nv">DYLD_LIBRARY_PATH</span><span class="p">:+:</span><span class="nv">$DYLD_LIBRARY_PATH</span><span class="si">}</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p data-eq="21">macOS may remove <code class="docutils literal notranslate"><span class="pre">DYLD_*</span></code> variables when a SIP-protected system executable
+launches the server. Set <code class="docutils literal notranslate"><span class="pre">DYLD_LIBRARY_PATH</span></code> on the final <code class="docutils literal notranslate"><span class="pre">sgl-omni</span></code> process;
+for example, place <code class="docutils literal notranslate"><span class="pre">/usr/bin/env</span> <span class="pre">DYLD_LIBRARY_PATH=...</span></code> after wrappers such as
+<code class="docutils literal notranslate"><span class="pre">/usr/bin/time</span></code>. Test a compressed input such as M4A or MP3, since WAV decoding
+can succeed without loading FFmpeg.</p>
+<p data-eq="22">Before downloading a model, check that both Metal and FFmpeg load:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>python<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;'PY'</span>
+<span class="s">import torch</span>
+<span class="s">from torchcodec.decoders import AudioDecoder</span>
+
+<span class="s">assert torch.backends.mps.is_available()</span>
+<span class="s">print("PyTorch MPS and TorchCodec FFmpeg loading are available")</span>
+<span class="s">PY</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p data-eq="24"><a class="reference internal" href="../../../cookbook/qwen3_asr.html#apple-silicon"><span class="std std-ref">Run Qwen3-ASR with Torch/MPS</span></a>.</p></li>
+<li><p data-eq="25"><a class="reference internal" href="../../../cookbook/fun_asr.html#apple-silicon"><span class="std std-ref">Run Fun-ASR with Torch/MPS</span></a>.</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-1646", "b-1646"], ["h-5121", "b-5121"], ["h-6043", "b-6043"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

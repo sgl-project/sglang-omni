@@ -1,0 +1,1022 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: developer_reference/asr_bench.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 0f866727b79c. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/asr_bench.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/asr_bench.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-asr-benchmark-runbook">
+<h1 data-eq="1">ASR benchmark runbook</h1>
+<p data-eq="2">This page runs the ASR benchmarks of SGLang-Omni on one GPU and explains how to measure them accurately. Audio goes in and text comes out. Correctness is WER, or CER and cpCER for MOSS-Transcribe-Diarize. Performance is throughput, latency and RTF.</p>
+<p data-eq="3">The workloads are the ones in the ASR CI (<code class="docutils literal notranslate"><span class="pre">.github/workflows/test-asr-ci.yaml</span></code>). Run every command in <code class="docutils literal notranslate"><span class="pre">bash</span></code>, in order. The only values you set yourself are in <a class="reference internal" href="#b-variables"><span class="std std-ref">Variables</span></a>.</p>
+<section id="b-what-is-measured">
+<h2 data-eq="4">What is Measured</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="5"><th class="head"><p>CI job</p></th>
+<th class="head"><p>Model</p></th>
+<th class="head"><p>Data</p></th>
+<th class="head"><p>Concurrency</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="6"><td><p>MOSS-TD multi-speaker</p></td>
+<td><p>MOSS-Transcribe-Diarize, multiple speakers</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code> (800 samples, run once without and once with streaming), <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> (20), <code class="docutils literal notranslate"><span class="pre">googletime</span></code> (25)</p></td>
+<td><p>16</p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p>SeedTTS ASR</p></td>
+<td><p>Qwen3-ASR-1.7B, Whisper-large-v3 or Fun-ASR-Nano</p></td>
+<td><p>SeedTTS EN (1088) and ZH (2020)</p></td>
+<td><p>32</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="8">The MOSS-TD multi-speaker job also has <code class="docutils literal notranslate"><span class="pre">aishell4_long90</span></code>, one 90 minute sample stitched together from three <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> clips. It only runs through pytest (see <a class="reference internal" href="#b-run-the-ci-tests"><span class="std std-ref">Run the CI tests</span></a>). The SeedTTS ASR job runs one of the three models per CI run, picked at random unless a <code class="docutils literal notranslate"><span class="pre">run-fun-asr-nano-2512</span></code>, <code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code> or <code class="docutils literal notranslate"><span class="pre">run-whisper-large-v3</span></code> label pins it; that label alone also runs SeedTTS ASR without the MOSS-TD job.</p>
+<p data-eq="9">This page uses one server on one GPU, with the same datasets, concurrency and request settings as CI.</p>
+</section>
+<section id="b-variables">
+<h2 data-eq="10">Variables</h2>
+<p data-eq="11">Run the host block on the host before Step 1, and again in every new host shell. Change only <code class="docutils literal notranslate"><span class="pre">GPU</span></code> and <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="b-3175"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">GPU</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_TOKEN</span><span class="o">=</span>hf_your_token_here
+<span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+<span class="nb">export</span><span class="w"> </span><span class="nv">CPUSET</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/bus/pci/devices/<span class="k">$(</span>nvidia-smi<span class="w"> </span>-i<span class="w"> </span><span class="nv">$GPU</span><span class="w"> </span>--query-gpu<span class="o">=</span>pci.bus_id<span class="w"> </span>--format<span class="o">=</span>csv,noheader<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-c<span class="w"> </span><span class="m">13</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>A-F<span class="w"> </span>a-f<span class="k">)</span>/local_cpulist<span class="k">)</span>
+<span class="nb">echo</span><span class="w"> </span><span class="nv">$CPUSET</span>
+</pre></div>
+</div>
+<p data-eq="12"><code class="docutils literal notranslate"><span class="pre">GPU</span></code> is the GPU under test. No other job may use it. <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> needs access to the three private MOSS-Transcribe-Diarize datasets. <code class="docutils literal notranslate"><span class="pre">IMAGE</span></code> is the CI image. <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code> is the CPUs on the NUMA node of <code class="docutils literal notranslate"><span class="pre">GPU</span></code>, such as <code class="docutils literal notranslate"><span class="pre">0-55,112-167</span></code>.</p>
+<p data-eq="13">Run the container block inside the container after Step 1, and again after every <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span></code>. Change only <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> (the commit to measure) and <code class="docutils literal notranslate"><span class="pre">NAME</span></code> (a label for its results):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="14"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">COMMIT</span><span class="o">=</span>origin/main
+<span class="nb">export</span><span class="w"> </span><span class="nv">NAME</span><span class="o">=</span>main
+<span class="nb">export</span><span class="w"> </span><span class="nv">SEEDTTS_REV</span><span class="o">=</span>27f4c1adee83b5b29b7c4b375f6b976324bda308
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_HUB</span><span class="o">=</span>/root/.cache/huggingface/hub
+<span class="nb">export</span><span class="w"> </span><span class="nv">QWEN3_ASR</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5
+<span class="nb">export</span><span class="w"> </span><span class="nv">WHISPER</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--openai--whisper-large-v3/snapshots/06f233fe06e710322aca913c1bc4249a0d71fce1
+<span class="nb">export</span><span class="w"> </span><span class="nv">FUN_ASR</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--FunAudioLLM--Fun-ASR-Nano-2512-hf/snapshots/7ef6cafdc445b5beff0b730cbeb51952c793ca6e
+<span class="nb">export</span><span class="w"> </span><span class="nv">MOSS_TD</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--OpenMOSS-Team--MOSS-Transcribe-Diarize/snapshots/704aa4a9c304e8520be88901e0d1960158ef5b15
+</pre></div>
+</div>
+<p data-eq="15">CI loads these models by repo id without a revision. The SHAs above are what the 2026-10-09 CI runners had cached. Each server here loads its model from these snapshot directories, so the revision cannot drift.</p>
+</section>
+<section id="b-step-1-start-the-container-on-the-host">
+<h2 data-eq="16">Step 1: Start the container (on the host)</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="17"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$HOME</span>/asr-bench
+docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>asr-bench<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--gpus<span class="w"> </span><span class="nv">device</span><span class="o">=</span><span class="nv">$GPU</span><span class="w"> </span>--cpuset-cpus<span class="w"> </span><span class="nv">$CPUSET</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span>/dev/shm:/dev/shm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/.cache/huggingface:/root/.cache/huggingface<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/asr-bench:/work<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span>HF_TOKEN<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">$IMAGE</span><span class="w"> </span>sleep<span class="w"> </span>infinity
+docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>asr-bench<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="18">Every command after this runs inside the container. Run the container block of <a class="reference internal" href="#b-variables"><span class="std std-ref">Variables</span></a>. Then <code class="docutils literal notranslate"><span class="pre">nvidia-smi</span> <span class="pre">-L</span></code> must print exactly one GPU.</p>
+<p data-eq="19">If the <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span></code> shell closes, the variables are lost and a running client stops. Run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span> <span class="pre">-it</span> <span class="pre">asr-bench</span> <span class="pre">bash</span></code> on the host, the container block and the <code class="docutils literal notranslate"><span class="pre">RUN</span></code> line of the cut off run. Then run that run again from Step 4.</p>
+</section>
+<section id="b-step-2-build-the-venv">
+<h2 data-eq="20">Step 2: Build the venv</h2>
+<p data-eq="21">These lines follow <code class="docutils literal notranslate"><span class="pre">.github/scripts/prepare_omni_venv.sh</span></code>, without the extras and the CosyVoice checkout that other models need. So <code class="docutils literal notranslate"><span class="pre">freeze.txt</span></code> will not match a CI venv exactly.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="22"><span></span><span class="o">[</span><span class="w"> </span>-d<span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">||</span><span class="w"> </span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang-omni.git<span class="w"> </span>/work/sglang-omni
+<span class="nb">cd</span><span class="w"> </span>/work/sglang-omni
+git<span class="w"> </span>fetch<span class="w"> </span>origin
+git<span class="w"> </span>checkout<span class="w"> </span>--detach<span class="w"> </span><span class="nv">$COMMIT</span>
+rm<span class="w"> </span>-rf<span class="w"> </span>.venv
+uv<span class="w"> </span>venv<span class="w"> </span>--system-site-packages<span class="w"> </span>.venv<span class="w"> </span>-p<span class="w"> </span>/usr/bin/python3.12
+<span class="nb">echo</span><span class="w"> </span><span class="s1">'import site; site.addsitedir("/opt/sglang/lib/python3.12/site-packages")'</span><span class="w"> </span>&gt;<span class="w"> </span>.venv/lib/python3.12/site-packages/sglang-image.pth
+.<span class="w"> </span>.venv/bin/activate
+python<span class="w"> </span>.github/scripts/omni_missing_dependencies.py<span class="w"> </span>pyproject.toml<span class="w"> </span><span class="p">|</span><span class="w"> </span>xargs<span class="w"> </span>-r<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>-n<span class="w"> </span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install
+python<span class="w"> </span>.github/scripts/omni_missing_dependencies.py<span class="w"> </span>--overrides<span class="w"> </span>pyproject.toml<span class="w"> </span><span class="p">|</span><span class="w"> </span>xargs<span class="w"> </span>-r<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>-e<span class="w"> </span>.
+python<span class="w"> </span>.github/scripts/verify_omni_installed_pins.py<span class="w"> </span>.venv/bin/python<span class="w"> </span>.
+</pre></div>
+</div>
+<p data-eq="23">The last line must print <code class="docutils literal notranslate"><span class="pre">Verified</span> <span class="pre">&lt;N&gt;</span> <span class="pre">exact</span> <span class="pre">dependency</span> <span class="pre">pins</span></code>. Run this block again whenever <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> changes. For a pull request, run <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">fetch</span> <span class="pre">origin</span> <span class="pre">pull/&lt;N&gt;/head</span></code> first and set <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> to its SHA.</p>
+</section>
+<section id="b-step-3-download-data-and-models">
+<h2 data-eq="24">Step 3: Download data and models</h2>
+<p data-eq="25">Download the SeedTTS dataset and the four models at their pinned revisions:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="26"><span></span><span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts<span class="w"> </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-ASR-1.7B', revision='7278e1e70fe206f11671096ffdd38061171dd6e5')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('openai/whisper-large-v3', revision='06f233fe06e710322aca913c1bc4249a0d71fce1')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('FunAudioLLM/Fun-ASR-Nano-2512-hf', revision='7ef6cafdc445b5beff0b730cbeb51952c793ca6e')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('OpenMOSS-Team/MOSS-Transcribe-Diarize', revision='704aa4a9c304e8520be88901e0d1960158ef5b15')"</span>
+ls<span class="w"> </span><span class="nv">$QWEN3_ASR</span>/config.json<span class="w"> </span><span class="nv">$WHISPER</span>/config.json<span class="w"> </span><span class="nv">$FUN_ASR</span>/config.json<span class="w"> </span><span class="nv">$MOSS_TD</span>/config.json
+</pre></div>
+</div>
+<p data-eq="27">The <code class="docutils literal notranslate"><span class="pre">ls</span></code> line must print four paths and no error. If it fails, run <code class="docutils literal notranslate"><span class="pre">echo</span> <span class="pre">$HF_HOME</span></code>. If that prints a path, set <code class="docutils literal notranslate"><span class="pre">HF_HUB</span></code> to <code class="docutils literal notranslate"><span class="pre">$HF_HOME/hub</span></code> and rerun the container block with that value.</p>
+<p data-eq="28">The three MOSS-Transcribe-Diarize datasets are private. Download them once with <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> set. An access error means the token cannot read them:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="29"><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/movies800time', split='validation')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/AISHELL4', split='validation')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/googletime', split='validation')"</span>
+</pre></div>
+</div>
+<p data-eq="30">The client cannot pin these datasets. Record the loaded dataset fingerprints and the remote repository heads right after the download, while still online. The remote head alone does not identify the cached rows. Compare both values between machines or dates before comparing numbers:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>/work/results
+python<span class="w"> </span>-<span class="w"> </span>&gt;<span class="w"> </span>/work/results/moss_dataset_revisions.txt<span class="w"> </span><span class="s">&lt;&lt;'EOF'</span>
+<span class="s">from huggingface_hub import HfApi</span>
+<span class="s">from datasets import load_dataset</span>
+<span class="s">for r in ("zhaochenyang20/movies800time", "zhaochenyang20/AISHELL4", "zhaochenyang20/googletime"):</span>
+<span class="s">    dataset = load_dataset(r, split="validation")</span>
+<span class="s">    print(r, "remote_head=" + HfApi().dataset_info(r).sha, "loaded_fingerprint=" + dataset._fingerprint)</span>
+<span class="s">EOF</span>
+cat<span class="w"> </span>/work/results/moss_dataset_revisions.txt
+</pre></div>
+</div>
+<p data-eq="32">Every run sets <code class="docutils literal notranslate"><span class="pre">HF_HUB_OFFLINE=1</span></code> (Step 4), so the datasets stay at the cached revisions. Check that every dataset loads offline. The last line must print <code class="docutils literal notranslate"><span class="pre">1088</span> <span class="pre">2020</span> <span class="pre">800</span> <span class="pre">20</span> <span class="pre">25</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="33"><span></span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"</span>
+<span class="s2">from benchmarks.dataset.seedtts import load_seedtts_samples as s, SEEDTTS_DATASET_ID as d</span>
+<span class="s2">from benchmarks.tasks.transcribe_diarize import load_movies800_samples as m</span>
+<span class="s2">a = dict(split='validation', audio_column='audio', expected_column='transcription', expected_sample_count=None)</span>
+<span class="s2">print(len(s(d, split='en', revision='</span><span class="nv">$SEEDTTS_REV</span><span class="s2">')), len(s(d, split='zh', revision='</span><span class="nv">$SEEDTTS_REV</span><span class="s2">')), len(m('zhaochenyang20/movies800time', **a)), len(m('zhaochenyang20/AISHELL4', **a)), len(m('zhaochenyang20/googletime', **a)))"</span>
+</pre></div>
+</div>
+</section>
+<section id="b-step-4-start-a-run">
+<h2 data-eq="34">Step 4: Start a run</h2>
+<p data-eq="35">A run measures <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> once, with a fresh server for each model. Pick the run name first. <code class="docutils literal notranslate"><span class="pre">warm</span></code> is the unscored first run (see <a class="reference internal" href="#b-measuring-accurately"><span class="std std-ref">Measuring accurately</span></a>), then <code class="docutils literal notranslate"><span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">2</span></code> and <code class="docutils literal notranslate"><span class="pre">3</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">RUN</span><span class="o">=</span>warm
+</pre></div>
+</div>
+<p data-eq="37">Then:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="38"><span></span><span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STRICT_PORT</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">SGLANG_OMNI_TORCH_COMPILE_DEFAULT</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STARTUP_TIMEOUT</span><span class="o">=</span><span class="m">1800</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">TORCHINDUCTOR_CACHE_DIR</span><span class="o">=</span>/work/torchinductor
+find<span class="w"> </span>/work/results<span class="w"> </span>-name<span class="w"> </span>server.pid<span class="w"> </span>-exec<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'kill -9 -- -$(cat "$1") 2&gt;/dev/null'</span><span class="w"> </span>_<span class="w"> </span><span class="o">{}</span><span class="w"> </span><span class="se">\;</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+<span class="nb">export</span><span class="w"> </span><span class="nv">OUT</span><span class="o">=</span>/work/results/<span class="nv">$NAME</span>/run<span class="nv">$RUN</span>
+rm<span class="w"> </span>-rf<span class="w"> </span><span class="nv">$OUT</span>
+mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>
+git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/commit.txt
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>freeze<span class="w"> </span>--exclude-editable<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/freeze.txt
+</pre></div>
+</div>
+<p data-eq="39">CI sets <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_TORCH_COMPILE_DEFAULT=0</span></code>. Without it, every model that does not set compile itself (Fun-ASR) runs <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>. Qwen3-ASR and MOSS-Transcribe-Diarize turn compile on themselves, and Whisper disables <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> by default itself. <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> keeps its compile cache on the <code class="docutils literal notranslate"><span class="pre">/work</span></code> mount, so it survives a new container. Delete that directory to measure a cold start. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_STARTUP_TIMEOUT=1800</span></code> raises the server’s own startup limit from 600 s for slow cold starts on models that compile.</p>
+<p data-eq="40">The <code class="docutils literal notranslate"><span class="pre">find</span></code> line stops every server left over from an earlier run. The block must print <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code>. If it does not, run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">restart</span> <span class="pre">asr-bench</span></code> on the host, reattach as in Step 1, and run this step again. The block deletes earlier results of the same run, so a run is always redone whole.</p>
+</section>
+<section id="b-step-5-run-seedtts-asr">
+<h2 data-eq="41">Step 5: Run SeedTTS ASR</h2>
+<p data-eq="42">Each block starts a server for one model, runs EN and ZH, then stops the server. Run the blocks one at a time.</p>
+<p data-eq="43">In every block, the <code class="docutils literal notranslate"><span class="pre">curl</span></code> line must print <code class="docutils literal notranslate"><span class="pre">PORT_FREE</span></code>, the <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">1800</span></code> line <code class="docutils literal notranslate"><span class="pre">SERVER_READY</span></code> and the last line <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code>. The <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">1800</span></code> line stops waiting as soon as the server process exits, and then prints the end of <code class="docutils literal notranslate"><span class="pre">server.log</span></code> instead of <code class="docutils literal notranslate"><span class="pre">SERVER_READY</span></code>. If <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code> does not print, some server processes survived the <code class="docutils literal notranslate"><span class="pre">kill</span></code>. Restart the container as in Step 4 and redo the run. The <code class="docutils literal notranslate"><span class="pre">setsid</span></code> line starts the server in its own process group, so <code class="docutils literal notranslate"><span class="pre">kill</span></code> stops all of it. Each client run prints a line ending with <code class="docutils literal notranslate"><span class="pre">scored=1088/1088</span></code> (EN) or <code class="docutils literal notranslate"><span class="pre">scored=2020/2020</span></code> (ZH), and writes <code class="docutils literal notranslate"><span class="pre">results.json</span></code> and <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code> to its <code class="docutils literal notranslate"><span class="pre">--output-dir</span></code>. The client exits with code 1 when a measured request failed or was rejected at capacity. Check <a class="reference internal" href="#b-coverage"><span class="std std-ref">coverage</span></a> after the run as well.</p>
+<section id="b-qwen3-asr-1-7b">
+<span id="b-qwen3-asr-17b"></span><h3 data-eq="44">Qwen3-ASR-1.7B</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="45"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/qwen3
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$QWEN3_ASR</span><span class="w"> </span>--model-name<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/qwen3/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/qwen3/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+<section id="b-whisper-large-v3">
+<h3 data-eq="46">Whisper-large-v3</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/whisper
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$WHISPER</span><span class="w"> </span>--model-name<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/whisper/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/whisper/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/whisper/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+<section id="b-fun-asr-nano">
+<h3 data-eq="48">Fun-ASR-Nano</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="49"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/fun
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$FUN_ASR</span><span class="w"> </span>--model-name<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/fun/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/fun/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/fun/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/fun/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+</section>
+<section id="b-step-6-run-moss-transcribe-diarize">
+<h2 data-eq="50">Step 6: Run MOSS-Transcribe-Diarize</h2>
+<p data-eq="51">The server arguments and request settings match the CI test (<code class="docutils literal notranslate"><span class="pre">tests/test_model/test_asr_ci_multi_speaker.py</span></code>). Like CI, one server serves all four datasets. The checks are the same as in Step 5. Each client line must also print <code class="docutils literal notranslate"><span class="pre">CLIENT_OK</span></code>. The client exits with code 0, and so prints <code class="docutils literal notranslate"><span class="pre">CLIENT_OK</span></code>, only when every request succeeded. Otherwise it exits 1 after writing <code class="docutils literal notranslate"><span class="pre">results.json</span></code>, whose <code class="docutils literal notranslate"><span class="pre">failed</span></code>, <code class="docutils literal notranslate"><span class="pre">rejected</span></code> and <code class="docutils literal notranslate"><span class="pre">scored</span></code> counts say what went wrong.</p>
+<p data-eq="52">For <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> CI sends no <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, so the server picks a budget scaled to the audio length, and the request timeout is 300 s. The benchmarks’ own defaults match CI: no budget for <code class="docutils literal notranslate"><span class="pre">asr/movies800times</span></code>, and 65536 tokens with an 1800 s timeout for <code class="docutils literal notranslate"><span class="pre">asr/aishell4-long</span></code> and <code class="docutils literal notranslate"><span class="pre">asr/googletime</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="53"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/moss_td
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$MOSS_TD</span><span class="w"> </span>--model-name<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.8<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">300</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/movies800times<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--stream<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">300</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/movies800times_stream<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/aishell4-long<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/aishell4_long<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/googletime<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/googletime<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+<p data-eq="54"><code class="docutils literal notranslate"><span class="pre">options.max_tokens</span></code> in each <code class="docutils literal notranslate"><span class="pre">results.json</span></code> shows what was sent. It must be <code class="docutils literal notranslate"><span class="pre">null</span></code> for both <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> directories.</p>
+<p data-eq="55">Then go back to Step 4 with the next <code class="docutils literal notranslate"><span class="pre">RUN</span></code> (<code class="docutils literal notranslate"><span class="pre">warm</span></code>, <code class="docutils literal notranslate"><span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">2</span></code>, <code class="docutils literal notranslate"><span class="pre">3</span></code>). To measure only one model, run Step 4 and only that model’s block, the same way in every run.</p>
+</section>
+<section id="b-step-7-summarize">
+<h2 data-eq="56">Step 7: Summarize</h2>
+<p data-eq="57">Save this script once. For one result directory it reads the three scored runs (<code class="docutils literal notranslate"><span class="pre">run1</span></code>, <code class="docutils literal notranslate"><span class="pre">run2</span></code> and <code class="docutils literal notranslate"><span class="pre">run3</span></code>, never <code class="docutils literal notranslate"><span class="pre">runwarm</span></code>), checks coverage, and prints the mean, min and max of each metric:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>cat<span class="w"> </span>&gt;<span class="w"> </span>/work/results/summarize.py<span class="w"> </span><span class="s">&lt;&lt;'EOF'</span>
+<span class="s">import glob, json, os, statistics, sys</span>
+<span class="s">SEED = ("speed.throughput_rps", "speed.latency_s.mean", "speed.latency_s.p95", "speed.rtf.mean")</span>
+<span class="s">MOSS = ("cer", "cp_cer", "cer_valid_samples", "cp_cer_valid_samples", "speaker_timestamp_der")</span>
+<span class="s">SPEED = ("throughput_qps", "latency_mean_s", "latency_p95_s", "rtf_mean")</span>
+<span class="s">EXPECTED = {"asr_en": 1088, "asr_zh": 2020, "movies800times": 800,</span>
+<span class="s">            "movies800times_stream": 800, "aishell4_long": 20, "googletime": 25}</span>
+<span class="s">runs = [f"{sys.argv[1]}/run{i}" for i in (1, 2, 3)]</span>
+<span class="s">expected_keys = {f"{model}/{name}" for model in ("qwen3", "whisper", "fun") for name in ("asr_en", "asr_zh")}</span>
+<span class="s">expected_keys |= {f"moss_td/{name}" for name in EXPECTED if not name.startswith("asr_")}</span>
+<span class="s">rows = {}</span>
+<span class="s">for run in runs:</span>
+<span class="s">    for path in glob.glob(f"{run}/*/asr_*/results.json"):</span>
+<span class="s">        r = json.load(open(path))["loads"][0]</span>
+<span class="s">        key = os.path.dirname(path)</span>
+<span class="s">        name = os.path.basename(key)</span>
+<span class="s">        error_rate = "accuracy.cer" if name == "asr_zh" else "accuracy.wer"</span>
+<span class="s">        ok = r["scored"] == r["requests"] == EXPECTED[name] and r["failed"] == 0 and r["rejected"] == 0 and r["skipped"] == 0</span>
+<span class="s">        rows.setdefault(os.path.relpath(key, run), []).append((ok, {k: r["aggregate"].get(k, {}).get("mean") for k in (error_rate, *SEED)}))</span>
+<span class="s">    for path in glob.glob(f"{run}/moss_td/*/results.json"):</span>
+<span class="s">        p = json.load(open(path))["loads"][0]["repeats"][0]["details"]</span>
+<span class="s">        s = p["speed"]</span>
+<span class="s">        name = os.path.basename(os.path.dirname(path))</span>
+<span class="s">        ok = p["summary"]["evaluated"] == p["summary"]["total_samples"] == EXPECTED[name] and s.get("failed_requests") == 0</span>
+<span class="s">        d = p["diarization_metrics"]</span>
+<span class="s">        rows.setdefault("moss_td/" + name, []).append((ok, {k: d.get(k) for k in MOSS} | {k: s.get(k) for k in SPEED}))</span>
+<span class="s">print(f"scored runs: {[os.path.basename(r) for r in runs]}")</span>
+<span class="s">print(f"missing workloads: {sorted(expected_keys - rows.keys())}")</span>
+<span class="s">print(f"coverage complete: {rows.keys() == expected_keys and all(len(rs) == 3 and all(ok for ok, _ in rs) for rs in rows.values())}")</span>
+<span class="s">for key, rs in sorted(rows.items()):</span>
+<span class="s">    print(f"{key}  runs={len(rs)} complete={len(rs) == len(runs) and all(ok for ok, _ in rs)}")</span>
+<span class="s">    for k in rs[0][1]:</span>
+<span class="s">        v = [m[k] for _, m in rs]</span>
+<span class="s">        if None in v:</span>
+<span class="s">            print(f"  {k:26} missing in a run: {v}")</span>
+<span class="s">        else:</span>
+<span class="s">            print(f"  {k:26} mean {statistics.mean(v):.6f}  min {min(v):.6f}  max {max(v):.6f}")</span>
+<span class="s">EOF</span>
+python<span class="w"> </span>/work/results/summarize.py<span class="w"> </span>/work/results/<span class="nv">$NAME</span>
+</pre></div>
+</div>
+<p data-eq="59">Report the mean with the min and max of the three scored runs. <code class="docutils literal notranslate"><span class="pre">coverage</span> <span class="pre">complete:</span> <span class="pre">True</span></code> requires all ten workloads in all three runs with the expected sample counts. If you intentionally measured one model, its workload lines should each show <code class="docutils literal notranslate"><span class="pre">runs=3</span> <span class="pre">complete=True</span></code>, while coverage of the full suite remains incomplete. An incomplete workload can still print partial means, so report its missing coverage instead of presenting those means as three full runs.</p>
+</section>
+<section id="b-where-each-metric-lives">
+<h2 data-eq="60">Where each metric lives</h2>
+<p data-eq="61">SeedTTS, in <code class="docutils literal notranslate"><span class="pre">$OUT/&lt;model&gt;/asr_en/results.json</span></code> and <code class="docutils literal notranslate"><span class="pre">$OUT/&lt;model&gt;/asr_zh/results.json</span></code>, where <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;</span></code> is <code class="docutils literal notranslate"><span class="pre">qwen3</span></code>, <code class="docutils literal notranslate"><span class="pre">whisper</span></code> or <code class="docutils literal notranslate"><span class="pre">fun</span></code>. With <code class="docutils literal notranslate"><span class="pre">--repeats</span> <span class="pre">1</span></code> each <code class="docutils literal notranslate"><span class="pre">mean</span></code> is the single measured value. The per-request records are in <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code> next to each <code class="docutils literal notranslate"><span class="pre">results.json</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="62"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Field</p></th>
+<th class="head"><p>Unit</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="63"><td><p>WER (EN), CER (ZH)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;accuracy.wer&quot;].mean</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;accuracy.cer&quot;].mean</span></code></p></td>
+<td><p>fraction (0.0120 is 1.20%)</p></td>
+</tr>
+<tr class="row-odd" data-eq="64"><td><p>Throughput</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.throughput_rps&quot;].mean</span></code></p></td>
+<td><p>samples per second</p></td>
+</tr>
+<tr class="row-even" data-eq="65"><td><p>Latency mean, p95</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.latency_s.mean&quot;].mean</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.latency_s.p95&quot;].mean</span></code></p></td>
+<td><p>seconds</p></td>
+</tr>
+<tr class="row-odd" data-eq="66"><td><p>RTF mean</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.rtf.mean&quot;].mean</span></code></p></td>
+<td><p>ratio</p></td>
+</tr>
+<tr class="row-even" data-eq="67"><td><p>Coverage</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].scored</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].requests</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].failed</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].rejected</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].skipped</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="68">MOSS-Transcribe-Diarize, in <code class="docutils literal notranslate"><span class="pre">$OUT/moss_td/&lt;dataset&gt;/results.json</span></code>, under <code class="docutils literal notranslate"><span class="pre">loads[0].repeats[0].details</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="69"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Field</p></th>
+<th class="head"><p>Unit</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="70"><td><p>Coverage</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">summary.evaluated</span></code>, <code class="docutils literal notranslate"><span class="pre">summary.total_samples</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+<tr class="row-odd" data-eq="71"><td><p>CER, cpCER</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.cer</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.cp_cer</span></code></p></td>
+<td><p>fraction</p></td>
+</tr>
+<tr class="row-even" data-eq="72"><td><p>Valid sample counts</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.cer_valid_samples</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.cp_cer_valid_samples</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+<tr class="row-odd" data-eq="73"><td><p>Valid samples</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">id</span></code> with <code class="docutils literal notranslate"><span class="pre">cer_valid</span></code> and <code class="docutils literal notranslate"><span class="pre">cp_cer_valid</span></code> on each line of <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code></p></td>
+<td><p>IDs</p></td>
+</tr>
+<tr class="row-even" data-eq="74"><td><p>Speaker timestamp DER</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.speaker_timestamp_der</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.speaker_timestamp_der_skipped_parse_error</span></code></p></td>
+<td><p>fraction, count</p></td>
+</tr>
+<tr class="row-odd" data-eq="75"><td><p>Failed requests</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.failed_requests</span></code></p></td>
+<td><p>request count</p></td>
+</tr>
+<tr class="row-even" data-eq="76"><td><p>Throughput</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.throughput_qps</span></code></p></td>
+<td><p>requests per second</p></td>
+</tr>
+<tr class="row-odd" data-eq="77"><td><p>Latency mean, p95</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.latency_mean_s</span></code>, <code class="docutils literal notranslate"><span class="pre">speed.latency_p95_s</span></code></p></td>
+<td><p>seconds</p></td>
+</tr>
+<tr class="row-even" data-eq="78"><td><p>RTF mean</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.rtf_mean</span></code></p></td>
+<td><p>ratio</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="79"><code class="docutils literal notranslate"><span class="pre">details.diarization_metrics_percent</span></code> holds the same values times 100, and the load’s <code class="docutils literal notranslate"><span class="pre">aggregate</span></code> has the unrounded <code class="docutils literal notranslate"><span class="pre">speed.throughput_rps</span></code>. The <code class="docutils literal notranslate"><span class="pre">speed</span></code> values are stored rounded: throughput and latency to 3 decimals, RTF to 4. When every request of a run fails, <code class="docutils literal notranslate"><span class="pre">speed</span></code> has no throughput, latency or RTF fields.</p>
+</section>
+<section id="b-coverage">
+<h2 data-eq="80">Coverage</h2>
+<p data-eq="81">A run is complete only when every workload you ran has all its samples and no failures:</p>
+<ul class="simple">
+<li><p data-eq="82">SeedTTS: <code class="docutils literal notranslate"><span class="pre">scored</span></code> equals <code class="docutils literal notranslate"><span class="pre">requests</span></code> (1088 for EN, 2020 for ZH), and <code class="docutils literal notranslate"><span class="pre">failed</span></code>, <code class="docutils literal notranslate"><span class="pre">rejected</span></code> and <code class="docutils literal notranslate"><span class="pre">skipped</span></code> are 0.</p></li>
+<li><p data-eq="83">MOSS-Transcribe-Diarize: <code class="docutils literal notranslate"><span class="pre">summary.evaluated</span></code> equals <code class="docutils literal notranslate"><span class="pre">summary.total_samples</span></code> (800, 800, 20 and 25) and <code class="docutils literal notranslate"><span class="pre">speed.failed_requests</span></code> is 0.</p></li>
+</ul>
+<p data-eq="84"><code class="docutils literal notranslate"><span class="pre">summarize.py</span></code> prints <code class="docutils literal notranslate"><span class="pre">complete=True</span></code> only when this holds for every scored run. If a check line in Step 5 or Step 6 prints nothing, or a key shows <code class="docutils literal notranslate"><span class="pre">complete=False</span></code>, read that <code class="docutils literal notranslate"><span class="pre">server.log</span></code> and redo the run from Step 4.</p>
+</section>
+<section id="b-measuring-accurately">
+<h2 data-eq="85">Measuring accurately</h2>
+<ul class="simple">
+<li><p data-eq="86"><strong>Fixed GPU and CPU set.</strong> Step 1 gives the container one GPU and the CPUs of its NUMA node. Keep the same GPU and <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code> for every run you compare. No other job may use that GPU.</p></li>
+<li><p data-eq="87"><strong>Fresh server per run.</strong> Every model block starts and stops its own server, so no state carries over from an earlier run.</p></li>
+<li><p data-eq="88"><strong>Warmup.</strong> The SeedTTS client sends the full dataset once, unscored, before the timed pass (<code class="docutils literal notranslate"><span class="pre">--cache</span> <span class="pre">warm</span></code>). This fills CUDA graphs, compile caches and allocator pools. The MOSS-Transcribe-Diarize client has no warmup pass (<code class="docutils literal notranslate"><span class="pre">--warmup</span></code> defaults to 0, and CI uses 0 too).</p></li>
+<li><p data-eq="89"><strong>Compile and cold start.</strong> Step 4 turns compile off for the models that do not set it, as CI does. The first run after a new container, a new commit or an empty <code class="docutils literal notranslate"><span class="pre">/work/torchinductor</span></code> can be much slower (see <a class="reference internal" href="#b-caveats"><span class="std std-ref">Caveats</span></a>). So the <code class="docutils literal notranslate"><span class="pre">warm</span></code> run is never scored.</p></li>
+<li><p data-eq="90"><strong>Three runs.</strong> Score <code class="docutils literal notranslate"><span class="pre">run1</span></code>, <code class="docutils literal notranslate"><span class="pre">run2</span></code> and <code class="docutils literal notranslate"><span class="pre">run3</span></code>, and report the mean with the min and max. One run is not enough to tell a change from noise.</p></li>
+<li><p data-eq="91"><strong>Noise floor.</strong> To learn the spread of your machine, measure the same commit twice under two names and compare the two summaries.</p></li>
+<li><p data-eq="92"><strong>Comparing two commits.</strong> Use the same container, GPU, <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code>, models and datasets. Alternate the commits run by run, for example A, B, B, A, A, B, so slow drift hits both. Set <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> and <code class="docutils literal notranslate"><span class="pre">NAME</span></code> and rebuild the venv (Step 2) at each switch. Check that <code class="docutils literal notranslate"><span class="pre">freeze.txt</span></code> is the same for both, or the comparison includes a dependency change.</p></li>
+<li><p data-eq="93"><strong>Not CI numbers.</strong> CI runs two H100s behind the Rust router (DP 2), pins CPUs through <code class="docutils literal notranslate"><span class="pre">OMNI_CI_CPUSET</span></code>, and warms SeedTTS with only 64 requests. Numbers from this page are comparable only with other runs of this page, never with the CI gates.</p></li>
+</ul>
+</section>
+<section id="b-reference-results">
+<h2 data-eq="94">Reference results</h2>
+<p data-eq="95">These are for orientation only.</p>
+<ul class="simple">
+<li><p data-eq="96">One H100, concurrency 32 (docstring of <code class="docutils literal notranslate"><span class="pre">benchmarks/eval/benchmark_asr_seedtts.py</span></code>, before <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span></code> replaced that script): Qwen3-ASR EN reaches 97.9 samples/s with WER 0.0122. Fun-ASR EN reaches about 127.5 samples/s with WER 0.0171. Fun-ASR ZH reaches 167.4 samples/s with WER 0.0135. These numbers come from an older commit, with unknown compile settings, and may not match current code.</p></li>
+<li><p data-eq="97">Two H100s in CI (the second pytest attempt inside CI job 113922224972): MOSS-Transcribe-Diarize on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> gave CER 5.82%, cpCER 13.13%, 784 CER valid samples and 58.167 req/s.</p></li>
+<li><p data-eq="98">Run to run variation in CI: the first and second pytest attempts inside CI job 113922224972 gave <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> CER of 5.87% and 5.82%.</p></li>
+</ul>
+</section>
+<section id="b-run-the-ci-tests">
+<h2 data-eq="99">Run the CI tests</h2>
+<p data-eq="100">The CI tests need two GPUs. Pick two GPUs other than <code class="docutils literal notranslate"><span class="pre">$GPU</span></code> (here 2 and 3), or run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">rm</span> <span class="pre">-f</span> <span class="pre">asr-bench</span></code> first. On the host, start a second container with the same checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="101"><span></span>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>asr-ci<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--gpus<span class="w"> </span><span class="s1">'"device=2,3"'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span>/dev/shm:/dev/shm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/.cache/huggingface:/root/.cache/huggingface<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/asr-bench:/work<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span>HF_TOKEN<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">$IMAGE</span><span class="w"> </span>sleep<span class="w"> </span>infinity
+docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>asr-ci<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="102">Inside it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="103"><span></span>nvidia-smi<span class="w"> </span>-L
+<span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+<span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONPATH</span><span class="o">=</span><span class="nv">$PWD</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">OMNI_CI_HOME</span><span class="o">=</span><span class="nv">$HOME</span>/omni_ci
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_TORCH_COMPILE_DEFAULT</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">TORCHINDUCTOR_CACHE_DIR</span><span class="o">=</span><span class="nv">$OMNI_CI_HOME</span>/.torchinductor
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_ROUTER_BIN</span><span class="o">=</span><span class="k">$(</span>bash<span class="w"> </span>.github/scripts/prepare_rust_router.sh<span class="w"> </span>build<span class="k">)</span>
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>qwen3<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>fun<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>whisper<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_multi_speaker.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+</pre></div>
+</div>
+<p data-eq="104"><code class="docutils literal notranslate"><span class="pre">nvidia-smi</span> <span class="pre">-L</span></code> must print exactly two GPUs. <code class="docutils literal notranslate"><span class="pre">prepare_rust_router.sh</span></code> needs network access, <code class="docutils literal notranslate"><span class="pre">curl</span></code> and a C linker to install rustup and build the router under <code class="docutils literal notranslate"><span class="pre">$HOME/rust-router</span></code>. The CI tests load models by repo id at their latest revision, so they do not use the pins in <a class="reference internal" href="#b-variables"><span class="std std-ref">Variables</span></a>. Do not wrap local runs in <code class="docutils literal notranslate"><span class="pre">run_flaky_pytest.sh</span></code>. It reruns a failing test up to three times, so a green result can hide a failure. Remove the container with <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">rm</span> <span class="pre">-f</span> <span class="pre">asr-ci</span></code> when done.</p>
+</section>
+<section id="b-caveats">
+<h2 data-eq="105">Caveats</h2>
+<ul class="simple">
+<li><p data-eq="106"><strong>Private datasets.</strong> <code class="docutils literal notranslate"><span class="pre">movies800time</span></code>, <code class="docutils literal notranslate"><span class="pre">AISHELL4</span></code> and <code class="docutils literal notranslate"><span class="pre">googletime</span></code> are private and cannot be pinned by the client. Compare the loaded fingerprints and remote heads in <code class="docutils literal notranslate"><span class="pre">moss_dataset_revisions.txt</span></code> before comparing MOSS-Transcribe-Diarize numbers from different machines or dates.</p></li>
+<li><p data-eq="107"><strong>Known flaky job.</strong> On 2026-10-09, 5 sampled MOSS-TD multi-speaker CI jobs reached only 43.2 to 44.7 req/s on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> in their first pytest attempt. After the server restarted for the second attempt, they reached 57.0 to 59.1 req/s. The cause is not known. A compile or file cache on disk is the likely suspect. CI sets <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> to <code class="docutils literal notranslate"><span class="pre">$OMNI_CI_HOME/.torchinductor</span></code>. Outside CI, SGLang-Omni uses <code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/torchinductor</span></code> unless <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> is set, as Step 4 does.</p></li>
+<li><p data-eq="108"><strong>Token budget on movies800times.</strong> Sending a fixed 65536 token budget instead of none lets a clip that loops run far past the duration scaled budget. That changes throughput and latency a lot. Check <code class="docutils literal notranslate"><span class="pre">options.max_tokens</span></code> in <code class="docutils literal notranslate"><span class="pre">results.json</span></code> before comparing with CI.</p></li>
+<li><p data-eq="109"><strong>Warmup sees the scored audio.</strong> <code class="docutils literal notranslate"><span class="pre">--cache</span> <span class="pre">warm</span></code> sends the same audio as the timed pass. Any cache keyed on audio content, file path or sample ID would hit on every timed request and make throughput meaningless.</p></li>
+<li><p data-eq="110"><strong>SeedTTS ASR is one model per CI run.</strong> A CI run measures only the model it picked. Run all three blocks of Step 5 here to see all of them.</p></li>
+</ul>
+<p data-eq="111">For a profile of where the time goes, see the model profiling skill in <code class="docutils literal notranslate"><span class="pre">.claude/skills/model-profiling/</span></code>.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-asr-benchmark-runbook">
+<h1 data-eq="1">ASR benchmark runbook</h1>
+<p data-eq="2">This page runs the ASR benchmarks of SGLang-Omni on one GPU and explains how to measure them accurately. Audio goes in and text comes out. Correctness is WER, or CER and cpCER for MOSS-Transcribe-Diarize. Performance is throughput, latency and RTF.</p>
+<p data-eq="3">The workloads are the ones in the ASR CI (<code class="docutils literal notranslate"><span class="pre">.github/workflows/test-asr-ci.yaml</span></code>). Run every command in <code class="docutils literal notranslate"><span class="pre">bash</span></code>, in order. The only values you set yourself are in <a class="reference internal" href="#h-variables"><span class="std std-ref">Variables</span></a>.</p>
+<section id="h-what-is-measured">
+<h2 data-eq="4">What is Measured</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="5"><th class="head"><p>CI job</p></th>
+<th class="head"><p>Model</p></th>
+<th class="head"><p>Data</p></th>
+<th class="head"><p>Concurrency</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="6"><td><p>MOSS-TD multi-speaker</p></td>
+<td><p>MOSS-Transcribe-Diarize, multiple speakers</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code> (800 samples, run once without and once with streaming), <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> (20), <code class="docutils literal notranslate"><span class="pre">googletime</span></code> (25)</p></td>
+<td><p>16</p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p>SeedTTS ASR</p></td>
+<td><p>Qwen3-ASR-1.7B, Whisper-large-v3 or Fun-ASR-Nano</p></td>
+<td><p>SeedTTS EN (1088) and ZH (2020)</p></td>
+<td><p>32</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="8">The MOSS-TD multi-speaker job also has <code class="docutils literal notranslate"><span class="pre">aishell4_long90</span></code>, one 90 minute sample stitched together from three <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> clips. It only runs through pytest (see <a class="reference internal" href="#h-run-the-ci-tests"><span class="std std-ref">Run the CI tests</span></a>). The SeedTTS ASR job runs one of the three models per CI run, picked at random unless a <code class="docutils literal notranslate"><span class="pre">run-fun-asr-nano-2512</span></code>, <code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code> or <code class="docutils literal notranslate"><span class="pre">run-whisper-large-v3</span></code> label pins it; that label alone also runs SeedTTS ASR without the MOSS-TD job.</p>
+<p data-eq="9">This page uses one server on one GPU, with the same datasets, concurrency and request settings as CI.</p>
+</section>
+<section id="h-variables">
+<h2 data-eq="10">Variables</h2>
+<p data-eq="11">Run the host block on the host before Step 1, and again in every new host shell. Change only <code class="docutils literal notranslate"><span class="pre">GPU</span></code> and <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="h-3175"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">GPU</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_TOKEN</span><span class="o">=</span>hf_your_token_here
+<span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
+<span class="nb">export</span><span class="w"> </span><span class="nv">CPUSET</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/bus/pci/devices/<span class="k">$(</span>nvidia-smi<span class="w"> </span>-i<span class="w"> </span><span class="nv">$GPU</span><span class="w"> </span>--query-gpu<span class="o">=</span>pci.bus_id<span class="w"> </span>--format<span class="o">=</span>csv,noheader<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-c<span class="w"> </span><span class="m">13</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>A-F<span class="w"> </span>a-f<span class="k">)</span>/local_cpulist<span class="k">)</span>
+<span class="nb">echo</span><span class="w"> </span><span class="nv">$CPUSET</span>
+</pre></div>
+</div>
+<p data-eq="12"><code class="docutils literal notranslate"><span class="pre">GPU</span></code> is the GPU under test. No other job may use it. <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> needs access to the three private MOSS-Transcribe-Diarize datasets. <code class="docutils literal notranslate"><span class="pre">IMAGE</span></code> is the CI image. <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code> is the CPUs on the NUMA node of <code class="docutils literal notranslate"><span class="pre">GPU</span></code>, such as <code class="docutils literal notranslate"><span class="pre">0-55,112-167</span></code>.</p>
+<p data-eq="13">Run the container block inside the container after Step 1, and again after every <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span></code>. Change only <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> (the commit to measure) and <code class="docutils literal notranslate"><span class="pre">NAME</span></code> (a label for its results):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="14"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">COMMIT</span><span class="o">=</span>origin/main
+<span class="nb">export</span><span class="w"> </span><span class="nv">NAME</span><span class="o">=</span>main
+<span class="nb">export</span><span class="w"> </span><span class="nv">SEEDTTS_REV</span><span class="o">=</span>27f4c1adee83b5b29b7c4b375f6b976324bda308
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_HUB</span><span class="o">=</span>/root/.cache/huggingface/hub
+<span class="nb">export</span><span class="w"> </span><span class="nv">QWEN3_ASR</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5
+<span class="nb">export</span><span class="w"> </span><span class="nv">WHISPER</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--openai--whisper-large-v3/snapshots/06f233fe06e710322aca913c1bc4249a0d71fce1
+<span class="nb">export</span><span class="w"> </span><span class="nv">FUN_ASR</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--FunAudioLLM--Fun-ASR-Nano-2512-hf/snapshots/7ef6cafdc445b5beff0b730cbeb51952c793ca6e
+<span class="nb">export</span><span class="w"> </span><span class="nv">MOSS_TD</span><span class="o">=</span><span class="nv">$HF_HUB</span>/models--OpenMOSS-Team--MOSS-Transcribe-Diarize/snapshots/704aa4a9c304e8520be88901e0d1960158ef5b15
+</pre></div>
+</div>
+<p data-eq="15">CI loads these models by repo id without a revision. The SHAs above are what the 2026-10-09 CI runners had cached. Each server here loads its model from these snapshot directories, so the revision cannot drift.</p>
+</section>
+<section id="h-step-1-start-the-container-on-the-host">
+<h2 data-eq="16">Step 1: Start the container (on the host)</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="17"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$HOME</span>/asr-bench
+docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>asr-bench<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--gpus<span class="w"> </span><span class="nv">device</span><span class="o">=</span><span class="nv">$GPU</span><span class="w"> </span>--cpuset-cpus<span class="w"> </span><span class="nv">$CPUSET</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span>/dev/shm:/dev/shm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/.cache/huggingface:/root/.cache/huggingface<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/asr-bench:/work<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span>HF_TOKEN<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">$IMAGE</span><span class="w"> </span>sleep<span class="w"> </span>infinity
+docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>asr-bench<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="18">Every command after this runs inside the container. Run the container block of <a class="reference internal" href="#h-variables"><span class="std std-ref">Variables</span></a>. Then <code class="docutils literal notranslate"><span class="pre">nvidia-smi</span> <span class="pre">-L</span></code> must print exactly one GPU.</p>
+<p data-eq="19">If the <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span></code> shell closes, the variables are lost and a running client stops. Run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">exec</span> <span class="pre">-it</span> <span class="pre">asr-bench</span> <span class="pre">bash</span></code> on the host, the container block and the <code class="docutils literal notranslate"><span class="pre">RUN</span></code> line of the cut off run. Then run that run again from Step 4.</p>
+</section>
+<section id="h-step-2-build-the-venv">
+<h2 data-eq="20">Step 2: Build the venv</h2>
+<p data-eq="21">These lines follow <code class="docutils literal notranslate"><span class="pre">.github/scripts/prepare_omni_venv.sh</span></code>, without the extras and the CosyVoice checkout that other models need. So <code class="docutils literal notranslate"><span class="pre">freeze.txt</span></code> will not match a CI venv exactly.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="22"><span></span><span class="o">[</span><span class="w"> </span>-d<span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">||</span><span class="w"> </span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang-omni.git<span class="w"> </span>/work/sglang-omni
+<span class="nb">cd</span><span class="w"> </span>/work/sglang-omni
+git<span class="w"> </span>fetch<span class="w"> </span>origin
+git<span class="w"> </span>checkout<span class="w"> </span>--detach<span class="w"> </span><span class="nv">$COMMIT</span>
+rm<span class="w"> </span>-rf<span class="w"> </span>.venv
+uv<span class="w"> </span>venv<span class="w"> </span>--system-site-packages<span class="w"> </span>.venv<span class="w"> </span>-p<span class="w"> </span>/usr/bin/python3.12
+<span class="nb">echo</span><span class="w"> </span><span class="s1">'import site; site.addsitedir("/opt/sglang/lib/python3.12/site-packages")'</span><span class="w"> </span>&gt;<span class="w"> </span>.venv/lib/python3.12/site-packages/sglang-image.pth
+.<span class="w"> </span>.venv/bin/activate
+python<span class="w"> </span>.github/scripts/omni_missing_dependencies.py<span class="w"> </span>pyproject.toml<span class="w"> </span><span class="p">|</span><span class="w"> </span>xargs<span class="w"> </span>-r<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>-n<span class="w"> </span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install
+python<span class="w"> </span>.github/scripts/omni_missing_dependencies.py<span class="w"> </span>--overrides<span class="w"> </span>pyproject.toml<span class="w"> </span><span class="p">|</span><span class="w"> </span>xargs<span class="w"> </span>-r<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>-e<span class="w"> </span>.
+python<span class="w"> </span>.github/scripts/verify_omni_installed_pins.py<span class="w"> </span>.venv/bin/python<span class="w"> </span>.
+</pre></div>
+</div>
+<p data-eq="23">The last line must print <code class="docutils literal notranslate"><span class="pre">Verified</span> <span class="pre">&lt;N&gt;</span> <span class="pre">exact</span> <span class="pre">dependency</span> <span class="pre">pins</span></code>. Run this block again whenever <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> changes. For a pull request, run <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">fetch</span> <span class="pre">origin</span> <span class="pre">pull/&lt;N&gt;/head</span></code> first and set <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> to its SHA.</p>
+</section>
+<section id="h-step-3-download-data-and-models">
+<h2 data-eq="24">Step 3: Download data and models</h2>
+<p data-eq="25">Download the SeedTTS dataset and the four models at their pinned revisions:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="26"><span></span><span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts<span class="w"> </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-ASR-1.7B', revision='7278e1e70fe206f11671096ffdd38061171dd6e5')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('openai/whisper-large-v3', revision='06f233fe06e710322aca913c1bc4249a0d71fce1')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('FunAudioLLM/Fun-ASR-Nano-2512-hf', revision='7ef6cafdc445b5beff0b730cbeb51952c793ca6e')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from huggingface_hub import snapshot_download; snapshot_download('OpenMOSS-Team/MOSS-Transcribe-Diarize', revision='704aa4a9c304e8520be88901e0d1960158ef5b15')"</span>
+ls<span class="w"> </span><span class="nv">$QWEN3_ASR</span>/config.json<span class="w"> </span><span class="nv">$WHISPER</span>/config.json<span class="w"> </span><span class="nv">$FUN_ASR</span>/config.json<span class="w"> </span><span class="nv">$MOSS_TD</span>/config.json
+</pre></div>
+</div>
+<p data-eq="27">The <code class="docutils literal notranslate"><span class="pre">ls</span></code> line must print four paths and no error. If it fails, run <code class="docutils literal notranslate"><span class="pre">echo</span> <span class="pre">$HF_HOME</span></code>. If that prints a path, set <code class="docutils literal notranslate"><span class="pre">HF_HUB</span></code> to <code class="docutils literal notranslate"><span class="pre">$HF_HOME/hub</span></code> and rerun the container block with that value.</p>
+<p data-eq="28">The three MOSS-Transcribe-Diarize datasets are private. Download them once with <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> set. An access error means the token cannot read them:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="29"><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/movies800time', split='validation')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/AISHELL4', split='validation')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import datasets; datasets.load_dataset('zhaochenyang20/googletime', split='validation')"</span>
+</pre></div>
+</div>
+<p data-eq="30">The client cannot pin these datasets. Record the loaded dataset fingerprints and the remote repository heads right after the download, while still online. The remote head alone does not identify the cached rows. Compare both values between machines or dates before comparing numbers:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>/work/results
+python<span class="w"> </span>-<span class="w"> </span>&gt;<span class="w"> </span>/work/results/moss_dataset_revisions.txt<span class="w"> </span><span class="s">&lt;&lt;'EOF'</span>
+<span class="s">from huggingface_hub import HfApi</span>
+<span class="s">from datasets import load_dataset</span>
+<span class="s">for r in ("zhaochenyang20/movies800time", "zhaochenyang20/AISHELL4", "zhaochenyang20/googletime"):</span>
+<span class="s">    dataset = load_dataset(r, split="validation")</span>
+<span class="s">    print(r, "remote_head=" + HfApi().dataset_info(r).sha, "loaded_fingerprint=" + dataset._fingerprint)</span>
+<span class="s">EOF</span>
+cat<span class="w"> </span>/work/results/moss_dataset_revisions.txt
+</pre></div>
+</div>
+<p data-eq="32">Every run sets <code class="docutils literal notranslate"><span class="pre">HF_HUB_OFFLINE=1</span></code> (Step 4), so the datasets stay at the cached revisions. Check that every dataset loads offline. The last line must print <code class="docutils literal notranslate"><span class="pre">1088</span> <span class="pre">2020</span> <span class="pre">800</span> <span class="pre">20</span> <span class="pre">25</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="33"><span></span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"</span>
+<span class="s2">from benchmarks.dataset.seedtts import load_seedtts_samples as s, SEEDTTS_DATASET_ID as d</span>
+<span class="s2">from benchmarks.tasks.transcribe_diarize import load_movies800_samples as m</span>
+<span class="s2">a = dict(split='validation', audio_column='audio', expected_column='transcription', expected_sample_count=None)</span>
+<span class="s2">print(len(s(d, split='en', revision='</span><span class="nv">$SEEDTTS_REV</span><span class="s2">')), len(s(d, split='zh', revision='</span><span class="nv">$SEEDTTS_REV</span><span class="s2">')), len(m('zhaochenyang20/movies800time', **a)), len(m('zhaochenyang20/AISHELL4', **a)), len(m('zhaochenyang20/googletime', **a)))"</span>
+</pre></div>
+</div>
+</section>
+<section id="h-step-4-start-a-run">
+<h2 data-eq="34">Step 4: Start a run</h2>
+<p data-eq="35">A run measures <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> once, with a fresh server for each model. Pick the run name first. <code class="docutils literal notranslate"><span class="pre">warm</span></code> is the unscored first run (see <a class="reference internal" href="#h-measuring-accurately"><span class="std std-ref">Measuring accurately</span></a>), then <code class="docutils literal notranslate"><span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">2</span></code> and <code class="docutils literal notranslate"><span class="pre">3</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">RUN</span><span class="o">=</span>warm
+</pre></div>
+</div>
+<p data-eq="37">Then:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="38"><span></span><span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+<span class="nb">export</span><span class="w"> </span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STRICT_PORT</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">SGLANG_OMNI_TORCH_COMPILE_DEFAULT</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STARTUP_TIMEOUT</span><span class="o">=</span><span class="m">1800</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">TORCHINDUCTOR_CACHE_DIR</span><span class="o">=</span>/work/torchinductor
+find<span class="w"> </span>/work/results<span class="w"> </span>-name<span class="w"> </span>server.pid<span class="w"> </span>-exec<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'kill -9 -- -$(cat "$1") 2&gt;/dev/null'</span><span class="w"> </span>_<span class="w"> </span><span class="o">{}</span><span class="w"> </span><span class="se">\;</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+<span class="nb">export</span><span class="w"> </span><span class="nv">OUT</span><span class="o">=</span>/work/results/<span class="nv">$NAME</span>/run<span class="nv">$RUN</span>
+rm<span class="w"> </span>-rf<span class="w"> </span><span class="nv">$OUT</span>
+mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>
+git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/commit.txt
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>freeze<span class="w"> </span>--exclude-editable<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/freeze.txt
+</pre></div>
+</div>
+<p data-eq="39">CI sets <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_TORCH_COMPILE_DEFAULT=0</span></code>. Without it, every model that does not set compile itself (Fun-ASR) runs <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>. Qwen3-ASR and MOSS-Transcribe-Diarize turn compile on themselves, and Whisper disables <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> by default itself. <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> keeps its compile cache on the <code class="docutils literal notranslate"><span class="pre">/work</span></code> mount, so it survives a new container. Delete that directory to measure a cold start. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_STARTUP_TIMEOUT=1800</span></code> raises the server’s own startup limit from 600 s for slow cold starts on models that compile.</p>
+<p data-eq="40">The <code class="docutils literal notranslate"><span class="pre">find</span></code> line stops every server left over from an earlier run. The block must print <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code>. If it does not, run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">restart</span> <span class="pre">asr-bench</span></code> on the host, reattach as in Step 1, and run this step again. The block deletes earlier results of the same run, so a run is always redone whole.</p>
+</section>
+<section id="h-step-5-run-seedtts-asr">
+<h2 data-eq="41">Step 5: Run SeedTTS ASR</h2>
+<p data-eq="42">Each block starts a server for one model, runs EN and ZH, then stops the server. Run the blocks one at a time.</p>
+<p data-eq="43">In every block, the <code class="docutils literal notranslate"><span class="pre">curl</span></code> line must print <code class="docutils literal notranslate"><span class="pre">PORT_FREE</span></code>, the <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">1800</span></code> line <code class="docutils literal notranslate"><span class="pre">SERVER_READY</span></code> and the last line <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code>. The <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">1800</span></code> line stops waiting as soon as the server process exits, and then prints the end of <code class="docutils literal notranslate"><span class="pre">server.log</span></code> instead of <code class="docutils literal notranslate"><span class="pre">SERVER_READY</span></code>. If <code class="docutils literal notranslate"><span class="pre">GPU_FREE</span></code> does not print, some server processes survived the <code class="docutils literal notranslate"><span class="pre">kill</span></code>. Restart the container as in Step 4 and redo the run. The <code class="docutils literal notranslate"><span class="pre">setsid</span></code> line starts the server in its own process group, so <code class="docutils literal notranslate"><span class="pre">kill</span></code> stops all of it. Each client run prints a line ending with <code class="docutils literal notranslate"><span class="pre">scored=1088/1088</span></code> (EN) or <code class="docutils literal notranslate"><span class="pre">scored=2020/2020</span></code> (ZH), and writes <code class="docutils literal notranslate"><span class="pre">results.json</span></code> and <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code> to its <code class="docutils literal notranslate"><span class="pre">--output-dir</span></code>. The client exits with code 1 when a measured request failed or was rejected at capacity. Check <a class="reference internal" href="#h-coverage"><span class="std std-ref">coverage</span></a> after the run as well.</p>
+<section id="h-qwen3-asr-1-7b">
+<span id="h-qwen3-asr-17b"></span><h3 data-eq="44">Qwen3-ASR-1.7B</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="45"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/qwen3
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$QWEN3_ASR</span><span class="w"> </span>--model-name<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/qwen3/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/qwen3/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/qwen3/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+<section id="h-whisper-large-v3">
+<h3 data-eq="46">Whisper-large-v3</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/whisper
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$WHISPER</span><span class="w"> </span>--model-name<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/whisper/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/whisper/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/whisper/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/whisper/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+<section id="h-fun-asr-nano">
+<h3 data-eq="48">Fun-ASR-Nano</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="49"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/fun
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$FUN_ASR</span><span class="w"> </span>--model-name<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/fun/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/fun/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/fun/asr_en
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-zh<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--concurrency<span class="w"> </span><span class="m">32</span><span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="nv">$SEEDTTS_REV</span><span class="w"> </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/fun/asr_zh
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/fun/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+</section>
+</section>
+<section id="h-step-6-run-moss-transcribe-diarize">
+<h2 data-eq="50">Step 6: Run MOSS-Transcribe-Diarize</h2>
+<p data-eq="51">The server arguments and request settings match the CI test (<code class="docutils literal notranslate"><span class="pre">tests/test_model/test_asr_ci_multi_speaker.py</span></code>). Like CI, one server serves all four datasets. The checks are the same as in Step 5. Each client line must also print <code class="docutils literal notranslate"><span class="pre">CLIENT_OK</span></code>. The client exits with code 0, and so prints <code class="docutils literal notranslate"><span class="pre">CLIENT_OK</span></code>, only when every request succeeded. Otherwise it exits 1 after writing <code class="docutils literal notranslate"><span class="pre">results.json</span></code>, whose <code class="docutils literal notranslate"><span class="pre">failed</span></code>, <code class="docutils literal notranslate"><span class="pre">rejected</span></code> and <code class="docutils literal notranslate"><span class="pre">scored</span></code> counts say what went wrong.</p>
+<p data-eq="52">For <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> CI sends no <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, so the server picks a budget scaled to the audio length, and the request timeout is 300 s. The benchmarks’ own defaults match CI: no budget for <code class="docutils literal notranslate"><span class="pre">asr/movies800times</span></code>, and 65536 tokens with an 1800 s timeout for <code class="docutils literal notranslate"><span class="pre">asr/aishell4-long</span></code> and <code class="docutils literal notranslate"><span class="pre">asr/googletime</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="53"><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="nv">$OUT</span>/moss_td
+curl<span class="w"> </span>-sf<span class="w"> </span>localhost:8000/health<span class="w"> </span>&gt;<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>PORT_FREE
+setsid<span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'echo $$ &gt; "$1"; shift; exec "$@"'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>.venv/bin/sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span><span class="nv">$MOSS_TD</span><span class="w"> </span>--model-name<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.8<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>&gt;<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until curl -sf localhost:8000/health &gt; /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2&gt;/dev/null || exit 1; done'</span><span class="w"> </span>_<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>SERVER_READY<span class="w"> </span><span class="o">||</span><span class="w"> </span>tail<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span><span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.log
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">300</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/movies800times<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--stream<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">300</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/movies800times_stream<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/aishell4-long<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/aishell4_long<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/googletime<span class="w"> </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--no-monitor<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--output-dir<span class="w"> </span><span class="nv">$OUT</span>/moss_td/googletime<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>CLIENT_OK
+<span class="nb">kill</span><span class="w"> </span>--<span class="w"> </span>-<span class="k">$(</span>cat<span class="w"> </span><span class="nv">$OUT</span>/moss_td/server.pid<span class="k">)</span>
+timeout<span class="w"> </span><span class="m">600</span><span class="w"> </span>bash<span class="w"> </span>-c<span class="w"> </span><span class="s1">'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span>GPU_FREE
+</pre></div>
+</div>
+<p data-eq="54"><code class="docutils literal notranslate"><span class="pre">options.max_tokens</span></code> in each <code class="docutils literal notranslate"><span class="pre">results.json</span></code> shows what was sent. It must be <code class="docutils literal notranslate"><span class="pre">null</span></code> for both <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> directories.</p>
+<p data-eq="55">Then go back to Step 4 with the next <code class="docutils literal notranslate"><span class="pre">RUN</span></code> (<code class="docutils literal notranslate"><span class="pre">warm</span></code>, <code class="docutils literal notranslate"><span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">2</span></code>, <code class="docutils literal notranslate"><span class="pre">3</span></code>). To measure only one model, run Step 4 and only that model’s block, the same way in every run.</p>
+</section>
+<section id="h-step-7-summarize">
+<h2 data-eq="56">Step 7: Summarize</h2>
+<p data-eq="57">Save this script once. For one result directory it reads the three scored runs (<code class="docutils literal notranslate"><span class="pre">run1</span></code>, <code class="docutils literal notranslate"><span class="pre">run2</span></code> and <code class="docutils literal notranslate"><span class="pre">run3</span></code>, never <code class="docutils literal notranslate"><span class="pre">runwarm</span></code>), checks coverage, and prints the mean, min and max of each metric:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>cat<span class="w"> </span>&gt;<span class="w"> </span>/work/results/summarize.py<span class="w"> </span><span class="s">&lt;&lt;'EOF'</span>
+<span class="s">import glob, json, os, statistics, sys</span>
+<span class="s">SEED = ("speed.throughput_rps", "speed.latency_s.mean", "speed.latency_s.p95", "speed.rtf.mean")</span>
+<span class="s">MOSS = ("cer", "cp_cer", "cer_valid_samples", "cp_cer_valid_samples", "speaker_timestamp_der")</span>
+<span class="s">SPEED = ("throughput_qps", "latency_mean_s", "latency_p95_s", "rtf_mean")</span>
+<span class="s">EXPECTED = {"asr_en": 1088, "asr_zh": 2020, "movies800times": 800,</span>
+<span class="s">            "movies800times_stream": 800, "aishell4_long": 20, "googletime": 25}</span>
+<span class="s">runs = [f"{sys.argv[1]}/run{i}" for i in (1, 2, 3)]</span>
+<span class="s">expected_keys = {f"{model}/{name}" for model in ("qwen3", "whisper", "fun") for name in ("asr_en", "asr_zh")}</span>
+<span class="s">expected_keys |= {f"moss_td/{name}" for name in EXPECTED if not name.startswith("asr_")}</span>
+<span class="s">rows = {}</span>
+<span class="s">for run in runs:</span>
+<span class="s">    for path in glob.glob(f"{run}/*/asr_*/results.json"):</span>
+<span class="s">        r = json.load(open(path))["loads"][0]</span>
+<span class="s">        key = os.path.dirname(path)</span>
+<span class="s">        name = os.path.basename(key)</span>
+<span class="s">        error_rate = "accuracy.cer" if name == "asr_zh" else "accuracy.wer"</span>
+<span class="s">        ok = r["scored"] == r["requests"] == EXPECTED[name] and r["failed"] == 0 and r["rejected"] == 0 and r["skipped"] == 0</span>
+<span class="s">        rows.setdefault(os.path.relpath(key, run), []).append((ok, {k: r["aggregate"].get(k, {}).get("mean") for k in (error_rate, *SEED)}))</span>
+<span class="s">    for path in glob.glob(f"{run}/moss_td/*/results.json"):</span>
+<span class="s">        p = json.load(open(path))["loads"][0]["repeats"][0]["details"]</span>
+<span class="s">        s = p["speed"]</span>
+<span class="s">        name = os.path.basename(os.path.dirname(path))</span>
+<span class="s">        ok = p["summary"]["evaluated"] == p["summary"]["total_samples"] == EXPECTED[name] and s.get("failed_requests") == 0</span>
+<span class="s">        d = p["diarization_metrics"]</span>
+<span class="s">        rows.setdefault("moss_td/" + name, []).append((ok, {k: d.get(k) for k in MOSS} | {k: s.get(k) for k in SPEED}))</span>
+<span class="s">print(f"scored runs: {[os.path.basename(r) for r in runs]}")</span>
+<span class="s">print(f"missing workloads: {sorted(expected_keys - rows.keys())}")</span>
+<span class="s">print(f"coverage complete: {rows.keys() == expected_keys and all(len(rs) == 3 and all(ok for ok, _ in rs) for rs in rows.values())}")</span>
+<span class="s">for key, rs in sorted(rows.items()):</span>
+<span class="s">    print(f"{key}  runs={len(rs)} complete={len(rs) == len(runs) and all(ok for ok, _ in rs)}")</span>
+<span class="s">    for k in rs[0][1]:</span>
+<span class="s">        v = [m[k] for _, m in rs]</span>
+<span class="s">        if None in v:</span>
+<span class="s">            print(f"  {k:26} missing in a run: {v}")</span>
+<span class="s">        else:</span>
+<span class="s">            print(f"  {k:26} mean {statistics.mean(v):.6f}  min {min(v):.6f}  max {max(v):.6f}")</span>
+<span class="s">EOF</span>
+python<span class="w"> </span>/work/results/summarize.py<span class="w"> </span>/work/results/<span class="nv">$NAME</span>
+</pre></div>
+</div>
+<p data-eq="59">Report the mean with the min and max of the three scored runs. <code class="docutils literal notranslate"><span class="pre">coverage</span> <span class="pre">complete:</span> <span class="pre">True</span></code> requires all ten workloads in all three runs with the expected sample counts. If you intentionally measured one model, its workload lines should each show <code class="docutils literal notranslate"><span class="pre">runs=3</span> <span class="pre">complete=True</span></code>, while coverage of the full suite remains incomplete. An incomplete workload can still print partial means, so report its missing coverage instead of presenting those means as three full runs.</p>
+</section>
+<section id="h-where-each-metric-lives">
+<h2 data-eq="60">Where each metric lives</h2>
+<p data-eq="61">SeedTTS, in <code class="docutils literal notranslate"><span class="pre">$OUT/&lt;model&gt;/asr_en/results.json</span></code> and <code class="docutils literal notranslate"><span class="pre">$OUT/&lt;model&gt;/asr_zh/results.json</span></code>, where <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;</span></code> is <code class="docutils literal notranslate"><span class="pre">qwen3</span></code>, <code class="docutils literal notranslate"><span class="pre">whisper</span></code> or <code class="docutils literal notranslate"><span class="pre">fun</span></code>. With <code class="docutils literal notranslate"><span class="pre">--repeats</span> <span class="pre">1</span></code> each <code class="docutils literal notranslate"><span class="pre">mean</span></code> is the single measured value. The per-request records are in <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code> next to each <code class="docutils literal notranslate"><span class="pre">results.json</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="62"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Field</p></th>
+<th class="head"><p>Unit</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="63"><td><p>WER (EN), CER (ZH)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;accuracy.wer&quot;].mean</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;accuracy.cer&quot;].mean</span></code></p></td>
+<td><p>fraction (0.0120 is 1.20%)</p></td>
+</tr>
+<tr class="row-odd" data-eq="64"><td><p>Throughput</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.throughput_rps&quot;].mean</span></code></p></td>
+<td><p>samples per second</p></td>
+</tr>
+<tr class="row-even" data-eq="65"><td><p>Latency mean, p95</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.latency_s.mean&quot;].mean</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.latency_s.p95&quot;].mean</span></code></p></td>
+<td><p>seconds</p></td>
+</tr>
+<tr class="row-odd" data-eq="66"><td><p>RTF mean</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].aggregate[&quot;speed.rtf.mean&quot;].mean</span></code></p></td>
+<td><p>ratio</p></td>
+</tr>
+<tr class="row-even" data-eq="67"><td><p>Coverage</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">loads[0].scored</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].requests</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].failed</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].rejected</span></code>, <code class="docutils literal notranslate"><span class="pre">loads[0].skipped</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="68">MOSS-Transcribe-Diarize, in <code class="docutils literal notranslate"><span class="pre">$OUT/moss_td/&lt;dataset&gt;/results.json</span></code>, under <code class="docutils literal notranslate"><span class="pre">loads[0].repeats[0].details</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="69"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Field</p></th>
+<th class="head"><p>Unit</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="70"><td><p>Coverage</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">summary.evaluated</span></code>, <code class="docutils literal notranslate"><span class="pre">summary.total_samples</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+<tr class="row-odd" data-eq="71"><td><p>CER, cpCER</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.cer</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.cp_cer</span></code></p></td>
+<td><p>fraction</p></td>
+</tr>
+<tr class="row-even" data-eq="72"><td><p>Valid sample counts</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.cer_valid_samples</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.cp_cer_valid_samples</span></code></p></td>
+<td><p>sample counts</p></td>
+</tr>
+<tr class="row-odd" data-eq="73"><td><p>Valid samples</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">id</span></code> with <code class="docutils literal notranslate"><span class="pre">cer_valid</span></code> and <code class="docutils literal notranslate"><span class="pre">cp_cer_valid</span></code> on each line of <code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code></p></td>
+<td><p>IDs</p></td>
+</tr>
+<tr class="row-even" data-eq="74"><td><p>Speaker timestamp DER</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">diarization_metrics.speaker_timestamp_der</span></code>, <code class="docutils literal notranslate"><span class="pre">diarization_metrics.speaker_timestamp_der_skipped_parse_error</span></code></p></td>
+<td><p>fraction, count</p></td>
+</tr>
+<tr class="row-odd" data-eq="75"><td><p>Failed requests</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.failed_requests</span></code></p></td>
+<td><p>request count</p></td>
+</tr>
+<tr class="row-even" data-eq="76"><td><p>Throughput</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.throughput_qps</span></code></p></td>
+<td><p>requests per second</p></td>
+</tr>
+<tr class="row-odd" data-eq="77"><td><p>Latency mean, p95</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.latency_mean_s</span></code>, <code class="docutils literal notranslate"><span class="pre">speed.latency_p95_s</span></code></p></td>
+<td><p>seconds</p></td>
+</tr>
+<tr class="row-even" data-eq="78"><td><p>RTF mean</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speed.rtf_mean</span></code></p></td>
+<td><p>ratio</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="79"><code class="docutils literal notranslate"><span class="pre">details.diarization_metrics_percent</span></code> holds the same values times 100, and the load’s <code class="docutils literal notranslate"><span class="pre">aggregate</span></code> has the unrounded <code class="docutils literal notranslate"><span class="pre">speed.throughput_rps</span></code>. The <code class="docutils literal notranslate"><span class="pre">speed</span></code> values are stored rounded: throughput and latency to 3 decimals, RTF to 4. When every request of a run fails, <code class="docutils literal notranslate"><span class="pre">speed</span></code> has no throughput, latency or RTF fields.</p>
+</section>
+<section id="h-coverage">
+<h2 data-eq="80">Coverage</h2>
+<p data-eq="81">A run is complete only when every workload you ran has all its samples and no failures:</p>
+<ul class="simple">
+<li><p data-eq="82">SeedTTS: <code class="docutils literal notranslate"><span class="pre">scored</span></code> equals <code class="docutils literal notranslate"><span class="pre">requests</span></code> (1088 for EN, 2020 for ZH), and <code class="docutils literal notranslate"><span class="pre">failed</span></code>, <code class="docutils literal notranslate"><span class="pre">rejected</span></code> and <code class="docutils literal notranslate"><span class="pre">skipped</span></code> are 0.</p></li>
+<li><p data-eq="83">MOSS-Transcribe-Diarize: <code class="docutils literal notranslate"><span class="pre">summary.evaluated</span></code> equals <code class="docutils literal notranslate"><span class="pre">summary.total_samples</span></code> (800, 800, 20 and 25) and <code class="docutils literal notranslate"><span class="pre">speed.failed_requests</span></code> is 0.</p></li>
+</ul>
+<p data-eq="84"><code class="docutils literal notranslate"><span class="pre">summarize.py</span></code> prints <code class="docutils literal notranslate"><span class="pre">complete=True</span></code> only when this holds for every scored run. If a check line in Step 5 or Step 6 prints nothing, or a key shows <code class="docutils literal notranslate"><span class="pre">complete=False</span></code>, read that <code class="docutils literal notranslate"><span class="pre">server.log</span></code> and redo the run from Step 4.</p>
+</section>
+<section id="h-measuring-accurately">
+<h2 data-eq="85">Measuring accurately</h2>
+<ul class="simple">
+<li><p data-eq="86"><strong>Fixed GPU and CPU set.</strong> Step 1 gives the container one GPU and the CPUs of its NUMA node. Keep the same GPU and <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code> for every run you compare. No other job may use that GPU.</p></li>
+<li><p data-eq="87"><strong>Fresh server per run.</strong> Every model block starts and stops its own server, so no state carries over from an earlier run.</p></li>
+<li><p data-eq="88"><strong>Warmup.</strong> The SeedTTS client sends the full dataset once, unscored, before the timed pass (<code class="docutils literal notranslate"><span class="pre">--cache</span> <span class="pre">warm</span></code>). This fills CUDA graphs, compile caches and allocator pools. The MOSS-Transcribe-Diarize client has no warmup pass (<code class="docutils literal notranslate"><span class="pre">--warmup</span></code> defaults to 0, and CI uses 0 too).</p></li>
+<li><p data-eq="89"><strong>Compile and cold start.</strong> Step 4 turns compile off for the models that do not set it, as CI does. The first run after a new container, a new commit or an empty <code class="docutils literal notranslate"><span class="pre">/work/torchinductor</span></code> can be much slower (see <a class="reference internal" href="#h-caveats"><span class="std std-ref">Caveats</span></a>). So the <code class="docutils literal notranslate"><span class="pre">warm</span></code> run is never scored.</p></li>
+<li><p data-eq="90"><strong>Three runs.</strong> Score <code class="docutils literal notranslate"><span class="pre">run1</span></code>, <code class="docutils literal notranslate"><span class="pre">run2</span></code> and <code class="docutils literal notranslate"><span class="pre">run3</span></code>, and report the mean with the min and max. One run is not enough to tell a change from noise.</p></li>
+<li><p data-eq="91"><strong>Noise floor.</strong> To learn the spread of your machine, measure the same commit twice under two names and compare the two summaries.</p></li>
+<li><p data-eq="92"><strong>Comparing two commits.</strong> Use the same container, GPU, <code class="docutils literal notranslate"><span class="pre">CPUSET</span></code>, models and datasets. Alternate the commits run by run, for example A, B, B, A, A, B, so slow drift hits both. Set <code class="docutils literal notranslate"><span class="pre">COMMIT</span></code> and <code class="docutils literal notranslate"><span class="pre">NAME</span></code> and rebuild the venv (Step 2) at each switch. Check that <code class="docutils literal notranslate"><span class="pre">freeze.txt</span></code> is the same for both, or the comparison includes a dependency change.</p></li>
+<li><p data-eq="93"><strong>Not CI numbers.</strong> CI runs two H100s behind the Rust router (DP 2), pins CPUs through <code class="docutils literal notranslate"><span class="pre">OMNI_CI_CPUSET</span></code>, and warms SeedTTS with only 64 requests. Numbers from this page are comparable only with other runs of this page, never with the CI gates.</p></li>
+</ul>
+</section>
+<section id="h-reference-results">
+<h2 data-eq="94">Reference results</h2>
+<p data-eq="95">These are for orientation only.</p>
+<ul class="simple">
+<li><p data-eq="96">One H100, concurrency 32 (docstring of <code class="docutils literal notranslate"><span class="pre">benchmarks/eval/benchmark_asr_seedtts.py</span></code>, before <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span></code> replaced that script): Qwen3-ASR EN reaches 97.9 samples/s with WER 0.0122. Fun-ASR EN reaches about 127.5 samples/s with WER 0.0171. Fun-ASR ZH reaches 167.4 samples/s with WER 0.0135. These numbers come from an older commit, with unknown compile settings, and may not match current code.</p></li>
+<li><p data-eq="97">Two H100s in CI (the second pytest attempt inside CI job 113922224972): MOSS-Transcribe-Diarize on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> gave CER 5.82%, cpCER 13.13%, 784 CER valid samples and 58.167 req/s.</p></li>
+<li><p data-eq="98">Run to run variation in CI: the first and second pytest attempts inside CI job 113922224972 gave <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> CER of 5.87% and 5.82%.</p></li>
+</ul>
+</section>
+<section id="h-run-the-ci-tests">
+<h2 data-eq="99">Run the CI tests</h2>
+<p data-eq="100">The CI tests need two GPUs. Pick two GPUs other than <code class="docutils literal notranslate"><span class="pre">$GPU</span></code> (here 2 and 3), or run <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">rm</span> <span class="pre">-f</span> <span class="pre">asr-bench</span></code> first. On the host, start a second container with the same checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="101"><span></span>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>asr-ci<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--gpus<span class="w"> </span><span class="s1">'"device=2,3"'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span>/dev/shm:/dev/shm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/.cache/huggingface:/root/.cache/huggingface<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-v<span class="w"> </span><span class="nv">$HOME</span>/asr-bench:/work<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span>HF_TOKEN<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">$IMAGE</span><span class="w"> </span>sleep<span class="w"> </span>infinity
+docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>asr-ci<span class="w"> </span>bash
+</pre></div>
+</div>
+<p data-eq="102">Inside it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="103"><span></span>nvidia-smi<span class="w"> </span>-L
+<span class="nb">cd</span><span class="w"> </span>/work/sglang-omni<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>.venv/bin/activate
+<span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONPATH</span><span class="o">=</span><span class="nv">$PWD</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">OMNI_CI_HOME</span><span class="o">=</span><span class="nv">$HOME</span>/omni_ci
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_TORCH_COMPILE_DEFAULT</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">TORCHINDUCTOR_CACHE_DIR</span><span class="o">=</span><span class="nv">$OMNI_CI_HOME</span>/.torchinductor
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_ROUTER_BIN</span><span class="o">=</span><span class="k">$(</span>bash<span class="w"> </span>.github/scripts/prepare_rust_router.sh<span class="w"> </span>build<span class="k">)</span>
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>qwen3<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>fun<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+<span class="nv">ASR_CI_MODEL</span><span class="o">=</span>whisper<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_seedtts.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_asr_ci_multi_speaker.py<span class="w"> </span>-v<span class="w"> </span>-s<span class="w"> </span>-x
+</pre></div>
+</div>
+<p data-eq="104"><code class="docutils literal notranslate"><span class="pre">nvidia-smi</span> <span class="pre">-L</span></code> must print exactly two GPUs. <code class="docutils literal notranslate"><span class="pre">prepare_rust_router.sh</span></code> needs network access, <code class="docutils literal notranslate"><span class="pre">curl</span></code> and a C linker to install rustup and build the router under <code class="docutils literal notranslate"><span class="pre">$HOME/rust-router</span></code>. The CI tests load models by repo id at their latest revision, so they do not use the pins in <a class="reference internal" href="#h-variables"><span class="std std-ref">Variables</span></a>. Do not wrap local runs in <code class="docutils literal notranslate"><span class="pre">run_flaky_pytest.sh</span></code>. It reruns a failing test up to three times, so a green result can hide a failure. Remove the container with <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">rm</span> <span class="pre">-f</span> <span class="pre">asr-ci</span></code> when done.</p>
+</section>
+<section id="h-caveats">
+<h2 data-eq="105">Caveats</h2>
+<ul class="simple">
+<li><p data-eq="106"><strong>Private datasets.</strong> <code class="docutils literal notranslate"><span class="pre">movies800time</span></code>, <code class="docutils literal notranslate"><span class="pre">AISHELL4</span></code> and <code class="docutils literal notranslate"><span class="pre">googletime</span></code> are private and cannot be pinned by the client. Compare the loaded fingerprints and remote heads in <code class="docutils literal notranslate"><span class="pre">moss_dataset_revisions.txt</span></code> before comparing MOSS-Transcribe-Diarize numbers from different machines or dates.</p></li>
+<li><p data-eq="107"><strong>Known flaky job.</strong> On 2026-10-09, 5 sampled MOSS-TD multi-speaker CI jobs reached only 43.2 to 44.7 req/s on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> in their first pytest attempt. After the server restarted for the second attempt, they reached 57.0 to 59.1 req/s. The cause is not known. A compile or file cache on disk is the likely suspect. CI sets <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> to <code class="docutils literal notranslate"><span class="pre">$OMNI_CI_HOME/.torchinductor</span></code>. Outside CI, SGLang-Omni uses <code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/torchinductor</span></code> unless <code class="docutils literal notranslate"><span class="pre">TORCHINDUCTOR_CACHE_DIR</span></code> is set, as Step 4 does.</p></li>
+<li><p data-eq="108"><strong>Token budget on movies800times.</strong> Sending a fixed 65536 token budget instead of none lets a clip that loops run far past the duration scaled budget. That changes throughput and latency a lot. Check <code class="docutils literal notranslate"><span class="pre">options.max_tokens</span></code> in <code class="docutils literal notranslate"><span class="pre">results.json</span></code> before comparing with CI.</p></li>
+<li><p data-eq="109"><strong>Warmup sees the scored audio.</strong> <code class="docutils literal notranslate"><span class="pre">--cache</span> <span class="pre">warm</span></code> sends the same audio as the timed pass. Any cache keyed on audio content, file path or sample ID would hit on every timed request and make throughput meaningless.</p></li>
+<li><p data-eq="110"><strong>SeedTTS ASR is one model per CI run.</strong> A CI run measures only the model it picked. Run all three blocks of Step 5 here to see all of them.</p></li>
+</ul>
+<p data-eq="111">For a profile of where the time goes, see the model profiling skill in <code class="docutils literal notranslate"><span class="pre">.claude/skills/model-profiling/</span></code>.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-3175", "b-3175"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

@@ -1,0 +1,132 @@
+{
+  "changed": [
+    {
+      "page": "basic_usage/omni.html",
+      "title": "Omni Model Usage",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/minicpm_o.html",
+      "title": "MiniCPM-o",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/moss_transcribe_diarize.html",
+      "title": "MOSS-Transcribe-Diarize",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/nemotron3_5_asr.html",
+      "title": "Nemotron 3.5 ASR",
+      "added": 9,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/qwen3_omni.html",
+      "title": "Qwen3-Omni",
+      "added": 21,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/qwen3_tts/reference.html",
+      "title": "Qwen3-TTS Reference",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/sophon_realtime.html",
+      "title": "Sophon-Realtime",
+      "added": 13,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/zonos3.html",
+      "title": "Zonos3",
+      "added": 25,
+      "removed": 59
+    },
+    {
+      "page": "developer_reference/asr_bench.html",
+      "title": "ASR benchmark runbook",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/bump_version.html",
+      "title": "Bumping the SGLang Pin",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/omni_offline_bench.html",
+      "title": "MiniCPM-o offline benchmark runbook",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/tts_bench.html",
+      "title": "TTS benchmark runbook",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/tts_model_integration.html",
+      "title": "TTS Model Integration",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "get_started/installation.html",
+      "title": "Installation \u2014 CUDA",
+      "added": 2,
+      "removed": 1
+    },
+    {
+      "page": "get_started/troubleshooting.html",
+      "title": "Troubleshooting",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "other_platforms/installation_apple_silicon.html",
+      "title": "Installation \u2014 Apple Silicon",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "other_platforms/installation_cpu.html",
+      "title": "Installation \u2014 Intel CPU",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "other_platforms/installation_musa.html",
+      "title": "Installation \u2014 MUSA",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "other_platforms/installation_npu.html",
+      "title": "Installation \u2014 NPU",
+      "added": 9,
+      "removed": 9
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 2,
+      "removed": 2
+    }
+  ],
+  "added": [],
+  "removed": []
+}
