@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -99,11 +100,15 @@ type sessionPillViewState struct {
 	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
 	// recording may change: the mode's icon switches the mode, the
 	// language opens its menu.
-	TabHint       string                `json:"tab_hint,omitempty"`
-	LangText      string                `json:"lang_text,omitempty"`
-	CanSwitch     bool                  `json:"can_switch,omitempty"`
-	Session       int                   `json:"session,omitempty"` // its number, in SceneText too
-	LiveText      string                `json:"live_text,omitempty"`
+	TabHint   string `json:"tab_hint,omitempty"`
+	LangText  string `json:"lang_text,omitempty"`
+	CanSwitch bool   `json:"can_switch,omitempty"`
+	Session   int    `json:"session,omitempty"` // its number, in SceneText too
+	LiveText  string `json:"live_text,omitempty"`
+	// LockedText is the live text as the recording ended, which stays in
+	// place while the session works on it (Overlay.LiveLines).
+	LockedText    string                `json:"locked_text,omitempty"`
+	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged the lines to
 	ElapsedText   string                `json:"elapsed_text"`
 	ThinkingLabel string                `json:"thinking_label,omitempty"`
 	Levels        [session.Bars]float64 `json:"levels"`
@@ -245,10 +250,15 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 	}
 }
 
-// pillSessionFor applies the overlay's privacy switch and temporary pill note.
+// pillSessionFor applies the overlay's privacy switch and temporary pill
+// note. The live text ends without its last punctuation: a speech model
+// closes each unfinished phrase, which its next words take back.
 func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteText string) session.Snapshot {
 	if hideLiveText {
 		snapshot.Partial, snapshot.Draft, snapshot.Selection = "", "", ""
+	}
+	if snapshot.State == session.Recording {
+		snapshot.Partial = strings.TrimRight(snapshot.Partial, " \n。．.！!？?，,、；;：:…")
 	}
 	if noteText != "" && noteID == snapshot.ID && snapshot.State == session.Recording {
 		snapshot.Partial = noteText
@@ -403,6 +413,8 @@ type sessionOverlayProjection struct {
 	stillKey    sessionOverlayStillKey
 	held        sessionOverlayViewState
 	holding     bool
+	// lockedText is the live text lockedID's recording showed last.
+	lockedID, lockedText string
 }
 
 // holdWhileFading keeps the frame the window showed last while it fades
@@ -519,12 +531,20 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		key := sessionPillKeyFor(input, locale, now)
 		if !projection.pillReady || key != projection.pillKey {
 			next.Pill = buildSessionPillViewState(projection.translator, input, now)
+			switch {
+			case input.Mode == ovRecording:
+				projection.lockedID = a.sess.ID
+				projection.lockedText = liveLineText(pillSessionFor(a.sess, input.HideLiveText, "", ""))
+			case input.Mode == ovWorking && projection.lockedID == a.sess.ID && !input.HideLiveText:
+				next.Pill.LockedText = projection.lockedText
+			}
 			grew := projection.pillReady && key.slow && !projection.pillKey.slow
 			projection.pillKey, projection.pillReady = key, true
 			if grew { // time alone brought ×: the window is still as wide as the word
 				a.post(a.overlaySync)
 			}
 		}
+		next.Pill.Frame = a.cardFrame(recordingSizeKey)
 		copySessionLevels(&next.Pill.Levels, a.sess.Levels)
 	} else {
 		next.Pill = sessionPillViewState{}

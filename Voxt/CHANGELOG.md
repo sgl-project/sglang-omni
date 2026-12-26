@@ -20,6 +20,15 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Lab → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Resize the recording bar**: with live text in lines, drag its edges or corners to change its size, as with the answer card. Voxt keeps the size for the next recording.
+- **The recording bar grows smoothly**: when the live text wraps to a new line, the bar grows to it instead of jumping, and it does not lose a line again when the last words are rewritten.
+- **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
+- **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
+- **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
+- **The Ask card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
+- **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
+- **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
+- **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
@@ -81,6 +90,15 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「实验室 → 实验」打开对应的系统设置。
 
 #### 变更
+- **录音浮窗可以拖动改大小**：实时文字分行显示时，拖动浮窗的边或角就能改变大小，和结果卡片一样。松手后会记住，下次录音沿用。
+- **录音浮窗平滑长高**：实时文字换行时，浮窗会平滑地长高，不再一下跳高；末尾几个字被改写时，也不会忽高忽低。
+- **实时文字只往后接**：说话时，录音浮窗不再显示句末的标点。模型会先猜一个标点，等后面的字出来又改掉，看起来像原地改写。
+- **结果卡片前不再空一秒**：没有可以输入的地方时，录音浮窗会一直留到结果卡片接上，不再先消失约一秒。
+- **录音浮窗的高度跟着文字走**：拖出来的大小是上限，录一句短话不再打开一个又高又空的浮窗。文字超出后按整行滚动，第一行不再被切掉一半。
+- **调整 Ask 卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
+- **会议卡片可以调整大小**：和其他卡片一样，拖边或角即可。拉高后能看到更多说过的话，下次开会沿用这个大小。
+- **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
+- **录音条默认回到屏幕底部**：居中，离底部 96 点，也恢复了原来的半透明，能看到后面的内容。卡片从那里向上展开。你拖动过或在设置里选过的位置不变。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
 - **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。

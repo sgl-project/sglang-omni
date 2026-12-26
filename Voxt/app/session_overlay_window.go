@@ -18,18 +18,15 @@ type overlayState struct {
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other      *mygo.Window
-		otherFront overlayFront
-		panel      bool // win is the panel
-		shown      bool
-		visible    bool
-		mode       overlayMode
-		w, h       int
-		frame      mygo.Rectangle
-		live       struct {
-			id string
-			w  int
-		}
+		other        *mygo.Window
+		otherFront   overlayFront
+		panel        bool // win is the panel
+		shown        bool
+		visible      bool
+		mode         overlayMode
+		w, h         int
+		frame        mygo.Rectangle
+		live         liveFace
 		textW        map[ovSized]ovMeasured
 		area         mygo.Rectangle
 		cardHover    bool // the pointer is over the answer card: its letter keys bind
@@ -54,6 +51,13 @@ type overlayState struct {
 	laterHook   func(time.Duration, func())
 	measureHook func(ovSized) (float32, float32)
 	measure     func(ovSized) (ovMeasured, bool)
+}
+
+// liveFace is the size session id's live text gave the bar.
+type liveFace struct {
+	faceW int // the face h was measured for
+	id    string
+	w, h  int
 }
 
 // langMenuState owns the native language or thinking menu window.
@@ -91,7 +95,7 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
-	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering || a.taskVoiceOnCard()):
+	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
 		return ovHidden
 	case live && a.box.open && snapshot.ID == a.boxSessionID():
 		// The Rewrite card shows its own session until the answer takes
@@ -206,7 +210,8 @@ func (a *app) overlaySync() {
 	was := a.ov.shown
 	if mode == ovHidden {
 		a.ov.mode, a.ov.shown = mode, false
-		a.ov.live.id, a.ov.live.w = "", 0
+		a.ov.live = liveFace{}
+		a.ov.resize = cardResize{} // nor a resize it cut short
 		if was {
 			a.releaseVoice()
 			a.overlayFadeOut()
@@ -292,7 +297,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
-	if mode == ovAnswer && a.ov.resize.edges != 0 {
+	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
 		return a.ov.resize.resizedFrame(frame) // on the screen once let go
 	}
 	return frame
@@ -351,7 +356,7 @@ func (a *app) syncOverlayMaterial() {
 		return
 	}
 	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
-	if a.ov.mode == ovAnswer || a.ov.mode == ovHidden {
+	if a.ov.mode != ovNotice {
 		style = a.ov.ui.face.material(style, a.ov.w, a.ov.h)
 	}
 	if style != a.ov.style {

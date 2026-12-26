@@ -5,6 +5,7 @@ package main
 // use a panel only over another application's full-screen Space.
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -189,14 +190,15 @@ func (a *app) panelFace() (int, int) {
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
-		} else if frame.W == 0 || frame.H == 0 {
-			frame.W, frame.H = panelCardW, panelCardH
+		} else {
+			h := panelCardH
 			if a.panel.current == "" {
-				frame.H = panelDraftH
+				h = panelDraftH
 			}
+			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
