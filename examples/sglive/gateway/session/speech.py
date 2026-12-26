@@ -47,7 +47,8 @@ else:
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
-# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+# An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
+# steady noise cannot grow it without end and a long sentence is kept.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
@@ -104,8 +105,12 @@ class Speech:
                 and not CLIENT
                 and self.tabs.page.foreground() != self.input_target
             )
-            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
-            self.carried = self.pending_audio if keep else b""
+            if moved:
+                self.carried = b""
+            elif self.carried_bytes <= MAX_CARRIED_BYTES:
+                self.carried = self.pending_audio
+            else:
+                self.carried = self.pending_audio[: self.carried_bytes]
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
