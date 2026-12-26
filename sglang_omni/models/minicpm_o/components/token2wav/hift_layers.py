@@ -12,6 +12,8 @@ import torch.nn as nn
 from torch.nn import Conv1d
 from torch.nn.utils.parametrizations import weight_norm
 
+from sglang_omni.utils.snake_beta import fused_snake
+
 
 def get_padding(kernel_size: int, dilation: int = 1) -> int:
     return int((kernel_size * dilation - dilation) / 2)
@@ -50,6 +52,18 @@ class Snake(nn.Module):
         self.no_div_by_zero = 1e-09
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not (
+            self.alpha_logscale
+            or torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+        ):
+            fused = fused_snake(x, self.alpha, self.no_div_by_zero)
+            if fused is not None:
+                return fused
+            else:
+                pass
+        else:
+            pass
         alpha = self.alpha.unsqueeze(0).unsqueeze(-1)
         if self.alpha_logscale:
             alpha = torch.exp(alpha)
