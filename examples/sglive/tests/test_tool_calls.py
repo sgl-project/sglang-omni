@@ -54,6 +54,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 {"action": "adjust_system_volume", "percent": -5},
             ),
             (
+                "稍微小点。",
+                ['User: "Turn it up by four points."', "  you: adjust_system_volume 4"],
+                "decrease",
+                "4",
+                "",
+                {"action": "adjust_system_volume", "percent": -5},
+            ),
+            (
                 "声音再提高十二个点。",
                 [],
                 "increase",
@@ -122,6 +130,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         "arguments": {
                             "operation": operation,
                             "percent": percent,
+                            "amount_text": {"4": "four points", "12": "十二个点"}.get(
+                                percent, ""
+                            ),
                             "rest": rest,
                         },
                     }
@@ -195,6 +206,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         gateway = Gateway()
         page = MagicMock()
         page.foreground.return_value = 42
+        page.title = AsyncMock(return_value="Desktop")
         page.set_system_volume.return_value = 75
         gateway.tabs = Tabs([page])
         gateway.broadcast = AsyncMock()
@@ -284,14 +296,12 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self,
         message: dict[str, JsonValue],
         finish: str = "tool_calls",
-        *,
-        text: str = "帮我写，Hello",
     ) -> dict[str, str | int]:
         reply = {"choices": [{"message": message, "finish_reason": finish}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
         async with httpx.AsyncClient(transport=transport) as client:
             return await route_request(
-                client, "https://example.org/v1", "test", "????Hello", [], "", ""
+                client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
 
     async def test_repeat_click_is_bounded_and_opt_in(self) -> None:

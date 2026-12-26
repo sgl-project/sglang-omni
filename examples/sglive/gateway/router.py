@@ -115,8 +115,13 @@ SYSTEM_VOLUME_TOOL = tool(
         },
         "percent": {
             "type": "string",
-            "description": "For set, the final target percent. For increase or decrease, the amount in percentage points. "
-            "Use digits, or an empty string for mute, unmute, or an unspecified change (5 points).",
+            "description": "Digits for the target percent (set) or the number of percentage points (increase/decrease). "
+            "Leave empty for mute, unmute, or a relative request with no stated amount.",
+        },
+        "amount_text": {
+            "type": "string",
+            "description": "For increase/decrease, copy the exact words stating the amount from the latest request. "
+            "Leave empty for a little, a bit, 一点, other unspecified amounts, or any other operation.",
         },
         "rest": {
             "type": "string",
@@ -733,6 +738,12 @@ async def route_request(
         if operation == "set":
             return {"action": "set_system_volume", "percent": amount_percent}
         else:
+            # A follow-up may inherit the target from history, but an unspecified step uses the default.
+            amount_text = route["amount_text"].strip()
+            if not amount_text or amount_text.casefold() not in text.casefold():
+                amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+            else:
+                pass
             return {
                 "action": "adjust_system_volume",
                 "percent": (
