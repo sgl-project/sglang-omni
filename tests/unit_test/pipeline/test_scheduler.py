@@ -82,6 +82,7 @@ from sglang_omni.admission import (
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
@@ -5998,6 +5999,7 @@ def construct_omni_scheduler(
         context_length=128,
         chunked_prefill_size=0,
         enable_mixed_chunk=False,
+        disable_overlap_schedule=False,
         schedule_policy="fcfs",
         enable_hierarchical_cache=False,
         enable_hisparse=False,
@@ -6017,6 +6019,7 @@ def construct_omni_scheduler(
         def __init__(self) -> None:
             object.__setattr__(self, "pp_max_micro_batch_size", None)
             object.__setattr__(self, "attn_dcp_size", 1)
+            object.__setattr__(self, "attn_dp_enabled", False)
             for name in (
                 "tp_size",
                 "pp_size",
@@ -6083,6 +6086,7 @@ def construct_omni_scheduler(
             full_max_total_num_tokens=0,
             swa_max_total_num_tokens=128,
             sliding_window_size=8,
+            forward_stream=object(),
         ),
         random_seed=0,
         device=torch.device("cpu"),
@@ -6157,14 +6161,38 @@ def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
     assert scheduler.enable_async_decode is False
 
 
-@pytest.mark.parametrize(
-    "platform", [NPUOmniPlatform(), ROCMOmniPlatform(), CPUOmniPlatform()]
-)
-def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
+@pytest.mark.parametrize("platform", [CUDAOmniPlatform(), ROCMOmniPlatform()])
+def test_a_cuda_or_rocm_draft_scheduler_asked_to_overlap_enables_overlap(
     monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
 ) -> None:
-    """Only XPU turns a draft stage's async decode into synchronous decoding; the other platforms without CUDA still refuse the stage."""
-    with pytest.raises(ValueError, match="Speculative async decode requires CUDA"):
+    """CUDA and ROCm HIP support speculative overlap for draft stages that ask for async decode."""
+    overlap_schedulers: list[OmniScheduler] = []
+
+    def fake_init_overlap(self: OmniScheduler) -> None:
+        overlap_schedulers.append(self)
+        self.future_map = object()
+
+    monkeypatch.setattr(
+        omni_scheduler_module._Upstream,  # noqa: leading-underscore  # production name
+        "init_overlap",
+        fake_init_overlap,
+    )
+
+    scheduler = construct_omni_scheduler_with_a_draft_on(monkeypatch, platform)
+
+    assert scheduler.enable_overlap is True
+    assert scheduler.enable_async_decode is True
+    assert overlap_schedulers == [scheduler]
+
+
+@pytest.mark.parametrize("platform", [NPUOmniPlatform(), CPUOmniPlatform()])
+def test_a_draft_scheduler_asked_to_overlap_off_cuda_rocm_and_xpu_is_refused(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> None:
+    """Only XPU turns a draft stage's async decode into synchronous decoding; platforms without CUDA or ROCm HIP still refuse overlap."""
+    with pytest.raises(
+        ValueError, match="Speculative async decode requires CUDA or ROCm"
+    ):
         construct_omni_scheduler_with_a_draft_on(monkeypatch, platform)
 
 
@@ -6378,6 +6406,7 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         context_length=128,
         chunked_prefill_size=0,
         enable_mixed_chunk=False,
+        disable_overlap_schedule=False,
         schedule_policy="fcfs",
         enable_hierarchical_cache=False,
         enable_hisparse=False,

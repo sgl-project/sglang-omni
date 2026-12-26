@@ -630,7 +630,7 @@ def write_speculators_config(
 )
 @pytest.mark.parametrize(
     ("platform", "enable_plain_fallback"),
-    [("cuda", False), ("cuda", True), ("xpu", False)],
+    [("cuda", False), ("cuda", True), ("rocm", False), ("xpu", False)],
 )
 def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     monkeypatch: pytest.MonkeyPatch,
@@ -648,6 +648,9 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
     monkeypatch.setattr(
         engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_rocm", lambda: platform == "rocm"
     )
     monkeypatch.setattr(
         engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
@@ -767,13 +770,13 @@ def test_a_failed_build_leaves_no_draft_copy_behind(
 
 
 @pytest.mark.parametrize(
-    ("overrides", "is_cuda", "message"),
+    ("overrides", "platform", "message"),
     [
-        ({"speculative_algorithm": "EAGLE3"}, True, "supports DFLASH"),
-        ({"speculative_algorithm": "DFLASH"}, True, "needs speculative_draft"),
+        ({"speculative_algorithm": "EAGLE3"}, "cuda", "supports DFLASH"),
+        ({"speculative_algorithm": "DFLASH"}, "cuda", "needs speculative_draft"),
         (
             {"speculative_draft_model_path": "draft"},
-            True,
+            "cuda",
             "needs a speculative_algorithm",
         ),
         (
@@ -781,21 +784,39 @@ def test_a_failed_build_leaves_no_draft_copy_behind(
                 "speculative_algorithm": "DFLASH",
                 "speculative_draft_model_path": "draft",
             },
-            False,
+            "cpu",
             "needs a CUDA GPU",
+        ),
+        (
+            {
+                "speculative_algorithm": "DFLASH",
+                "speculative_draft_model_path": "draft",
+                "tp_size": 2,
+            },
+            "rocm",
+            "requires tp_size=1",
         ),
     ],
 )
 def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
     monkeypatch: pytest.MonkeyPatch,
     overrides: dict[str, object],
-    is_cuda: bool,
+    platform: str,
     message: str,
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
-    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_rocm", lambda: platform == "rocm"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cpu", lambda: platform == "cpu"
+    )
 
     with pytest.raises(ValueError, match=message):
         make_moss_engine_builder().adjust_overrides(dict(overrides))

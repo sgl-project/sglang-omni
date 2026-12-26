@@ -456,7 +456,7 @@ def test_cuda_platform_runs_paged_fa3_only_where_its_wheel_is_installed(
 def test_only_xpu_decodes_a_draft_synchronously_instead_of_overlapping_it(
     platform: OmniPlatform, decodes_draft_synchronously: bool
 ) -> None:
-    """Speculative overlap needs CUDA; XPU serves a draft stage that asks for it synchronously, and every other platform keeps refusing the request."""
+    """Speculative overlap runs on CUDA and ROCm HIP; XPU serves a draft stage that asks for it synchronously, and every other platform keeps refusing the request."""
     assert platform.decodes_draft_synchronously() is decodes_draft_synchronously
 
 
