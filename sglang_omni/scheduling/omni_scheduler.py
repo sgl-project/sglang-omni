@@ -774,7 +774,7 @@ class OmniScheduler(Generic[RequestDataT]):
             model_config.context_len,
             effective_max_total_num_tokens,
         )
-        # note (ratish): the longest accepted prompt still has a budget of three tokens.
+        # note (ratish): validate_input_length accepts a prompt of exactly this length, so three tokens stay free for the output.
         self.max_req_input_len = self.max_req_len - 3
         self.random_seed = tp_worker.random_seed
         self.device = tp_worker.device
