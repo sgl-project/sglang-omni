@@ -427,7 +427,7 @@ class FoldedTalkerDraw:
         input_ids: torch.Tensor,
         req_pool_indices: torch.Tensor,
     ) -> None:
-        del req_pool_indices
+        """SGLang passes req_pool_indices to every draft sampler; the rows prepared before the forward stand in for it here."""
         bs = hidden_states.shape[0] // self.query_token_num
         if self.sample_from_anchor:
             model_hidden = hidden_states
@@ -767,8 +767,7 @@ class TalkerDraftProposer(DraftBlockProposer):
         )
 
     def stage_seeded_noise(self, *, graph_bs: int | None, reqs: list[Req]) -> None:
-        """Write the seeded rows' noise of this block where a draft graph replay reads it."""
-        del reqs
+        """Write the seeded rows' noise of this block where a draft graph replay reads it. SGLang passes reqs; the sampling state already holds their rows."""
         state = self.sampling_state
         assert state is not None
         if graph_bs is not None and state.seeded_rows is not None:

@@ -217,7 +217,7 @@ class NativeMediaApp:
         from sglang.multimodal_gen.runtime.entrypoints.openai.video_api import (
             shutdown_video_jobs,
         )
-        from sglang.multimodal_gen.runtime.entrypoints.openai.video_progress import (
+        from sglang.multimodal_gen.runtime.entrypoints.openai.video_progress import (  # noqa: PLC0415  # loads the diffusion pipelines, about ten seconds
             run_progress_listener,
         )
         from sglang.multimodal_gen.runtime.scheduler_client import (

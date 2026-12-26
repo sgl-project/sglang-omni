@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from typing import Protocol
 
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
@@ -14,6 +14,12 @@ from sglang_omni.vendor.sglang.batch_result_processor import (
 )
 
 
+class ReleaseOperation(Protocol):
+    """Gives back the cache row of one request a step finished."""
+
+    def __call__(self) -> None: ...
+
+
 class OmniBatchResultProcessor(SchedulerBatchResultProcessor):
     """Releases the requests a step finished before it sends their outputs, in a prefill here and in a decode step through the vendored stream_then_release, so building an output cannot read a finished request's cache row."""
 
@@ -21,7 +27,7 @@ class OmniBatchResultProcessor(SchedulerBatchResultProcessor):
         self,
         batch: ScheduleBatch,
         stream_reqs: list[Req],
-        kv_ops: list[Callable[[], None]],
+        kv_ops: list[ReleaseOperation],
         skip_stream_req: Req | None,
     ) -> None:
         run_release_ops(kv_ops)

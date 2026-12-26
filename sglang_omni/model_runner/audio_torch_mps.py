@@ -13,8 +13,7 @@ from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.scheduling.types import ARRequestData, SchedulerRequest
 
 if TYPE_CHECKING:
-    from sglang.srt.managers.req import Req
-    from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
     from sglang.srt.managers.scheduler import GenerationBatchResult
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 

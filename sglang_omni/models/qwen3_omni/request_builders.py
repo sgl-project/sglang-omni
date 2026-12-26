@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, TypedDict, overload
 
 import torch
 import xxhash
+from sglang.srt.managers.req_types import MultimodalInputs
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.tokenizer.tiktoken_tokenizer import TiktokenTokenizer
 from transformers import PreTrainedTokenizerBase
@@ -784,7 +785,6 @@ def build_sglang_thinker_request(
     Constructs a SGLang Req with normalized SamplingParams, then wraps it
     in SGLangARRequestData (which inherits ARRequestData).
     """
-    from sglang.srt.managers.req_types import MultimodalInputs
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     # SGLangARRequestData already imported at module level
@@ -996,7 +996,6 @@ def build_sglang_talker_request(
         thinker_token_ids: Optional thinker output token ids aligned with hidden states.
     """
     from sglang.srt.managers.req import Req
-    from sglang.srt.managers.req_types import MultimodalInputs
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     # SGLangARRequestData already imported at module level
