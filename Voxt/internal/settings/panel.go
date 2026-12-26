@@ -1,14 +1,9 @@
 package settings
 
-import (
-	"encoding/json"
-	"maps"
-)
+import "maps"
 
 // Panel is where the user dragged the voice panel: the recording's bar, the
-// notices, the result card and Ask have one place between them. Always
-// written, as a document without it is one of an earlier Voxt
-// (migratePanelPlace).
+// notices, the result card and Ask have one place between them.
 type Panel struct {
 	// Places is the middle of the panel's top edge by the screen's name.
 	Places map[string]PanelPlace `json:"places,omitempty"`
@@ -43,25 +38,11 @@ func (p Panel) Moved(screen string, at PanelPlace) Panel {
 	return Panel{Places: places, Last: screen}
 }
 
-// migratePanelPlace gives a document of before Panel the default place,
-// near the top, when it still has the one of then, 96 from the bottom.
-// Another place is the user's own and stays.
-func migratePanelPlace(data []byte, s *Settings) {
-	var doc struct {
-		Panel   json.RawMessage `json:"panel"`
-		Overlay struct {
-			Position string  `json:"position"`
-			Margin   float64 `json:"margin"`
-		} `json:"overlay"`
+// migratePanelPlace gives a document with the default place of a while, 152
+// from the top, the default one. No choice in Settings is that distance.
+func migratePanelPlace(s *Settings) {
+	if s.Overlay.Position == "top" && s.Overlay.Margin == 152 {
+		d := Defaults().Overlay
+		s.Overlay.Position, s.Overlay.Margin = d.Position, d.Margin
 	}
-	doc.Overlay.Position, doc.Overlay.Margin = "bottom", 96
-	if json.Unmarshal(data, &doc) != nil || doc.Panel != nil {
-		return
-	}
-	if doc.Overlay.Position != "bottom" || doc.Overlay.Margin != 96 {
-		s.Overlay.Position, s.Overlay.Margin = doc.Overlay.Position, doc.Overlay.Margin
-		return
-	}
-	d := Defaults().Overlay
-	s.Overlay.Position, s.Overlay.Margin = d.Position, d.Margin
 }

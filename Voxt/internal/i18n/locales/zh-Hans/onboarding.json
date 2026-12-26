@@ -77,6 +77,7 @@
   "Shortcut preset": "快捷键预设",
   "No language model is set up. Set one up to translate.": "还没设置语言模型，设置后才能翻译",
   "Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts.": "让 Voxt 能输入结果、读取选中的文字和浏览器标签页的网址，并用右 ⌥ 这样的单键作快捷键",
+  "Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right Alt as shortcuts.": "让 Voxt 能输入结果、读取选中的文字和浏览器标签页的网址，并用右 Alt 这样的单键作快捷键",
   "Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.": "让 Voxt 在会议中录制其他 App 播放的声音。第一次在会议里录系统音频时，macOS 会询问你。",
   "Required": "必需",
   "Lets Voxt record sound from other apps during a meeting. No permission is needed on Windows.": "允许 Voxt 在会议中录制其他 App 的声音。Windows 上不需要权限。",

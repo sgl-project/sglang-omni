@@ -61,6 +61,10 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
+# note (XXXXRT): a page that is loading or hangs answers late or never, and the router works without its title.
+TITLE_TIMEOUT_S = 0.2
+# The page chooses its title, and a very long one would slow every routing call.
+MAX_TITLE_LENGTH = 200
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
@@ -509,6 +513,7 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
+        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
@@ -620,6 +625,10 @@ class Routing:
                 message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
+            if self.task is asyncio.current_task():
+                await self.hooks.on_task_error(message)
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "error",
@@ -792,7 +801,7 @@ class Routing:
                     EXECUTOR_MODEL,
                     text,
                     self.memory.recent_lines(),
-                    await self.tabs.describe(),
+                    await self.screen_for_router(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     is_same_window,
@@ -1084,6 +1093,17 @@ class Routing:
                 pass
         return True
 
+    async def screen_for_router(self) -> str:
+        """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
+        if tabs := await self.tabs.describe():
+            return tabs
+        try:
+            async with asyncio.timeout(TITLE_TIMEOUT_S):
+                title = await self.tabs.page.title()
+        except (PlaywrightError, TimeoutError):
+            return ""
+        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
         simplified = in_simplified(text)
@@ -1229,14 +1249,14 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        await self.broadcast(
-            {
-                "type": "done",
-                "status": "completed",
-                "answer": "",
-                "dictation": self.dictating,
-            }
-        )
+        done = {
+            "type": "done",
+            "status": "completed",
+            "answer": "",
+            "dictation": self.dictating,
+        }
+        await self.hooks.on_executor_event(done)
+        await self.broadcast(done)
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))
