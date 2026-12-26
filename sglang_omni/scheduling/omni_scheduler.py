@@ -170,6 +170,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.sglang_backend.session_answers import AnsweringSessionBridge
 from sglang_omni.scheduling.types import (
     ARRequestData,
     CompletionFuture,
@@ -387,8 +388,17 @@ class UpstreamAbortSender(Generic[RequestDataT]):
             request_id = scheduler.request_id_for_row(req.rid)
         else:
             pass
-        scheduler.emit_request_error(request_id, RuntimeError(message))
-        scheduler.abort(request_id, defer_running_cleanup=False)
+        if (
+            scheduler.answering_bridge is not None
+            and req is not None
+            and req.is_retracted
+            and req.omni_data.is_session_answer
+        ):
+            # note (Yanchuan): A retracted request comes here when it does not fit even alone or the queue is full. For an answer that is a lack of room, and its session can go on without it.
+            scheduler.answering_bridge.end_answer_out_of_room(request_id)
+        else:
+            scheduler.emit_request_error(request_id, RuntimeError(message))
+            scheduler.abort(request_id, defer_running_cleanup=False)
 
 
 class OmniIpcChannels(Generic[RequestDataT]):
@@ -520,6 +530,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
     model_runner: ModelRunner[RequestDataT] | None = None
     session_bridge: ARSessionBridge | None = None
+    # note (Yanchuan): The same bridge when its adapter starts answers, and None for every other scheduler, whose paths then skip all that is about them.
+    answering_bridge: AnsweringSessionBridge | None = None
     scheduler_thread_id: int | None = None
     result_executor: ThreadPoolExecutor | None = None
     # note (zhumengzhiren): Cancelled jobs still own their host buffers until the worker discards them.
@@ -1275,8 +1287,33 @@ class OmniScheduler(Generic[RequestDataT]):
         from types import SimpleNamespace
 
         self.session_controller = SessionController(self.tree_cache)
+        self.init_session_bridge()
+        self.load_snapshot_writer = None
+        self.kv_events_publisher = SimpleNamespace(
+            emit_kv_metrics=lambda: None,
+            publish_kv_events=lambda: None,
+        )
+        self.device_module = torch.get_device_module(self.device)
+
+    def init_session_bridge(self) -> None:
+        """Pick the bridge of the stage's sessions, once and for all."""
         if self.session_adapter is None:
             pass
+        elif self.session_adapter.max_answers_per_session > 0:
+            if (
+                self.draft_worker is not None
+                or self.result_adapter is not None
+                or self.stream_output_builder is not None
+            ):
+                raise ValueError(
+                    "a stage whose sessions start answers serves only sessions, and without speculative decoding"
+                )
+            else:
+                self.answering_bridge = AnsweringSessionBridge(
+                    self, self.session_adapter
+                )
+                self.session_bridge = self.answering_bridge
+                self.result_adapter = self.answering_bridge.answer_result
         elif self.draft_worker is None:
             self.session_bridge = ARSessionBridge(self, self.session_adapter)
         else:
@@ -1286,12 +1323,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 speculative_reserve_tokens=get_decode_reserve(),
                 draft_kv=self.session_draft_kv,
             )
-        self.load_snapshot_writer = None
-        self.kv_events_publisher = SimpleNamespace(
-            emit_kv_metrics=lambda: None,
-            publish_kv_events=lambda: None,
-        )
-        self.device_module = torch.get_device_module(self.device)
 
     def init_metrics_reporter(self) -> None:
         self.metrics_reporter: OmniSchedulerMetricsReporter = (
@@ -1821,6 +1852,13 @@ class OmniScheduler(Generic[RequestDataT]):
                 return False
             else:
                 pass
+            if (
+                self.answering_bridge is not None
+                and self.answering_bridge.defer_end_of_input(payload, operation)
+            ):
+                return False
+            else:
+                pass
             unit = bridge.accept(payload, operation)
             chunk = unit.chunk
             is_empty_eos = (
@@ -1865,6 +1903,22 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def process_input_requests(self, recv_reqs: list[StagePayload]) -> None:
         """Convert incoming payloads to SGLang Reqs and enqueue."""
+        if self.answering_bridge is not None:
+            # note (Yanchuan): Answers start ahead of this pass's inputs, because a session's next unit extends the history they copy.
+            for (
+                answer_payload,
+                answer_request_data,
+            ) in self.answering_bridge.start_answers():
+                self.enqueue_built_request(answer_payload, False, answer_request_data)
+                answer_request = answer_request_data.req
+                if answer_request.owner_list is None:
+                    # note (Yanchuan): The queue refused it. When it was aborted before it started, only this abort tells its session.
+                    self.abort(answer_request.rid)
+                else:
+                    # note (Yanchuan): Without it the limit on waiting requests passes the answer over.
+                    answer_request.time_stats.set_wait_queue_entry_time()
+        else:
+            pass
         if self.early_request_builds and not self.early_request_build_stage_known:
             self.early_request_build_stage = _get_active_stage()
             self.early_request_build_stage_known = True
@@ -3082,6 +3136,12 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
 
     def emit_request_error(self, request_id: str, error: Exception) -> None:
+        if self.answering_bridge is not None and self.answering_bridge.handle_error(
+            request_id, error
+        ):
+            return
+        else:
+            pass
         unit = self.active_session_unit(request_id)
         if unit is not None and unit.is_continuation:
             assert self.session_bridge is not None
@@ -3135,6 +3195,15 @@ class OmniScheduler(Generic[RequestDataT]):
                     for queued_request in self.waiting_queue
                     if queued_request.omni_data.kv_admission_refused
                 ]:
+                    if (
+                        self.answering_bridge is not None
+                        and request.omni_data.is_session_answer
+                    ):
+                        # note (Yanchuan): Left in the queue it would hold up the units of every session; its own session can go on without it.
+                        self.answering_bridge.end_answer_out_of_room(request.rid)
+                        continue
+                    else:
+                        pass
                     self.emit_request_error(
                         request.rid,
                         SessionCapacityExhaustedError(
@@ -3875,6 +3944,11 @@ class OmniScheduler(Generic[RequestDataT]):
                     else:
                         pass
                     continue
+                elif (
+                    self.answering_bridge is not None
+                    and rid in self.answering_bridge.answers_by_request_id
+                ):
+                    messages = self.answering_bridge.stream_answer(rid, req_output)
                 else:
                     continue
                 messages = list(messages)
@@ -3882,6 +3956,9 @@ class OmniScheduler(Generic[RequestDataT]):
                 logger.exception(
                     f"OmniScheduler stream output failed for request {rid}"
                 )
+                # note (Yanchuan): a reader takes nothing after an error, and the error of an answer goes to the read that also carries the other answers of its session.
+                put_messages(self.outbox, step_messages)
+                step_messages = []
                 self.emit_request_error(rid, error)
                 self.emit_model_path_end_once(rid, status="error")
                 self.abort(rid)
@@ -4740,6 +4817,8 @@ class OmniScheduler(Generic[RequestDataT]):
             ):
                 bridge.cancel(request_id)
                 return
+            elif self.answering_bridge is not None:
+                self.answering_bridge.handle_abort(request_id)
             else:
                 pass
         else:
@@ -5621,8 +5700,24 @@ class OmniScheduler(Generic[RequestDataT]):
             for job in detached.values():
                 job.cancel()
             detached_ids = set(detached)
+        # note (Yanchuan): Failing an answer also fails the end of input that waits for it, which is in the list under an id of its own.
+        failed_with_answer_ids: set[str] = set()
         for request_id in request_ids:
-            if request_id not in detached_ids:
+            if request_id in failed_with_answer_ids:
+                continue
+            elif (
+                self.answering_bridge is not None
+                and request_id in self.answering_bridge.answers_by_request_id
+            ):
+                deferred_ids = set(self.deferred_request_payloads)
+                # note (Yanchuan): The error reaches the session only while the answer is known, so it goes ahead of the abort.
+                self.emit_request_error(request_id, AdminDroppedRequestError())
+                failed_with_answer_ids |= deferred_ids.difference(
+                    self.deferred_request_payloads
+                )
+                self.abort(request_id, defer_running_cleanup=False)
+                continue
+            elif request_id not in detached_ids:
                 self.abort(request_id, defer_running_cleanup=False)
             else:
                 pass

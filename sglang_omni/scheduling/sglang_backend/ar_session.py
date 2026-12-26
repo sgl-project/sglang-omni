@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import logging
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from queue import Queue
+from typing import Literal, Protocol
 
 import torch
 from sglang.srt.managers.io_struct import (
@@ -58,6 +59,8 @@ SESSION_STRING_LENGTH_LIMIT_CHARACTERS = 0
 
 logger = logging.getLogger(__name__)
 
+AnswerEndReason = Literal["finished", "length", "cancelled", "evicted", "capacity"]
+
 
 class SessionKV(RetainedKV, Protocol):
     holds_kv: bool
@@ -105,12 +108,14 @@ class BridgeScheduler(Protocol):
     token_to_kv_pool_allocator: TokenToKVPoolAllocator
     model_config: ModelVocabulary
     waiting_queue: IndexedReqList
+    outbox: Queue[OutgoingMessage]
+    is_entry_rank: bool
     deferred_request_payloads: dict[str, StagePayload]
     dirty_deferred_request_ids: set[str]
     max_running_requests: int
     max_req_len: int
 
-    def abort(self, request_id: str) -> None:
+    def abort(self, request_id: str, *, defer_running_cleanup: bool = True) -> None:
         pass
 
     def release_request_kv_cache(self, req: Req) -> None:
@@ -144,7 +149,9 @@ class SessionPrefillAdder(PrefillAdder):
         self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
     ) -> AddReqResult:
         result = super().add_one_req(req, has_chunked_req, truncation_align_size)
-        if req.session is not None and req.session.streaming:
+        if (
+            req.session is not None and req.session.streaming
+        ) or req.omni_data.is_session_answer:
             # Note (Junnan Li): Sessions keep their KV until they close, so waiting frees nothing for a unit refused with no request running or admitted.
             req.omni_data.kv_admission_refused = (
                 result == AddReqResult.NO_TOKEN
@@ -175,6 +182,11 @@ class ARSessionPreparation:
 
 class ARSessionAdapter:
     """Convert unit inputs and outputs without mutating streaming session state."""
+
+    # note (Yanchuan): Above 0 the scheduler runs the bridge that starts answers, and only that bridge calls the hooks about them and reads the limit below.
+    max_answers_per_session: int = 0
+    # note (Yanchuan): None leaves the limit to the engine's request slots, which fits a session that runs one request at a time.
+    max_open_sessions: int | None = None
 
     def open(
         self, session_identity: SessionIdentity, request: OmniRequest
@@ -240,6 +252,36 @@ class ARSessionAdapter:
     def drop_draft(self, request_data: SGLangARRequestData) -> int:
         """Take the draft tokens off a unit's prompt; returns how many went, for the capacity check."""
         return 0
+
+    def build_answer(
+        self,
+        session_identity: SessionIdentity,
+        unit: SessionUnit,
+        history_spans: Sequence[EmbeddingSpan],
+    ) -> SGLangARRequestData | None:
+        """The request that answers a finished unit beside the session's next units, or None for no answer.
+
+        It is an ordinary request named after the unit's request id plus -answer, over its own copy of the unit's token ids: the session extends those arrays in place. history_spans is the session's own list, which goes on changing: it embeds the history up to and with the unit, and the answer, which computes that history again, copies it.
+        """
+        return None
+
+    def stream_answer(
+        self, answer: SessionAnswer, output: RequestOutput
+    ) -> Iterable[TimedChunk]:
+        """The chunks one more output of a running answer sends on the session's read."""
+        return ()
+
+    def finish_answer(
+        self, answer: SessionAnswer, end_reason: AnswerEndReason
+    ) -> Iterable[TimedChunk]:
+        """The last chunks of an answer, with any text stream_answer still held back."""
+        return ()
+
+    def answer_to_cancel(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> str | None:
+        """The request id of the answer a control event cancels, also when that answer already ended; None when the event cancels no answer."""
+        return None
 
     def build(
         self,
@@ -325,6 +367,16 @@ class SessionUnit:
 
 
 @dataclass(kw_only=True)
+class SessionAnswer:
+    """A request that answers one unit; it never becomes the session's unit or changes the session's KV."""
+
+    request_id: str
+    session_identity: SessionIdentity
+    stages: tuple[str, ...]
+    request_data: SGLangARRequestData
+
+
+@dataclass(kw_only=True)
 class BridgeSession:
     session_identity: SessionIdentity
     unit: SessionUnit | None = None
@@ -335,6 +387,12 @@ class BridgeSession:
     output_read: StagePayload | None = None
     # note (bianyutong): The finished unit a draft unit follows, until the draft starts or the next input arrives first.
     draft_source_unit: SessionUnit | None = None
+    # note (Yanchuan): The end of input held back while answers run; its payload waits with the scheduler's deferred requests, where an abort finds it.
+    waiting_end_of_input_id: str | None = None
+    # note (Yanchuan): Answers that failed. The scheduler may give their memory back only at their next decode, which the session does not wait for when it closes.
+    failed_answer_ids: list[str] = field(default_factory=list)
+    # note (Yanchuan): Its client left, so nobody would receive another answer.
+    has_dropped_read: bool = False
 
 
 class ARSessionBridge:
