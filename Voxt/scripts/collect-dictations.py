@@ -622,7 +622,7 @@ details pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; word-brea
   </div>
 </footer>
 <script>
-const state = { entries: [], selected: new Set(), appOff: new Set() };
+const state = { entries: [], selected: new Set() };
 const $ = id => document.getElementById(id);
 
 function fmtTime(ms) {
@@ -680,19 +680,21 @@ function render() {
 }
 
 function renderApps() {
-  const counts = new Map();
-  for (const e of state.entries) counts.set(appKey(e), (counts.get(appKey(e)) || 0) + 1);
+  const groups = new Map();
+  for (const e of state.entries) {
+    const name = appKey(e);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(e.id);
+  }
   const apps = $('apps');
   apps.textContent = '';
-  for (const [name, n] of [...counts].sort((a, b) => b[1] - a[1])) {
+  for (const [name, ids] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
     const label = document.createElement('label');
-    const off = state.appOff.has(name);
+    const off = !ids.some(id => state.selected.has(id));
     label.className = off ? 'off' : '';
-    label.textContent = `${name} ${n}`;
+    label.textContent = `${name} ${ids.length}`;
     label.onclick = () => {
-      const turnOff = !state.appOff.has(name);
-      turnOff ? state.appOff.add(name) : state.appOff.delete(name);
-      for (const e of state.entries) if (appKey(e) === name) turnOff ? state.selected.delete(e.id) : state.selected.add(e.id);
+      for (const id of ids) off ? state.selected.add(id) : state.selected.delete(id);
       refresh();
     };
     apps.append(label);
@@ -707,7 +709,7 @@ function refresh() {
   $('pack').disabled = !($('consent').checked && $('alias').value.trim() && state.selected.size);
 }
 
-$('all').onclick = () => { state.appOff.clear(); state.entries.forEach(e => state.selected.add(e.id)); refresh(); };
+$('all').onclick = () => { state.entries.forEach(e => state.selected.add(e.id)); refresh(); };
 $('none').onclick = () => { state.selected.clear(); refresh(); };
 $('consent').onchange = refresh;
 $('alias').oninput = refresh;
