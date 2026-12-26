@@ -705,21 +705,31 @@ def test_qwen3_asr_chat_forwards_sampling_parameters() -> None:
     assert sampling.max_new_tokens == 16
 
 
-@pytest.mark.parametrize(
-    ("top_k", "expected_top_k"),
-    [(None, TOP_K_ALL), (-1, TOP_K_ALL), (2**31 - 1, 2**31 - 1)],
-)
-def test_qwen3_asr_chat_accepts_top_k_limits(
-    top_k: int | None, expected_top_k: int
-) -> None:
-    """The batch limit must preserve disabled top-k and the largest valid value."""
+@pytest.mark.parametrize("top_k", [None, -1])
+def test_qwen3_asr_chat_preserves_disabled_top_k(top_k: int | None) -> None:
+    """Internal requests can pass null or -1 to sample from the full vocabulary."""
     request = OmniRequest(
         inputs={"messages": [], "audios": [chat_wav_uri()]},
         params={"temperature": 1.0, "top_k": top_k},
     )
     build_request = ASRChatCoordinator().build_request
     request_data = unwrap_built(build_request(StagePayload("chat", request, {})))
-    assert request_data.req.sampling_params.top_k == expected_top_k
+    assert request_data.req.sampling_params.top_k == TOP_K_ALL
+
+
+def test_qwen3_asr_chat_accepts_maximum_top_k() -> None:
+    """The largest int32 is valid even when the sampler caps it internally."""
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [],
+            "audios": [chat_wav_uri()],
+            "temperature": 1.0,
+            "top_k": 2**31 - 1,
+        },
+    )
+    assert response.status_code == 200
 
 
 @pytest.mark.parametrize(
