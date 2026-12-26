@@ -560,6 +560,7 @@ def test_stream_chunk_batch_round_trips_through_the_control_plane(
         torch.arange(6, dtype=torch.bfloat16).reshape(2, 3),
         torch.tensor(5, dtype=torch.long),
         torch.empty(0, dtype=torch.long),
+        torch.empty((2, 0, 3), dtype=torch.float32),
         torch.arange(10, dtype=torch.long)[1::3],
         torch.arange(8, dtype=torch.long)[::3][:1],
         torch.tensor([1 + 2j, 3 + 4j]).conj(),
@@ -776,11 +777,20 @@ def test_stream_chunk_batch_waits_only_behind_its_own_request_lane() -> None:
 
 
 @pytest.mark.parametrize(
-    "corruption", ["unknown dtype", "tensor bytes not bytes", "metadata not a dict"]
+    "corruption",
+    [
+        "unknown dtype",
+        "tensor bytes not bytes",
+        "missing tensor bytes",
+        "missing scalar bytes",
+        "metadata not a dict",
+    ],
 )
 def test_unreadable_stream_chunk_batch_fails_each_request_it_carries(
     corruption: str,
 ) -> None:
+    """Missing bytes for a nonempty chunk must fail the batch before any data is routed."""
+
     async def run() -> None:
         control_plane = FakeControlPlane()
         scheduler = SimpleNamespace(
@@ -820,6 +830,11 @@ def test_unreadable_stream_chunk_batch_fails_each_request_it_carries(
             message.dtypes[1] = "torch.float8_e4m3fn"
         elif corruption == "tensor bytes not bytes":
             message.tensor_bytes[1] = 8
+        elif corruption == "missing tensor bytes":
+            message.tensor_bytes[1] = b""
+        elif corruption == "missing scalar bytes":
+            message.shapes[1] = []
+            message.tensor_bytes[1] = b""
         else:
             message.pickled_metadata = pickle.dumps([None, ["invalid"], None])
 
