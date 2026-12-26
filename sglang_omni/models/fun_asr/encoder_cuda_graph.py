@@ -31,9 +31,11 @@ from torch._inductor.autotune_process import (  # noqa: PLC2701  # no public API
     get_tuning_process_pool,
 )
 
+from sglang_omni.models.fun_asr.sglang_model import (
+    FunAsrNanoAudioEncoder,
+    sanm_mask_from_lengths,
+)
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
-
-from .sglang_model import FunAsrNanoAudioEncoder, sanm_mask_from_lengths
 
 logger = logging.getLogger(__name__)
 
