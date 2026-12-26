@@ -43,7 +43,7 @@ from gateway.session.failures import (
 )
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
-from gateway.session.memory import EventKind, action_words
+from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ASR_URL,
     EXECUTOR_MODEL,
@@ -586,13 +586,8 @@ class Routing:
             await self.stop("superseded", since)
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
-            elif old is not None and old.cut_off_action is not None:
-                step = action_words(old.cut_off_action)
-                self.memory.record(
-                    EventKind.ACTION, f"CUT OFF, may have been done: {step}"[:200]
-                )
             else:
-                pass
+                self.record_cut_off(self.memory, old)
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         if self.is_same_conversation():
@@ -1851,6 +1846,16 @@ class Routing:
             and self.listen_ahead is None
         )
 
+    @staticmethod
+    def record_cut_off(memory: SessionMemory, old: Executor | None) -> None:
+        if old is not None and old.cut_off_action is not None:
+            step = action_words(old.cut_off_action)
+            memory.record(
+                EventKind.ACTION, f"CUT OFF, may have been done: {step}"[:200]
+            )
+        else:
+            pass
+
     def look_task(
         self,
         text: str,
@@ -1872,6 +1877,7 @@ class Routing:
         # Note (rickymao-apple): the planner must see the old task as interrupted, but ignore or failure can still leave it running.
         if superseding:
             memory = deepcopy(self.memory)
+            self.record_cut_off(memory, self.executor)
             memory.record(EventKind.INTERRUPTION, "superseded")
         else:
             memory = self.memory

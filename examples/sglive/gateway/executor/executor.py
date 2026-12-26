@@ -343,7 +343,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     approves_all: bool = APPROVE_ALL
     # Marked sends that the model was told to decide on again.
     reminded: list[dict] = field(default_factory=list)
-    # The action that a new request cut off while it was being done.
+    # The action that is being done; it stays here if a new request cuts it off.
     cut_off_action: dict | None = field(default=None, init=False)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
@@ -2286,6 +2286,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.may_act.count_step()
                         else:
                             pass
+                        self.cut_off_action = action
                         try:
                             if send_needs_check and not looks_same(
                                 ScreenSample(shot), ScreenSample(send_shot)
@@ -2490,9 +2491,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
-                        except asyncio.CancelledError:
-                            self.cut_off_action = action
-                            raise
                         if (
                             status == "succeeded"
                             and sends
@@ -2525,6 +2523,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]
+                        self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
                             successful_actions += 1
                             terminal_result_count = len(results)
