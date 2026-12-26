@@ -61,7 +61,10 @@ type sgliveState struct {
 	sgliveTypes func() bool
 	// sgliveSends reports whether a screenshot is on its way to a model, for the
 	// card of the task that spoke last; nil without a gateway.
-	sgliveSends      func(taskRun) bool
+	sgliveSends func(taskRun) bool
+	// sgliveLoads reports whether a task waits for a local model of the gateway
+	// that is still loading (tasks_sglive_loading.go); nil without a gateway.
+	sgliveLoads      func(taskRun) bool
 	sgliveWatchState // tasks_sglive_press.go
 }
 
@@ -72,7 +75,7 @@ func (a *app) useSGLive(endpoint string) {
 	a.watchForSGLive(link)
 	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
-	a.tasks.sglive, a.tellComposing, a.sgliveTypes, a.sgliveSends = true, link.compose, link.typesHere, link.sends
+	a.tasks.sglive, a.tellComposing, a.sgliveTypes, a.sgliveSends, a.sgliveLoads = true, link.compose, link.typesHere, link.sends, link.loads
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
 		return &sgliveRun{link: link, conversation: rand.Text(), changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
@@ -133,6 +136,7 @@ type sgliveLink struct {
 
 	uploads   map[int]bool // the screenshots on their way to a model, by id
 	uploading time.Time    // when the last of them started
+	loading   []string     // the local models that the gateway says are still loading
 
 	hand    sglive.Hand // acts here for a gateway that has no screen of its own
 	watch   sgliveWatch
@@ -145,6 +149,7 @@ type sgliveRun struct {
 	changes chan struct{}
 	// All tasks share the connection. This keeps the words of one out of the memory of another.
 	conversation string
+	looks        bool // the gateway sent its last request to the model that sees the screen
 	snap         harness.Snapshot
 	turn         sglive.Turn
 	sent         map[string]*sgliveScreen // the requests of turn
@@ -190,7 +195,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 		r.snap.Words = append(slices.Clip(r.snap.Words), words)
 	} else {
 		r.snap = harness.Snapshot{ID: r.snap.ID, State: harness.Working, Words: []string{words}, Started: time.Now()}
-		r.turn, r.sent = sglive.Turn{}, map[string]*sgliveScreen{}
+		r.turn, r.sent, r.looks = sglive.Turn{}, map[string]*sgliveScreen{}, false
 	}
 	r.blocked = ""
 	id := rand.Text()
@@ -301,7 +306,7 @@ func (l *sgliveLink) connect() (*sglive.Client, error) {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.client, l.told, l.types, l.dictates = client, false, client.Calls(), false
+	l.client, l.told, l.types, l.dictates, l.loading = client, false, client.Calls(), false, nil
 	l.mu.Unlock()
 	if l.joined != nil {
 		l.joined() // what counts as composing depends on the gateway
@@ -337,6 +342,8 @@ func (l *sgliveLink) take(client *sglive.Client, e sglive.Event) {
 			l.hand.Ended(e.Request)
 		case "screen_upload":
 			l.upload(e)
+		case "models_ready":
+			l.load(e)
 		}
 	}
 	if l.client == client && l.run != nil && l.run.snap.State.Busy() {
