@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 import torch
 import torchaudio
 
@@ -9,10 +13,12 @@ from sglang_omni.models.ellsa2.generator import (
     BLOCK_STEPS,
     MAX_HISTORY_BLOCKS,
     NUM_CODEBOOKS,
+    Ellsa2Generator,
     HistoryBlock,
     PromptTokens,
     retained_history,
 )
+from sglang_omni.models.ellsa2.loading import load_generator
 from sglang_omni.models.ellsa2.motion import UPPER_JOINTS, MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import (
     CODEBOOK_SIZE,
@@ -22,8 +28,10 @@ from sglang_omni.models.ellsa2.rvq import (
 )
 from tests.unit_test.fixtures.ellsa2 import (
     random_codebooks,
+    tiny_encoder_config,
     tiny_generator,
     tiny_tokenizers,
+    write_tiny_generator,
 )
 
 AUDIO_PER_BLOCK = 10
@@ -144,3 +152,43 @@ def test_decoded_rows_move_the_upper_body_and_hands_and_keep_root_and_legs_at_re
         rows[:, POSE_FEATURES + 100 : POSE_FEATURES + 103],
         normalization.flame_mean[100:103],
     )
+
+
+@pytest.mark.parametrize(
+    ("device_type", "expected_dtype"),
+    [
+        ("cpu", torch.float32),
+        ("cuda", torch.bfloat16),
+        ("npu", torch.bfloat16),
+        ("xpu", torch.bfloat16),
+    ],
+)
+def test_load_generator_uses_bfloat16_on_cuda_npu_and_xpu(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device_type: str,
+    expected_dtype: torch.dtype,
+) -> None:
+    write_tiny_generator(tmp_path)
+    monkeypatch.setattr(
+        "sglang_omni.models.ellsa2.loading.encoder_config", tiny_encoder_config
+    )
+    moved: list[tuple[str, torch.dtype]] = []
+    original_to = Ellsa2Generator.to
+
+    def record_to(
+        module: Ellsa2Generator,
+        *,
+        device: SimpleNamespace,
+        dtype: torch.dtype,
+    ) -> Ellsa2Generator:
+        moved.append((device.type, dtype))
+        return original_to(module, dtype=dtype)
+
+    monkeypatch.setattr(Ellsa2Generator, "to", record_to)
+    generator, _ = load_generator(
+        tmp_path, SimpleNamespace(type=device_type, index=0), "sdpa"
+    )
+    assert moved == [(device_type, expected_dtype)]
+    assert {weight.dtype for weight in generator.parameters()} == {expected_dtype}
+    assert generator.backbone.rotary_emb.inv_freq.dtype == torch.float32
