@@ -14,9 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-from gateway import executor
-from gateway.executor import Executor, Tabs, parse_action
+from gateway.executor.actions import parse_action
+from gateway.executor.executor import Executor
+from gateway.executor.options import VIEWPORT
+from gateway.executor.requests import data_url
+from gateway.executor.tabs import Tabs
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
 TESTPAGE = Path(__file__).resolve().parents[1] / "testpage"
@@ -231,9 +235,7 @@ async def model_action(
     )
     content = []
     if shot is not None:
-        content.append(
-            {"type": "image_url", "image_url": {"url": executor.data_url(shot)}}
-        )
+        content.append({"type": "image_url", "image_url": {"url": data_url(shot)}})
     if instruction.lower().startswith("type "):
         prompt = "Is the user asking to type into the focused field? Reply yes or no."
     elif instruction.lower().startswith("select "):
@@ -321,7 +323,7 @@ async def run(url: str, model: str, adaptive: bool) -> None:
         browser = await playwright.chromium.launch()
         try:
             for task in TASKS:
-                page = await browser.new_page(viewport=executor.VIEWPORT)
+                page = await browser.new_page(viewport=VIEWPORT)
                 try:
                     if task.page:
                         await page.goto((TESTPAGE / task.page).as_uri())
@@ -372,7 +374,7 @@ async def run(url: str, model: str, adaptive: bool) -> None:
                             ValueError,
                             AttributeError,
                             StopIteration,
-                            executor.PlaywrightError,
+                            PlaywrightError,
                         ):
                             model_finished = time.perf_counter()
                             correct = False
