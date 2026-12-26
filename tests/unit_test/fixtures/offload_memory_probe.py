@@ -46,7 +46,7 @@ def run_offload_cycles(
     device = torch.device(device_type, 0)
     require_offload_memory_saver(device, "test")
     device_module = torch.get_device_module(device)
-    tag = f"test_music3_{source}"
+    tag = "weights"
     with torch_memory_saver.region(tag=tag, enable_cpu_backup=False):
         model = torch.nn.Linear(4096, 4096, bias=False).to(device)
     expected = model.weight.detach().clone()
@@ -62,7 +62,10 @@ def run_offload_cycles(
         staging_ring=staging_ring,
     )
     replays_graph = current_platform.supports_graph_replay_after_memory_remap()
-    inputs = torch.ones((2, 4096), device=device)
+    with torch_memory_saver.region(tag="kv_cache", enable_cpu_backup=False):
+        inputs = torch.randn((2, 4096), device=device)
+    cache_address = inputs.data_ptr()
+    expected_inputs = inputs.clone()
     if replays_graph:
         capture_stream = device_module.Stream()
         capture_stream.wait_stream(device_module.current_stream())
@@ -86,7 +89,10 @@ def run_offload_cycles(
         assert used_before - device_used_bytes(device) >= model.weight.nbytes
         assert model.weight.device == device
         assert model.weight.data_ptr() == address
+        assert inputs.data_ptr() == cache_address
+        assert torch.equal(inputs, expected_inputs)
         residency.wake()
+        assert inputs.data_ptr() == cache_address
         assert torch.equal(model.weight, expected)
         if replays_graph:
             graph.replay()

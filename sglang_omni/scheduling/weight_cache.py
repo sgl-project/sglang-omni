@@ -67,6 +67,29 @@ class StorageChunk:
     mapping: mmap.mmap | None = None
 
 
+def uses_host_page_tables(device: torch.device) -> bool:
+    """Check whether CUDA can address ordinary RAM through the CPU page tables."""
+    if device.type != "cuda" or torch.version.cuda is None:
+        return False
+    else:
+        pass
+    try:
+        from cuda.bindings import driver
+    except ImportError:
+        return False
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    for attribute in (
+        driver.CUdevice_attribute.CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS,
+        driver.CUdevice_attribute.CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES,
+    ):
+        status, value = driver.cuDeviceGetAttribute(attribute, index)
+        if status != driver.CUresult.CUDA_SUCCESS or not value:
+            return False
+        else:
+            pass
+    return True
+
+
 class StagingRing:
     """One bounded host ring and copy stream shared by serial stages."""
 
@@ -81,12 +104,22 @@ class StagingRing:
         self.stream = self.device_module.Stream(device=device)
         self.events = [self.device_module.Event() for _ in self.buffers]
         self.next_buffer = 0
+        self.direct_ram_copy = uses_host_page_tables(device)
 
     def restore(self, storages: list[torch.Tensor], chunks: list[StorageChunk]) -> None:
         compute_stream = self.device_module.current_stream(self.device)
         with self.lock, self.device_module.stream(self.stream):
             self.stream.wait_stream(compute_stream)
             for chunk in chunks:
+                target = storages[chunk.storage].narrow(
+                    0, chunk.offset_bytes, chunk.values.numel()
+                )
+                # Note (BBuf): RAM snapshots live through the copy stream's final wait. File mappings still need staging before their pages can be dropped.
+                if self.direct_ram_copy and chunk.mapping is None:
+                    target.copy_(chunk.values, non_blocking=True)
+                    continue
+                else:
+                    pass
                 index = self.next_buffer
                 self.events[index].synchronize()
                 staging = self.buffers[index][: chunk.values.numel()]
@@ -95,9 +128,6 @@ class StagingRing:
                     chunk.mapping.madvise(mmap.MADV_DONTNEED)
                 else:
                     pass
-                target = storages[chunk.storage].narrow(
-                    0, chunk.offset_bytes, staging.numel()
-                )
                 target.copy_(staging, non_blocking=True)
                 self.events[index].record(self.stream)
                 self.next_buffer = (index + 1) % len(self.buffers)

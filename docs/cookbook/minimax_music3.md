@@ -209,7 +209,7 @@ The default `--minimax_music3_ar.factory.serial_offload_source mmap` snapshots f
 
 The cache directory defaults to `music3-runtime-weights` beside the Hugging Face Hub cache. Override it with `--minimax_music3_ar.factory.serial_offload_cache_dir /path/on/disk`. It must be writable, non-tmpfs storage with space for finalized AR and acoustic weights. Cache identity includes checkpoint content, runtime versions, dtype, layout and folding backend; caches publish atomically under a lock and invalid caches fail visibly. There is no automatic RAM fallback.
 
-Hosts with sufficient RAM can explicitly select `--minimax_music3_ar.factory.serial_offload_source ram`, retaining pageable runtime weights and using the same staging buffers. Give KV memory an explicit budget, for example `--minimax_music3_ar.engine.kv_cache_bytes 4294967296` for 4 GiB.
+Hosts with sufficient RAM can select `--minimax_music3_ar.factory.serial_offload_source ram` to keep a pageable copy of the runtime weights. On CUDA devices that access pageable memory through the host page tables, the copy stream restores the weights directly from RAM. Other devices use the same staging buffers as `mmap`. Give KV memory an explicit budget, for example `--minimax_music3_ar.engine.kv_cache_bytes 4294967296` for 4 GiB.
 
 Validate repeated requests, audio output, GPU residency and host RSS on the target hardware under its intended memory limit before relying on this mode.
 
