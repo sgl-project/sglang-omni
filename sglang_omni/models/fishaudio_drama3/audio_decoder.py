@@ -83,12 +83,18 @@ class AudioDecoder(nn.Module):
     """
 
     def __init__(
-        self, config: FishOmniConfig, *, tp_rank: int = 0, tp_size: int = 1
+        self,
+        config: FishOmniConfig,
+        *,
+        tp_rank: int = 0,
+        tp_size: int = 1,
+        prefill_cache_only_last_layer: bool = False,
     ) -> None:
         super().__init__()
         decoder_config = config.audio_decoder_config
         self.tp_rank: int = tp_rank
         self.tp_size: int = tp_size
+        self.prefill_cache_only_last_layer: bool = prefill_cache_only_last_layer
         self.semantic_begin_id = config.semantic_start_token_id
         self.semantic_end_id = config.semantic_end_token_id
         self.codebook_size = decoder_config.vocab_size
@@ -320,6 +326,7 @@ class AudioDecoder(nn.Module):
         positions: torch.Tensor,
         attention: DecoderAttention,
         decode_pass: bool,
+        cache_only: bool = False,
     ) -> torch.Tensor:
         fused_layers = self.fused_layers
         if (
@@ -353,6 +360,7 @@ class AudioDecoder(nn.Module):
                 positions,
                 attention,
                 layer_index,
+                cache_only=cache_only,
             )
 
     def run_shared_layers(
@@ -400,6 +408,7 @@ class AudioDecoder(nn.Module):
             positions,
             attention,
         )
+        last_residual_index = len(self.residual_layers) - 1
         for residual_index, layer in enumerate(self.residual_layers):
             hidden_states = self.run_layer(
                 layer,
@@ -411,6 +420,8 @@ class AudioDecoder(nn.Module):
                 positions,
                 attention,
                 False,
+                cache_only=self.prefill_cache_only_last_layer
+                and residual_index == last_residual_index,
             )
 
     def decode_step(
