@@ -74,6 +74,8 @@ DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
     rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"(?!(?:模式)?(?:(?:{DICTATION_PARTICLES}|吗)(?={DICTATION_SEPARATOR}|$))?"
+    rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?[ \t.。!！]*[?？])"
     rf"(?:{DICTATION_PARTICLES}(?={DICTATION_SEPARATOR}|$))?"
     rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
     rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
