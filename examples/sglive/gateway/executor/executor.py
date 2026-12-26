@@ -23,7 +23,6 @@ from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_act
 from gateway.executor.browser import (
     BrowserActions,
     TextTooLong,
-    TextUnconfirmed,
     WaitCapture,
     changed_line,
     page_change,
@@ -1517,19 +1516,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
-                                        try:
-                                            await self.execute(action)
-                                        except TextTooLong:
-                                            # note (Songyi Li): Only a complete command can be checked against all the fields before the first key.
-                                            if (
-                                                unfinished
-                                                or not await self.type_across_fields(
-                                                    action["text"]
-                                                )
-                                            ):
-                                                raise
-                                            else:
-                                                pass
+                                        await self.execute(action)
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
@@ -1543,11 +1530,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
-                        except TextUnconfirmed as error:
-                            status = "uncertain"
-                            message = str(error)
-                            history.append(f"{line}   UNSURE: {message}")
-                            results.append(history[-1])
                         except Unanswered:
                             status = "uncertain"
                             message = "The app did not answer in time."

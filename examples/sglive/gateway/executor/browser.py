@@ -14,7 +14,6 @@ from contextlib import asynccontextmanager, contextmanager
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
-    AUTO_ADVANCE_JS,
     CLICKED_CONTROL_JS,
     MARK_JS,
     ON_AREA_JS,
@@ -41,9 +40,6 @@ from gateway.executor.screen import (
 )
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
-
-# note (Songyi Li): A page may move focus on a later render. Bound the wait when neighboring fields are independent.
-AUTO_ADVANCE_TIMEOUT_MS = 200
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
 BROWSER_KEYS: dict[str, str] = {
@@ -395,10 +391,6 @@ class TextTooLong(PlaywrightError):
     """The focused field cannot take this text without truncating it."""
 
 
-class TextUnconfirmed(PlaywrightError):
-    """The last character may have submitted the form before its fields could be checked."""
-
-
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
@@ -493,9 +485,10 @@ class BrowserActions:
         """Check the native limit before selecting or typing, including for each new part."""
         generation = self.may_act.generation
         page = self.page
+        # note (Songyi Li): A one-character box can pass focus to the next box while the browser types a code.
         limits = await self.answered(
             self.read_pressed(
-                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&"
+                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&field.maxLength!==1&&"
                 "['text','search','url','tel','email','password','textarea'].includes(field.type)"
                 "?[field.localName,field.maxLength,field.value.length]:[]"
             )
@@ -526,58 +519,6 @@ class BrowserActions:
             )
         else:
             pass
-
-    async def type_across_fields(self, text: str) -> bool:
-        """Follow the page's own focus changes. False means no key was sent."""
-        page = self.page
-        permission = self.may_act.generation
-        tab = self.tabs.generation
-        first = await self.answered(self.innermost())
-        if (
-            first is None
-            or not text.isprintable()
-            or await self.left_field(self.focus_read)
-        ):
-            return False
-        else:
-            check = await self.answered(first.evaluate_handle(AUTO_ADVANCE_JS, text))
-            self.handles.append(check)
-        for index in range(len(text) + 1):
-            try:
-                ready = await self.answered(
-                    check.evaluate(
-                        "(check, step) => check && check(step)",
-                        [index, AUTO_ADVANCE_TIMEOUT_MS],
-                    )
-                )
-            except PlaywrightError:
-                # note (Songyi Li): The last input event can start a navigation and destroy the fields.
-                ready = False
-            if (
-                not ready
-                or page is not self.page
-                or tab != self.tabs.generation
-                or permission != self.may_act.generation
-                or self.stopped.is_set()
-                or not self.may_act.is_set()
-            ):
-                if not index:
-                    return False
-                elif index == len(text):
-                    raise TextUnconfirmed(
-                        "All characters were sent but the fields changed. "
-                        "Check whether the form submitted before typing again."
-                    )
-                else:
-                    raise PlaywrightError(
-                        f"Sent {index} of {len(text)} characters before typing stopped. "
-                        "Check the fields and focus before continuing."
-                    )
-            elif index < len(text):
-                await page.keyboard.type(text[index])
-            else:
-                pass
-        return True
 
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
