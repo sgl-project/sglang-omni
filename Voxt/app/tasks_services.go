@@ -9,6 +9,7 @@ import (
 
 // A task keeps this state until a check confirms that no services remain.
 type taskServices struct {
+	urls     map[int]string
 	list     []harness.Service
 	checking bool
 	stopping int
@@ -30,6 +31,7 @@ func (a *app) checkTaskServices(id string, stop *taskServiceViewState) {
 		state.list, state.stopping = previous.list, stop.PID
 	}
 	item.services = state
+	answer := item.snap.Result
 	run := item.run
 	a.async(func() {
 		var stopErr error
@@ -37,12 +39,13 @@ func (a *app) checkTaskServices(id string, stop *taskServiceViewState) {
 			stopErr = run.StopService(stop.target)
 		}
 		list, err := run.Services()
+		urls := taskServiceURLs(list, answer)
 		a.post(func() {
 			if item.services != state || item.run != run || item.snap.State.Busy() {
 				return // The next turn owns the card now.
 			}
 			state.checking, state.stopping = false, 0
-			state.list = list
+			state.list, state.urls = list, urls
 			if err != nil {
 				state.list = nil
 				state.problem = i18n.T("Could not check background services.")

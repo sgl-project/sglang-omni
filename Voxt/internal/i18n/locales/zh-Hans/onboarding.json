@@ -90,7 +90,6 @@
   "Start a test": "开始试用",
   "Try Rewrite": "试一试改写",
   "Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.": "改写按你说的写一段内容，或者修改选中的文字。按快捷键（或点“开始”），说一句想写的内容。",
-  "Check again": "重新检查",
   "After changing a permission, you may need to reopen Voxt.": "更改权限后，可能需要重新打开 Voxt",
   "macOS asks for each in turn: the microphone, then Accessibility.": "macOS 会依次询问：先是麦克风，然后是辅助功能",
   "Windows asks for the microphone the first time you record.": "Windows 会在你第一次录音时询问麦克风权限",
