@@ -162,3 +162,6 @@
 "Wait for Transcript" = "等待转录完成";
 "What would you like to ask?" = "你想问什么？";
 "You do not have any Voxt recordings yet." = "你还没有任何 Voxt 录音。";
+"Toggle if Recording" = "录音中则停止";
+"Send Latest Note" = "发送最新记录";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "从控制中心、锁屏或操作按钮开始或停止 Voxt 后台录音。";

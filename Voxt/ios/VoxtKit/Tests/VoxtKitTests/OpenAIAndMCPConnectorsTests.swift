@@ -460,4 +460,51 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertEqual(keys.key(KeyAccount.languageModel("custom")), "sk-new")
         XCTAssertEqual(keys.key(KeyAccount.speech("custom")), "sk-new")
     }
+
+    func testCollectDestinationsParsesGenericConnectorIDKeys() {
+        let json = """
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\\"results\\":[{\\"page_id\\":\\"pg-1\\",\\"title\\":\\"Product Notes\\"},{\\"database_id\\":\\"db-2\\",\\"title\\":\\"Weekly Sync\\"},{\\"node_token\\":\\"wk-3\\",\\"title\\":\\"Engineering Wiki\\"},{\\"folder_token\\":\\"fd-4\\",\\"name\\":\\"Inbox Folder\\"},{\\"team_id\\":\\"tm-5\\",\\"name\\":\\"Core Team\\"},{\\"id\\":\\"id-6\\",\\"name\\":\\"Fallback Item\\"}]}"
+            }
+          ]
+        }
+        """
+        let options = AppModel.parseDestinationOptions(fromMCPResultJSON: json, kind: "generic")
+        XCTAssertEqual(options.map(\.id), ["pg-1", "db-2", "wk-3", "fd-4", "tm-5", "id-6"])
+        XCTAssertEqual(options.map(\.label), ["Product Notes", "Weekly Sync", "Engineering Wiki", "Inbox Folder", "Core Team", "Fallback Item"])
+    }
+
+    func testUpsertConnectedConnectorDoesNotMarkAutoSaveUsedUntilSendOrAutoSaveEnabled() async throws {
+        let suite = "voxt.test.connectors.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-conn-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel(
+            core: FakeOpenAIMCPCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        var feishu = try XCTUnwrap(VoxtConnectorDirectory.preset(id: "feishu")?.toServerConfig())
+        feishu.connected = true
+        feishu.defaultTool = "feishu-create-doc"
+        feishu.discoveredTools = [KotoMCPTool(name: "feishu-create-doc", title: "Create doc", description: "Create Feishu doc")]
+        model.upsertConnector(feishu)
+
+        XCTAssertFalse(model.featureOnboarding.usedIDs.contains(.connectorsAutoSave))
+        XCTAssertFalse(model.runtimeUsedFeatures().contains(.connectorsAutoSave))
+
+        let plainEntry = HistoryEntry(feature: .transcribe, speech: "hi", result: "Hi.", seconds: 2.0)
+        _ = try model.historyStore.replace(plainEntry)
+        _ = try await model.sendEntryToConnector(entry: plainEntry, connectorID: "feishu")
+        XCTAssertTrue(model.featureOnboarding.usedIDs.contains(.connectorsAutoSave))
+    }
 }

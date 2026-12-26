@@ -153,4 +153,37 @@ struct UIContractEvalTests {
         #expect(kbView.contains("Mic closes after each take. Tap to open Voxt"))
         #expect(kbView.contains("Mic closes after %d min idle. Tap to open Voxt"))
     }
+
+    @Test func genericConnectorsSurfacingAndBugsFixedAcrossDailyViews() throws {
+        let ui = Self.uiSourcesURL()
+        let history = try String(contentsOf: ui.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let sendSheet = try String(contentsOf: ui.appendingPathComponent("SendToConnectorSheet.swift"), encoding: .utf8)
+        let connectors = try String(contentsOf: ui.appendingPathComponent("ConnectorsView.swift"), encoding: .utf8)
+        let voice = try String(contentsOf: ui.appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+
+        #expect(history.contains("mergedSentReceipts"), "HistoryDetail must merge entry and linked artifact receipts")
+        #expect(history.contains(".swipeActions(edge: .leading"), "History rows must offer leading swipe send for connected apps")
+        #expect(sendSheet.contains("connectedApps.first?.contentScope"), "SendToConnectorSheet must honor configured connector contentScope")
+        #expect(connectors.contains("if model.settings.developer.enabled"), "Connector tool count must stay hidden outside developer mode")
+        #expect(connectors.contains("current.voxtKind == .notion"), "ConnectorDestinationPickerSheet must auto-load Notion pages on open")
+        #expect(voice.contains("primaryConnectorButtonLabel"), "VoiceView must label single connected app on send buttons")
+    }
+
+    @Test func siriControlWidgetTogglesAndClaimsTenthShortcutWithoutBreakingInvariants() throws {
+        let iosRoot = Self.uiSourcesURL()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let liveIntents = try String(contentsOf: iosRoot.appendingPathComponent("App/LiveActivity/VoxtLiveActivityIntents.swift"), encoding: .utf8)
+        let controlWidget = try String(contentsOf: iosRoot.appendingPathComponent("App/LiveActivity/VoxtRecordControlWidget.swift"), encoding: .utf8)
+        let appIntents = try String(contentsOf: iosRoot.appendingPathComponent("App/Sources/VoxtAppIntents.swift"), encoding: .utf8)
+        let voxtApp = try String(contentsOf: iosRoot.appendingPathComponent("App/Sources/VoxtApp.swift"), encoding: .utf8)
+
+        #expect(liveIntents.contains("var toggleIfRecording: Bool"))
+        #expect(controlWidget.contains("StartVoxtRecordingIntent(toggleIfRecording: true)"))
+        #expect(appIntents.contains("struct PauseResumeVoxtRecordingIntent: AppIntent, AudioRecordingIntent, LiveActivityIntent"))
+        #expect(!appIntents.contains("dialog: IntentDialog(\"Voxt status:"))
+        #expect(appIntents.contains("intent: SendRecordingToVoxtConnectorIntent()"))
+        #expect(voxtApp.contains("VoxtAppShortcutsProvider.updateAppShortcutParameters()"))
+    }
 }

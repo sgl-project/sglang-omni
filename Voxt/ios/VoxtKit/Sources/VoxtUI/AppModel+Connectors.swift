@@ -396,9 +396,6 @@ extension AppModel {
             settings.connectors.append(config)
         }
         saveNow()
-        if config.connected {
-            markFeatureUsed(.connectorsAutoSave)
-        }
     }
 
     public func removeOrDisconnectConnector(id: String) {
@@ -782,6 +779,7 @@ extension AppModel {
         updatedEntry.meeting = updatedMeeting
         _ = try? historyStore.replace(updatedEntry)
         reloadHistory()
+        markFeatureUsed(.connectorsAutoSave)
         if session.currentEntryID == updatedEntry.id {
             session.applySentReceipt(receipt)
         }
@@ -872,6 +870,7 @@ extension AppModel {
         updatedArtifact.summary.upsertReceipt(receipt)
         try? historyStore.saveArtifact(updatedArtifact)
         reloadSummaries()
+        markFeatureUsed(.connectorsAutoSave)
         if session.currentArtifactID == updatedArtifact.id {
             session.applySentReceipt(receipt)
         }
@@ -1128,7 +1127,7 @@ extension AppModel {
         throw ConnectorSendError.needsReconnect(localizedConnectorName(flagged))
     }
 
-    private static func parseDestinationOptions(fromMCPResultJSON raw: String, kind: String) -> [ConnectorDestinationOption] {
+    static func parseDestinationOptions(fromMCPResultJSON raw: String, kind: String) -> [ConnectorDestinationOption] {
         guard let data = raw.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data)
         else { return [] }
@@ -1138,9 +1137,11 @@ extension AppModel {
         return out.filter { seen.insert($0.id).inserted }
     }
 
+    private static let destinationIDKeys = ["id", "page_id", "database_id", "node_token", "folder_token", "team_id"]
+
     private static func collectDestinations(from value: Any, kind: String, into out: inout [ConnectorDestinationOption]) {
         if let dict = value as? [String: Any] {
-            if let id = dict["id"] as? String, !id.isEmpty,
+            if let id = destinationIDKeys.lazy.compactMap({ dict[$0] as? String }).first(where: { !$0.isEmpty }),
                let label = (dict["name"] as? String) ?? (dict["title"] as? String), !label.isEmpty
             {
                 out.append(ConnectorDestinationOption(id: id, label: label, kind: kind))

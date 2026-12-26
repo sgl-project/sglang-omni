@@ -47,6 +47,8 @@ struct HistoryView: View {
     @State private var confirmClearStep2 = false
     @State private var showExportSheet = false
     @State private var showInsightsSheet = false
+    @State private var sendSheetEntry: HistoryEntry?
+    @State private var sendSheetArtifact: HistoryArtifact?
     @State private var search = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var activeTab: HistoryTabFilter = .all
@@ -231,6 +233,19 @@ struct HistoryView: View {
                                             NavigationLink(value: AppModel.HistoryDeepLinkTarget.summary(artifact.id)) {
                                                 summaryRowContent(artifact)
                                             }
+                                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                                if !model.connectedConnectors.isEmpty {
+                                                    let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                                                    let label = healthy.count == 1 ? model.localizedConnectorName(healthy[0]) : L("Send")
+                                                    Button {
+                                                        VoxtHaptics.selection()
+                                                        sendSheetArtifact = artifact
+                                                    } label: {
+                                                        Label(label, systemImage: "paperplane")
+                                                    }
+                                                    .tint(theme.colors.ink.color)
+                                                }
+                                            }
                                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                                 Button(role: .destructive) {
                                                     VoxtHaptics.lightImpact()
@@ -294,6 +309,19 @@ struct HistoryView: View {
                                     } else {
                                         NavigationLink(value: AppModel.HistoryDeepLinkTarget.recording(entry.id)) {
                                             historyRowContent(entry)
+                                        }
+                                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                            if !model.connectedConnectors.isEmpty {
+                                                let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                                                let label = healthy.count == 1 ? model.localizedConnectorName(healthy[0]) : L("Send")
+                                                Button {
+                                                    VoxtHaptics.selection()
+                                                    sendSheetEntry = entry
+                                                } label: {
+                                                    Label(label, systemImage: "paperplane")
+                                                }
+                                                .tint(theme.colors.ink.color)
+                                            }
                                         }
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                             Button(role: .destructive) {
@@ -518,6 +546,21 @@ struct HistoryView: View {
         .sheet(isPresented: $showExportSheet) {
             HistoryExportSheet(model: model, entries: selectedEntries)
                 .voxtThemed()
+        }
+        .sheet(item: $sendSheetEntry) { target in
+            SendToConnectorSheet(
+                model: model,
+                entry: target,
+                artifact: model.artifacts(forRecordingID: target.id).first
+            )
+            .voxtThemed()
+        }
+        .sheet(item: $sendSheetArtifact) { target in
+            SendToConnectorSheet(
+                model: model,
+                artifact: target
+            )
+            .voxtThemed()
         }
         .sheet(item: $createdArtifact, onDismiss: { createdArtifactPath.removeAll() }) { created in
             NavigationStack(path: $createdArtifactPath) {
@@ -1391,6 +1434,21 @@ struct HistoryDetail: View {
         return linkedArtifacts.first
     }
 
+    private var mergedSentReceipts: [KotoMCPSentReceipt] {
+        var byConnector: [String: KotoMCPSentReceipt] = [:]
+        let all = (entry.meeting?.sentReceipts ?? []) + linkedArtifacts.flatMap(\.summary.sentReceipts)
+        for receipt in all {
+            if let existing = byConnector[receipt.connectorID] {
+                if receipt.sentAt >= existing.sentAt {
+                    byConnector[receipt.connectorID] = receipt
+                }
+            } else {
+                byConnector[receipt.connectorID] = receipt
+            }
+        }
+        return byConnector.values.sorted { $0.sentAt > $1.sentAt }
+    }
+
     private var hasSoloSummary: Bool {
         linkedArtifacts.contains(where: { $0.sourceRecordingIDs.count == 1 })
     }
@@ -1467,21 +1525,28 @@ struct HistoryDetail: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
 
-                if let receipts = entry.meeting?.sentReceipts, !receipts.isEmpty {
-                    SentReceiptsRow(receipts: receipts)
+                if !mergedSentReceipts.isEmpty {
+                    SentReceiptsRow(receipts: mergedSentReceipts)
                 }
 
                 HStack(spacing: VoxtSpacing.sp2) {
                     VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
                         Clipboard.copy(displayedTranscript)
                     }
+                    let sendLabel: String = {
+                        let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+                        if healthy.count == 1, let only = healthy.first {
+                            return model.localizedConnectorName(only)
+                        }
+                        return L("Send")
+                    }()
                     Button {
                         showSendSheet = true
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "paperplane")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(L("Send"))
+                            Text(sendLabel)
                         }
                     }
                     .buttonStyle(.voxt(.subtle, size: .compact))

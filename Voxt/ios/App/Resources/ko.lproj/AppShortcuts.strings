@@ -11,3 +11,4 @@
 "Summarize today's recordings in ${applicationName}" = "${applicationName}의 오늘 녹음 요약";
 "Toggle recording in ${applicationName}" = "${applicationName} 녹음 전환";
 "Use ${applicationName} to start recording" = "${applicationName}로 녹음 시작하기";
+"Send my latest note with ${applicationName}" = "${applicationName} 최신 메모 보내기";

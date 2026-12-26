@@ -423,6 +423,7 @@ public final class AppModel: ObservableObject {
     /// The session that retries takes from History.
     let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
+    private var spotlightRefreshTask: Task<Void, Never>?
     private var settingsDirty = false
     private let saveDelay: Duration
 
@@ -1434,7 +1435,7 @@ public final class AppModel: ObservableObject {
     /// onboarding highlights for workflows they have already adopted.
     public func runtimeUsedFeatures() -> Set<FeatureSpotlightID> {
         var used = Set<FeatureSpotlightID>()
-        if settings.connectors.contains(where: \.connected) || !settings.autoSendConnectorIDs.isEmpty {
+        if !settings.autoSendConnectorIDs.isEmpty {
             used.insert(.connectorsAutoSave)
         }
         let recentArtifacts = historyStore.artifactPage(kind: .summary, limit: 30, offset: 0).artifacts
@@ -1648,9 +1649,19 @@ public final class AppModel: ObservableObject {
         await refreshCodexAuthStatus()
     }
 
+    private func scheduleSpotlightRefresh() {
+        spotlightRefreshTask?.cancel()
+        spotlightRefreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            VoxtSystemIntentBridge.shared.onSpotlightIndexUpdated?()
+        }
+    }
+
     func reloadHistory() {
         refreshHistoryState(resetPagination: false)
         unsent = takes.takes()
+        scheduleSpotlightRefresh()
     }
 
     func reloadHistory(feature: Feature?, search: String) {
@@ -1720,6 +1731,7 @@ public final class AppModel: ObservableObject {
 
     public func reloadSummaries() {
         refreshSummaryState(resetPagination: false)
+        scheduleSpotlightRefresh()
     }
 
     private func refreshSummaryState(resetPagination: Bool) {
@@ -3118,12 +3130,18 @@ public final class AppModel: ObservableObject {
         let aneRun = (snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
+        let retryLLMModel: String? = {
+            guard retryLLMRan else { return nil }
+            let configured = snapshot.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return configured.isEmpty ? llmLabel : configured
+        }()
         let metrics = HistoryPerformanceMetrics(
             totalMs: asrMs + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: speechLabel,
             llmProvider: retryLLMRan ? llmLabel : "",
+            llmModel: retryLLMModel,
             path: "retry",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,
@@ -3380,12 +3398,18 @@ public final class AppModel: ObservableObject {
         let aneRun = (asrMs != nil && snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
+        let rerunLLMModel: String? = {
+            guard rerunLLMRan else { return nil }
+            let configured = snapshot.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return configured.isEmpty ? llmLabel : configured
+        }()
         let metrics = HistoryPerformanceMetrics(
             totalMs: (asrMs ?? 0) + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: asrMs != nil ? speechLabel : entry.metrics?.speechEngine,
             llmProvider: rerunLLMRan ? llmLabel : "",
+            llmModel: rerunLLMModel,
             path: asrMs != nil ? "rerun" : "llm_rerun",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,

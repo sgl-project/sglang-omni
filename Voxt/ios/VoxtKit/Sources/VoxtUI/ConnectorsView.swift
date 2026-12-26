@@ -445,7 +445,7 @@ struct ConnectorDetailView: View {
                                 .truncationMode(.middle)
                         }
 
-                        if !current.discoveredTools.isEmpty {
+                        if model.settings.developer.enabled && !current.discoveredTools.isEmpty {
                             Picker(L("MCP tool"), selection: toolSelectionBinding(current)) {
                                 ForEach(current.discoveredTools) { tool in
                                     Text(verbatim: tool.name).tag(tool.name)
@@ -755,6 +755,10 @@ struct ConnectorDestinationPickerSheet: View {
                         }
                         if loading {
                             ProgressView().controlSize(.small)
+                        } else if options.isEmpty && errorMessage == nil {
+                            Text(L("No matching pages."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textMuted.color)
                         }
                         ForEach(options) { opt in
                             optionRow(opt, current: current)
@@ -824,6 +828,8 @@ struct ConnectorDestinationPickerSheet: View {
             .task {
                 if current.voxtKind == .linear {
                     loadLinearTeams()
+                } else if current.voxtKind == .notion {
+                    searchNotion()
                 }
             }
         }
