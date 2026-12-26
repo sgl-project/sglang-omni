@@ -17,7 +17,6 @@ from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
 from gateway.model_profiles import model_profile
-from gateway.session.listen_ahead import LISTEN_AHEAD
 from gateway.session.options import (
     ASR_MODEL,
     ASR_URL,
@@ -53,8 +52,6 @@ VAD_EARLY_S = 0.25
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
-if LISTEN_PREFILL and LISTEN_AHEAD:
-    raise RuntimeError("LISTEN_PREFILL=1 and LISTEN_AHEAD=1 cannot be used together")
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125
@@ -355,10 +352,7 @@ class Speech:
                 )
                 self.carried_bytes = len(self.carried)
                 self.carried = b""
-                if self.connecting is None or self.connecting.done():
-                    self.connecting = asyncio.create_task(self.connect_early())
-                else:
-                    pass
+                self.start_connecting()
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()

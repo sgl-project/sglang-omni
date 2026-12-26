@@ -147,6 +147,10 @@ class SessionResultsMixin:
             raise ValueError("Thinker stage payload missing 'encoder_frame'")
         else:
             encoder_frame = payload_mapping["encoder_frame"]
+        if state.frame_starts is not None:
+            state.trim_vad_history(self.spec.user_frame_lag)
+        else:
+            pass
         if not self.queue_insert_if_present(state, payload_mapping):
             rejection: ToolRejectionPayload = {"tool_output_rejected": True}
             payload.data = rejection

@@ -15,6 +15,7 @@ from gateway.session.memory import EventKind, SessionMemory
 from gateway.session.progress import TaskProgress
 from gateway.session.tts import speech_text_for_event
 from patching import judge_by, patch_all
+from playwright.async_api import CDPSession, Page
 
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
@@ -157,6 +158,79 @@ def test_the_router_can_stop_the_task(
                 call.args[0]["type"] for call in gateway.broadcast.await_args_list
             ]
             assert "stopped" in events and "task" not in events
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during_navigation_cleanup", [False, True])
+def test_stop_cannot_dismiss_the_next_tasks_confirmation(
+    monkeypatch: pytest.MonkeyPatch, during_navigation_cleanup: bool
+) -> None:
+    """A slow stop could interrupt the next page load and hide its confirmation."""
+
+    async def run() -> None:
+        async with (
+            asyncio.timeout(5),
+            progress_dialogue(monkeypatch) as (gateway, router),
+        ):
+            cleaning = asyncio.Event()
+            resume = asyncio.Event()
+            browser_session = AsyncMock(spec=CDPSession)
+            gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+            gateway.tabs.page.evaluate = AsyncMock(side_effect=TimeoutError)
+
+            async def attach(page: Page) -> CDPSession:
+                assert page is gateway.tabs.page
+                if during_navigation_cleanup:
+                    cleaning.set()
+                    await resume.wait()
+                else:
+                    pass
+                return browser_session
+
+            async def old_task() -> None:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await resume.wait()
+
+            gateway.tabs.page.context.new_cdp_session = attach
+            if during_navigation_cleanup:
+                gateway.task = asyncio.create_task(asyncio.Event().wait())
+            else:
+                gateway.task = asyncio.create_task(old_task())
+            stopping = asyncio.create_task(gateway.stop("button"))
+            await cleaning.wait()
+            monkeypatch.setattr(routing, "SPECULATE", False)
+            router.return_value = {"action": "look"}
+            next_executor = gateway.make_executor(True, gateway.on_executor_event)
+            asking = asyncio.Event()
+
+            async def execute(task: str) -> str:
+                assert "Send my report" in task
+                asking.set()
+                approved = await gateway.ask_confirm(
+                    {"action": "click", "target": "Send"}
+                )
+                return "Sent" if approved else "Declined"
+
+            next_executor.run = execute
+            gateway.make_executor = Mock(return_value=next_executor)
+            gateway.start_text("Send my report", 0)
+            replacement = gateway.pending
+            await asking.wait()
+            resume.set()
+            await stopping
+            browser_session.send.assert_not_awaited()
+            if during_navigation_cleanup:
+                browser_session.detach.assert_awaited_once()
+            else:
+                browser_session.detach.assert_not_awaited()
+            assert gateway.broadcast.await_args.args[0]["type"] == "confirm_request"
+            await submit_reply(gateway, "text", "no")
+            await replacement
+            assert gateway.confirm_declined
 
     asyncio.run(run())
 
@@ -669,6 +743,38 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
                 await question
             assert gateway.pending_question is None and gateway.task is None
             assert gateway.executor.stopped.is_set()
+
+    asyncio.run(run())
+
+
+def test_cancelling_a_confirmation_during_its_voice_prompt_allows_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stopping during the voice prompt left the next task unable to ask a question."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            sending = asyncio.Event()
+
+            async def send_prompt(action: dict[str, str]) -> None:
+                assert action["target"] == "Send"
+                sending.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(gateway.hooks, "on_confirm_request", send_prompt)
+            gateway.task = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await sending.wait()
+            await gateway.stop("button")
+            gateway.task = asyncio.current_task()
+            gateway.executor.stopped.clear()
+            question = asyncio.create_task(
+                gateway.ask_user("Which account?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "personal")
+            assert await question == "personal"
 
     asyncio.run(run())
 
