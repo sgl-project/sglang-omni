@@ -513,6 +513,7 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
+        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
@@ -624,6 +625,10 @@ class Routing:
                 message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
+            if self.task is asyncio.current_task():
+                await self.hooks.on_task_error(message)
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "error",
@@ -1244,14 +1249,14 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        await self.broadcast(
-            {
-                "type": "done",
-                "status": "completed",
-                "answer": "",
-                "dictation": self.dictating,
-            }
-        )
+        done = {
+            "type": "done",
+            "status": "completed",
+            "answer": "",
+            "dictation": self.dictating,
+        }
+        await self.hooks.on_executor_event(done)
+        await self.broadcast(done)
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))

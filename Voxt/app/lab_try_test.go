@@ -196,11 +196,11 @@ func TestLabInstructionsList(t *testing.T) {
 	if !has(tt, "NOTES IN FULL") || !has(tt, "Hide the full text") {
 		t.Fatalf("full text: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Include Your instructions when testing")
+	clickControl(t, tt, "Include Personal dictionary when testing")
 	if a.lab.ui.sheet.open || !a.labTestFor("transcribe").skipped[layerNotes] {
 		t.Error("the eye opened the row, or did nothing")
 	}
-	clickControl(t, tt, "Your instructions")
+	clickControl(t, tt, "Personal dictionary")
 	if !a.lab.ui.sheet.open || a.lab.ui.sheet.id != labNotes || !has(tt, "Sent after the rules of Transcribe, Translate, Ask and meetings") {
 		t.Errorf("the row opened %+v", a.lab.ui.sheet)
 	}

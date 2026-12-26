@@ -17,7 +17,7 @@ func settingsDemoKeyRecorderCases() []settingsDemoCase {
 
 func settingsDemoControlCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "overlay position", fixture: "en/settings-appearance-normal", scroll: "Position", steps: historySteps("Bottom"), want: []string{"overlayEdited"}},
+		{name: "overlay position", fixture: "en/settings-appearance-normal", scroll: "Position", steps: historySteps("Top"), want: []string{"overlayEdited"}},
 		{name: "overlay opacity", fixture: "en/settings-appearance-normal", scroll: "Opacity", steps: historySteps("60%"), want: []string{"overlayEdited"}},
 		{name: "overlay live text", fixture: "en/settings-appearance-normal", scroll: "Words as you speak", steps: historySteps("Words as you speak"), want: []string{"overlayEdited"}},
 		{name: "shortcut permissions", fixture: "en/settings-shortcuts-duplicate-problem-strict-fn-no-accessibility", steps: historySteps("Open Permissions"), want: []string{"openShortcutPermissions"}},

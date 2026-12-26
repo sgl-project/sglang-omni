@@ -27,7 +27,7 @@ func (a *app) setFont(font string) {
 // windows and open meeting details in the new reading font.
 func (a *app) fontChanged() {
 	a.ov.textW = nil
-	a.ov.live.id, a.ov.live.w = "", 0
+	a.ov.live = liveFace{}
 	a.ov.stream.h = 0
 	if a.mv.detail != nil {
 		a.rebuildMeetingDetail()

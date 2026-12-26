@@ -71,7 +71,7 @@ utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
-Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without listen-ahead or an active draft, and turns off `--draft-steps`. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
+Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change, including after successful ordinary actions in the same reply. This is off by default. It applies to browser line mode without listen-ahead or an active draft and turns off `--draft-steps`. Observation pressure and a time credit that resets on confirmed progress pace repeated wakes. A first late observation remains provisional and can use one early wake per episode when ordinary credit is insufficient. That wake adds its actual saved time to the debt, subject to the existing total limit. Mixed WAITs briefly coalesce weak changes when a local action effect is still provisional. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to repay saved time. With two or three decisions left and outstanding debt, a WAIT with same-surface action context can continue for up to one additional WAIT timeout. Confirmed progress releases it immediately. A Pure WAIT can use the age of its observed frame to advance its first strong-only probe, retaining the original schedule if that probe cannot release. Ordinary actions use the standard execution path.
 
 ### Concurrent browser sessions
 
@@ -89,6 +89,24 @@ Each JSON line reports a wave and its individual sessions. Success requires a co
 Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, waiting 200 ms between polls. The `load` field reports successful samples, errors and the peak running and waiting request counts summed over workers per sample. Peaks can miss short bursts. Unsupported endpoints give null peaks instead of zero. Polls do not count as model POSTs.
 
 For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
+
+## Sophon-Realtime v2 as the voice and the brain
+
+[Sophon-Realtime v2](https://github.com/adventists-ai/sophon-realtime) is a full-duplex speech model that thinks while it speaks. It plugs in through `--front-hooks` (`gateway/sophon.py`); point `--front-ws` at its `/v1/realtime` endpoint and pick `SOPHON_MODE` (Sophon's own options are environment variables):
+
+* `front`: the ASR, router and executor stay as they are; Sophon is the voice and is told what the executor did (in its instructions, never spoken), so what it says matches what was done.
+* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request. An approval given in a pause counts only if the user says nothing more before the utterance ends ("confirm … no, wait" does not submit), and a stop drops what the voice was saying.
+
+```bash
+SOPHON_MODE=brain python -m gateway --port 8900 \
+  --front-hooks gateway.sophon:SophonFront --front-ws ws://<sophon-host>/v1/realtime \
+  --executor-base-url http://<sophon-host>/v1 --executor-model sophon-v2-executor
+```
+
+* The executor can be any vision model; Sophon's own thinker serves it as `sophon-v2-executor` on the same server. `SOPHON_API_KEY` is sent to `--front-ws` if set, and `SOPHON_VOICE` picks a built-in voice.
+* When a task ends, `SOPHON_ANNOUNCE` decides what is said: `smart` (default) says the executor's answer when at least `SOPHON_REPEAT_THRESHOLD` (0.5) of its words are new, not in the request or what Sophon already said, and otherwise "Done."; `quiet` says nothing for such a repeat; `all` always says the answer. Unfinished, refused and failed tasks are always announced.
+* The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
+* Tests without model services: `python -m pytest tests/test_sophon.py`.
 
 ## Desktop setup
 

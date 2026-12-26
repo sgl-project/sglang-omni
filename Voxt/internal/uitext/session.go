@@ -32,12 +32,12 @@ func DeliveryText(res deliver.Result, target proto.App) string {
 	case deliver.ReasonFailed:
 		return i18n.T("Could not insert: %v", res.Err)
 	case deliver.ReasonUnconfirmed:
-		return i18n.T("The text did not show up where you type. Press ⌘V to paste it from the clipboard.")
+		return i18n.T("The text did not show up where you type. Press %s to paste it from the clipboard.", i18n.Keys("⌘V"))
 	case deliver.ReasonSecureInput:
 		if s := res.Paste.SecureInput; s != nil && s.Name != "" {
-			return i18n.T("Secure input is on in %s and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard.", s.Name)
+			return i18n.T("Secure input is on in %s and may block the keys Voxt sends. Press %s to paste the text from the clipboard.", s.Name, i18n.Keys("⌘V"))
 		}
-		return i18n.T("Secure input is on and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard.")
+		return i18n.T("Secure input is on and may block the keys Voxt sends. Press %s to paste the text from the clipboard.", i18n.Keys("⌘V"))
 	}
 	return ""
 }
@@ -149,9 +149,9 @@ func WhyInCard(r deliver.Reason, selection bool, name string) string {
 	case deliver.ReasonNoAccess:
 		return i18n.T("Allow Accessibility to insert results where you type.")
 	case deliver.ReasonUnconfirmed:
-		return i18n.T("The text did not show up where you type. Press ⌘V to paste it from the clipboard, or insert it again.")
+		return i18n.T("The text did not show up where you type. Press %s to paste it from the clipboard, or insert it again.", i18n.Keys("⌘V"))
 	case deliver.ReasonSecureInput:
-		return i18n.T("Secure input is on in another app and may block the keys Voxt sends. Press ⌘V to paste the text from the clipboard, or insert it again.")
+		return i18n.T("Secure input is on in another app and may block the keys Voxt sends. Press %s to paste the text from the clipboard, or insert it again.", i18n.Keys("⌘V"))
 	}
 	return ""
 }

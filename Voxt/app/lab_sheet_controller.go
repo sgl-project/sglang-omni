@@ -123,7 +123,7 @@ func (a *app) labSheetModel() *labSheetViewState {
 	rules := i18n.T("Your version is used instead of Voxt’s. Words in braces, like USER_MAIN_LANGUAGE, are filled in for you")
 	switch id {
 	case labNotes:
-		state.Title, state.Sub = i18n.T("Your instructions for every feature"), i18n.T("Sent after the rules of Transcribe, Translate, Ask and meetings")
+		state.Title, state.Sub = i18n.T("Personal dictionary"), i18n.T("Sent after the rules of Transcribe, Translate, Ask and meetings")
 		state.Placeholder = i18n.T("For example: “Kimi” is the product, “Moonshot” the company")
 	case labAbout:
 		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Every speech model gets it, online ones too")
@@ -136,7 +136,7 @@ func (a *app) labSheetModel() *labSheetViewState {
 		if group, ok := strings.CutPrefix(id, labAppPrefix); ok {
 			rule, _ := a.aeRules.Group(group)
 			state.Title = i18n.T("Instruction for %s", rule.Name)
-			state.Sub = i18n.T("Sent after your instructions, only in %s", appEnhancementGroupSummary(i18n.CurrentTranslator(), rule))
+			state.Sub = i18n.T("Sent after your personal dictionary, only in %s", appEnhancementGroupSummary(i18n.CurrentTranslator(), rule))
 			state.Placeholder = appRulePlaceholder(i18n.CurrentTranslator())
 			break
 		}

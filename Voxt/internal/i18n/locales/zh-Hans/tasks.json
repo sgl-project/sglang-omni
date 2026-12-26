@@ -71,6 +71,7 @@
   "Starts a helper": "启动子任务",
   "Starts a helper: %s": "启动子任务：%s",
   "Show the folder in Finder": "在访达中显示文件夹",
+  "Show the folder in File Explorer": "在文件资源管理器中显示文件夹",
   "The model must support streaming and tool calls.": "需支持流式输出和工具调用",
   "Choose task model": "选择任务模型",
   "Add another model…": "添加其他模型…",

@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager, contextmanager
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
-    FOCUSED_FIELD_JS,
+    CLICKED_CONTROL_JS,
     MARK_JS,
     ON_AREA_JS,
     OWN_NAMES_JS,
@@ -24,7 +24,7 @@ from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
-    FIELD_NOTE,
+    CONTROL_NOTES,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -671,7 +671,7 @@ class BrowserActions:
         observed_wait: bool = False,
         named_click: bool = False,
     ) -> str:
-        """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        """no_effect's note, with what the click landed on where the screenshot does not tell."""
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(
@@ -685,12 +685,14 @@ class BrowserActions:
             return note.split(":")[0] + OPENING_NOTE
         if observed_wait and note == WAITED_NOTE:
             note = ""
-        if (
-            note
-            and clicked_at
-            and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
-        ):
-            note += FIELD_NOTE
+        clicked_control = (
+            await self.page.evaluate(CLICKED_CONTROL_JS, list(clicked_at))
+            if note and clicked_at
+            else None
+        )
+        if clicked_control:
+            control, position = clicked_control
+            note += CONTROL_NOTES[control].format(position)
         elif (
             note
             and DESKTOP
