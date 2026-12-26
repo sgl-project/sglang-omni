@@ -296,6 +296,7 @@ class Token2Wav(torch.nn.Module):
             strict=True,
         )
         self.hift.to(device).eval()
+        self.hift.remove_weight_norm()
         self.mel_cache_len = MEL_CACHE_FRAMES
         self.source_cache_len = MEL_CACHE_FRAMES * SAMPLES_PER_MEL_FRAME
         self.speech_window = torch.from_numpy(np.hamming(2 * self.source_cache_len)).to(
@@ -557,6 +558,9 @@ class Token2Wav(torch.nn.Module):
                 )
             ].append(index)
         results: dict[int, tuple[bytes, StreamCaches]] = {}
+        pending_pcm_groups: list[
+            tuple[list[int], torch.Tensor, dict[str, torch.Tensor]]
+        ] = []
         for indices in groups.values():
             is_last_chunk = chunks[indices[0]].is_last_chunk
             hift_cache = {
@@ -604,17 +608,38 @@ class Token2Wav(torch.nn.Module):
                 speech = speech[:, : -self.source_cache_len]
             else:
                 pass
-            waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
-            pcm = (waveform * 32767.0).astype("<i2")
-            for position, index in enumerate(indices):
-                results[index] = (
-                    pcm[position].tobytes(),
-                    (
-                        decoded[index][1],
-                        {
-                            name: value[position : position + 1].clone()
-                            for name, value in next_hift_cache.items()
-                        },
-                    ),
+            # Quantize to int16 on device to halve D2H transfer bytes and batch syncs.
+            pcm_gpu = (speech.clamp(-1.0, 1.0) * 32767.0).to(torch.int16)
+            pending_pcm_groups.append((indices, pcm_gpu, next_hift_cache))
+        if pending_pcm_groups:
+            flat_slices: list[torch.Tensor] = []
+            slice_lengths: list[int] = []
+            for _, pcm_gpu, _ in pending_pcm_groups:
+                flat = pcm_gpu.reshape(-1)
+                flat_slices.append(flat)
+                slice_lengths.append(int(flat.numel()))
+            packed_pcm_cpu = (
+                torch.cat(flat_slices, dim=0).cpu().numpy().astype("<i2", copy=False)
+            )
+            offset = 0
+            for (indices, pcm_gpu, next_hift_cache), length in zip(
+                pending_pcm_groups, slice_lengths, strict=True
+            ):
+                pcm = packed_pcm_cpu[offset : offset + length].reshape(
+                    tuple(pcm_gpu.shape)
                 )
+                offset += length
+                for position, index in enumerate(indices):
+                    results[index] = (
+                        pcm[position].tobytes(),
+                        (
+                            decoded[index][1],
+                            {
+                                name: value[position : position + 1].clone()
+                                for name, value in next_hift_cache.items()
+                            },
+                        ),
+                    )
+        else:
+            pass
         return [results[index] for index in range(len(chunks))]
