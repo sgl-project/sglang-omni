@@ -21,7 +21,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CHECKS, CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -666,7 +666,7 @@ class ModelCalls:
                 return
             else:
                 self.log_no_command("retry" if retry else "first try")
-                rows = "\n".join(list_rows(self.last_reply))
+                rows = "\n".join(list_rows(self.last_reply)) if CHECKS else ""
                 note = UNFINISHED_LIST.format(rows=rows) if rows else NO_ACTION_NOTE
 
     async def offers(self, task: str) -> tuple[str, str]:

@@ -1,7 +1,8 @@
 """The check of the request against the screen before a done counts, run against a local page with scripted model replies."""
 
 import pytest
-from gateway.executor import executor
+from gateway.executor import executor, model
+from gateway.executor.prompts import NO_ACTION_NOTE
 from test_executor_lines import run_script
 
 BUTTON = """<button style="position:absolute;left:0;top:0;width:640px;height:400px"
@@ -22,6 +23,7 @@ UNSAVED = "- save it | Save | no\n" + SAVE
 @pytest.fixture(autouse=True)
 def with_check(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor, "CHECKS", True)
+    monkeypatch.setattr(model, "CHECKS", True)
 
 
 def test_a_bare_done_is_compared_with_the_screen_once(
@@ -244,6 +246,25 @@ def test_the_done_after_the_last_check_counts(monkeypatch: pytest.MonkeyPatch) -
         ["done", UNSAVED] * executor.MAX_CHECKS + ["done Giving up."],
         check,
         PLAIN,
+    )
+
+
+def test_without_the_option_a_reply_of_only_a_list_gets_the_usual_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "CHECKS", False)
+    monkeypatch.setattr(model, "CHECKS", False)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert NO_ACTION_NOTE in texts[1]
+        assert "ended after this list" not in texts[1]
+        assert answer == "It is sent."
+
+    run_script(
+        monkeypatch,
+        ["- send it | Send | no", CLICK, "done It is sent."],
+        check,
+        PAGE,
     )
 
 
