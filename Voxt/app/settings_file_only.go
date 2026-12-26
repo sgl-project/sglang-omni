@@ -1,7 +1,7 @@
 package main
 
 // The settings that have no control in the window: numbers and switches most
-// people cannot judge. docs/settings.md lists them; Lab shows the ones that
+// people cannot judge. docs/settings.md lists them; How it works shows the ones that
 // are not Voxt's, so each can be put back.
 
 import (
@@ -47,7 +47,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"features.translate.showCard", translator.T("Translate shows a card"), "", &s.Features.Translate.ShowCard},
 		{"features.rewrite.showCard", translator.T("Ask shows a card"), "", &s.Features.Rewrite.ShowCard},
 		{"features.strictShortcuts", translator.T("Strict shortcuts"), "", &s.Features.StrictShortcuts},
-		{"features.transcribe.cleanup", translator.T("Basic clean-up for Transcribe"), "", &s.Features.Transcribe.Cleanup},
 		{"features.translate.cleanup", translator.T("Basic clean-up for Translate"), "", &s.Features.Translate.Cleanup},
 		{"features.rewrite.cleanup", translator.T("Clean up what you say to Ask"), "", &s.Features.Rewrite.Cleanup},
 		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Ask"), "", &s.Features.Rewrite.PolishInstruction},
@@ -93,7 +92,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	}
 }
 
-// fileOnlyChanges are the ones that are not the default, as Lab's list shows them.
+// fileOnlyChanges are the ones that are not the default, as How it works lists them.
 func fileOnlyChanges(translator *i18n.Translator, prefs settings.Settings) []labChangeViewState {
 	defaults := settings.Defaults()
 	was := fileOnlySettings(translator, &defaults)

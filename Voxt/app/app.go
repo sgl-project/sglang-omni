@@ -50,11 +50,9 @@ import (
 //
 // Add fields to your area's struct, not here.
 type app struct {
-	win    *mygo.Window // nil in tests
-	toasts []string     // shown by the next build of the view
-	// fromSettings is the way back to Settings from a page it led to.
-	fromSettings settingsReturn
-	undos        []undoToast // the same, with a way back
+	win          *mygo.Window // nil in tests
+	toasts       []string     // shown by the next build of the view
+	undos        []undoToast  // the same, with a way back
 	lib          *library
 	pictureCheck *pictureCheck // of the model last chosen for SGLive
 	// postQueue replaces the window's queue in tests that run real

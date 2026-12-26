@@ -9,12 +9,6 @@
     "nav": {
       "footer": [
         {
-          "path": "/lab",
-          "title": "Lab",
-          "keys": "⌘6",
-          "selected": false
-        },
-        {
           "path": "/settings",
           "title": "设置",
           "keys": "⌘,",
@@ -101,10 +95,6 @@
         {
           "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/lab",
-          "num": 6
         }
       ],
       "settings": {

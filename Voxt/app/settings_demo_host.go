@@ -67,6 +67,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{dialog: &host.remoteDialogUI},
 		Feature: func(string) *featureUI { return &host.feature.local }, Meeting: &host.settingsMeetingUI,
+		Lab: &host.lab, Test: &host.labTest.llmDebugUI, AppRules: &host.appEnhancementUI,
 	}
 }
 
@@ -199,6 +200,7 @@ func (host *meetingDemoHost) openReport()               { host.record("openRepor
 func (host *meetingDemoHost) closeReport()              { host.record("closeReport") }
 func (host *meetingDemoHost) reportBug(_ aboutServices) { host.record("reportBug") }
 func (host *meetingDemoHost) navigate(path string)      { host.record("navigate %s", path) }
+func (host *meetingDemoHost) openPersonalDictionary()   { host.record("openPersonalDictionary") }
 func (host *meetingDemoHost) chooseDevice(id string)    { host.record("chooseDevice %s", id) }
 
 func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {

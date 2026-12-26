@@ -98,7 +98,6 @@
   "New": "新",
   "Find words in your history": "从历史里找词",
   "Find…": "查找…",
-  "Open Models": "打开模型",
   "Scanned %d of %d, %d suggestion so far": "已扫描 %d/%d，找到 %d 条建议",
   "Scanned %d of %d, %d suggestions so far": "已扫描 %d/%d，找到 %d 条建议",
   "For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. Clear corrections are added by themselves. The others wait as suggestions.": "插入后的 %d 秒内，Voxt 在本地检查改正，不保存也不发送周围文字。明确的改正会自动加入词典，其他的列为建议。",

@@ -12,7 +12,7 @@ import (
 )
 
 // Each setting that is in the settings file only is named by its path there, starts at the default,
-// shows in Lab once it is not, and goes back.
+// shows in How it works once it is not, and goes back.
 func TestFileOnlySettings(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	if changes := fileOnlyChanges(translator, settings.Defaults()); len(changes) != 0 {
@@ -73,9 +73,9 @@ func TestFileOnlySettingsAreDocumented(t *testing.T) {
 	}
 }
 
-// Lab lists a setting changed in the file, and puts it back.
+// How it works lists a setting changed in the file, and puts it back.
 func TestLabPutsBackAFileSetting(t *testing.T) {
-	a, tt := pageTester(t, "/lab")
+	a, tt := pageTester(t, "/settings/how-it-works")
 	a.updateSettings(func(s *settings.Settings) { s.Tuning.Clean.HeadAsks = 7 })
 	frames(tt)
 	a.lab.ui.changes = true

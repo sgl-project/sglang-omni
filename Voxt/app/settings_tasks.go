@@ -52,11 +52,11 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 }
 
-// taskModelRow is Settings → General's Model for tasks.
+// taskModelRow chooses the model for tasks.
 func taskModelRow(c *ui.Context, state *settingsTasksViewState, actions interface{ setTaskModel(id string) }) {
 	model := state.Model
 	title := i18n.T("Model for tasks")
-	settingRowTip(c, "tasks-model-row", title, i18n.T("Set up a Chat Completions model in AI and speech. It must support streaming and tool calls. Follow-ups require the original model and address."), func() {
+	settingRowTip(c, "tasks-model-row", title, i18n.T("Set up a Chat Completions model in Models. It must support streaming and tool calls. Follow-ups require the original model and address."), func() {
 		if ui.Select(c.Key("tasks-model"), &model, settingsLanguageLabels(state.Models)).Label(title).Width(px(c.Theme(), 260)).Shrink(1).MinWidth(px(c.Theme(), 160)).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskModel(settingsLanguageCode(model, state.Models))
 		}

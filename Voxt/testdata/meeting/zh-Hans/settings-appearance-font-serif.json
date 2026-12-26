@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
+        "title": "模型",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -64,22 +64,42 @@
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "翻译",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
         "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting"
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "会议",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "overlay": {

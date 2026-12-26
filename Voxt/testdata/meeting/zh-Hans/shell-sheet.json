@@ -9,13 +9,6 @@
     "nav": {
       "footer": [
         {
-          "path": "/lab",
-          "title": "Lab",
-          "keys": "⌘6",
-          "changed": true,
-          "selected": false
-        },
-        {
           "path": "/settings",
           "title": "设置",
           "keys": "⌘,",
@@ -97,10 +90,6 @@
         {
           "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/lab",
-          "num": 6
         }
       ],
       "settings": {
@@ -152,8 +141,8 @@
               "title": "命令面板"
             },
             {
-              "keys": "⌘1 … ⌘6",
-              "title": "首页、历史、笔记、会议、词典、Lab"
+              "keys": "⌘1 … ⌘5",
+              "title": "首页、历史、笔记、会议、词典"
             },
             {
               "keys": "⌘,",
