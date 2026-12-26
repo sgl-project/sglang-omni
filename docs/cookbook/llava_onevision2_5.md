@@ -1,11 +1,12 @@
 # LLaVA-OneVision-2.5
 
-LLaVA-OneVision-2.5 answers questions about text, images and videos, in text. It comes in two sizes, [4B](https://huggingface.co/lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct) and [9B](https://huggingface.co/lmms-lab-encoder/LLaVA-OneVision-2.5-9B-Instruct), which share the commands and fields on this page. It takes no audio and produces no speech.
+LLaVA-OneVision-2.5 answers questions about text, images and videos, in text. It comes in two sizes, [4B](https://huggingface.co/lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct) and [9B](https://huggingface.co/lmms-lab-encoder/LLaVA-OneVision-2.5-9B-Instruct), which share the commands and fields on this page. It takes no audio and produces no speech; the [voice assistant](#voice-assistant) adds both with two other models.
 
 | Mode | Endpoint | Use it for |
 |---|---|---|
 | Chat | `/v1/chat/completions` | One request, one reply, in text, streamed or whole |
 | [Streaming sessions](#streaming-sessions) | `/v1/session` | Watching a live stream of frames and answering while it goes on |
+| [Voice assistant](#voice-assistant) | `/v1/realtime` | Talking with the model while it watches a camera |
 
 ## Quick start
 
@@ -475,9 +476,294 @@ Start of an answer, by length of the history: the time from the control to the f
 | 8,200 | 17 to 22 ms | 149 to 156 ms | 18 to 19 ms | 246 to 251 ms |
 | 30,000 | 20 to 27 ms | 599 to 608 ms | 20 to 22 ms | 925 to 953 ms |
 
+## Voice assistant
+
+The voice assistant hears a user through a microphone, watches a camera and answers in speech, on `/v1/realtime`. Qwen3-ASR turns what the user says into questions, LLaVA-OneVision-2.5 gets the questions and one picture a second, and Qwen3-TTS speaks its answers. It also speaks without being asked when the model finds something worth saying in the picture, and a user who starts to talk stops the reply.
+
+### Start a voice server
+
+Install the dependencies of [Qwen3-ASR](qwen3_asr.md) and [Qwen3-TTS](qwen3_tts.md), and run the command from the repository root, because the launch file names a reference recording by its path there:
+
+```bash
+sgl-omni serve --config examples/llava_onevision2_5/voice.yaml --enable-realtime --port 8000
+```
+
+For the 9B model, add its path:
+
+```bash
+sgl-omni serve --config examples/llava_onevision2_5/voice.yaml \
+  --model-path lmms-lab-encoder/LLaVA-OneVision-2.5-9B-Instruct \
+  --enable-realtime --port 8000
+```
+
+The command starts Qwen3-ASR-1.7B on port 8002 and Qwen3-TTS-12Hz-1.7B-Base on port 8005, unless something already answers there, and then the model, all on one GPU. It also loads Smart Turn, a small model that hears whether a pause ends what the user says. Without internet access, fetch it before, with `hf download pipecat-ai/smart-turn-v3 smart-turn-v3.2-gpu.onnx`, or name the file with `--turn_detection.factory.model_path`. The server is ready when this returns JSON with `"interaction":"turn_based"` and `"input_modalities":["audio","image"]`:
+
+```bash
+curl -fS http://localhost:8000/v1/realtime/capabilities
+```
+
+The launch file is for a GPU with 80 GB. It gives the model half of the card, weights included, and leaves the rest to the two speech services. [Voice performance](#voice-performance) lists the memory in use. The model reserves its sessions as described under [Reserved memory](#reserved-memory); if the server stops because `KV tokens` are missing, raise `--thinker.gpu_memory_fraction` here instead of `--thinker.engine.mem_fraction_static`.
+
+| Option | Default | What it sets |
+|---|---|---|
+| `--thinker.gpu_memory_fraction` | 0.5 | Share of the card for the model |
+| `--max_sessions` | 2 | Conversations at the same time |
+| `--session_nodes.voice.is_proactive` | `true` | `false`: the model speaks only when it was asked. The capabilities report it as `proactive_output` |
+| `--session_nodes.voice.frame_interval_ms` | 1000 | Time between two pictures for the model, from 200 to 10000 |
+| `--turn_detection.factory.eagerness` | `medium` | How readily a pause ends what the user says: `low`, `medium` or `high`, see [End of an utterance](#end-of-an-utterance) |
+| `--session_nodes.tts.language` | `auto` | Language tag of the speech, see [Voice limits](#voice-limits) |
+
+`--answer_max_tokens`, `--max_answers_per_session`, `--answer_history` and `--thinker.engine.context_length` work as in a [session server](#start-a-session-server).
+
+### Voice demo
+
+Talk to the server through the microphone and the camera of a browser. With the voice server running, start the page from the repository root on the same machine:
+
+```bash
+python playground/cascade/app.py --api-base http://127.0.0.1:8000 --port 8090
+```
+
+Open <http://localhost:8090> in Chrome, click **Start talking** and allow the microphone, then turn on the camera with the camera button. Until then the model has no pictures. Nothing else needs to be set; the settings panel can replace the system prompt and change what ends an utterance. Speaking, or the stop button, stops the reply. If the server is remote, forward the port of the page as described under [Browser Demo](../developer_reference/full_duplex_guide.md#browser-demo), because a browser gives microphone and camera only to `localhost` and HTTPS pages.
+
+### Voice client
+
+This client plays a recording and a video to the server as if they came from a microphone and a camera, prints what was heard and answered, and saves the speech of all replies to `reply.wav`. The recording must be 16 kHz mono PCM16. It uses `websockets`, `av` and Pillow, which are installed with SGLang-Omni. Save it as `voice_client.py` and run `python voice_client.py tests/data/query_to_draw.wav tests/data/draw.mp4`.
+
+```python
+import asyncio
+import base64
+import io
+import json
+import math
+import sys
+import wave
+from itertools import count
+
+import av
+import websockets
+
+URL = "ws://localhost:8000/v1/realtime"
+UNIT_MS = 200
+UNIT_BYTES = 6400  # 200 ms of 16 kHz mono PCM16
+
+
+def read_speech(path):
+    with wave.open(path) as recording:
+        if recording.getparams()[:3] != (1, 2, 16000):
+            raise ValueError("the recording must be 16 kHz mono PCM16")
+        return recording.readframes(recording.getnframes())
+
+
+def read_pictures(path):
+    """One JPEG per second of the video, well below the limit of 512 KiB."""
+    pictures = []
+    with av.open(path) as container:
+        for frame in container.decode(video=0):
+            if frame.time >= len(pictures):
+                image = frame.to_image()
+                image.thumbnail((896, 896))
+                buffer = io.BytesIO()
+                image.save(buffer, "JPEG", quality=90)
+                pictures.append(buffer.getvalue())
+    return pictures
+
+
+def encode(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+async def send_stream(send, speech, pictures):
+    """Send at the pace of a microphone; the audio is the clock of the conversation."""
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    unit_count = max(math.ceil(len(speech) / UNIT_BYTES), len(pictures) * 1000 // UNIT_MS)
+    for unit in range(unit_count):
+        await asyncio.sleep(max(0.0, start + unit * UNIT_MS / 1000 - loop.time()))
+        second, rest = divmod(unit * UNIT_MS, 1000)
+        if rest == 0 and second < len(pictures):
+            await send(
+                "sglang.input_image.append",
+                image=encode(pictures[second]),
+                sglang={"t_ms": second * 1000.0},
+            )
+        audio = speech[unit * UNIT_BYTES : (unit + 1) * UNIT_BYTES]
+        await send(
+            "input_audio_buffer.append",
+            audio=encode(audio.ljust(UNIT_BYTES, b"\0")),
+            sglang={"seq": unit},
+        )
+    await send("sglang.input_audio.end")
+
+
+async def main(speech_path, video_path):
+    speech, pictures = read_speech(speech_path), read_pictures(video_path)
+    reply_audio = bytearray()
+    event_numbers = count()
+    async with websockets.connect(URL, max_size=None) as socket, asyncio.TaskGroup() as tasks:
+
+        async def send(event_type, **fields):
+            event = {"type": event_type, "event_id": f"event-{next(event_numbers)}", **fields}
+            await socket.send(json.dumps(event))
+
+        async for message in socket:
+            event = json.loads(message)
+            if event["type"] == "session.created":
+                session = {"type": "realtime", "output_modalities": ["text", "audio"]}
+                await send("session.update", session=session)
+            elif event["type"] == "session.updated":
+                tasks.create_task(send_stream(send, speech, pictures))
+            elif event["type"] == "conversation.item.input_audio_transcription.completed":
+                print(f"heard: {event['transcript']}", flush=True)
+            elif event["type"] == "response.output_text.delta":
+                print(event["delta"], end="", flush=True)
+            elif event["type"] == "response.output_audio.delta":
+                reply_audio += base64.b64decode(event["delta"])
+            elif event["type"] == "response.done":
+                response = event["response"]
+                print(f"\n[{response['status']}: {response['status_details']['reason']}]", flush=True)
+            elif event["type"] == "sglang.input_audio.drained":
+                # Every question is answered and every reply has been sent.
+                await send("session.close")
+            elif event["type"] == "session.closed":
+                break
+            elif event["type"] == "error":
+                raise RuntimeError(event["error"]["message"])
+        else:
+            raise RuntimeError("the server closed the connection")
+    with wave.open("reply.wav", "wb") as recording:
+        recording.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        recording.writeframes(reply_audio)
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1], sys.argv[2]))
+```
+
+A client that plays the reply while it arrives gets up to a second of audio ahead of time, and after `sglang.input_audio.end` all of the rest as soon as it is there. When a reply is cancelled, the client must stop playing and drop what it has not played yet.
+
+### Voice events
+
+Every message is one JSON text message with a `type`, and those of the client also need an `event_id`. The events are those of the [streaming cascade](../developer_reference/full_duplex_guide.md#cascade-protocol), with pictures added.
+
+| The client sends | Fields | Meaning |
+|---|---|---|
+| `session.update` | `session` with `type` `realtime` and `output_modalities`; `instructions`, optional | The first event. `instructions` replaces the system prompt and cannot change later |
+| `sglang.input_image.append` | `image`, a base64 JPEG or PNG; `sglang.t_ms`, its time in the audio | At most one picture for every 200 ms of audio, sent before that audio, and at most 512 KiB |
+| `input_audio_buffer.append` | `audio`, base64 PCM16 at 16 kHz mono; `sglang.seq`, counted from 0 | The microphone at the pace it records, silence included |
+| `response.cancel` | None | Stops the open response, and everything that the model would say by itself about the pictures it has, unless it may still answer a question that ended with `empty_turn`. A picture that was sent just before the cancel can still bring a remark. Later questions and late answers that already wait are still spoken |
+| `input_audio_buffer.commit` | None | Ends an utterance by hand, see [End of an utterance](#end-of-an-utterance) |
+| `sglang.input_audio.end` | None | Ends the input; no audio may follow. The last question is still answered, but the model gets no further picture for anything else |
+| `session.close` | None | Ends the conversation |
+
+| The server sends | When |
+|---|---|
+| `input_audio_buffer.speech_started`, `input_audio_buffer.speech_stopped` | The user starts to speak, and a pause has ended the utterance |
+| `conversation.item.input_audio_transcription.completed` | An utterance is recognized. One without words, or with only a filler such as "um", gets no response. When the user speaks again before it arrives, its `item_id` can be that of the later speech |
+| `response.created` | A question was recognized, or something the model says without being asked begins. While another response is open, it comes when that one has ended |
+| `response.output_text.delta`, `response.output_audio.delta` | The text of the reply, and its speech as base64 PCM16 at 24 kHz mono. A time that the model writes in front of an answer, such as `At 12 seconds:`, is left out of both |
+| `response.done` | The reply has ended, see below |
+| `sglang.input_audio.drained` | After the end of the input, once every question is answered and every reply is sent |
+| `error` | A message was refused, or the conversation failed. `admission_rejected` means that `--max_sessions` conversations are open; send `session.update` again within 60 seconds of connecting (`--realtime-session-update-timeout-s`), or connect again |
+
+Every question gets exactly one response, which ends in one of these ways:
+
+| Status and reason in `response.done` | Meaning |
+|---|---|
+| `completed`, `stop` | The reply was spoken to its end |
+| `completed`, `empty_turn` | The model gave no answer to the question. It may still answer later, in a response of its own |
+| `cancelled`, `interrupted` | The user spoke over the reply, or spoke again before its first word, or the client cancelled it, or too many questions waited, see [Voice limits](#voice-limits). Nothing of this response follows |
+| `incomplete`, `max_output_tokens` | The model did not finish the answer, for example at `--answer_max_tokens`. It may have been cut off before its first word |
+| `failed`, `speech_error` | The speech service failed, or sent no audio or audio that cannot be played. The conversation goes on |
+
+### End of an utterance
+
+A client chooses what ends an utterance with `turn_detection`, in the first `session.update` or in a later one:
+
+| `turn_detection` | An utterance ends |
+|---|---|
+| Not set, or `{"type": "semantic_vad", "eagerness": "medium"}` | After a pause, whose length depends on how finished the speech sounds to Smart Turn: 250 ms, 640 ms or 2 s. With `high` it is 200 ms, 320 ms or 1.2 s, and with `low` 500 ms, 1.2 s or 3 s |
+| `{"type": "server_vad", "silence_duration_ms": 800}` | After this silence, whatever was said. Always send `silence_duration_ms`; without it, 160 ms are enough, and a sentence falls apart |
+| `null` | With `input_audio_buffer.commit` |
+
+```json
+{"type": "session.update", "event_id": "event-1", "session": {"type": "realtime", "audio": {"input": {"turn_detection": {"type": "server_vad", "silence_duration_ms": 800}}}}}
+```
+
+Change `turn_detection` only between utterances, after the transcript of the last one has arrived. A change can take effect before audio and commits that were sent ahead of it.
+
+With `null`, send the commit right after the last audio of the utterance, and no more audio until its transcript has arrived; audio sent earlier can become part of the utterance. The end of the input ends an utterance as well, so send no silence between the last commit and `sglang.input_audio.end`, or it is recognized as if somebody had spoken.
+
+With `null`, the server also does not notice when the user begins to speak. A reply goes on until the client sends `response.cancel`, and the model may begin to say something by itself while the user speaks. To have it speak only when it was asked, start the server with `--session_nodes.voice.is_proactive false`.
+
+### Change the voice
+
+The speech service clones the recording in the launch file. To use another one, name it and its transcript when starting the server. The speech service opens the path, so it is absolute or relative to the directory the server is started in:
+
+```bash
+sgl-omni serve --config examples/llava_onevision2_5/voice.yaml --enable-realtime --port 8000 \
+  --session_nodes.tts.reference_audio_path /path/to/voice.wav \
+  --session_nodes.tts.reference_text "What the recording says."
+```
+
+To choose a voice for each conversation, start the server without a recording and with the name of a default voice:
+
+```bash
+sgl-omni serve --config examples/llava_onevision2_5/voice.yaml --enable-realtime --port 8000 \
+  --session_nodes.tts.reference_audio_path "" --session_nodes.tts.voice narrator
+```
+
+Upload the voices to the speech service, which keeps them across restarts, as described under [Uploaded Voices](../basic_usage/tts.md#uploaded-voices):
+
+```bash
+curl -X POST http://localhost:8005/v1/audio/voices \
+  -F "name=narrator" \
+  -F "consent=consent-recording-id" \
+  -F "ref_text=What the recording says." \
+  -F "audio_sample=@/path/to/voice.wav;type=audio/wav"
+```
+
+A client then picks another uploaded voice by name, in the first `session.update` or in a later one, which applies from the next reply on:
+
+```json
+{"type": "session.update", "event_id": "event-2", "session": {"type": "realtime", "sglang": {"nodes": {"tts": {"voice": "guide"}}}}}
+```
+
+As long as the server has a recording, the name of a voice changes nothing. A name that was not uploaded ends every reply with `speech_error`.
+
+### Voice limits
+
+- The model gets at most one picture a second, the newest one that is there when the last step is over and the second has passed. A picture that arrives while that one is being decoded waits for the next time. `--session_nodes.voice.frame_interval_ms` changes the interval. What is visible only between two pictures is not seen.
+- With a question, the model gets the newest picture that has arrived when the question is recognized, unless it has that picture already or the picture is from more than one interval before the end of the utterance. The question then goes out without a picture.
+- With `--session_nodes.tts.language auto`, a sentence with Chinese characters is tagged Chinese and every other one English, whatever language the user speaks. For another language, set its name, such as `French`, with this option or with `sglang.nodes.tts.language` in `session.update`. A sentence with Chinese characters stays tagged Chinese, also in Japanese.
+- A question is cut at `context_length // 64` bytes as stored, which is JSON-escaped (512 by default).
+- An answer that the model has finished writing stays in its memory whole, also when the user interrupted its speech. `conversation.item.truncate` is accepted and does not change that. An answer that was interrupted while it was written is forgotten.
+- With turn detection, the model goes on looking while the user speaks, but what it says by itself to a picture from that time is not spoken. Between the end of a speech and its transcript it begins nothing that it was not asked for.
+- At most 8 responses can be without a `response.done` at a time: the open one and one for each question behind it, also when the model has already met the question with silence. Late answers and what the model would say by itself do not count before they begin. One question more gives up all of this: the reply stops, the responses end as `cancelled`, or as `empty_turn` where the model has already kept silent, and only the new question is answered. In a conversation with turn detection it hardly comes to that, because speech already gives up the questions that the model has.
+- A picture that cannot be decoded, has more than 4096 × 4096 pixels or has one side more than 200 times the other is skipped.
+- `instructions` have the limit of a [session](#session-limits). Tools, `sglang.sampling` and speaker recognition are not supported.
+- `/v1/chat/completions` is not served. Start the default variant for chat.
+
+### Voice performance
+
+Measured on one H100 80 GB with the launch file and the defaults above. Two conversations ran at a time, with 20 recorded questions for each model and 8 more in which it was asked to announce a blue square; it announced the square in all 8 and never before it appeared.
+
+| Measure | 4B | 9B |
+|---|---|---|
+| Server start, both speech services included | 137 s | 138 s |
+| GPU memory in use, both speech services included | 63.8 GiB, at the end 64.8 GiB | 64.0 GiB, at the end 65.0 GiB |
+| End of speech to first sound, median and largest | 0.87 s and 2.32 s | 0.97 s and 2.39 s |
+| Detected end of speech to first sound, median and largest | 0.19 s and 0.40 s | 0.27 s and 0.48 s |
+| Detected barge-in to the end of the reply | 0.01 s | 0.01 s |
+| Event in the picture to the first sound of a remark | 0.37 s to 1.19 s | 0.39 s to 1.23 s |
+| Remarks in 60 seconds of a still scene | 0 | 0 |
+
+The first sound is the arrival of the first `response.output_audio.delta`, whatever silence that audio begins with. The end of speech is the last sample of the recorded question. The detected end is the arrival of `input_audio_buffer.speech_stopped`, which comes after the pause that ends the utterance. A barge-in is measured from its detected start, the arrival of `input_audio_buffer.speech_started`, to `response.done`; how long the detector takes to hear the speech is not part of it.
+
+The model may choose silence on a question too, and the question then gets an empty response. The 9B model did so on two of the 20: when it was asked to wait for the blue square, and on the second question in a row about the same picture. The times to the first sound are of the questions that were answered aloud, 17 with the 4B model and 15 with the 9B model. The user spoke again before the first sound of the other three, as the test has it.
+
 ## Limitations
 
-- The server runs on one GPU in one process.
+- The model runs on one GPU in one process.
 - These engine settings are fixed, and the server refuses to start with other values: `disable_radix_cache=true`, `page_size=1`, `chunked_prefill_size=-1`, `disable_overlap_schedule=true` and `mamba_ssm_dtype=float32`. Prompts are therefore not cached between requests, and a long prompt is read in one prefill.
 - Online weight updates are refused. Restart the server with the new weights.
 - On a Blackwell GPU, SGLang may resolve `page_size` to 64, and the server then refuses to start. `--thinker.engine.attention_backend triton` may avoid this; it has not been tested.
