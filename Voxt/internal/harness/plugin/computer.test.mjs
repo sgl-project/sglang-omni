@@ -30,7 +30,7 @@ test('only fixed control actions; field contents stay literal', async () => {
     assert.equal(stored, value);
     assert.throws(() => program({ app: '/tmp/app', action: 'read' }));
     assert.throws(() => program({ app, action: 'shell' }));
-    for (const id of ['com.google.Chrome', 'com.google.chrome.beta'])
+    for (const id of ['com.google.Chrome', 'com.google.chrome.beta', 'com.microsoft.edgemac.Beta', 'com.brave.Browser.nightly', 'company.thebrowser.Browser', 'org.chromium.Chromium', 'com.vivaldi.Vivaldi', 'com.operasoftware.OperaGX'])
         assert.throws(() => program({ app: id, action: 'read' }), /isolated/);
 });
 

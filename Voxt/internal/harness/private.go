@@ -29,7 +29,9 @@ func privatePaths() ([]string, error) {
 	}
 	for _, browser := range []string{
 		"Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Google/Chrome Dev",
-		"Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser", "Firefox", "Arc", "com.apple.Safari",
+		"Google/Chrome for Testing", "Chromium", "Microsoft Edge", "Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary",
+		"BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "BraveSoftware/Brave-Browser-Nightly",
+		"Vivaldi", "com.operasoftware.Opera", "com.operasoftware.OperaGX", "Opera", "Firefox", "Arc", "com.apple.Safari",
 	} {
 		paths = append(paths, "Library/Application Support/"+browser, "Library/Caches/"+browser)
 	}
@@ -37,6 +39,15 @@ func privatePaths() ([]string, error) {
 		paths[i] = filepath.Join(home, p)
 	}
 	return paths, nil
+}
+
+// macOS also exposes home directories under its writable data volume.
+func macDataPath(path string) string {
+	path = strings.ToLower(path) + "/"
+	if strings.HasPrefix(path, "/system/volumes/data/") {
+		return strings.TrimPrefix(path, "/system/volumes/data")
+	}
+	return path
 }
 
 // Refuse a folder snapshot that would include a protected tree, as well as
@@ -50,9 +61,9 @@ func checkBackupPath(path string, folder bool) error {
 	if err != nil {
 		return err
 	}
-	actual = strings.ToLower(actual) + "/"
+	actual = macDataPath(actual)
 	for _, root := range paths {
-		prefix := strings.ToLower(root) + "/"
+		prefix := macDataPath(root)
 		if strings.HasPrefix(actual, prefix) || folder && strings.HasPrefix(prefix, actual) {
 			return os.ErrPermission
 		}

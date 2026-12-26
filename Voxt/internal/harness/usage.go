@@ -86,14 +86,34 @@ func (s *Session) repeatedRead(step Step, text string) bool {
 	if step.Tool == "cordis_inspect" && step.Failed {
 		return s.observe(step.sessionID, observation{failed: true}, false)
 	}
-	var args struct{ Action, URL, App, Element, Label, Value string }
+	var args struct {
+		Action, URL, App      string
+		Element, Label, Value json.RawMessage
+	}
 	if (step.Tool != "voxt_browser" && step.Tool != "voxt_computer") ||
 		json.Unmarshal([]byte(step.Input), &args) != nil || args.Action == "" ||
 		(step.Tool == "voxt_browser" && args.URL == "") || (step.Tool == "voxt_computer" && args.App == "") || text == "" {
-		delete(s.reads, step.sessionID)
+		// Keep recent browser reads across unrelated tool calls. A different
+		// tool still ends a series of failed inspector calls.
+		if history := s.reads[step.sessionID]; len(history) > 0 && history[len(history)-1].input == ([sha256.Size]byte{}) {
+			delete(s.reads, step.sessionID)
+		}
 		return false
 	}
-	input, _ := json.Marshal([]string{step.Tool, args.Action, args.URL, args.App, args.Element, args.Label, args.Value}) // strings only
+	fields := []string{step.Tool, args.Action}
+	if args.Action == "read" {
+		// Fragments and unused control fields can change on identical reads.
+		// The result hash still distinguishes different views of a web app.
+		if step.Tool == "voxt_browser" {
+			address, _, _ := strings.Cut(args.URL, "#")
+			fields = append(fields, address)
+		} else {
+			fields = append(fields, args.App)
+		}
+	} else {
+		fields = append(fields, args.URL, args.App, string(args.Element), string(args.Label), string(args.Value))
+	}
+	input, _ := json.Marshal(fields) // strings only
 	current := observation{input: sha256.Sum256(input), result: sha256.Sum256([]byte(text)), read: args.Action == "read", failed: step.Failed}
 	unchanged := step.Tool == "voxt_browser" && current.read && !current.failed && text == "Page unchanged. Use the previous snapshot or stop."
 	return s.observe(step.sessionID, current, unchanged)
@@ -112,14 +132,22 @@ func (s *Session) observe(sessionID string, current observation, unchanged bool)
 			current.result = prev.result
 		}
 	}
-	if len(history) == 6 {
+	const maxPeriod = 3
+	if len(history) == 3*maxPeriod {
 		history = history[1:]
 	}
 	history = append(history, current)
 	s.reads[sessionID] = history
 	n := len(history)
-	if n >= 3 && (current.read || current.failed) && current == history[n-2] && current == history[n-3] {
-		return true
+	for period := 1; period <= maxPeriod && n >= 3*period; period++ {
+		cycle := history[n-period:]
+		if !slices.Equal(history[n-3*period:n-period], history[n-2*period:]) {
+			continue
+		}
+		if slices.ContainsFunc(cycle, func(o observation) bool { return o.read }) ||
+			!slices.ContainsFunc(cycle, func(o observation) bool { return !o.failed }) {
+			return true
+		}
 	}
-	return n == 6 && (current.read || history[4].read || current.failed && history[4].failed) && slices.Equal(history[:4], history[2:])
+	return false
 }

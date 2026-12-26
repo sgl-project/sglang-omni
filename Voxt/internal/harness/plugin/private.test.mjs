@@ -42,7 +42,7 @@ function fixture(t, decide = () => 'allowed-once') {
       prompts.push(request);
       return decide();
     },
-  }, [root], work);
+  }, [root], work, dir);
   const call = file_path => ({
     name: 'read', token: Symbol(), agent: { session: { header: {} } },
     arguments: { file_path }, signal: new AbortController().signal, callId: 'call',
@@ -86,7 +86,7 @@ test('commands keep the workspace policy and receive the same private roots in b
   const policy = '(version 1) (allow default) (deny file-write*)';
   for (const spawn of [subprocess.spawn, subprocess.spawnTerminal]) {
     assert.throws(() => spawn({ argv: ['sandbox-exec', '-f', 'unknown'] }), /Unrecognized/);
-    for (const prefix of [[], ['sandbox-exec', '-p', policy]]) {
+    for (const prefix of [[], ['sandbox-exec', '-p', policy], ['sandbox-exec', '-p', policy, '--']]) {
       const argv = spawn({ argv: [...prefix, '/bin/cat', file, link, other, ordinary] });
       const profile = argv[argv.indexOf('-p') + 1];
       assert.equal(argv[0], '/usr/bin/sandbox-exec');
@@ -152,4 +152,25 @@ test('a cancelled read releases the turn even if the approval channel never repl
     return new Promise(() => {});
   });
   assert.equal((await gate({ ...call(other), signal: controller.signal })).kind, 'cancel');
+});
+
+test('data volume aliases and moving an outside source never grant a read', t => {
+  const { fs, file, other, ordinary } = fixture(t);
+  assert.throws(() => fs.readText({ path: '/System/Volumes/Data' + file }), /Private files/);
+  assert.throws(() => fs.moveFile({ path: other }, { path: ordinary }), /outside/);
+});
+
+test('commands can use temporary files and Git without reading personal data', { skip: process.platform !== 'darwin' }, t => {
+  const { subprocess, ordinary, other } = fixture(t);
+  const cwd = dirname(ordinary);
+  const run = command => {
+    const argv = subprocess.spawn({ argv: ['/bin/sh', '-c', command, 'fixture', other] });
+    return spawnSync(argv[0], argv.slice(1), { cwd, env: { PATH: '/usr/bin:/bin', HOME: dirname(cwd) }, encoding: 'utf8' });
+  };
+  writeFileSync(join(dirname(cwd), '.gitconfig'), 'invalid fixture');
+  const result = run('set -e; f=$(mktemp); echo ok > "$f"; cat "$f"; git init -q; git status --short >/dev/null');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'ok\n');
+  assert.notEqual(run('mv "$1" ./moved').status, 0);
+  assert.equal(readFileSync(other, 'utf8'), 'outside');
 });

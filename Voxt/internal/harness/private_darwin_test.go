@@ -65,3 +65,22 @@ func TestPrivateTaskBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPrivateDataVolume(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for _, browser := range []string{"Google/Chrome for Testing", "Microsoft Edge Beta", "BraveSoftware/Brave-Browser-Nightly", "Vivaldi", "com.operasoftware.Opera"} {
+		path := filepath.Join(home, "Library/Application Support", browser)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{path, "/System/Volumes/Data" + path} {
+			if err := checkBackupPath(p, true); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("unprotected %s: %v", p, err)
+			}
+		}
+	}
+}

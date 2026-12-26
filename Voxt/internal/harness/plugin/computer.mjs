@@ -56,8 +56,8 @@ async function act(target, path, expectedPath, action, id, value) {
 export function program({ app, action, element, value }, lastRead) {
     if (typeof app !== 'string' || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(app))
         throw Error('Use a macOS bundle ID');
-    // A bundle ID cannot distinguish personal Chrome from the task profile.
-    if (/^com\.google\.chrome(?:\.|$)/i.test(app)) throw Error('Use only the isolated voxt_browser for Chrome');
+    // A bundle ID cannot distinguish a personal browser from the task profile.
+    if (/^(?:com\.google\.chrome|com\.microsoft\.edgemac|com\.brave\.browser|company\.thebrowser\.browser|org\.chromium\.chromium|com\.vivaldi\.vivaldi|com\.operasoftware\.opera(?:gx)?)(?:\.|$)/i.test(app)) throw Error('Use only the isolated voxt_browser for browsing');
     const begin = 'const target = await cua.getApp(' + JSON.stringify(app) + '); ';
     if (action === 'read') return begin + 'inspect(await target.getAccessibilityTree({maxElements: 120}))';
     if (typeof element !== 'string' || !element || element.length > 256)

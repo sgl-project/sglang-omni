@@ -92,6 +92,9 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if err != nil || bytes.Contains(body, []byte(marker)) != (tc.outsideRead && !tc.deny) {
 						t.Error("unexpected file visibility in model request")
 					}
+					if tc.shell && !bytes.Contains(body, []byte("task-42-ok")) {
+						t.Error("ordinary shell commands failed")
+					}
 					if tc.shell && !bytes.Contains(body, []byte("Operation not permitted")) {
 						t.Error("expected sandbox denial")
 					}
@@ -104,7 +107,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				case tc.tokens > 0 && n == 2:
 					tool = ""
 				case tc.shell:
-					tool, args = "bash", map[string]string{"command": "/bin/cat '" + path + "'", "description": "Check a synthetic outside file"}
+					tool, args = "bash", map[string]string{"command": `set -e; f=$(mktemp); echo task-$((21+21))-ok > "$f"; cat "$f"; /bin/cat '` + path + "'", "description": "Check a synthetic outside file"}
 				case tc.outsideRead || tc.private:
 					tool, args = "read", map[string]string{"file_path": path}
 				case tc.deny:

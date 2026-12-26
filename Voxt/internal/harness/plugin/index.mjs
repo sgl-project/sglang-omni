@@ -11,7 +11,8 @@
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
-import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -24,13 +25,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Use the same deny rules for both permission presets. Keep the SDK's
 // workspace write policy in the same profile: macOS rejects nested sandboxes.
-export function protect(ctx, roots, cwd = process.cwd()) {
+export function protect(ctx, roots, cwd, pluginDir) {
   if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/')) {
     throw Error('Missing private task paths');
   }
-  const denied = roots.map(path => path.normalize().toLowerCase() + '/');
+  const dataPath = path => path.replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
+  const key = path => dataPath(path).normalize().toLowerCase() + '/';
+  const denied = roots.map(key);
   const check = path => {
-    const file = path.normalize().toLowerCase() + '/';
+    const file = key(path);
     if (denied.some(root => file.startsWith(root))) throw Error('Private files are unavailable to tasks. Stop and ask the user to complete this step.');
   };
   // A new file may not exist yet. Resolve its nearest existing parent
@@ -54,7 +57,8 @@ export function protect(ctx, roots, cwd = process.cwd()) {
   };
   const fs = ctx.fs;
   const workspace = realpathSync.native(cwd);
-  const inside = path => path === workspace || path.startsWith(workspace + '/');
+  const root = dataPath(workspace);
+  const inside = path => dataPath(path) === root || dataPath(path).startsWith(root + '/');
   const grants = new WeakMap();
   const dispatch = new AsyncLocalStorage();
   // SDK reads normally bypass both write presets. Ask for the precise
@@ -126,17 +130,32 @@ export function protect(ctx, roots, cwd = process.cwd()) {
     const run = fs[name].bind(fs);
     fs[name] = (target, ...args) => {
       (reads.has(name) ? checkRead : checkPath)(fs.processPath(target));
-      if (name === 'moveFile') checkPath(fs.processPath(args[0]));
+      if (name === 'moveFile') {
+        if (!inside(checkPath(fs.processPath(target)))) throw Error('Cannot move files from outside the task folder.');
+        checkPath(fs.processPath(args[0]));
+      }
       return run(target, ...args);
     };
   }
 
+  // macOS mktemp without a template ignores TMPDIR. Keep its default
+  // files in the task directory without opening the user's system temp tree.
+  const bin = resolve(pluginDir, 'bin');
+  mkdirSync(bin, { mode: 0o700 });
+  const mktemp = resolve(bin, 'mktemp');
+  writeFileSync(mktemp, `#!/bin/sh
+if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "-d" ]; }; then
+  exec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXXXX"
+fi
+exec /usr/bin/mktemp "$@"
+`, { flag: 'wx', mode: 0o700 });
+
   // Pass paths as data, never as Seatbelt source.
   const params = roots.flatMap((root, i) => ['-D', 'VOXT_PRIVATE_' + i + '=' + root]);
   const paths = roots.map((_, i) => '(subpath (param "VOXT_PRIVATE_' + i + '"))').join(' ');
-  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + realpathSync.native(homedir()));
+  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + realpathSync.native(homedir()), '-D', 'VOXT_MKTEMP=' + mktemp);
   const rules = ' (deny file-read-data file-write* ' + paths + ')' +
-    ' (deny file-read-data (require-all (require-not (subpath (param "VOXT_WORKSPACE")))' +
+    ' (deny file-read-data file-write-unlink (require-all (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
     ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
     ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {
@@ -149,9 +168,12 @@ export function protect(ctx, roots, cwd = process.cwd()) {
           throw Error('Unrecognized task sandbox policy');
         }
         profile = argv[2];
-        argv = argv.slice(3);
+        argv = argv.slice(argv[3] === '--' ? 4 : 3);
       }
-      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...params, '-p', profile + rules, ...argv] }, ...rest);
+      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...params, '-p', profile + rules,
+        // Never expose personal Git credentials or global configuration to a task.
+        '/usr/bin/env', 'GIT_CONFIG_GLOBAL=/dev/null', 'XDG_CONFIG_HOME=/dev/null', 'TMPDIR=' + workspace + '/',
+        'PATH=' + bin + ':' + (options.env?.PATH ?? process.env.PATH), ...argv] }, ...rest);
     };
   }
 }
@@ -252,7 +274,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   });
   const cwd = process.cwd();
   if (process.platform === 'darwin') {
-    protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')));
+    protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd, dirname(fileURLToPath(import.meta.url)));
   }
   let failed = false;
   let versions = false;
