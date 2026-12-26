@@ -6,6 +6,7 @@ The current stable release is [v0.3.0 on PyPI](https://pypi.org/project/sglang-o
 ## Other platforms
 
 Using a different device? Choose the installation guide for your hardware:
+[AMD ROCm](../other_platforms/installation_rocm.md),
 [Apple Silicon](../other_platforms/installation_apple_silicon.md),
 [Ascend NPU](../other_platforms/installation_npu.md),
 [Intel XPU](../other_platforms/installation_xpu.md),
