@@ -839,6 +839,174 @@ def test_the_model_is_told_that_the_browser_went_back_forward_or_reloaded(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("part", ["left", "middle"])
+@pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [
+        ("date", "2026-03-05", "2026-03-05"),
+        ("date", "03/05/2026", "2026-03-05"),
+        ("time", "2:30 PM", "14:30"),
+        ("time", "14:30", "14:30"),
+        ("datetime-local", "2026-03-05 14:30", "2026-03-05T14:30"),
+        ("month", "2026-03", "2026-03"),
+        ("text", "2026-03-05", "2026-03-05"),
+    ],
+)
+def test_browser_types_into_date_and_time_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+    kind: str,
+    text: str,
+    value: str,
+) -> None:
+    """The keys went to the parts of the field in the order shown: 2026-03-05 became the year 60305 and 2:30 PM became 23:00, and after a click in the middle nothing was set."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"type {text}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        content = f"<input type={kind} style='font-size:20px'><script>seen=[];oninput=onchange=e=>seen.push(e.type)</script>"
+        async with session(content) as (gateway, _, page):
+            box = await page.locator("input").bounding_box()
+            across = 12 if part == "left" else box["width"] / 2
+            await page.mouse.click(box["x"] + across, box["y"] + box["height"] / 2)
+            await ask(gateway, f"Type {text}")
+            assert await page.input_value("input") == value
+            assert "input" in await page.evaluate("seen")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["picker open", "picker closed"])
+@pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [("date", "03/05/2026", "2026-03-05"), ("time", "2:30 PM", "14:30")],
+)
+def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
+    closed: bool, kind: str, text: str, value: str
+) -> None:
+    """The click on the icon at the right opens the picker, which is closed again so that it does not cover what is below."""
+
+    async def silent(event: dict) -> None:
+        pass
+
+    async def run() -> None:
+        content = f"<input type={kind} style='font-size:20px'>"
+        async with session(content) as (_, _, page):
+            box = await page.locator("input").bounding_box()
+            icon = box["x"] + box["width"] - 12, box["y"] + box["height"] / 2
+            await page.mouse.click(*icon)
+            if closed:
+                await page.keyboard.press("Escape")
+            else:
+                pass
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "type", "text": text})
+            assert await page.input_value("input") == value
+            is_open = "e=>CSS.supports('selector(:open)')&&e.matches(':open')"
+            assert not await page.locator("input").evaluate(is_open)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "order", "value"),
+    [
+        ("date", "2026-3-5", "month day", "2026-03-05"),
+        ("date", "2026/03/05", "month day", "2026-03-05"),
+        ("date", "2026年3月5日", "month day", "2026-03-05"),
+        ("date", "3/5/2026", "month day", "2026-03-05"),
+        # The browser of a user in Europe shows the day first.
+        ("date", "5.3.2026", "day month", "2026-03-05"),
+        ("date", "05/03/2026", "day month", "2026-03-05"),
+        ("date", "March 5, 2026", "month day", None),
+        ("date", "2026-02-30", "month day", None),
+        ("date", "13/05/2026", "month day", None),
+        ("date", "3/5/26", "month day", None),
+        ("time", "9:05", "month day", "09:05"),
+        ("time", "09:05:30", "month day", "09:05:30"),
+        ("time", "12:00 am", "month day", "00:00"),
+        ("time", "12:30 p.m.", "month day", "12:30"),
+        ("time", "7:15pm", "month day", "19:15"),
+        ("time", "14：30", "month day", "14:30"),
+        ("time", "25:00", "month day", None),
+        ("time", "14:30 PM", "month day", None),
+        ("time", "half past two", "month day", None),
+        ("datetime-local", "2026-03-05T14:30", "month day", "2026-03-05T14:30"),
+        ("datetime-local", "03/05/2026 2:30 PM", "month day", "2026-03-05T14:30"),
+        ("datetime-local", "2026-03-05", "month day", None),
+        ("month", "2026/3", "month day", "2026-03"),
+        ("month", "2026-13", "month day", None),
+        ("month", "March 2026", "month day", None),
+        ("month", "0000-02", "month day", None),
+        ("week", "2026-W10", "month day", "2026-W10"),
+        ("week", "2026-W53", "month day", "2026-W53"),
+        ("week", "2025-W53", "month day", None),
+        ("week", "2026-W00", "month day", None),
+        ("week", "0000-W10", "month day", None),
+        ("week", "week 10", "month day", None),
+    ],
+)
+def test_text_is_read_as_the_value_of_a_date_or_time_field(
+    kind: str, text: str, order: str, value: str | None
+) -> None:
+    assert executor_browser.time_field_value(kind, text, order.split()) == value
+
+
+def test_browser_says_how_to_write_a_date_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return "type March 5, 2026" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session("<input type=date>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Type March 5, 2026")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert action["message"] == "this is a date field; type it as 2026-03-05"
+            assert await page.input_value("input") == ""
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "chosen", "text"),
+    [
+        ("week", "2026-W01", "2025-W53"),
+        ("week", "2026-W01", "2026-W00"),
+        ("month", "2026-01", "0000-02"),
+        ("date", "2026-01-01", "2026-02-30"),
+    ],
+)
+def test_browser_keeps_the_chosen_date_when_the_typed_one_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, kind: str, chosen: str, text: str
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return f"type {text}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(f"<input type={kind} value={chosen}>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("input")
+            await ask(gateway, f"Type {text}")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert await page.input_value("input") == chosen
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("platform", "shortcut", "pressed"),
     [

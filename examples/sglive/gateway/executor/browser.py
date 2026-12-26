@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import os
 import re
 import sys
@@ -68,6 +69,19 @@ PAGE_KEYS = {
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
 EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))(document.activeElement)"
+# The kind of the field that has the focus, and the order of day and month in the dates the browser shows.
+FIELD_KIND = "(e=>e&&e.matches('input')?e.type:'')(document.activeElement)"
+DATE_ORDER = (
+    "new Intl.DateTimeFormat(navigator.language).formatToParts(new Date(2006,0,2))"
+    ".map(p=>p.type).filter(t=>t=='day'||t=='month')"
+)
+TIME_FIELD_FORMS = {
+    "date": "2026-03-05",
+    "time": "14:30",
+    "datetime-local": "2026-03-05 14:30",
+    "month": "2026-03",
+    "week": "2026-W10",
+}
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -176,6 +190,93 @@ async def has_page(page: Page, move: str) -> bool:
         return index > 0 and entries[index - 1]["url"] != "about:blank"
     else:
         return index < len(entries) - 1
+
+
+def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
+    """text as the value of a date, time, datetime-local, month or week field, or None when it cannot be read as one. order is that of day and month in the dates the browser shows, for a date that does not start with the year."""
+    text = text.strip()
+    try:
+        if kind == "date":
+            if found := re.fullmatch(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})\D*", text):
+                year, month, day = map(int, found.groups())
+            elif found := re.fullmatch(r"(\d{1,2})\D+(\d{1,2})\D+(\d{4})", text):
+                first, second, year = map(int, found.groups())
+                month, day = (first, second) if order[0] == "month" else (second, first)
+            else:
+                return None
+            return datetime.date(year, month, day).isoformat()
+        elif kind == "time":
+            found = re.fullmatch(
+                r"(\d{1,2})[:.：](\d{2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?",
+                text,
+                re.IGNORECASE,
+            )
+            if not found:
+                return None
+            else:
+                hour, minute, second = (int(part or 0) for part in found.groups()[:3])
+            half = (found.group(4) or "").lower()
+            if half and not 1 <= hour <= 12:
+                return None
+            elif half:
+                hour = hour % 12 + (12 if half == "p" else 0)
+            else:
+                pass
+            clock = datetime.time(hour, minute, second)
+            return clock.isoformat("seconds" if second else "minutes")
+        elif kind == "datetime-local":
+            found = re.fullmatch(r"(.*?\d)[T\s]+(\d{1,2}[:.：]\d{2}.*)", text)
+            day = found and time_field_value("date", found.group(1), order)
+            clock = found and time_field_value("time", found.group(2), order)
+            return f"{day}T{clock}" if day and clock else None
+        elif kind == "month":
+            found = re.fullmatch(r"(\d{4})\D+(\d{1,2})\D*", text)
+            if not found:
+                return None
+            else:
+                year, month = map(int, found.groups())
+            return datetime.date(year, month, 1).isoformat()[:7]
+        else:
+            # A week the year does not have, as 2025-W53, would empty the field.
+            found = re.fullmatch(r"(\d{4})-W(\d{2})", text)
+            if not found:
+                return None
+            else:
+                datetime.date.fromisocalendar(
+                    int(found.group(1)), int(found.group(2)), 1
+                )
+            return text
+    except ValueError:
+        return None
+
+
+async def fill_time_field(page: Page, text: str) -> bool:
+    """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
+    if DESKTOP:
+        return False
+    else:
+        kind = await page.evaluate(FIELD_KIND)
+    if kind not in tuple(TIME_FIELD_FORMS):
+        return False
+    else:
+        value = time_field_value(kind, text, await page.evaluate(DATE_ORDER))
+    if value is None:
+        # As a failed step the model sees it and rewrites the line.
+        raise PlaywrightError(
+            f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
+        )
+    else:
+        # After a click on the field's own picker, :focus does not find it.
+        field = await page.evaluate_handle("document.activeElement")
+        await field.as_element().fill(value, timeout=5000)
+        # The picker would stay over the controls below it.
+        if await field.evaluate(
+            "e=>CSS.supports('selector(:open)')&&e.matches(':open')"
+        ):
+            await page.keyboard.press("Escape")
+        else:
+            pass
+        return True
 
 
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
@@ -467,6 +568,10 @@ class BrowserActions:
             await self.page.mouse.move(*self.pixel(action))
             async with self.button_down():
                 await asyncio.sleep(action["ms"] / 1000)
+        elif kind in ("type", "append") and await fill_time_field(
+            self.page, action["text"]
+        ):
+            pass
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("ControlOrMeta+a")
