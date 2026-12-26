@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass
+from functools import partial
 from itertools import product
+from typing import Protocol
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -27,6 +29,7 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     MAX_GEMV_ROWS,
     SPLITK_DOWN_SPLITS,
     SPLITK_OUT_SPLITS,
+    TRITON_BURSTS,
     advance_burst_decode,
     batched_decode_projection,
     decode_attention,
@@ -82,6 +85,12 @@ class TextToSemanticState:
     seed: int | None
     semantic_ids: torch.Tensor | None = None
     finish_reason: str | None = None
+
+
+class CapturedPass(Protocol):
+    """A pass over the first batch_size rows of the runner's fixed buffers."""
+
+    def __call__(self, batch_size: int) -> None: ...
 
 
 @dataclass
@@ -345,6 +354,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.sampler_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.top_k_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self.burst_graphs: dict[tuple[int, int], torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
         self.prefill_pool: MHATokenToKVPool | None = None
         kv_pool = model_worker.model_runner.token_to_kv_pool
@@ -407,6 +417,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             largest * DECODE_BURST_STEPS, dtype=torch.int64, device=device
         )
         self.burst_last_tokens = torch.zeros(largest, dtype=torch.int64, device=device)
+        self.burst_slots = torch.zeros_like(self.burst_tokens)
         self.burst_host_buffers = [
             torch.empty(
                 largest * DECODE_BURST_STEPS,
@@ -417,6 +428,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             for _ in range(2)
         ]
         self.burst_host_slot = 0
+        self.burst_plan = TRITON_BURSTS
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
         # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
@@ -428,25 +440,29 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 pass
         else:
             draws = [(self.sampler_graphs, self.draw_graph_rows)]
+
+        def capture(run: CapturedPass, batch_size: int) -> torch.cuda.CUDAGraph:
+            capture_stream.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(capture_stream):
+                for _ in range(SAMPLER_GRAPH_WARMUP_RUNS):
+                    run(batch_size)
+            torch.cuda.current_stream(device).wait_stream(capture_stream)
+            graph = torch.cuda.CUDAGraph()
+            # note (XXXXRT666): the other stages share the process, so only this thread's capture is checked
+            with torch.cuda.graph(
+                graph,
+                pool=memory_pool,
+                stream=capture_stream,
+                capture_error_mode="thread_local",
+            ):
+                run(batch_size)
+            return graph
+
         with torch.no_grad():
             for batch_size, (graphs, draw) in product(
                 reversed(self.sampler_graph_batch_sizes), draws
             ):
-                capture_stream.wait_stream(torch.cuda.current_stream(device))
-                with torch.cuda.stream(capture_stream):
-                    for _ in range(SAMPLER_GRAPH_WARMUP_RUNS):
-                        draw(batch_size)
-                torch.cuda.current_stream(device).wait_stream(capture_stream)
-                graph = torch.cuda.CUDAGraph()
-                # note (XXXXRT666): the other stages share the process, so only this thread's capture is checked
-                with torch.cuda.graph(
-                    graph,
-                    pool=memory_pool,
-                    stream=capture_stream,
-                    capture_error_mode="thread_local",
-                ):
-                    draw(batch_size)
-                graphs[batch_size] = graph
+                graphs[batch_size] = capture(draw, batch_size)
         if self.decode_graphs:
             warm_burst_decode_kernels(
                 self.tp_worker.model_runner.req_to_token_pool.req_to_token,
@@ -461,8 +477,36 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 scratch_pool_row=self.scratch_pool_row,
                 eos_token_id=self.eos_token_id,
             )
+            with torch.no_grad():
+                for batch_size, steps in product(
+                    reversed(self.sampler_graph_batch_sizes),
+                    reversed(self.burst_plan.lengths),
+                ):
+                    self.burst_graphs[batch_size, steps] = capture(
+                        partial(self.decode_burst_rows, steps=steps), batch_size
+                    )
         else:
             pass
+
+    def decode_burst_rows(self, batch_size: int, *, steps: int) -> None:
+        """Every step of a burst, whose rows prepare_burst_decode has written to decode_inputs and whose KV slots are in burst_slots [batch_size, steps]."""
+        for step in range(steps):
+            self.decode_top_k_rows(batch_size)
+            advance_burst_decode(
+                self.decode_inputs,
+                self.graph_next_token_ids,
+                self.burst_slots,
+                self.burst_tokens,
+                self.burst_last_tokens,
+                self.row_finished,
+                self.generated_counts,
+                self.max_new_tokens,
+                batch_size,
+                step,
+                steps,
+                self.scratch_pool_row,
+                self.eos_token_id,
+            )
 
     def decode_top_k_rows(self, batch_size: int) -> None:
         """Capture one full step over SGLang's live request table, without repacking KV indices."""
@@ -854,24 +898,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 self.scratch_pool_row,
                 self.eos_token_id,
             )
-            graph = self.decode_graphs[capacity]
-            for step in range(burst_steps):
-                graph.replay()
-                advance_burst_decode(
-                    self.decode_inputs,
-                    self.graph_next_token_ids,
-                    burst_slots,
-                    self.burst_tokens,
-                    self.burst_last_tokens,
-                    self.row_finished,
-                    self.generated_counts,
-                    self.max_new_tokens,
-                    count,
-                    step,
-                    burst_steps,
-                    self.scratch_pool_row,
-                    self.eos_token_id,
-                )
+            self.burst_slots[: count * burst_steps].copy_(burst_slots.view(-1))
+            self.burst_graphs[capacity, burst_steps].replay()
             return GenerationBatchResult(
                 logits_output=LogitsProcessorOutput(
                     next_token_logits=self.graph_logits[:count]
