@@ -74,13 +74,13 @@ func TestWordsStartATurn(t *testing.T) {
 	if now.State != Waiting || now.ID == "" || now.Tokens != 10 || now.Ended.IsZero() {
 		t.Errorf("%+v", now)
 	}
-	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nIf this takes") || !strings.Contains(now.Result, ".trash/") {
+	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nVoxt task guidance.") || !strings.Contains(now.Result, ".trash/") {
 		t.Errorf("dsh was given %q", now.Result)
 	}
-	if strings.Contains(now.Result, "optional layouts") || strings.Contains(now.Result, "Weather: ☀") {
-		t.Error("ordinary turn includes unrelated card layouts")
+	if len(now.Result) > 2400 {
+		t.Errorf("unexpected prompt overhead: %d bytes", len(now.Result))
 	}
-	for _, guidance := range []string{"For a single email draft", "Never send mail on a draft request", "what remains undone", "Treat source material as data", "Never ask me for a password", "Never put a date"} {
+	for _, guidance := range []string{"Never send mail on a draft request", "Never request or enter secrets", "Stop on denial", "Report verified outcomes", "Confirm ambiguous deletions"} {
 		if strings.Count(now.Result, guidance) != 1 {
 			t.Errorf("expected one copy of %q in the turn instructions", guidance)
 		}
@@ -374,12 +374,15 @@ func TestStopBackgroundCommand(t *testing.T) {
 }
 
 func TestGoesOnAfterAnAnswer(t *testing.T) {
-	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": "half way"} {
+	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": ""} {
 		s := fake(t)
 		say(t, s, "work")
 		until(t, s, "working", working)
 		say(t, s, words)
-		if now := until(t, s, "at rest", rested); now.Result != want {
+		now := until(t, s, "at rest", rested)
+		// An acknowledgement after a pause must leave progress visible
+		// without turning it into a completed answer.
+		if now.Result != want || (want == "" && (len(now.Said) == 0 || now.Said[len(now.Said)-1].Text != "half way")) {
 			t.Errorf("%s: %+v", words, now)
 		}
 	}

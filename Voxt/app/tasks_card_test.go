@@ -67,7 +67,7 @@ func TestTaskStates(t *testing.T) {
 		{harness.Snapshot{State: harness.Stopping}, "Stopping…", toneStop, false, false},
 		{harness.Snapshot{State: harness.Stopped, Result: "Half."}, "Stopped", toneStop, false, true},
 		{harness.Snapshot{State: harness.Waiting, Result: "All."}, "Result ready", toneWait, true, false},
-		{harness.Snapshot{State: harness.Waiting}, "Done", toneWait, false, false},
+		{harness.Snapshot{State: harness.Waiting}, "No final reply", toneWait, false, false},
 		{harness.Snapshot{State: harness.Failed, Result: "Half."}, "Failed", toneFail, false, false},
 	} {
 		if v := cardOf(c.snap); v.Status != c.status || v.Tone != c.tone || (v.Give != "") != c.give || v.CanContinue != c.cont {
@@ -228,6 +228,7 @@ func TestTaskAskWarns(t *testing.T) {
 		{"write", `"file_path":"/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
 		{"edit", `"file_path":"/Users/u/.ssh/config","new_string":"x"`, true},
 		{"write", `"file_path":"/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
+		{"write", `"file_path":"/Users/u/go/bin/check","content":"x"`, true},
 		{"write", `"file_path":"/Users/u/.local/bin/run","content":"x"`, true},
 		{"write", `"file_path":"` + script + `","content":"x"`, true}, // already runnable
 	} {
@@ -492,6 +493,17 @@ func TestTaskComputerSetting(t *testing.T) {
 	frames(tt)
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
+	}
+	for _, enabled := range []bool{false, true, false} {
+		if a.tasksSettingsModel().Extension != enabled {
+			if err := tt.ClickControl("Read pages in my Chrome (extension)"); err != nil {
+				t.Fatal(err)
+			}
+			frames(tt)
+		}
+		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember mailbox sign-in") == enabled {
+			t.Fatalf("extension %v: %v", enabled, tt.Texts())
+		}
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
 	frames(tt)

@@ -219,6 +219,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		panelDraftDivider(c, local, body.Bounds().H)
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
+			d := &state.Draft
+			if task.CanContinue && task.Tone == toneStop && !task.HasDraft && !d.Sending && !d.Recognizing &&
+				(d.Voice == nil || !d.Voice.Recording) && local.draft == "" && ui.Button(c.Key("resume"), i18n.T("Resume task")).Clicked() {
+				actions.continueTask(task.ID)
+			}
 		})
 		return
 	}

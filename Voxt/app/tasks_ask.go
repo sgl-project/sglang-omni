@@ -211,6 +211,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 // commands on the PATH. Compared without case, as APFS names are.
 var taskRunsPlaces = []string{
 	"library/launchagents/", ".ssh/", ".config/autostart/", ".config/fish/", ".config/git/", "bin/", ".local/bin/",
+	".cargo/bin/", "go/bin/", ".nvm/versions/node/", ".pyenv/versions/",
 	".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".gitconfig",
 }

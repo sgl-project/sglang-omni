@@ -147,6 +147,16 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	run, id := item.run, item.snap.ID
 	computer, remember, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskExtension
 	rests := !item.snap.State.Busy()
+	// A click on Resume has no new words from the user. Check the
+	// original request again, but only send the generated continuation.
+	browserWords := words
+	var resume []harness.ResumeTools
+	if rests && !item.sglive && a.tasks.sendingDraft == "" {
+		if said := item.lastSaid(); len(said) > 0 {
+			browserWords = said[0]
+			resume = []harness.ResumeTools{harness.ResumeToolsFor(browserWords)}
+		}
+	}
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
 	// A turn could finish while the new baseline is being read.
@@ -180,11 +190,15 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 		var cfg harness.Config
 		var err error
 		var missingFolder bool
+		var browserProblem string
+		if rests && !item.sglive {
+			browserProblem = harness.BrowserProblem(browserWords, computer, extension)
+		}
 		if bound {
 			st, statErr := os.Stat(item.dir)
 			missingFolder = statErr != nil || !st.IsDir()
 		}
-		if missingFolder {
+		if missingFolder || browserProblem != "" {
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
@@ -243,7 +257,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 					again = app.PID // the app can have been restarted since the user spoke
 				}
 				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
-				err = item.run.SayWithBackup(words, context, backupDir)
+				err = item.run.SayWithBackup(words, context, backupDir, resume...)
 			}
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
@@ -263,6 +277,8 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 						msg += " " + i18n.T("To use the default folder, choose “Make it a new task”.")
 					}
 					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
+				} else if browserProblem != "" {
+					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Warn: true, Progress: -1}
 				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
@@ -477,4 +493,19 @@ func taskContext(selection taskSelection) string {
 		note += fmt.Sprintf("; only its first %d characters, the rest was cut off", taskSelectionRunes)
 	}
 	return "Text selected " + where + " (" + note + "):\n" + selection.Text
+}
+
+func taskBrowserHint(problem string) string {
+	var msg string
+	switch problem {
+	case "disabled":
+		return i18n.T("Turn on “Control Mac apps and browsers” in Task settings, then resend.")
+	case "isolated":
+		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Task settings.")
+	case "missing":
+		msg = i18n.T("Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.")
+	case "readonly":
+		msg = i18n.T("The Chrome extension can only read one new tab at an HTTPS URL without query parameters. Turn off extension mode for isolated browsing and approved actions.")
+	}
+	return msg + " " + i18n.T("Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.")
 }
