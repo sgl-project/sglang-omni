@@ -13,6 +13,7 @@ from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -53,6 +54,8 @@ class FunCosyVoice3ModelRunner(ModelRunner):
     model: FunCosyVoice3SGLangModel
     # The DSpark worker verifies against this runner's own sampler, penalty included.
     speculative_repetition_penalty_owner = "draft_worker"
+    # The worker keeps every request's sampling state on the device.
+    supports_speculative_async_decode: bool = True
 
     def __init__(
         self,
@@ -373,6 +376,27 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             else:
                 pass
             self.append_speech_code(sched_req, token_id)
+
+    def after_speculative_step(
+        self,
+        batch: ScheduleBatch,
+        *,
+        is_prefill: bool,
+        num_draft_tokens: int,
+        verify_layout: RaggedVerifyLayout | None = None,
+    ) -> None:
+        # DFlash rebuilds the host lengths from committed KV counts before the next decode.
+        if (
+            not is_prefill
+            and not batch.enable_overlap
+            and batch.forward_mode.is_decode()
+            and current_platform.is_cuda()
+            and not self.tp_worker.model_runner.attn_backend.needs_cpu_seq_lens
+        ):
+            batch.seq_lens_cpu = None
+            batch.seq_lens_sum = None
+        else:
+            pass
 
     def on_speculative_tokens(
         self, scheduler_request: SchedulerRequest, token_ids: list[int]
