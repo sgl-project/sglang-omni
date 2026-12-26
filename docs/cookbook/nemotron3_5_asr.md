@@ -88,8 +88,8 @@ timestamp:
   "task": "transcribe",
   "language": "en-US",
   "duration": 4.62,
-  "text": "...",
-  "segments": [{"id": 0, "start": 0.0, "end": 4.62, "text": "..."}],
+  "text": "How many cars are there in the picture?",
+  "segments": [{"id": 0, "start": 0.0, "end": 4.62, "text": "How many cars are there in the picture?"}],
   "usage": {"type": "duration", "seconds": 5}
 }
 ```
@@ -98,13 +98,17 @@ With `language=auto`, `language` is present only when the model emits one
 unambiguous locale tag. `response_format=text` returns the transcript alone,
 and `json` returns `text` and `usage`.
 
-The Python client and the SSE delta stream in
-[ASR Model Usage](../basic_usage/asr.md#use-python) work as written after one
-substitution: replace the `model` value `Qwen/Qwen3-ASR-1.7B` with
-`nvidia/nemotron-3.5-asr-streaming-0.6b`. Setting `stream=true` streams the
-response to a complete uploaded file and accepts only the `json` and `text`
-formats. It does not select native PCM input; for live audio, use
-[Native Streaming](#native-streaming).
+To run the Python and SSE examples in
+[ASR Model Usage](../basic_usage/asr.md#use-python), replace
+`Qwen/Qwen3-ASR-1.7B` with `nvidia/nemotron-3.5-asr-streaming-0.6b`.
+
+For SSE, set `stream=true` and change `response_format` from
+`verbose_json` to `json` or `text`.
+
+Read the final transcript from the `text` field of `transcript.text.done`,
+even if no `transcript.text.delta` events arrive.
+
+For live PCM input, use [Native Streaming](#native-streaming).
 
 ## Request Parameters
 
