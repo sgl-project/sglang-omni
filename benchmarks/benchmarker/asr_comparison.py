@@ -96,6 +96,9 @@ def read_run(directory, concurrency):
     ):
         if key in options:
             settings[key] = options[key]
+    # A sweep saves null for one warmup per slot, while a single load saves the count.
+    if "warmup" in settings and settings["warmup"] is None:
+        settings["warmup"] = concurrency
     return rows, fingerprint, settings
 
 
