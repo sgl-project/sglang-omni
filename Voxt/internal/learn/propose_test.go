@@ -208,6 +208,11 @@ func TestEditToSuggestion(t *testing.T) {
 		{name: "a Chinese time changed", inserted: "在下午三点开会", baseline: "在下午三点开会", end: "在下午四点开会"},
 		{name: "only written on", inserted: "hello there", baseline: "hello there", end: "hello there and more"},
 		{name: "outside the inserted text", inserted: "dictated", baseline: "typed\ndictated", end: "typed Edited\ndictated"},
+		{name: "rewriting clauses around an unchanged English term",
+			inserted: "开源贡献能够提供 benchmark，提供评估方法", baseline: "开源贡献能够提供 benchmark，提供评估方法",
+			end: "开源贡献 PR 能够提供 benchmark，说明评估方法，解释原因"},
+		{name: "two corrections across a comma", inserted: "use Reddis, try Dockor", baseline: "use Reddis, try Dockor", end: "use Redis, try Docker"},
+		{name: "single correction beside a comma", inserted: "部署Queen，再测试", baseline: "部署Queen，再测试", end: "部署Qwen，再测试", term: "Qwen", heard: "Queen"},
 		{name: "the whole sentence rewritten", inserted: "short note", baseline: "short note", end: "a completely different long paragraph about other things"},
 		{name: "case only", inserted: "use voxt", baseline: "use voxt", end: "use Voxt"},
 	} {

@@ -308,12 +308,12 @@ func directTerm(before, after string) (term, heard string) {
 	return term, heard
 }
 
-// termLike is 1.x's rule: 2–48 characters on one line, no sentence
+// termLike accepts 2–48 characters on one line, no internal commas or sentence
 // punctuation, at most four words, with Latin letters or digits, or a
 // single word of at most eight Han characters.
 func termLike(text string) bool {
 	rs := []rune(text)
-	if len(rs) < 2 || len(rs) > maxTermRunes || strings.ContainsAny(text, "\n。！？；") {
+	if len(rs) < 2 || len(rs) > maxTermRunes || strings.ContainsAny(text, "\n,，。！？；") {
 		return false
 	}
 	parts := strings.Fields(text)
