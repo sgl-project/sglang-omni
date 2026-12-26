@@ -105,7 +105,7 @@ def test_clean_dry_run_does_not_modify_manifest(repo: Path) -> None:
     assert not (repo / ".pyproject.rocm.bak").exists()
 
 
-def test_partial_staging_backup_is_discarded(repo: Path) -> None:
+def test_a_partial_staging_backup_is_discarded(repo: Path) -> None:
     staging = repo / ".pyproject.rocm.bak.tmp"
     staging.write_text("partial backup")
 
@@ -133,7 +133,7 @@ def test_second_run_refuses_while_lock_is_held(repo: Path) -> None:
     assert not (repo / ".pyproject.rocm.bak").exists()
 
 
-def test_term_during_install_restores_manifest_and_exits(repo: Path) -> None:
+def test_term_restores_the_manifest_and_exits(repo: Path) -> None:
     result = run_installer(
         repo,
         "--skip-device-check",
@@ -233,7 +233,7 @@ def test_missing_sglang_is_rejected(repo: Path) -> None:
     assert "would run" not in result.stdout
 
 
-def test_valid_extra_is_accepted(repo: Path) -> None:
+def test_supported_extras_are_preserved_as_one_argument(repo: Path) -> None:
     result = run_installer(repo, "--check", "--extras", "audar-tts")
 
     assert result.returncode == 0, result.stderr
@@ -264,7 +264,7 @@ def test_missing_extra_value_is_rejected(repo: Path) -> None:
         (None, ("sglang-kernel", "0.4.11"), ("aiter", "0.1.0"), 1),
     ],
 )
-def test_device_free_precheck_validates_torch_kernel_and_aiter_metadata(
+def test_device_free_precheck_uses_metadata(
     monkeypatch: pytest.MonkeyPatch,
     torch_version: str | None,
     kernel_dist: tuple[str, str] | None,
@@ -296,7 +296,7 @@ def test_device_free_precheck_validates_torch_kernel_and_aiter_metadata(
     assert result.value.code == expected_exit
 
 
-def test_rocm_manifest_registers_default_entry_points() -> None:
+def test_the_rocm_manifest_registers_the_default_entry_points() -> None:
     """Keep ROCm plugin entry points aligned with the default manifest."""
     default_entry_points, rocm_entry_points = (
         tomllib.loads(Path(manifest).read_text())["project"]["entry-points"]
@@ -306,7 +306,7 @@ def test_rocm_manifest_registers_default_entry_points() -> None:
     assert rocm_entry_points == default_entry_points
 
 
-def test_rocm_manifest_requires_default_silero_vad() -> None:
+def test_the_rocm_manifest_requires_the_default_silero_vad() -> None:
     """Keep silero-vad bounds aligned with the default manifest."""
     default_requirement, rocm_requirement = (
         [
