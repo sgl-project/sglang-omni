@@ -71,6 +71,8 @@ struct MeaningShapeTests {
         ("先别发，改成 POST，不是 PUT，可以吗。", "先别发，改成 POST，不是 PUT，可以吗？"),
         ("明天下午三点，不，改成四点，会议室 B。", "明天下午4点，会议室B。"),
         ("明天下午三点不改成四点了，还是三点。", "明天下午3点不改成4点了，还是3点。"),
+        // The 1.7B writes a question mark before the correction.
+        ("明天下午三点？不，改成四点。会议室B。", "明天下午四点，会议室B。"),
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST而非PUT，可以吗？"),
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，PUT不行，可以吗？"),
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，不要PUT，可以吗？"),

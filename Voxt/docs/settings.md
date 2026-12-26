@@ -154,7 +154,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
 | `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | A screenshot of the window |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Ask |
+| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Rewrite |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
@@ -214,7 +214,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|---|
 | `overlay.position` | string | `bottom` | `bottom`, `top` (else `bottom`) | Position |
 | `overlay.margin` | number | `96` | 0–400 points (clamped) | Distance from the edge. A document with the default of a while, `top` and `152`, loads as `bottom` and `96` |
-| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Ask are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
+| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Rewrite are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
 | `panel.last` | string | absent | the screen dragged on last; a screen without a place of its own takes this one’s | As above |
 | `overlay.opacity` | number | `0.8` | 0.5–1 (clamped) | Opacity |
 | `overlay.radius` | number | `16` | 0–40 points (clamped) | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -231,7 +231,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|
 | `features.transcribe.hotkeys` | array of shortcuts | `[{"keys": "RightOption", "trigger": "tap"}]` | Transcribe |
 | `features.translate.hotkeys` | array of shortcuts | `[{"keys": "RightOption+Shift", "trigger": "tap"}]` | Translate |
-| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Ask |
+| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Rewrite |
 | `features.meeting.hotkeys` | array of shortcuts | absent (none) | Start or end a meeting |
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
@@ -288,7 +288,7 @@ The changed files list offers **Show in Finder** for executables, .command scrip
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -322,7 +322,7 @@ Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 | `asr` | string | `""` | Speech model (see above) |
 | `llm` | string | `""` | Language model (see above) |
 | `prompt` | string | `""` | Your rules: added to the built-in prompt |
-| `showCard` | bool | `false`; Rewrite `true` | In this file only: Settings → How it works lists it once changed. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. A document written before `panel` starts at the default |
+| `showCard` | bool | `false`; Rewrite `true` | Settings → Transcribe, Translate or Rewrite → Show the result in a card. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. |
 
 And their own fields:
 
@@ -334,6 +334,8 @@ And their own fields:
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Settings → Transcribe → When it polishes → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | Settings → Transcribe → When it polishes → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
+| `features.transcribe.omitTrailingPeriod` | bool | `false` | | Formatting → Omit trailing period (strips one isolated trailing declarative period; preserves ellipses, questions, exclamations, abbreviations, and protected spans) |
+| `features.transcribe.chineseSpacing` | string | `""` (`"latin"`) | `"off"`, `"latin"`, `"latin_and_digits"` | Formatting → Auto-space English & numbers (empty resolves to `"latin"`; skips Japanese Kana and non-Han scripts) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Settings → Transcribe → Say a word to stop |
 | `features.translate.target` | string | `""` | a language code; `""` = the first of `general.otherLanguages`, else English, or Chinese when the main language is English | Translate into |
 | `features.translate.cleanup` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -519,13 +521,10 @@ These are only in the settings file: every setting taken out of the window is he
 | `appearance.openingMillis` | Opening speed | `2000`; `3000`, `1000` |
 | `overlay.liveLines` | Live text on several lines | `true`; `false` is one line |
 | `features.returnFinishes` | Return finishes recording | `true` |
-| `features.transcribe.showCard` | Transcribe shows a card | `false` |
-| `features.translate.showCard` | Translate shows a card | `false` |
-| `features.rewrite.showCard` | Ask shows a card | `true` |
 | `features.strictShortcuts` | Strict shortcuts | `false` |
 | `features.translate.cleanup` | Basic clean-up for Translate | `true` |
-| `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |
-| `features.rewrite.polishInstruction` | Polish what you say to Ask | `true` |
+| `features.rewrite.cleanup` | Clean up what you say to Rewrite | `true` |
+| `features.rewrite.polishInstruction` | Polish what you say to Rewrite | `true` |
 | `features.meeting.presentationSeconds` | Longest caption in Subtitles | `0` (3); `3`, `5`, `8` |
 | `features.translate.fallback` | Translate asks first | `""` (none); a language model id |
 | `features.tasksOn` | Show Tasks | `true`; `false` hides Tasks after a restart |

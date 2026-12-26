@@ -14,7 +14,7 @@ type settingsExperimentalLocalUI struct {
 // labSessions are the rows of Ask's Sessions, in Experiments.
 func labSessions(c *ui.Context, state settingsExperimentalViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	title := i18n.T("Sessions")
-	settingRowNoteTip(c, "ex-sessions", title, i18n.T("Each session keeps its own card and conversation. The session row on the card, the Ask card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the menu bar lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart."), i18n.T("Keep each card’s conversation in the menu bar and Dock"), func() {
+	settingRowNoteTip(c, "ex-sessions", title, i18n.T("Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the menu bar lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart."), i18n.T("Keep each card’s conversation in the menu bar and Dock"), func() {
 		if toggle(c.Key("ex-sessions-switch"), &local.sessionsOn).Label(title).Changed() {
 			actions.setSessionsOn(local.sessionsOn)
 		}

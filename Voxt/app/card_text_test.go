@@ -88,7 +88,7 @@ func TestCardsShareTheirMark(t *testing.T) {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(src), "voiceModeTile(") != want || strings.Contains(string(src), ".Size(layout.CardIcon, layout.CardIcon).TextColor(") {
-			t.Errorf("%s: only Ask should show the mode badge", file)
+			t.Errorf("%s: only Rewrite should show the mode badge", file)
 		}
 	}
 }

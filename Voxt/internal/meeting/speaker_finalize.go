@@ -13,15 +13,45 @@ import (
 )
 
 func mtdSpeaker(speaker string) string {
-	n, ok := strings.CutPrefix(speaker, "S")
-	if !ok {
+	trimmed := strings.TrimSpace(speaker)
+	if trimmed == "" {
 		return ""
 	}
-	id := "s" + strings.TrimLeft(n, "0")
-	if speakerNumber(id) == 0 {
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(trimmed, "SPEAKER_") {
+		if n, err := strconv.Atoi(trimmed[len("SPEAKER_"):]); err == nil && n >= 0 {
+			return fmt.Sprintf("s%d", n+1)
+		}
+	}
+	for _, prefix := range []string{"speaker_", "speaker-", "speaker "} {
+		if strings.HasPrefix(lower, prefix) {
+			if n, err := strconv.Atoi(lower[len(prefix):]); err == nil && n >= 0 {
+				if n == 0 {
+					n = 1
+				}
+				return fmt.Sprintf("s%d", n)
+			}
+		}
+	}
+	if strings.HasPrefix(lower, "s") && len(lower) > 1 {
+		if n, err := strconv.Atoi(lower[1:]); err == nil && n > 0 {
+			return fmt.Sprintf("s%d", n)
+		}
 		return ""
 	}
-	return id
+	if n, err := strconv.Atoi(lower); err == nil && n >= 0 {
+		if n == 0 {
+			n = 1
+		}
+		return fmt.Sprintf("s%d", n)
+	}
+	if len(trimmed) == 1 {
+		u := strings.ToUpper(trimmed)[0]
+		if u >= 'A' && u <= 'Z' {
+			return fmt.Sprintf("s%d", int(u-'A'+1))
+		}
+	}
+	return ""
 }
 
 // mtdLabel is a global speaker in the prompt's own format (s2 -> S02), so

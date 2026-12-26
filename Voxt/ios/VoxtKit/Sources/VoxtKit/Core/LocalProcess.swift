@@ -98,11 +98,25 @@ public struct LocalProcessCore: CoreService {
             try Task.checkCancellation()
             answers.append(try await model.answer(part))
         }
+        // A part of only fillers ("Oh." after a pause) may go; a take of nothing else keeps its words.
+        if answers.contains(where: { $0.error == nil && $0.finishReason == "stop" }) {
+            for i in answers.indices where answers[i].error == "refused: empty answer: filler" {
+                answers[i] = LocalAnswer(text: "<output></output>", finishReason: "stop")
+            }
+        }
         try Task.checkCancellation()
         var result = try await base.finalize(FinalizeRequest(request: request, digest: digest, answers: answers))
         result.local = LocalOutcome(source: Self.source(answers, degraded: result.degraded == true),
-                                    skip: Self.skip(answers, degraded: result.degraded == true))
+                                    skip: Self.skip(answers, degraded: result.degraded == true), why: Self.why(answers))
         return result
+    }
+
+    static func why(_ answers: [LocalAnswer]) -> String? {
+        let all = answers.compactMap { a in
+            a.error.map { String(($0.hasPrefix("refused: ") ? $0.dropFirst(9) : $0[...]).prefix { $0 != ":" }.prefix(60)) }
+                ?? (a.finishReason == "stop" ? nil : "finish " + a.finishReason)
+        }
+        return all.isEmpty ? nil : all.joined(separator: "; ")
     }
 
     /// H4: why the text is not the full clean-up, from the first part that was not cleaned; nil when every part was.

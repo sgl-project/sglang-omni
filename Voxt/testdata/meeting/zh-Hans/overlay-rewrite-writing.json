@@ -37,7 +37,7 @@
     "card": {
       "id": "shot29",
       "kind": "rewrite",
-      "title": "提问",
+      "title": "改写",
       "target_name": "Slack",
       "thinking": {},
       "size_step": 0,

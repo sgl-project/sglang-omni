@@ -143,7 +143,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 			openModels.Text, openModels.Note = translator.T("Translate can’t hear you yet"), translator.T("It still translates text you select. Download a speech model to speak")
 			openModels.Warning = false
 		case hotkey.Rewrite:
-			openModels.Text, openModels.Note = translator.T("Ask needs a speech model"), translator.T("Download one, and your voice stays on this device")
+			openModels.Text, openModels.Note = translator.T("Rewrite needs a speech model"), translator.T("Download one, and your voice stays on this device")
 		default:
 			openModels.Text, openModels.Note = translator.T("Transcribe needs a speech model"), translator.T("Download one, and your voice stays on this device")
 		}
@@ -156,7 +156,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 			setUpLLM.Text, setUpLLM.Note = translator.T("Translate needs an AI service"), translator.T("Connect one, and it works here and for your dictation")
 			state.Before = append(state.Before, setUpLLM)
 		case hotkey.Rewrite:
-			setUpLLM.Text, setUpLLM.Note = translator.T("Ask needs an AI service"), translator.T("Connect one, and it works here and for your dictation")
+			setUpLLM.Text, setUpLLM.Note = translator.T("Rewrite needs an AI service"), translator.T("Connect one, and it works here and for your dictation")
 			state.Before = append(state.Before, setUpLLM)
 		}
 	}
@@ -164,7 +164,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 	case hotkey.Translate:
 		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Translate"), translator.T("AI service for Translate")
 	case hotkey.Rewrite:
-		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Ask"), translator.T("AI service for Ask")
+		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Rewrite"), translator.T("AI service for Rewrite")
 	default:
 		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Transcribe"), translator.T("AI service for Transcribe")
 	}

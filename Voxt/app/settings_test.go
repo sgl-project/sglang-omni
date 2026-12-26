@@ -76,7 +76,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 func TestShortcutsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/shortcuts")
-	for _, s := range []string{"Transcribe", "Translate", "Ask", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
+	for _, s := range []string{"Transcribe", "Translate", "Rewrite", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
 		if !has(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
