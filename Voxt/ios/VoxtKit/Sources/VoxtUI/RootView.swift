@@ -215,10 +215,16 @@ public struct RootView: View {
                 )
                 .voxtThemed()
             case .reselectSpeech:
-                ActiveSpeechPickerSheet(model: model)
+                ActiveSpeechPickerSheet(
+                    model: model,
+                    headerNotice: L("Select a configured speech model before recording, or switch to Apple Speech.")
+                )
                     .voxtThemed()
             case .reselectLanguage:
-                ActiveLanguagePickerSheet(model: model)
+                ActiveLanguagePickerSheet(
+                    model: model,
+                    headerNotice: L("Select a configured language model before recording, or turn off cleanup.")
+                )
                     .voxtThemed()
             }
         }

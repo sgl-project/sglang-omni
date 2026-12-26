@@ -790,7 +790,6 @@
 "Refresh summary" = "सारांश रिफ़्रेश करें";
 "Regenerate" = "फिर से बनाएँ";
 "Regenerate summary" = "सारांश फिर से बनाएँ";
-"Region" = "क्षेत्र";
 "Remote speech service" = "रिमोट वाक् सेवा";
 "Remove On-Device ANE?" = "डिवाइस पर ANE हटाएँ?";
 "Remove provider" = "प्रदाता हटाएँ";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "सारांश के लिए कोई भाषा मॉडल कॉन्फ़िगर नहीं है।";
 "No language model is configured." = "कोई भाषा मॉडल कॉन्फ़िगर नहीं है।";
 "Unsupported language model auth: %@" = "असमर्थित भाषा मॉडल प्रमाणीकरण: %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "रिकॉर्डिंग से पहले कोई कॉन्फ़िगर किया गया स्पीच मॉडल चुनें या Apple Speech पर स्विच करें।";
+"Select a configured language model before recording, or turn off cleanup." = "रिकॉर्डिंग से पहले कोई कॉन्फ़िगर किया गया भाषा मॉडल चुनें या क्लीनअप बंद करें।";
+"No speech models are enabled for this provider yet." = "इस प्रदाता के लिए अभी कोई स्पीच मॉडल सक्षम नहीं है।";
+"No language models are enabled for this provider yet." = "इस प्रदाता के लिए अभी कोई भाषा मॉडल सक्षम नहीं है।";
+"Select your account region" = "अपने खाते का क्षेत्र चुनें";
+"Select your account region before saving." = "सेव करने से पहले अपने खाते का क्षेत्र चुनें।";
+"Select provider" = "प्रदाता चुनें";
+"Select a provider first" = "पहले प्रदाता चुनें";

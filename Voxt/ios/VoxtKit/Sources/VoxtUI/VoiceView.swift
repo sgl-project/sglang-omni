@@ -247,15 +247,26 @@ struct VoiceView: View {
     }
 
     private var compactPipelineBar: some View {
-        HStack(spacing: 4) {
+        let speechUnconfigured = model.settings.speech.engine == .remote && !model.isActiveSpeechModelConfigured
+        let languageUnconfigured = model.settings.transcribe.cleanup && !model.settings.speech.hasLocalCleanupActive && !model.isActiveLanguageModelConfigured
+        return HStack(spacing: 4) {
             Button {
                 VoxtHaptics.selection()
                 showingSpeechPicker = true
             } label: {
                 Text(model.speechDisplayName)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .font(.system(size: 11.5, weight: speechUnconfigured ? .semibold : .medium))
+                    .foregroundStyle(speechUnconfigured ? theme.colors.textSecondary.color : theme.colors.textPrimary.color)
                     .lineLimit(1)
+                    .padding(.horizontal, speechUnconfigured ? 6 : 0)
+                    .padding(.vertical, speechUnconfigured ? 2 : 0)
+                    .overlay {
+                        if speechUnconfigured {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                                .foregroundStyle(theme.colors.border.color)
+                        }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("voice.pipeline.speech")
@@ -269,9 +280,18 @@ struct VoiceView: View {
                 showingLanguagePicker = true
             } label: {
                 Text(model.pipelineLanguageName(session.feature))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: languageUnconfigured ? .semibold : .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .lineLimit(1)
+                    .padding(.horizontal, languageUnconfigured ? 6 : 0)
+                    .padding(.vertical, languageUnconfigured ? 2 : 0)
+                    .overlay {
+                        if languageUnconfigured {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                                .foregroundStyle(theme.colors.border.color)
+                        }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("voice.pipeline.language")

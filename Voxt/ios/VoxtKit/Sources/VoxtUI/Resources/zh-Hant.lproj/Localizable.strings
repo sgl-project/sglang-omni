@@ -790,7 +790,6 @@
 "Refresh summary" = "更新紀要";
 "Regenerate" = "重生成";
 "Regenerate summary" = "重新生成紀要";
-"Region" = "連線區域";
 "Remote speech service" = "遠端語音辨識服務";
 "Remove On-Device ANE?" = "移除本機 ANE？";
 "Remove provider" = "移除提供方";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "尚未設定用於產生摘要的語言模型。";
 "No language model is configured." = "尚未設定語言模型。";
 "Unsupported language model auth: %@" = "不支援的語言模型驗證方式：%@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "開始錄音前請先選定一個已設定憑證的語音辨識模型，或切換為 Apple Speech。";
+"Select a configured language model before recording, or turn off cleanup." = "開始錄音前請先選定一個已設定憑證的語言模型，或關閉整理。";
+"No speech models are enabled for this provider yet." = "此提供方下尚未啟用任何語音辨識模型。";
+"No language models are enabled for this provider yet." = "此提供方下尚未啟用任何語言模型。";
+"Select your account region" = "選擇帳號所屬區域";
+"Select your account region before saving." = "儲存前請先選擇帳號所屬區域。";
+"Select provider" = "選擇提供方";
+"Select a provider first" = "請先選擇提供方";

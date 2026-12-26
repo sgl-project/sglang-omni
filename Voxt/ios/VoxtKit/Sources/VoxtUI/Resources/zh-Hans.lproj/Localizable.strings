@@ -790,7 +790,6 @@
 "Refresh summary" = "刷新总结";
 "Regenerate" = "重生成";
 "Regenerate summary" = "重新生成总结";
-"Region" = "接入区域";
 "Remote speech service" = "远程语音识别服务";
 "Remove On-Device ANE?" = "移除本机 ANE？";
 "Remove provider" = "移除提供方";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "尚未配置用于生成摘要的语言模型。";
 "No language model is configured." = "尚未配置语言模型。";
 "Unsupported language model auth: %@" = "不支持的语言模型鉴权方式：%@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "开始录音前请先选定一个已配置凭证的语音识别模型，或切换为 Apple Speech。";
+"Select a configured language model before recording, or turn off cleanup." = "开始录音前请先选定一个已配置凭证的语言模型，或关闭整理。";
+"No speech models are enabled for this provider yet." = "此提供方下暂未启用任何语音识别模型。";
+"No language models are enabled for this provider yet." = "此提供方下暂未启用任何语言模型。";
+"Select your account region" = "选择账号所属区域";
+"Select your account region before saving." = "保存前请先选择账号所属区域。";
+"Select provider" = "选择提供方";
+"Select a provider first" = "请先选择提供方";

@@ -790,7 +790,6 @@
 "Refresh summary" = "Обновить итоги";
 "Regenerate" = "Пересоздать";
 "Regenerate summary" = "Пересоздать итоги";
-"Region" = "Регион";
 "Remote speech service" = "Удалённый речевой сервис";
 "Remove On-Device ANE?" = "Удалить локальный ANE?";
 "Remove provider" = "Удалить провайдера";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "Не настроена языковая модель для сводок.";
 "No language model is configured." = "Языковая модель не настроена.";
 "Unsupported language model auth: %@" = "Неподдерживаемая авторизация языковой модели: %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "Перед записью выберите настроенную речевую модель или переключитесь на Apple Speech.";
+"Select a configured language model before recording, or turn off cleanup." = "Перед записью выберите настроенную языковую модель или выключите очистку.";
+"No speech models are enabled for this provider yet." = "Для этого провайдера пока не включены речевые модели.";
+"No language models are enabled for this provider yet." = "Для этого провайдера пока не включены языковые модели.";
+"Select your account region" = "Выберите регион аккаунта";
+"Select your account region before saving." = "Перед сохранением выберите регион аккаунта.";
+"Select provider" = "Выбрать провайдер";
+"Select a provider first" = "Сначала выберите провайдер";

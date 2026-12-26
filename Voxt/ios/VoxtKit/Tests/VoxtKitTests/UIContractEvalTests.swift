@@ -209,4 +209,34 @@ struct UIContractEvalTests {
         #expect(noticeSlice.contains(".lineLimit(nil)"))
         #expect(noticeSlice.contains(".textSelection(.enabled)"))
     }
+
+    @Test func zeroDefaultUIContractsForPickerRegionOnboardingAndVoice() throws {
+        let uiDir = Self.uiSourcesURL()
+
+        let picker = try String(contentsOf: uiDir.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        #expect(!picker.contains("max(visibleModels.count, 1)"))
+        #expect(!picker.contains("remoteSpeechRow(account: account, slotID: slotID, modelID: \"\")"))
+        #expect(!picker.contains("remoteLanguageRow(account: account, slotID: slotID, modelID: \"\")"))
+        #expect(!picker.contains("model.speechPreset?.defaultModel"))
+        #expect(!picker.contains("model.preset?.defaultModel"))
+        #expect(picker.contains("var headerNotice: String? = nil"))
+
+        let providers = try String(contentsOf: uiDir.appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
+        #expect(!providers.contains("AIProviderRegion.defaultRegion()"))
+        #expect(!providers.contains("private var selectedRegion: AIProviderRegion = .defaultRegion()"))
+        #expect(providers.contains("private var selectedRegion: AIProviderRegion? = nil"))
+        #expect(!providers.contains("Suggested"))
+
+        let onboarding = try String(contentsOf: uiDir.appendingPathComponent("OnboardingView.swift"), encoding: .utf8)
+        #expect(!onboarding.contains("selectedPreset?.defaultModel"))
+        #expect(onboarding.contains("L(\"Select provider\")"))
+        #expect(onboarding.contains("L(\"Select a provider first\")"))
+
+        let root = try String(contentsOf: uiDir.appendingPathComponent("RootView.swift"), encoding: .utf8)
+        #expect(root.contains("headerNotice:"))
+
+        let voice = try String(contentsOf: uiDir.appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+        #expect(voice.contains("speechUnconfigured"))
+        #expect(voice.contains("languageUnconfigured"))
+    }
 }
