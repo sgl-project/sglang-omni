@@ -20,7 +20,7 @@ func TestPageEntries(t *testing.T) {
 		{"/settings/how-it-works", []string{"Dictionary", "Personal dictionary", "About the speech"}},
 		{"/settings/transcribe", []string{"Speech model", "AI service", "Rules for Transcribe", "Dictionary", "Test"}},
 		{"/settings/translate", []string{"Speech model", "AI service", "Rules for Translate", "Dictionary", "Test"}},
-		{"/settings/rewrite", []string{"Speech model", "AI service", "Rules for Ask", "Dictionary", "Test"}},
+		{"/settings/rewrite", []string{"Speech model", "AI service", "Rules for Rewrite", "Dictionary", "Test"}},
 		{"/settings/meetings", []string{"Speech model", "AI service", "Correction rules", "Dictionary", "Test"}},
 	}
 	for _, filled := range []bool{false, true} {

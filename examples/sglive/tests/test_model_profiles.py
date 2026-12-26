@@ -33,7 +33,12 @@ def anthropic_profile(**params: object) -> ModelProfile:
         ("anthropic/claude-sonnet-5-5", PIXELS),
         ("deepseek-flash", PIXELS),
         ("deepseek-ai/DeepSeek-V4", PIXELS),
-        ("moonshotai/Kimi-K3", PIXELS),
+        (
+            "moonshotai/Kimi-K3",
+            ModelProfile(
+                pixel_coordinates=True, custom_temperature=False, thinking_switch=False
+            ),
+        ),
         ("kimi-k2", ModelProfile()),
         ("gpt-4o", ModelProfile(sglang_extensions=False)),
         ("openai/gpt-4o", ModelProfile(sglang_extensions=False)),

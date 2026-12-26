@@ -1,0 +1,13 @@
+"Ask ${applicationName} about ${window}" = "Demander à ${applicationName} à propos de ${window}";
+"Ask a question about my summary in ${applicationName}" = "Poser une question sur mon résumé dans ${applicationName}";
+"Ask my recent voice memory in ${applicationName}" = "Interroger ma mémoire vocale récente dans ${applicationName}";
+"Get my latest summary from ${applicationName}" = "Obtenir mon dernier résumé depuis ${applicationName}";
+"Get my latest transcript from ${applicationName}" = "Obtenir ma dernière transcription depuis ${applicationName}";
+"Record a voice note in ${applicationName}" = "Enregistrer un mémo vocal dans ${applicationName}";
+"Record with ${applicationName}" = "Enregistrer avec ${applicationName}";
+"Start recording with ${applicationName}" = "Démarrer un enregistrement avec ${applicationName}";
+"Stop recording in ${applicationName}" = "Arrêter l'enregistrement dans ${applicationName}";
+"Summarize my latest recording in ${applicationName}" = "Résumer mon dernier enregistrement dans ${applicationName}";
+"Summarize today's recordings in ${applicationName}" = "Résumer les enregistrements du jour dans ${applicationName}";
+"Toggle recording in ${applicationName}" = "Basculer l'enregistrement dans ${applicationName}";
+"Use ${applicationName} to start recording" = "Utiliser ${applicationName} pour enregistrer";

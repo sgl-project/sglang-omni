@@ -16,7 +16,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * `--vision-base-url`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `--vision-base-url` defaults to `--executor-base-url`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
 
-* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API; `none` turns it off there and keeps the larger limit, which a long typed text needs.
+* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API and for Kimi K3; `none` turns it off there and keeps the larger limit, which a long typed text needs. Voxt's Moonshot preset turns thinking off; Kimi K3 gets `low` in its place.
 
 * `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route.
 

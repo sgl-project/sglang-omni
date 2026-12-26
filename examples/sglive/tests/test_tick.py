@@ -416,8 +416,9 @@ def test_only_a_change_replaces_the_running_task(
                 await asyncio.sleep(0)
             gateway.start_text(words, 0.0)
             heard = gateway.pending
-            while not heard.done() and gateway.task is not heard:
-                await asyncio.sleep(0)
+            async with asyncio.timeout(5):
+                while not heard.done() and gateway.task is not heard:
+                    await asyncio.sleep(0)
             assert not gateway.task.done() and gateway.executor.may_act.is_set()
             assert [event["text"] for event in client.of("task")] == tasks
             assert list(gateway.waiting) == ([words] if route == "other" else [])
