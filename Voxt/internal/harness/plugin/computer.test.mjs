@@ -137,6 +137,7 @@ test('refuse a replacement field that reuses the same ID while acquiring focus',
 });
 
 test('a named browser turn cannot target another app or continue after a refusal', () => {
+    assert.throws(() => program({ app: 'org.example.Notes', action: 'read' }, undefined, { stopped: true }), /new user request/);
     for (const app of ['com.apple.Safari', 'org.mozilla.firefox']) {
         const read = (target, turn) => program({ app: target, action: 'read' }, undefined, turn);
         assert.throws(() => read(app, {}), /explicitly requested/);

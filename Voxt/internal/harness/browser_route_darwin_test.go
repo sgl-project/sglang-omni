@@ -24,11 +24,11 @@ func TestBrowserBridgePreflight(t *testing.T) {
 		mode        os.FileMode
 		words, want string
 	}{
-		{0666, "Check Gmail", "missing"},
-		{0600, "Check Gmail", ""},
+		{0666, "Use Chrome to check Gmail", "missing"},
+		{0600, "Use Chrome to check Gmail", ""},
 		{0600, "Open https://example.org/archive", ""},
-		{0600, "Open https://example.org/ and fill the form", "readonly"},
-		{0600, "用我的 Chrome 归档 Gmail 邮件", "readonly"},
+		{0600, "Open https://example.org/ and do not fill the form", ""},
+		{0600, "用我的 Chrome 查 Gmail，不要发送邮件", ""},
 		{0600, "Check the Gmail API", ""},
 		{0600, "Read the signed-in page", ""},
 	} {

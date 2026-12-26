@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { program } from './computer.mjs';
 import { registerBrowser } from './browser.mjs';
 
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
-    const decisions = [];
+    const decisions = [], turn = {};
     let tool;
     const end = registerBrowser(
         {
@@ -21,6 +22,7 @@ test('browser asks before launch and refuses invalid actions without starting Ch
         },
         (x) => x,
         (x) => x,
+        undefined, undefined, turn,
     );
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
     const open = { url: 'https://example.invalid/', action: 'open', description: 'Test opening a page' };
@@ -35,7 +37,10 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /new user request/);
     await assert.rejects(tool.execute({ ...open, url: open.url + '?retry=1' }, exec), /new user request/);
     assert.equal(decisions.length, 1);
+    assert.throws(() => program({ action: 'read', app: 'org.example.Notes' }, undefined, turn), /new user request/);
     end();
+    await assert.rejects(tool.execute(open, exec), /new user request/);
+    turn.stopped = false; // new user turn
     await assert.rejects(tool.execute(open, exec), /declined/);
     assert.equal(decisions.length, 2);
     assert.equal(decisions[0].reason, 'voxt-browser-action');

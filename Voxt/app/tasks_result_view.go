@@ -19,7 +19,7 @@ type taskResultScroll = ui.ScrollState
 
 type taskResultRow struct {
 	id, title, detail string
-	failed            bool
+	failed, empty     bool
 }
 
 type taskResultActions interface {
@@ -127,6 +127,9 @@ func (e resultEdge) ink(y float32) float32 {
 func taskResultButton(c *ui.Context, row taskResultRow, alpha float32, edge resultEdge) ui.Element {
 	k := tok(c.Theme())
 	status, icon, color := i18n.T("Task completed"), icons.CheckCircle, k.Success
+	if row.empty {
+		status, icon, color = i18n.T("No final reply"), icons.ChatRoundLine, k.Text2
+	}
 	if row.failed {
 		status, icon, color = i18n.T("Task failed"), icons.DangerCircle, k.Danger
 	}

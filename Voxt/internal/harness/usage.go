@@ -19,7 +19,11 @@ type turnUsage struct {
 }
 
 func (u *turnUsage) reserveExceeded(now Snapshot) bool {
-	return u.lastTokens > 0 && u.lastTokens > turnTokenBudget-now.TurnTokens
+	return u.exhausted(now) || u.lastTokens > turnTokenBudget-now.TurnTokens
+}
+
+func (u *turnUsage) exhausted(now Snapshot) bool {
+	return now.TurnTokens >= turnTokenBudget || u.unmetered >= maxUnmeteredResponses
 }
 
 func (s *Session) limitLocked(now *Snapshot) {
@@ -41,9 +45,6 @@ func (s *Session) recordUsageLocked(now *Snapshot, sessionID string, tokens int)
 		s.lastTokens = tokens
 	} else {
 		s.unmetered++
-	}
-	if now.TurnTokens >= turnTokenBudget || s.unmetered >= maxUnmeteredResponses {
-		s.limitLocked(now)
 	}
 }
 

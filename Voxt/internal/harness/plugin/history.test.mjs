@@ -66,7 +66,7 @@ test('keep other files, writes, errors, mixed media, unmatched calls and tiny re
   assert.equal(compactReads(request), request);
 });
 
-test('remove only attested, matching host suffixes from previous turns of this session', () => {
+test('remove only attested host suffixes, including superseded instructions, from previous turns of this session', () => {
   const history = promptHistory();
   const suffix = '\n\nHost formatting rules. 备份开启。';
   const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
@@ -86,7 +86,8 @@ test('remove only attested, matching host suffixes from previous turns of this s
   const result = submit(messages, suffix);
   assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
   assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
-  assert.deepEqual(result.messages.slice(1), messages.slice(1));
+  assert.equal(result.messages[1].content[0].text, '换个设置');
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
   const changed = user('one', 'changed' + suffix);
   assert.equal(submit([changed, last], suffix).messages[0], changed);
   assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
@@ -124,8 +125,8 @@ test('limit earlier file and page results by UTF-8 bytes while keeping the curre
   assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
 });
 
-test('bound old command output and plain replies without changing tool calls or current work', () => {
-  const large = 'x'.repeat(60000);
+test('bound old command output but preserve replies without changing tool calls or current work', () => {
+  const large = '文'.repeat(16385);
   const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: large }] };
   const reply = { role: 'assistant', content: [{ type: 'text', text: large }] };
   const command = id => read(id, large, { command: 'git log' }, 'bash');
@@ -137,9 +138,9 @@ test('bound old command output and plain replies without changing tool calls or 
   assert.deepEqual(messages, original);
   assert.match(projected[2].content[0].text, /command output omitted/);
   assert.equal(projected[2].toolCallId, 'old');
-  assert.match(projected[3].content[0].text, /reply omitted/);
+  assert.equal(projected[3], reply);
   messages.forEach((msg, i) => {
-    if (i !== 2 && i !== 3) assert.equal(projected[i], msg);
+    if (i !== 2) assert.equal(projected[i], msg);
   });
 });
 

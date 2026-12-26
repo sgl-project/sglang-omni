@@ -14,11 +14,11 @@ func TestTaskBrowserPreflight(t *testing.T) {
 	}{
 		{false, false, "Use Firefox to check Gmail", "Turn on"},
 		{true, false, "Check my Chrome tabs", "Isolated Chrome"},
-		{true, true, "Read my Chrome tabs", "only read"},
+		{true, true, "Read my Chrome tabs", "bridge unavailable"},
 		{true, true, "用 Chrome 打开我的订单", "bridge unavailable"},
-		{true, true, "Use Chrome to click Archive", "only read"},
-		{true, true, "Check Gmail", "bridge unavailable"},
-		{true, true, "Open https://example.org/ and click Next", "only read"},
+		{true, true, "Use Chrome to click Archive", "bridge unavailable"},
+
+		{true, true, "Open https://example.org/ and click Next", "bridge unavailable"},
 		{true, true, "打开 https://example.org/?q=x", "only read"},
 	} {
 		a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension = tc.enabled, tc.ext
@@ -29,8 +29,9 @@ func TestTaskBrowserPreflight(t *testing.T) {
 			t.Fatalf("%q: runs %d draft %q problem %+v", tc.words, len(*runs), a.tasksUI.draft, a.tasks.problem)
 		}
 	}
+	send(t, a, tt, "查一下 Gmail 的未读数，不要发送邮件")
 	send(t, a, tt, "请用 Firefox 打开 Outlook 收件箱")
-	if len(*runs) != 1 {
+	if len(*runs) != 2 {
 		t.Fatal("explicit Firefox request was blocked")
 	}
 }

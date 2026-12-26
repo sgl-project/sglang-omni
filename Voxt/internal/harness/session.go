@@ -56,9 +56,10 @@ type Session struct {
 	held     []string // words for that turn
 	passed   int      // how many of the Snapshot's Words dsh was given
 	end      endReason
-	looking  bool // a look is on its way
-	quiet    int  // looks in a row that found nothing running
-	missed   int  // looks in a row that got no answer
+	answer   string // root text after the most recent tool, pending completion
+	looking  bool   // a look is on its way
+	quiet    int    // looks in a row that found nothing running
+	missed   int    // looks in a row that got no answer
 	// After dsh read what the user said while it worked: owed until it
 	// said something, idle until it used a tool.
 	owed, idle bool
@@ -340,6 +341,7 @@ func (s *Session) touch() {
 // begin starts a turn with the user's words, from rest.
 func (s *Session) begin(text, backupDir string) {
 	s.turnUsage = turnUsage{}
+	s.answer = ""
 	s.backupErr = nil
 	s.owed, s.idle, s.nudged, s.passed = false, false, false, 1
 	if backupDir != "" {
@@ -509,7 +511,7 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged {
+	if s.idle && !s.nudged && !s.exhausted(s.Snapshot()) {
 		s.nudged = true
 		s.prompt(goOn)
 		return
@@ -556,8 +558,8 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		}
 		now.State, now.Reason, now.Err, now.Ended = state, reason, err, time.Now()
 		now.Background, now.Retrying = 0, false
-		if n := len(now.Said); n > 0 && state == Waiting {
-			now.Result = now.Said[n-1].Text
+		if state == Waiting {
+			now.Result = s.answer
 		}
 	})
 }

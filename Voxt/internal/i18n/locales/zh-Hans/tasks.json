@@ -1,4 +1,7 @@
 {
+  "No final reply": "未收到最终答复",
+  "Last step · %s": "最后一步 · %s",
+  "Last update · %s": "上次进展 · %s",
   "Turn on “Control Mac apps and browsers” in Task settings, then resend.": "请在任务设置中开启“控制 Mac App 和浏览器”，再重新发送",
   "Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Task settings.": "隔离 Chrome 无法访问个人标签页。只读单页可在任务设置中启用 Chrome 扩展。",
   "Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.": "Chrome 桥接不可用。请连接 Voxt 扩展和原生宿主，或关闭扩展模式以使用隔离 Chrome。",
@@ -341,7 +344,7 @@
   "This turn: %d tokens": "本轮用量：%d tokens",
   "Included from subagents: %d tokens": "其中子代理用量：%d tokens",
   "Conversation total: %d tokens": "对话累计：%d tokens",
-  "Stopped to limit model usage. Continue to start a new token budget for this task.": "为控制模型用量，任务已停止。选择继续即可为本任务开启新一轮用量额度。",
+  "Usage limit reached. Resume with a new budget.": "本轮用量已达上限。恢复任务可开启新一轮额度。",
   "Stopped after repeated attempts made no progress. Check the last step before continuing.": "多次尝试没有进展，任务已停止。请检查最后一步后再继续。",
   "Delete %s and everything inside it without moving it to the Trash?": "直接删除 %s 和里面的全部内容？不会进入废纸篓。",
   "Voxt cannot confirm what this command will do. If unsure, choose Don’t allow.": "这条命令的具体影响无法确认。看不懂时，建议选“不允许”。",

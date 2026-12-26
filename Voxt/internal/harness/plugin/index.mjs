@@ -236,9 +236,8 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-// Remember only prompts attested by the host during this process. A user
-// quoting our instructions, a different backup setting, or history restored
-// from another process must not be mistaken for a redundant host suffix.
+// Strip only previously attested host instructions. A browser choice or
+// backup policy from a prior turn must not compete with the current one.
 export function promptHistory() {
   let current;
   const known = new Map();
@@ -249,26 +248,28 @@ export function promptHistory() {
   function project(request) {
     if (!current?.digest || request.sessionId !== current.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
     const { messages } = request;
-    let projected, suffix;
+    let projected, foundCurrent = false;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
           m.content[0]?.type !== 'text' || typeof m.content[0].text !== 'string') continue;
-      if (suffix && known.get(m.id)?.suffixBytes !== current.suffixBytes) continue;
+      const host = foundCurrent ? known.get(m.id) : current;
+      if (!host) continue;
       const { text } = m.content[0];
-      const digest = createHash('sha256').update(text).digest('hex');
-      if (!suffix) {
-        if (digest !== current.digest) return request;
-        const bytes = Buffer.from(text);
-        if (bytes.length <= current.suffixBytes) return request;
-        suffix = bytes.subarray(-current.suffixBytes).toString();
-        if (!suffix.startsWith('\n\n')) return request;
+      if (createHash('sha256').update(text).digest('hex') !== host.digest) {
+        if (!foundCurrent) return request;
+        continue;
+      }
+      const bytes = Buffer.from(text);
+      const end = bytes.length - host.suffixBytes;
+      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return request;
+      if (!foundCurrent) {
+        foundCurrent = true;
         known.set(m.id, current);
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
       }
-      if (known.get(m.id)?.digest !== digest || !text.endsWith(suffix)) continue;
-      const block = Object.freeze({ ...m.content[0], text: text.slice(0, -suffix.length) });
+      const block = Object.freeze({ ...m.content[0], text: bytes.toString('utf8', 0, end) });
       projected ??= messages.slice();
       projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
     }
@@ -288,11 +289,6 @@ export function compactReads(request) {
     if (!Array.isArray(message?.content)) continue;
     if (message.role === 'assistant') {
       calls.clear();
-      const [reply] = message.content;
-      if (index < current && message.content.length === 1 && reply?.type === 'text' &&
-          typeof reply.text === 'string' && reply.text.length >= 512) {
-        reads.push({ index, text: reply.text, kind: 'reply' });
-      }
       for (const block of message.content) {
         if (block?.type === 'tool-call' && block.id) calls.set(block.id, calls.has(block.id) ? null : block);
       }
@@ -426,7 +422,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     release?.();
     release = undefined;
     if (mode === 'normal') return;
-    const allow = [turn.app ? 'voxt_computer' : mode === 'browser' ? 'voxt_browser' : 'read'];
+    const allow = [turn.app ? 'voxt_computer' : 'voxt_browser', 'read', 'write', 'edit', 'glob', 'grep', 'ask_user_question'];
     release = agent.ctx.tools.restrict({ allow });
   }
   if (computer) ctx.inject(['tools'], async scope => {
@@ -508,8 +504,8 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   const answer = async ({ method, sessionId, text }) => {
     if (method === 'toolset') {
       const request = JSON.parse(text);
-      if (!['browser', 'read', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
-      history.begin(sessionId, request.mode === 'normal' ? request : null);
+      if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
+      history.begin(sessionId, request);
       resetUsage();
       mode = request.mode;
       turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;

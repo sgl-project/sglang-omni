@@ -57,9 +57,8 @@ export function program({ app, action, element, value }, lastRead, turn) {
     if (typeof app !== 'string' || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(app))
         throw Error('Use a macOS bundle ID');
     const browser = /^(?:com\.apple\.safari(?:technologypreview)?|org\.mozilla\.(?:firefox|nightly|aurora))(?:\.|$)/i.test(app);
-    if (turn?.extensionStopped && browser)
-        throw Error('Chrome task stopped. Wait for a new user request before using another browser.');
-    if (turn && (turn.app || browser) && (turn.stopped || turn.app !== app))
+    if (turn?.stopped) throw Error('App or browser access stopped. Wait for a new user request.');
+    if (turn && (turn.app || browser) && turn.app !== app)
         throw Error('Use only the browser explicitly requested for this turn. Wait for a new user request.');
     // A bundle ID cannot distinguish a personal browser from the task profile.
     if (/^(?:com\.google\.chrome|com\.microsoft\.edgemac|com\.brave\.browser|company\.thebrowser\.browser|org\.chromium\.chromium|com\.vivaldi\.vivaldi|com\.operasoftware\.opera(?:gx)?)(?:\.|$)/i.test(app)) throw Error('Use voxt_browser for Chrome (isolated or extension mode)');
@@ -91,9 +90,7 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
         console.error('Optional task browser unavailable');
     }
     // The SDK owns one root conversation. Keep element IDs in its child only.
-    let client,
-        lastRead,
-        running = false;
+    let client, lastRead;
     const close = () => {
         client?.close();
         client = undefined;
@@ -138,18 +135,18 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                     exec.signal.throwIfAborted();
                     return decision === 'allowed-once';
                 };
-                if (running) throw Error('Wait for the previous computer action');
-                running = true;
+                if (turn.busy) throw Error('Wait for the previous computer action');
+                turn.busy = true;
                 try {
                     const previous = lastRead;
                     lastRead = undefined;
                     const code = program(args, previous, turn);
-                    if (turn.app) turn.stopped = true;
+                    turn.stopped = true;
                     if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
                     client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, exec.signal);
-                        if (turn.app) turn.stopped = false;
+                        turn.stopped = false;
                         if (args.action === 'read') lastRead = { app: args.app, tree: result };
                         return result;
                     } catch (error) {
@@ -157,7 +154,7 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                         throw error;
                     }
                 } finally {
-                    running = false;
+                    turn.busy = false;
                 }
             },
         }),

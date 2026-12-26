@@ -67,7 +67,7 @@ func TestTaskStates(t *testing.T) {
 		{harness.Snapshot{State: harness.Stopping}, "Stopping…", toneStop, false, false},
 		{harness.Snapshot{State: harness.Stopped, Result: "Half."}, "Stopped", toneStop, false, true},
 		{harness.Snapshot{State: harness.Waiting, Result: "All."}, "Result ready", toneWait, true, false},
-		{harness.Snapshot{State: harness.Waiting}, "Done", toneWait, false, false},
+		{harness.Snapshot{State: harness.Waiting}, "No final reply", toneWait, false, false},
 		{harness.Snapshot{State: harness.Failed, Result: "Half."}, "Failed", toneFail, false, false},
 	} {
 		if v := cardOf(c.snap); v.Status != c.status || v.Tone != c.tone || (v.Give != "") != c.give || v.CanContinue != c.cont {

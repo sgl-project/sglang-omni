@@ -40,6 +40,8 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "allow", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
 		{name: "limit", tokens: 100000, calls: 1},
+		{name: "final-at-limit", tokens: 100000, calls: 1},
+		{name: "final-over-limit", tokens: 101000, calls: 1},
 		{name: "reserve", tokens: 52000, calls: 1},
 		{name: "unmetered", calls: 25},
 		{name: "read-allow", tokens: 110, calls: 2, outsideRead: true},
@@ -185,11 +187,15 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
-					count := bytes.Count(b, []byte("These standing instructions are not part of my request"))
+					count := bytes.Count(b, []byte("Voxt task guidance."))
 					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
 					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
 						t.Error("incorrect prompt history")
 					}
+					streamDispatchFixture(w, n, "", nil, tc.tokens)
+					return
+				}
+				if strings.HasPrefix(tc.name, "final-") {
 					streamDispatchFixture(w, n, "", nil, tc.tokens)
 					return
 				}
@@ -283,7 +289,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			s.Close()
-			if tc.calls == 2 || tc.name == "long-history" {
+			if tc.calls == 2 || tc.name == "long-history" || strings.HasPrefix(tc.name, "final-") {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
 				}
@@ -363,16 +369,25 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := int(calls.Add(1))
 		var req struct {
-			Tools []struct{ Function struct{ Name string } }
+			Tools    []struct{ Function struct{ Name string } }
+			Messages json.RawMessage
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
+		}
+		if n >= 4 && bytes.Contains(req.Messages, []byte("com.apple.Safari for browsing")) ||
+			n == 7 && bytes.Contains(req.Messages, []byte("org.mozilla.firefox for browsing")) {
+			t.Error("previous browser instructions leaked into the next turn")
 		}
 		want := "voxt_computer"
 		if n == 7 {
 			want = "voxt_browser"
 		}
-		if len(req.Tools) != 1 || req.Tools[0].Function.Name != want {
+		got := map[string]bool{}
+		for _, tool := range req.Tools {
+			got[tool.Function.Name] = true
+		}
+		if len(got) != 7 || !got["grep"] || !got["glob"] || !got[want] || !got["read"] || !got["write"] || !got["edit"] || !got["ask_user_question"] {
 			t.Errorf("request %d: tools %+v", n, req.Tools)
 		}
 		if n <= 6 && n%3 != 0 {
@@ -389,7 +404,7 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 	s := New(Config{Dir: work, Home: sdk, Approve: true, Bare: true, Computer: true, Command: []string{bin}, Verify: VerifyDesktop, BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"}})
 	defer s.Close()
 	deadline := time.After(75 * time.Second)
-	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail"} {
+	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件，保存到 report.md", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail"} {
 		say(t, s, words)
 		denied := false
 		for {

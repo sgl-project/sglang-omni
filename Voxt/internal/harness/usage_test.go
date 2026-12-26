@@ -208,3 +208,18 @@ func TestBrowserReadVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskProgressBeforeToolIsNotFinal(t *testing.T) {
+	s := New(Config{ID: "main"})
+	s.snap.State = Working
+	s.heard("I will check", "main", 10)
+	var e event
+	e.SessionID = "main"
+	e.Event.Type = "tool/call"
+	e.Event.Data.Name = "read"
+	s.take(e)
+	s.rest(Waiting, "", nil)
+	if got := s.Snapshot(); got.Result != "" || len(got.Said) != 1 {
+		t.Fatalf("progress became final: %+v", got)
+	}
+}

@@ -63,7 +63,7 @@ func TestTaskRecovery(t *testing.T) {
 		t.Fatalf("restored: %+v", s)
 	}
 	view := buildTaskViewState(i18n.CurrentTranslator(), b.taskInput(restored, time.Now()))
-	if view.Status != "Result unconfirmed" || view.Lead != "Updated the report." || view.CanInsert || !view.CanContinue || view.Running || view.Note == "" {
+	if view.Status != "Result unconfirmed" || view.Progress != "Last update · Updated the report." || view.Give != "" || s.Result != "" || view.CanInsert || !view.CanContinue || view.Running || view.Note == "" {
 		t.Fatalf("card: %+v", view)
 	}
 	b.continueTask(item.id)
@@ -165,5 +165,50 @@ func TestTaskRecoveryWhileHistoryIsCleared(t *testing.T) {
 	}
 	if a.task("old") != nil {
 		t.Fatal("an outstanding read brought back cleared history")
+	}
+}
+
+func TestTaskProgressIsNotAnAnswer(t *testing.T) {
+	for _, state := range []harness.State{harness.Stopped, harness.Failed, harness.Waiting} {
+		item := taskItem{snap: harness.Snapshot{
+			State: state, StoppedProcesses: state == harness.Stopped, Words: []string{"check"},
+			Steps: []harness.Step{{Tool: "read", Detail: "note.txt", Done: true}},
+			Said:  []harness.Said{{Text: "Checking the file"}},
+		}}
+		saved := item.saved(time.Now())
+		if saved.Message != "" || saved.Progress == "" {
+			t.Fatalf("checkpoint: %+v", saved)
+		}
+		for _, snap := range []harness.Snapshot{item.snap, saved.item().snap} {
+			v := buildTaskViewState(i18n.CurrentTranslator(), taskStateInput{Snapshot: snap, CanInsert: true})
+			if state == harness.Stopped && v.Note == "" {
+				t.Fatal("missing process status")
+			}
+			if v.Give != "" || v.CanInsert || v.Progress != "Last update · Checking the file" || v.Step == "" || snap.Result != "" {
+				t.Fatalf("card: %+v", v)
+			}
+		}
+	}
+	old := savedTask{State: harness.Stopped, Message: "Working"}.item()
+	if old.snap.Result != "" || len(old.snap.Said) != 1 {
+		t.Fatal("legacy progress treated as a result")
+	}
+}
+
+func TestTaskResumeFromStoppedCard(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "review notes")
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Reason, s.Ended = harness.Stopped, harness.ReasonBudget, time.Now()
+		s.Said = []harness.Said{{Text: "Reviewing notes"}}
+	})
+	panel := openListedTask(t, a, tt, item)
+	if hasExact(panel, "Copy") || !has(panel, "Last update") {
+		t.Fatal(panel.Texts())
+	}
+	click(t, panel, "Resume task")
+	frames(panel)
+	if len(*runs) != 1 || len((*runs)[0].said) != 2 {
+		t.Fatal("resume did not reuse the stopped conversation")
 	}
 }

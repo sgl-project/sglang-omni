@@ -72,7 +72,7 @@ Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `
 with the pinned, signed DeepSeek Harness installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
-three budget stops. In both permission modes it checks whether a synthetic
+three budget stops. It also checks that a completed reply at or above the limit survives. In both permission modes it checks whether a synthetic
 document outside the task folder reaches the model after approval or
 refusal. It also checks one-time execution of a synthetic home tool,
 replacement during approval and a fresh read after a long follow-up.
@@ -83,7 +83,7 @@ an approval prompt. It needs no model account, browser or API key.
 VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarness(Dispatch|BrowserRoute)$' ./internal/harness
 ```
 
-The route test checks the tool list on three consecutive turns and denies
+The route test checks file tools and browser selection on three consecutive turns, verifies that previous routing instructions disappear and denies
 Mac app access before it can reach a browser. To exercise a signed-in
 fixture account on a Mac with Chrome installed, run the following before
 releasing browser changes. The test uses a loopback server, temporary

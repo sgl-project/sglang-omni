@@ -191,6 +191,9 @@ func (s *Session) take(e event) {
 			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
 		}
 	case "tool/call":
+		if own {
+			s.answer = ""
+		}
 		if s.reserveExceeded(now) {
 			s.update(func(now *Snapshot) { s.limitLocked(now) })
 			return
@@ -246,12 +249,21 @@ func (s *Session) take(e event) {
 func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
 		s.recordUsageLocked(now, sessionID, tokens)
+		// A root text response can be the final answer. Let turn/end confirm
+		// completion. The SDK guard blocks further calls immediately.
+		if s.exhausted(*now) && (sessionID != now.ID || text == "" || now.State == Asking) {
+			s.limitLocked(now)
+		}
 		now.Retrying = false
+		if sessionID == now.ID {
+			s.answer = ""
+		}
 		switch {
 		case sessionID != now.ID || text == "":
 		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
 			// The "ok" that goOn asks for: the user did not.
 		default:
+			s.answer = text
 			now.Said = append(now.Said, Said{text, time.Now(), s.owed})
 			s.owed = false
 		}
