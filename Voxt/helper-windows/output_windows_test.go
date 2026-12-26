@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -168,5 +169,25 @@ func TestOutputRecoverKeepsUnavailableDevice(t *testing.T) {
 func TestWindowsProcessRuns(t *testing.T) {
 	if !windowsProcessRuns(os.Getpid()) {
 		t.Fatal("the current process must count as alive")
+	}
+}
+
+func TestAudioCOMReentry(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := runOutputCOM(func() {
+		if err := runOutputCOM(func() {}); err != nil {
+			t.Fatalf("reentering the same apartment: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Switching to STA only works if both successful calls were balanced.
+	if err := runShellCOM(func() {
+		if err := runOutputCOM(func() { t.Fatal("ran MTA action in STA") }); err == nil {
+			t.Fatal("accepted an incompatible apartment")
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
