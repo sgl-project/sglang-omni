@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build Haru prompts while reusing deterministic voice-reference encodings."""
+
+from hashlib import sha256
+
+import torch
+from haru.audio import decode_audio, prepare_reference
+from haru.config import HaruConfig
+from haru.models.vibevoice_codec import VibeVoiceCodec
+from haru.prompt import Prompt, reference_ids, silence_latent, system_prompt_ids
+from tokenizers import Tokenizer
+
+from sglang_omni.scheduling.stage_cache import StageOutputCache
+
+
+@torch.no_grad()
+def build_prompt(
+    config: HaruConfig,
+    codec: VibeVoiceCodec,
+    tokenizer: Tokenizer,
+    instructions: str,
+    reference_wav: bytes | None,
+    speak_first: bool,
+    generator: torch.Generator,
+    reference_cache: StageOutputCache[tuple[torch.Tensor, torch.Tensor]],
+) -> Prompt:
+    reference = None
+    reference_latents = None
+    if reference_wav is not None:
+        reference_hash = sha256(reference_wav).hexdigest()
+        cached_reference = reference_cache.get(reference_hash)
+        if cached_reference is None:
+            reference = torch.tensor(
+                prepare_reference(
+                    decode_audio(reference_wav, config.sample_rate),
+                    sample_rate=config.sample_rate,
+                )
+            )
+            if len(reference):
+                reference_means = codec.encode(reference)
+                reference_cache.put(reference_hash, (reference, reference_means))
+            else:
+                reference_means = None
+        else:
+            assert isinstance(cached_reference, tuple)
+            reference, reference_means = cached_reference
+        if reference_means is not None:
+            # note (Yihong): Reference noise belongs to the session's generator; caching sampled latents would change its later draws.
+            reference_latents = codec.sample(reference_means, generator)[0].float()
+        else:
+            pass
+    else:
+        pass
+
+    card_tokens = system_prompt_ids(tokenizer, instructions)
+    reference_frames = 0 if reference_latents is None else reference_latents.shape[0]
+    opening_tokens = [config.pad_token_id, config.eop_token_id] if speak_first else []
+    if not card_tokens and not reference_frames and not opening_tokens:
+        opening_tokens = [config.pad_token_id]
+    else:
+        pass
+    tokens = (
+        card_tokens
+        + reference_ids(reference_frames, config.pad_token_id, config.eop_token_id)
+        + opening_tokens
+    )
+    prompt_positions = len(tokens)
+    card_positions = len(card_tokens)
+    opening_positions = len(opening_tokens)
+    model_latents = torch.zeros(
+        prompt_positions, config.latent_dim, device=codec.device
+    )
+    user_latents = torch.zeros_like(model_latents)
+    if reference_frames:
+        model_latents[card_positions : card_positions + reference_frames] = (
+            reference_latents
+        )
+    else:
+        pass
+    if opening_positions:
+        whole_frames = (
+            0 if reference is None else len(reference) // config.frame_samples
+        )
+        if reference_latents is None or whole_frames == 0:
+            room_tone = silence_latent(codec)
+        else:
+            energy = (
+                reference[: whole_frames * config.frame_samples]
+                .reshape(whole_frames, -1)
+                .square()
+                .mean(dim=1)
+            )
+            room_tone = reference_latents[int(energy.argmin())]
+        model_latents[prompt_positions - opening_positions :] = room_tone
+        user_latents[prompt_positions - opening_positions :] = silence_latent(codec)
+    else:
+        pass
+    positions = torch.arange(prompt_positions, device=codec.device)
+    return Prompt(
+        tokens=torch.tensor(tokens, device=codec.device),
+        model_latents=model_latents,
+        user_latents=user_latents,
+        model_mask=positions >= card_positions,
+        user_mask=positions >= prompt_positions - opening_positions,
+    )

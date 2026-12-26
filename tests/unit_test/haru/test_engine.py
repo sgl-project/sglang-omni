@@ -10,7 +10,9 @@ from sglang_omni.models.haru.engine import XPU_MEM_FRACTION_STATIC, HaruEngineBu
 
 
 def builder() -> HaruEngineBuilder:
-    return HaruEngineBuilder(max_sessions=1, codec_backend="auto")
+    return HaruEngineBuilder(
+        max_sessions=1, reference_cache_bytes=0, codec_backend="auto"
+    )
 
 
 def validate_device(device: str) -> None:

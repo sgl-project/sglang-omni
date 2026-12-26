@@ -110,6 +110,7 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
         context_length=64,
         codec_backend="torch",
         max_sessions=MAX_SESSIONS,
+        reference_cache_bytes=0,
     )
     yield session_adapter
     session_adapter.prompt_builder.shutdown()
@@ -201,6 +202,7 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         context_length=64,
         codec_backend="torch",
         max_sessions=1,
+        reference_cache_bytes=0,
     )
     try:
         session = SessionIdentity("torch-codec-session")
