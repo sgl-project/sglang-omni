@@ -57,6 +57,7 @@ if sys.platform == "darwin":
 elif sys.platform == "win32":
     from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
+    from gateway.desktop import windows_volume
     from gateway.desktop.windows import on_physical_input
 
 
@@ -2951,6 +2952,110 @@ def test_windows_app_lookup_uses_executable_description_and_app_identity(
 
     titles.pop(60)
     assert windows_desktop.matching_windows("Chrome") == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("percent", [-1, 0, 52, 100, 101])
+def test_windows_volume_checks_the_range_and_reads_back_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch, percent: int
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.return_value = 0.53
+    device = Mock(Activate=Mock(return_value=endpoint))
+    create = Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device)))
+    monkeypatch.setattr(windows_volume.comtypes, "CoCreateInstance", create)
+
+    if 0 <= percent <= 100:
+        assert windows_volume.set_volume(percent) == 53
+        create.return_value.GetDefaultAudioEndpoint.assert_called_once_with(
+            windows_volume.RENDER, windows_volume.CONSOLE
+        )
+        assert endpoint.method_calls == [
+            call.SetMasterVolumeLevelScalar(percent / 100, None),
+            call.GetMasterVolumeLevelScalar(),
+        ]
+    else:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            windows_volume.set_volume(percent)
+        create.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize(
+    ("current_percent", "delta_percent", "expected_percent"),
+    [
+        (54, 5, 59),
+        (54, -12, 42),
+        (99, 5, 100),
+        (4, -8, 0),
+        (0, -5, 0),
+        (100, 5, 100),
+        (54, 0, 54),
+    ],
+)
+def test_windows_volume_applies_relative_changes_to_the_current_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    current_percent: int,
+    delta_percent: int,
+    expected_percent: int,
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.side_effect = [
+        current_percent / 100,
+        expected_percent / 100,
+    ]
+    device = Mock(Activate=Mock(return_value=endpoint))
+    monkeypatch.setattr(
+        windows_volume.comtypes,
+        "CoCreateInstance",
+        Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device))),
+    )
+
+    assert windows_volume.set_volume(delta_percent, relative=True) == expected_percent
+    calls = [call.GetMasterVolumeLevelScalar()]
+    if expected_percent != current_percent:
+        calls.extend(
+            [
+                call.SetMasterVolumeLevelScalar(expected_percent / 100, None),
+                call.GetMasterVolumeLevelScalar(),
+            ]
+        )
+    else:
+        pass
+    assert endpoint.method_calls == calls
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("target", [False, True])
+def test_windows_system_mute_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch, initial: bool, target: bool
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMute.side_effect = (
+        [initial, target, target] if initial != target else [target, target]
+    )
+    monkeypatch.setattr(windows_volume, "default_output", Mock(return_value=endpoint))
+
+    assert windows_volume.set_muted(target) is target
+    assert windows_volume.set_muted(target) is target
+    if initial != target:
+        endpoint.SetMute.assert_called_once_with(target, None)
+    else:
+        endpoint.SetMute.assert_not_called()
+    endpoint.SetMasterVolumeLevelScalar.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+def test_windows_system_mute_fails_if_readback_does_not_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    monkeypatch.setattr(windows_desktop, "set_muted", Mock(return_value=False))
+
+    with pytest.raises(PlaywrightError, match="did not reach the requested state"):
+        page.set_system_mute(True)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar UI Automation")

@@ -1387,6 +1387,7 @@ class Routing:
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}
+        answer = ""
         try:
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
@@ -1445,6 +1446,27 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif kind in ("set_system_volume", "adjust_system_volume"):
+                volume_percent = page.set_system_volume(
+                    action["percent"], relative=kind == "adjust_system_volume"
+                )
+                result["volume_percent"] = volume_percent
+                answer = (
+                    f"当前系统音量为 {volume_percent}%。"
+                    if CJK_CHARACTER.search(self.task_text or "")
+                    else f"System volume is {volume_percent}%."
+                )
+            elif kind == "set_system_mute":
+                muted = page.set_system_mute(action["state"] == "muted")
+                result["muted"] = muted
+                if CJK_CHARACTER.search(self.task_text or ""):
+                    answer = "系统已静音。" if muted else "已取消系统静音。"
+                else:
+                    answer = (
+                        "System audio is muted."
+                        if muted
+                        else "System audio is unmuted."
+                    )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
@@ -1491,7 +1513,7 @@ class Routing:
         done = {
             "type": "done",
             "status": "completed",
-            "answer": "",
+            "answer": answer,
             "dictation": self.dictating,
         }
         await self.hooks.on_executor_event(done)
