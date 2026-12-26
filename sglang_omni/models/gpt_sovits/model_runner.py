@@ -49,6 +49,7 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     warm_burst_decode_kernels,
     write_prefix_attention,
 )
+from sglang_omni.models.gpt_sovits.payload_types import TextToSemanticState
 from sglang_omni.models.gpt_sovits.sglang_model import GPTSoVITSTextToSemanticModel
 from sglang_omni.models.gpt_sovits.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -59,6 +60,10 @@ if HAS_CUTE_DSL:
     from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import (
         DecodeSteps,
         SamplerState,
+    )
+    from sglang_omni.models.gpt_sovits.cutedsl.prompt_steps import (
+        PromptRow,
+        PromptSteps,
     )
 else:
     pass
@@ -80,25 +85,6 @@ SAMPLER_GRAPH_WARMUP_RUNS = 2
 PREFILL_ROW_CAPACITIES = (1, 2, 4, 6, 8, 12)
 # note (XXXXRT666): typical split prompts fit 320 tokens. An eight-row prefill on H200 took 4.82 ms at 320 versus 5.48 ms at 384.
 PREFILL_TOKEN_CAPACITIES = (320, 384)
-
-
-@dataclass(kw_only=True)
-class TextToSemanticState:
-    """One sentence of a speech request, with its own sampling history and stop condition.
-
-    phone_ids [phones] are the prompt text's phones then the target text's. bert_features [bert_feature_size, phones] retain BERT's dtype. prompt_semantic_ids [codes] are the reference clip's semantic ids. The engine fills semantic_ids [codes] and finish_reason.
-    """
-
-    phone_ids: torch.Tensor
-    bert_features: torch.Tensor
-    prompt_semantic_ids: torch.Tensor
-    top_k: int
-    top_p: float
-    temperature: float
-    repetition_penalty: float
-    seed: int | None
-    semantic_ids: torch.Tensor | None = None
-    finish_reason: str | None = None
 
 
 class CapturedPass(Protocol):
@@ -376,6 +362,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             and config.vocab_size == SEMANTIC_VOCAB_SIZE
             and supports_cute_dsl(device)
         )
+        self.prompt_steps: PromptSteps | None = None
         self.prefill_pool: MHATokenToKVPool | None = None
         kv_pool = model_worker.model_runner.token_to_kv_pool
         # note (XXXXRT666): decode_norm is installed only for NVIDIA FP16 with model graphs enabled. The prefix writer requires the standard NHD pool.
@@ -387,15 +374,18 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             and supports_fused_attention(config, model_worker.model_runner.attn_backend)
         ):
             self.prefill_pool = kv_pool
-            capture_stream = torch.cuda.Stream(device=device)
-            pool = torch.cuda.graph_pool_handle()
-            self.prefill_graphs = {
-                (rows, tokens): PrefillGraph(
-                    model, kv_pool, rows, tokens, capture_stream, pool
-                )
-                for rows in reversed(PREFILL_ROW_CAPACITIES)
-                for tokens in reversed(PREFILL_TOKEN_CAPACITIES)
-            }
+            if not self.uses_cute_steps:
+                capture_stream = torch.cuda.Stream(device=device)
+                pool = torch.cuda.graph_pool_handle()
+                self.prefill_graphs = {
+                    (rows, tokens): PrefillGraph(
+                        model, kv_pool, rows, tokens, capture_stream, pool
+                    )
+                    for rows in reversed(PREFILL_ROW_CAPACITIES)
+                    for tokens in reversed(PREFILL_TOKEN_CAPACITIES)
+                }
+            else:
+                pass
         else:
             pass
         if self.sampler_graph_batch_sizes:
@@ -455,9 +445,10 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
         if compile_sampler and vocab_size == SEMANTIC_VOCAB_SIZE:
             draws = [(self.top_k_graphs, self.draw_top_k_rows)]
-            if self.prefill_graphs:
+            if self.prefill_pool is not None:
                 draws.append((self.decode_graphs, self.decode_top_k_rows))
                 if self.uses_cute_steps:
+                    model = self.text_to_semantic_model
                     sampler = SamplerState(
                         seen=self.seen_semantic_ids,
                         knobs=self.sampling_knobs,
@@ -467,10 +458,20 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                         counts=self.generated_counts,
                         rng_counter=self.unseeded_rng_counter,
                     )
-                    self.decode_steps = DecodeSteps(
-                        self.text_to_semantic_model, sampler
-                    )
+                    self.decode_steps = DecodeSteps(model, sampler)
                     self.burst_plan = CUTE_BURSTS
+                    self.prompt_steps = PromptSteps(
+                        model,
+                        sampler,
+                        partial(prefill_rows, model, self.prefill_pool),
+                        max_new_tokens=self.max_new_tokens,
+                        finished=self.row_finished,
+                        output=self.graph_next_token_ids,
+                        row_capacities=tuple(
+                            rows for rows in PREFILL_ROW_CAPACITIES if rows <= largest
+                        ),
+                        token_capacities=PREFILL_TOKEN_CAPACITIES,
+                    )
                 else:
                     pass
             else:
@@ -769,8 +770,11 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         requests: list[SchedulerRequest],
     ) -> GenerationBatchResult:
         """Write each request's sampling state to its pool row, then prefill; a retracted request re-prefills its generated ids too."""
-        assert forward_batch is not None
         self.last_burst_steps = 1
+        if forward_batch is None:
+            return self.launch_prompts(schedule_batch, requests)
+        else:
+            pass
         model = self.text_to_semantic_model
         device = model.position_table.device
         embeddings = []
@@ -893,6 +897,52 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             can_run_cuda_graph=used_graph,
         )
 
+    def prompt_shape(self, requests: list[SchedulerRequest]) -> tuple[int, int] | None:
+        """The captured prefill for a batch of new rows. A retracted request also embeds what it has generated, which no capture does."""
+        if self.prompt_steps is None or any(
+            scheduler_request.data.req.output_ids for scheduler_request in requests
+        ):
+            return None
+        else:
+            return self.prompt_steps.shape(
+                [
+                    scheduler_request.data.text_to_semantic
+                    for scheduler_request in requests
+                ]
+            )
+
+    def launch_prompts(
+        self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
+    ) -> GenerationBatchResult:
+        """Admit new rows, prefill them and draw their first semantic ids without a ForwardBatch."""
+        shape = self.prompt_shape(requests)
+        assert self.prompt_steps is not None and shape is not None
+        rows = []
+        first_slot = 0
+        for scheduler_request in requests:
+            request = scheduler_request.data.req
+            state = scheduler_request.data.text_to_semantic
+            row = PromptRow(
+                state=state,
+                pool_row=request.kv.req_pool_idx,
+                first_slot=first_slot,
+                max_new_tokens=request.sampling_params.max_new_tokens,
+                temperature=max(state.temperature, MIN_TEMPERATURE),
+            )
+            assert request.prefix_len == 0 and request.extend_len == row.token_count, (
+                f"{request.rid}: prefill covers {request.extend_len} of "
+                f"{row.token_count} tokens from {request.prefix_len}"
+            )
+            first_slot += row.token_count
+            rows.append(row)
+        return GenerationBatchResult(
+            logits_output=LogitsProcessorOutput(next_token_logits=None),
+            next_token_ids=self.prompt_steps.launch(
+                shape, rows, schedule_batch.out_cache_loc
+            ),
+            can_run_cuda_graph=True,
+        )
+
     def build_forward_batch(
         self, scheduler_output: SchedulerOutput
     ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
@@ -910,6 +960,13 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             else:
                 pass
             return None, batch, False
+        elif (
+            batch is not None
+            and batch.forward_mode.is_extend()
+            and self.prompt_shape(scheduler_output.requests) is not None
+        ):
+            torch.cuda.set_device(self.device)
+            return None, batch, True
         else:
             return super().build_forward_batch(scheduler_output)
 
