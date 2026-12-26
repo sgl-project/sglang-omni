@@ -168,15 +168,25 @@ class ShmGetOperation(ShmOperation):
                 shm_array = np.ndarray((size,), dtype=np.uint8, buffer=existing_shm.buf)
                 src_tensor = torch.from_numpy(shm_array)
 
-                dest_view = self.dest_tensor.view(torch.uint8).reshape(-1)
-                if dest_view.numel() < size:
+                if self.dest_tensor.nbytes < size:
                     raise ValueError(
-                        f"SHM destination has {dest_view.numel()} bytes, "
+                        f"SHM destination has {self.dest_tensor.nbytes} bytes, "
                         f"but transfer requires {size} bytes"
                     )
+                elif self.dest_tensor.is_contiguous() and self.dest_tensor.numel() > 1:
+                    self.dest_tensor.view(-1).view(torch.uint8)[:size].copy_(src_tensor)
+                elif self.dest_tensor.nbytes == size:
+                    source = src_tensor.view(self.dest_tensor.dtype).view_as(
+                        self.dest_tensor
+                    )
+                    self.dest_tensor.copy_(source)
                 else:
-                    pass
-                dest_view[:size].copy_(src_tensor[:size])
+                    # note (shichangs): a partial transfer must preserve the unwritten bytes of a strided destination.
+                    destination = self.dest_tensor.clone(
+                        memory_format=torch.contiguous_format
+                    )
+                    destination.view(-1).view(torch.uint8)[:size].copy_(src_tensor)
+                    self.dest_tensor.copy_(destination)
 
             finally:
                 existing_shm.close()

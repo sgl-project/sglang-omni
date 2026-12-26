@@ -121,6 +121,49 @@ def test_shm_payload_round_trips_tensors_of_mixed_dtypes() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("dtype", "element_count"), [(torch.uint8, 6), (torch.int32, 4)]
+)
+def test_shm_receive_writes_through_strided_destination(
+    dtype: torch.dtype, element_count: int
+) -> None:
+    """A receive into a transpose must update its backing storage and preserve the tail."""
+
+    async def run() -> None:
+        relay = ShmRelay(engine_id="sender", device="cpu")
+        source = torch.arange(1, element_count + 1, dtype=dtype)
+        backing = torch.zeros((2, 3), dtype=dtype)
+        destination = backing.t()
+        put_operation = await relay.put_async(source, request_id="r0")
+        get_operation = await relay.get_async(put_operation.metadata, destination)
+        await get_operation.wait_for_completion()
+        put_operation.mark_receiver_done()
+        await put_operation.wait_for_completion()
+
+        expected = torch.zeros(6, dtype=dtype)
+        expected[:element_count] = source
+        assert torch.equal(backing, expected.reshape(3, 2).t())
+
+    asyncio.run(run())
+
+
+def test_shm_receives_scalar_destination() -> None:
+    """A scalar destination must accept all bytes of its single element."""
+
+    async def run() -> None:
+        relay = ShmRelay(engine_id="sender", device="cpu")
+        source = torch.tensor(42, dtype=torch.int64)
+        destination = torch.zeros_like(source)
+        put_operation = await relay.put_async(source, request_id="r0")
+        get_operation = await relay.get_async(put_operation.metadata, destination)
+        await get_operation.wait_for_completion()
+        put_operation.mark_receiver_done()
+        await put_operation.wait_for_completion()
+        assert torch.equal(destination, source)
+
+    asyncio.run(run())
+
+
 def test_shm_round_trips_zero_byte_tensor() -> None:
     async def scenario() -> None:
         relay = ShmRelay(engine_id="e", device="cpu")
