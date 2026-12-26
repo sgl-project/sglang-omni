@@ -45,6 +45,7 @@ from sglang_omni.proto.streams import TOOL_RESPONSE
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -207,10 +208,23 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        for index, request in enumerate(requests):
-            request.data.talker_model_inputs["duplex_codes"] = self.generate_codes(
-                index
-            )
+        if schedule_batch.tree_cache.supports_prefix_sharing():
+            speaker_prompt_rows = self.model.audio_prompt_latent.shape[0]
+            for request in schedule_batch.reqs:
+                if (
+                    request.extend_end == speaker_prompt_rows + 1
+                    and request.kv.cache_protected_len < speaker_prompt_rows
+                ):
+                    # note (wirybeaver): The last opening row already depends on the caller's first text token.
+                    schedule_batch.tree_cache.checkpoint(
+                        request, up_to=speaker_prompt_rows
+                    )
+                else:
+                    pass
+        else:
+            pass
+
+        self.post_decode(result, forward_batch, schedule_batch, requests)
 
     def post_decode(
         self,
@@ -219,7 +233,10 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.post_prefill(result, forward_batch, schedule_batch, requests)
+        for index, request in enumerate(requests):
+            request.data.talker_model_inputs["duplex_codes"] = self.generate_codes(
+                index
+            )
 
 
 class FrameAdapter(ARSessionAdapter):
@@ -431,6 +448,16 @@ class ThinkerAdapter(FrameAdapter):
 
 class TalkerAdapter(FrameAdapter):
     runner: DuplexTalkerRunner
+
+    def bind_request(
+        self,
+        session_identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        unit: SessionUnit,
+    ) -> None:
+        request_data.req.extra_key = "voicechat-duplex-talker-prompt"
+        # note (wirybeaver): Placeholder token IDs cannot identify caller-specific fused inputs on release or abort.
+        request_data.req.skip_radix_cache_insert = True
 
     @torch.inference_mode()
     def build(
