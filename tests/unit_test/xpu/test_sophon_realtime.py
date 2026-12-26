@@ -13,6 +13,7 @@ from sglang.srt.runtime_context import get_context, get_parallel
 
 from sglang_omni import platforms
 from sglang_omni.config.schema import ProcessConfig
+from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.sophon_realtime import model_runner
 from sglang_omni.models.sophon_realtime.config import (
@@ -30,6 +31,7 @@ from sglang_omni.models.sophon_realtime.thinker import (
     DuplexJevProjector,
     audio_encoder_config,
 )
+from sglang_omni.models.sophon_realtime_v2.config import SophonRealtimeV2PipelineConfig
 from sglang_omni.scheduling.types import SchedulerOutput
 
 PAUSE_SECONDS = 0.04
@@ -73,6 +75,40 @@ def test_the_thinker_pauses_only_on_an_xpu_card_shared_with_the_talker(
     thinker_kwargs = config.stage_factory_kwargs(THINKER)
 
     assert thinker_kwargs.get("spoken_decode_pause_ms") == expected_pause_ms
+
+
+def v2_config_with_the_thinker_on_four_cards(
+    model_path: Path, thinker_process: str
+) -> SophonRealtimeV2PipelineConfig:
+    values = SophonRealtimeV2PipelineConfig(model_path=str(model_path)).model_dump()
+    for stage in values["stages"]:
+        if stage["name"] == THINKER:
+            stage.update(tp_size=4, gpu=[0, 1, 2, 3], process=thinker_process)
+        elif stage["gpu"] is not None:
+            stage["gpu"] = 4
+        else:
+            pass
+    return SophonRealtimeV2PipelineConfig(**values)
+
+
+def test_the_v2_thinker_spans_four_cards_without_the_shared_card_pause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: True)
+    config = v2_config_with_the_thinker_on_four_cards(tmp_path, "thinker_engine")
+
+    compile_logical_processes(config)
+    thinker_kwargs = config.stage_factory_kwargs(THINKER)
+
+    assert "spoken_decode_pause_ms" not in thinker_kwargs
+    assert thinker_kwargs["thought_yield_s"] == config.duplex.thought_yield
+
+
+def test_the_v2_thinker_on_four_cards_needs_a_process_of_its_own(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="cannot be shared with"):
+        v2_config_with_the_thinker_on_four_cards(tmp_path, "thinker")
 
 
 def test_the_thinker_runner_is_built_with_the_stage_pause(
