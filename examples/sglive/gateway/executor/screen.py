@@ -91,13 +91,12 @@ def sequence_feedback(
 
 CLICK_SENT = "Click sent once to this target."
 CLICK_COUNT_HINT = (
-    "If asked to click it once, do not click it again. "
-    "If this completes the request, write done. Otherwise continue with what remains"
+    "If the user wanted a visible result, the task is complete only when that result is visible. "
+    "If no visible change was expected, count this click toward the requested total. Do not submit twice"
 )
 UNCHANGED_CLICK = (
-    f"{CLICK_SENT} The screen looks the same. "
-    "If asked to click once, the click already counts. Do not submit twice. "
-    "If asked to open a window or produce another visible result that is still missing, retry once if safe"
+    f"{CLICK_SENT} The screen looks the same. {CLICK_COUNT_HINT}. "
+    "If the expected result is missing, retry once if safe"
 )
 RETRIED_CLICK = (
     "NO VISIBLE CHANGE after retrying. Do not retry again for the same missing result. "

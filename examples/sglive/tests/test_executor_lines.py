@@ -2824,8 +2824,11 @@ def new_corner(acts: int) -> Image.Image:
 
 
 @pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize(
+    "task", ["Open the compose window", "Click Compose to write a new mail"]
+)
 def test_mac_click_can_retry_when_the_requested_window_did_not_open(
-    monkeypatch, listed
+    monkeypatch, listed, task
 ):
     control = {"role": "button", "name": "Compose", "rect": (100, 60, 180, 100)}
     click = "click #1" if listed else "click 100 100 Compose"
@@ -2838,8 +2841,9 @@ def test_mac_click_can_retry_when_the_requested_window_did_not_open(
         hit="Compose",
         first=click,
         replies=[click + "\n"],
-        task="Open the compose window",
+        task=task,
     )
+    assert "only when that result is visible" in prompts[1]
     assert "retry once if safe" in prompts[1]
     assert "write done" not in prompts[1]
     assert "Do not submit twice" in prompts[1]
@@ -2857,7 +2861,7 @@ def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatc
         hit="Mail",
         replies=["click 100 100 Mail\n"] * 4,
     )
-    assert "the click already counts" in prompts[1]
+    assert "If no visible change was expected" in prompts[1]
     assert "Do not retry again" in prompts[2]
     assert prompts[2].count("retry once") == 1
     assert "NO EFFECT" not in prompts[1]
@@ -2892,7 +2896,7 @@ def test_unchanged_mac_click_on_numbered_button(monkeypatch):
         first="click #1",
     )
     assert acts_of(page) == ["click"]
-    assert "the click already counts" in prompts[1]
+    assert "If no visible change was expected" in prompts[1]
     assert "NO EFFECT" not in prompts[1]
 
 
@@ -2908,6 +2912,7 @@ def test_mac_click_with_small_change_keeps_the_hint(monkeypatch):
     assert "SMALL CHANGE" in prompts[1]
     assert "area from" in prompts[1]
     assert "Click sent" in prompts[1]
+    assert "only when that result is visible" in prompts[1]
     assert "had no effect" not in prompts[1]
 
 
@@ -2915,6 +2920,7 @@ def test_mac_click_with_visible_result_still_counts(monkeypatch):
     page, prompts, _ = two_acts_on_a_mac(monkeypatch, "", new_page, first_hit="Mail")
     assert acts_of(page) == ["click"]
     assert "Click sent" in prompts[1]
+    assert "only when that result is visible" in prompts[1]
     assert "screen looks the same" not in prompts[1]
     assert "SMALL CHANGE" not in prompts[1]
 
