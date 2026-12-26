@@ -73,7 +73,11 @@ def say(
         async def allowed(*args) -> bool:
             return True
 
+        async def read_pressed(*args) -> list[bool]:
+            return [True]
+
         monkeypatch.setattr(gateway.tabs, "describe", describe)
+        monkeypatch.setattr(routing.Executor, "read_pressed", read_pressed)
         monkeypatch.setattr(routing.Executor, "allowed", allowed)
         for text in texts:
             gateway.start_text(text, 0)

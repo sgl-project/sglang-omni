@@ -36,7 +36,7 @@ func TestSessionCardBuilderLocaleRedoAndActions(t *testing.T) {
 		t.Errorf("redo must keep the committed answer: %+v", english)
 	}
 	chinese := buildSessionCardViewState(i18n.NewTranslator("zh-Hans"), input)
-	if chinese.Title != "Voxt" || chinese.LanguageLabel != "日语" {
+	if chinese.Title != chineseLanguageTitle(t, "Translation") || chinese.LanguageLabel != "日语" {
 		t.Errorf("Chinese card labels: %+v", chinese)
 	}
 
@@ -57,24 +57,6 @@ func TestSessionCardBuilderLocaleRedoAndActions(t *testing.T) {
 	chinese = buildSessionCardViewState(i18n.NewTranslator("zh-Hans"), input)
 	if chinese.CopyTooltip != withKeys("复制", "C") {
 		t.Errorf("Chinese card key labels: %+v", chinese)
-	}
-}
-
-// TestSessionCardsShareOneName: a card without a title of its own is named
-// Voxt whatever feature made it, in every language; the answer's own title
-// stays. The cards were named Rewrite, Translation and Transcription.
-func TestSessionCardsShareOneName(t *testing.T) {
-	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate, store.KindRewrite} {
-		for _, locale := range []string{"en", "zh-Hans"} {
-			input := sessionCardProjectionInput{Answer: answerCard{open: true, id: "a", kind: kind, text: "An answer."}}
-			if got := buildSessionCardViewState(i18n.NewTranslator(locale), input).Title; got != "Voxt" {
-				t.Errorf("%s in %s: the card is named %q, want Voxt", kind, locale, got)
-			}
-			input.Answer.title = "Release notes"
-			if got := buildSessionCardViewState(i18n.NewTranslator(locale), input).Title; got != "Release notes" {
-				t.Errorf("%s in %s: the answer's title became %q", kind, locale, got)
-			}
-		}
 	}
 }
 
@@ -101,7 +83,7 @@ func TestSessionCardRedoStreamsOnlyNewAnswerAndTitle(t *testing.T) {
 	projection.translator = i18n.NewTranslator("en")
 	var next sessionOverlayViewState
 	a.refreshSessionCardProjection(projection, &next)
-	if projection.card.Title != "Voxt" {
+	if projection.card.Title != "Rewrite" {
 		t.Fatalf("initial redo title %q", projection.card.Title)
 	}
 	a.sess.Title = "Streamed title"
@@ -224,7 +206,7 @@ func TestSessionOverlayProjectionUpdatesWritingTitle(t *testing.T) {
 	projection.translator = i18n.NewTranslator("en")
 	var next sessionOverlayViewState
 	a.refreshSessionCardProjection(projection, &next)
-	if projection.card.Title != "Voxt" {
+	if projection.card.Title != "Rewrite" {
 		t.Fatalf("initial writing title: %q", projection.card.Title)
 	}
 	a.sess.Title = "Streamed title"

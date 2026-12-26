@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -75,64 +74,6 @@ func TestTaskSessionRoundTrip(t *testing.T) {
 	}
 	if a.taskInFront() || !a.box.open || a.box.text != "leave this unsent" {
 		t.Fatal("fold abandoned previous session")
-	}
-}
-
-// TestSessionSwitchKeepsTheCardSize: with sessions on, the session row
-// switches between the Rewrite card and the task card, so both have one
-// size, by default and after a resize of either. The task card had its own
-// (462×380, 196 for a new task) beside Rewrite's 440×460, and the window
-// jumped on every switch. A size saved for the task card alone stays in the
-// settings and is the task card's again with sessions off.
-func TestSessionSwitchKeepsTheCardSize(t *testing.T) {
-	r := newPanelRig(t)
-	a := r.a
-	a.setSessionsOn(true)
-	own := settings.CardFrame{W: 500, H: 400}
-	a.updateSettings(func(s *settings.Settings) { s.Features.CardFrames = map[string]settings.CardFrame{"task": own} })
-	a.boxIn(panelNotes)
-	a.box.area, a.panel.win.area = ovTestArea, ovTestArea
-	same := func(when string) {
-		t.Helper()
-		boxW, boxH := a.boxFace()
-		if w, h := a.panelFace(); w != boxW || h != boxH {
-			t.Fatalf("%s: the task card %d×%d, the Rewrite card %d×%d", when, w, h, boxW, boxH)
-		}
-	}
-	r.speak("report")
-	if !a.panel.open || a.panel.current != "" {
-		t.Fatalf("no new task's draft: open %v, current %q", a.panel.open, a.panel.current)
-	}
-	same("a new task")
-	a.talkToTask("")
-	r.key(0, ui.KeyEnter)
-	if len(a.tasks.items) != 1 {
-		t.Fatalf("the task was not sent: %+v", a.tasks.problem)
-	}
-	item := a.tasks.items[0]
-	a.switchTaskSession(item.id)
-	if !a.panel.open || a.panel.current != item.id {
-		t.Fatalf("the task's card is not open: open %v, current %q", a.panel.open, a.panel.current)
-	}
-	same("a task")
-	w, h := a.panelFace()
-	a.resizeTaskCard(cardEdgeRight|cardEdgeBottom, 80, 40)
-	a.endTaskResize()
-	a.switchSession(a.slot)
-	// The Ask card is as high as its content: only the width carries over.
-	if boxW, _ := a.boxFace(); boxW != w+80 {
-		t.Fatalf("after the task card grew by 80 from %d wide: the Ask card is %d wide", w, boxW)
-	}
-	a.switchTaskSession(item.id)
-	if pw, ph := a.panelFace(); pw != w+80 || ph != h+40 {
-		t.Fatalf("the resized task card %d×%d, want %d×%d", pw, ph, w+80, h+40)
-	}
-	if got := a.prefs.Features.CardFrames["task"]; got != own {
-		t.Fatalf("the task card's own saved size %v, want %v", got, own)
-	}
-	a.setSessionsOn(false)
-	if w, h := a.panelFace(); w != own.W || h != own.H {
-		t.Fatalf("with sessions off: the task card %d×%d, want its own %v", w, h, own)
 	}
 }
 

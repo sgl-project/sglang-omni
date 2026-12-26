@@ -38,7 +38,7 @@
     "card": {
       "id": "session-notice-chain",
       "kind": "",
-      "title": "Voxt",
+      "title": "转录结果",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "就此提问 R",

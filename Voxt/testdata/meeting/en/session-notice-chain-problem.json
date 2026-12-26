@@ -38,7 +38,7 @@
     "card": {
       "id": "session-notice-chain",
       "kind": "",
-      "title": "Voxt",
+      "title": "Transcription",
       "message": "The language model failed, so the recognised text was inserted.",
       "target_name": "Slack",
       "thinking": {},

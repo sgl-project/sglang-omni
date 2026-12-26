@@ -38,7 +38,7 @@
     "card": {
       "id": "t3",
       "kind": "translate",
-      "title": "Voxt",
+      "title": "Translation",
       "target_name": "Arc",
       "thinking": {},
       "follow_tooltip": "Ask about this R",

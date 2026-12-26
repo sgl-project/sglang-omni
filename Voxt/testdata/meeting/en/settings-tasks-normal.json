@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -116,7 +116,7 @@
         },
         {
           "feature": "rewrite",
-          "title": "Ask",
+          "title": "Rewrite",
           "note": "Needs a speech model. Needs an AI service"
         },
         {
@@ -155,7 +155,22 @@
         }
       ],
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "Ask before changes",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "Ask before changes"
+        },
+        {
+          "code": "critical",
+          "label": "Ask before overwrites"
+        },
+        {
+          "code": "all",
+          "label": "Allow document changes"
+        }
+      ],
+      "permission_note": "Ask before changes outside the task and temporary folders."
     }
   }
 }

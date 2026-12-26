@@ -37,7 +37,7 @@
     "card": {
       "id": "r3",
       "kind": "rewrite",
-      "title": "Voxt",
+      "title": "改写",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "就此提问 R",

@@ -98,6 +98,14 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
     return sentences[0] if chinese else sentences[1]
 
 
+def paused_sentence(reason: str, chinese: bool) -> str:
+    """What the user reads when their words during a task were lost."""
+    if chinese:
+        return f"没听清，任务先停在这里。请再说一遍，或说“停”。（{reason}）"
+    else:
+        return f"Not heard, so the task waits. Say it again, or say stop. ({reason})"
+
+
 def failure_log_line(error: Exception) -> str:
     """Why a request failed in one line, without the key, the secret path of the speech address and the user's words."""
     if isinstance(error, (httpx.HTTPError, anthropic.APIError)):

@@ -38,7 +38,7 @@
     "card": {
       "id": "session-notice-chain",
       "kind": "",
-      "title": "Voxt",
+      "title": "Transcription",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "Ask about this R",

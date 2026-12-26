@@ -37,7 +37,7 @@
     "card": {
       "id": "t1",
       "kind": "translate",
-      "title": "Voxt",
+      "title": "翻译",
       "target_name": "Arc",
       "language": "zh-Hans",
       "language_label": "简体中文",

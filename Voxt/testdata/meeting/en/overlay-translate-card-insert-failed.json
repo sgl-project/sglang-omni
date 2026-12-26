@@ -37,7 +37,7 @@
     "card": {
       "id": "shot38",
       "kind": "translate",
-      "title": "Voxt",
+      "title": "Translation",
       "message": "Arc is no longer the frontmost app.",
       "target_name": "Arc",
       "language": "zh-Hans",

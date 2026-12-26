@@ -2,11 +2,10 @@ package main
 
 import (
 	"github.com/egoist/mygo"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-// The task card has its own saved size, or Rewrite's with sessions on
-// (sizeKey). Folding it only measures the capsule.
+// The task card has its own saved size. Folding it only measures the capsule.
 type taskCardWindow struct{ *app }
 
 func (c taskCardWindow) resizing() *cardResize { return &c.panel.win.resize }
@@ -15,28 +14,24 @@ func (c taskCardWindow) face() (mygo.Rectangle, int, int) {
 	return c.panelFrame(), w, h
 }
 func (c taskCardWindow) minFace() (int, int) {
+	w := 360
+	if c.prefs.Features.SessionsOn {
+		w = layout.AnswerW
+	}
 	// Setup and consent need room even when the user saved a small draft.
 	if !c.prefs.Features.TaskTold || c.tasks.missing || c.tasks.noKey || c.tasks.setup.busy || c.tasks.problem != nil {
-		return 360, 480
+		return w, 480
 	}
 	if c.panel.current != "" {
-		return 360, 360
+		return w, 360
 	}
 	h := panelDraftH
 	if c.tasks.selection.Text != "" {
 		h += 64
 	}
-	return 360, h
+	return w, h
 }
-
-// sizeKey: with sessions on, the session row switches between this card and
-// the Rewrite card, so both keep one size and the window does not jump.
-func (c taskCardWindow) sizeKey() string {
-	if c.prefs.Features.SessionsOn {
-		return string(store.KindRewrite)
-	}
-	return "task"
-}
+func (taskCardWindow) sizeKey() string { return "task" }
 func (c taskCardWindow) placed(window mygo.Rectangle) {
 	c.keepVoicePlace(window, c.panel.win.area, !c.voiceOpensDown(c.panel.win.area), false)
 }

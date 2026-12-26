@@ -38,7 +38,7 @@
     "card": {
       "id": "shot32",
       "kind": "translate",
-      "title": "Voxt",
+      "title": "翻译",
       "message": "模型到了长度上限，回答可能不完整",
       "target_name": "Arc",
       "language": "zh-Hans",

@@ -37,7 +37,7 @@
     "card": {
       "id": "t2",
       "kind": "translate",
-      "title": "Voxt",
+      "title": "Translation",
       "target_name": "Arc",
       "language": "ja",
       "language_label": "Japanese",

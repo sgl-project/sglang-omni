@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "占用 2.5 GB",
             "status_text": "已安装",
-            "used": "用于转录、翻译、提问、会议",
+            "used": "用于转录、翻译、改写、会议",
             "family_text": "与 AudioSmith 共用",
             "actions": [
               {
@@ -379,8 +379,8 @@
         },
         {
           "key": "rewrite",
-          "title": "提问",
-          "label": "将模型应用到提问",
+          "title": "改写",
+          "label": "将模型应用到改写",
           "current": "当前：自动（现在用：Qwen3-ASR 1.7B (8bit)）",
           "disabled": true
         },
