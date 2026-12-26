@@ -156,6 +156,7 @@ class ListenAhead:
         if self.job and not self.job.done():
             self.pending_partial = text
             return
+        gateway.close_screen()
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:

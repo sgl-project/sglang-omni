@@ -16,6 +16,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
+from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import split_shortcut
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
@@ -1015,6 +1016,28 @@ class DesktopPage:
             )
         except Exception:
             return ""
+
+    def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
+        self.leave_system_prompts()
+        try:
+            return set_volume(percent, relative=relative)
+        except comtypes.COMError as error:
+            raise PlaywrightError(
+                "Could not set the default Windows output volume"
+            ) from error
+
+    def set_system_mute(self, muted: bool) -> bool:
+        self.leave_system_prompts()
+        try:
+            actual = set_muted(muted)
+        except comtypes.COMError as error:
+            raise PlaywrightError("Could not set Windows system mute") from error
+        if actual != muted:
+            raise PlaywrightError(
+                "Windows system mute did not reach the requested state"
+            )
+        else:
+            return actual
 
     async def click_taskbar_button(
         self, entry: dict, foreground: int, can_click: Callable[[], bool]
