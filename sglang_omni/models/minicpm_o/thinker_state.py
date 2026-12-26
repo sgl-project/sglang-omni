@@ -56,6 +56,9 @@ class MiniCPMOThinkerSessionState:
     refill_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     # note (0xtoward): Session position of each retained finished unit's <unit>; the first ends the system prompt and reference audio, which always stay.
     unit_starts: list[int] = field(default_factory=list)
+    unit_spoken_token_ids: list[list[int]] = field(default_factory=list)
+    previous_content_ids: list[int] = field(default_factory=list)
+    suffix_token_ids: list[int] = field(default_factory=list)
     # note (cuzmi): A delegate span can close units after it opens, so its task ids collect here; None outside a span.
     delegate_task_ids: list[int] | None = None
     # A delegate opened inside an open delegate leaves the span without a task.
@@ -90,22 +93,63 @@ class MiniCPMOThinkerSessionState:
         if not ranges:
             return None
         else:
-            cut = HistoryCut(tuple(ranges))
-            self.unit_starts = [
-                cut.new_position(unit_start)
-                for index, unit_start in enumerate(self.unit_starts)
-                if index not in dropped
-            ]
-            self.reply_units = [
-                unit
-                for unit in self.reply_units
-                if not any(
-                    start < unit.kept_token_count <= end for start, end in cut.ranges
-                )
-            ]
-            for unit in self.reply_units:
-                unit.kept_token_count = cut.new_position(unit.kept_token_count)
-            return cut
+            return self.apply_cut(HistoryCut(tuple(ranges)), dropped)
+
+    def drop_with_context(
+        self,
+        next_unit_start: int,
+        fitting_start: int,
+        max_units: int,
+        max_tokens: int,
+        marker_ids: list[int],
+    ) -> HistoryCut | None:
+        """Keep the newest whole units that fit after carrying their predecessors' speech into the prompt."""
+        starts = self.unit_starts
+        previous = self.previous_content_ids
+        old_length = len(marker_ids) + len(previous) if previous else 0
+        dropped = 0
+        growth = 0
+        while dropped + 1 < len(starts) and (
+            len(starts) - dropped > max_units
+            or next_unit_start - (starts[dropped] - starts[0]) + growth > fitting_start
+        ):
+            spoken = self.unit_spoken_token_ids[dropped]
+            if spoken:
+                previous = (previous + spoken)[-max_tokens:]
+                growth = len(marker_ids) + len(previous) - old_length
+            else:
+                pass
+            dropped += 1
+        if not dropped:
+            return None
+        elif previous == self.previous_content_ids:
+            cut = HistoryCut(((starts[0], starts[dropped]),))
+        else:
+            prefix_end = starts[0] - old_length - len(self.suffix_token_ids)
+            cut = HistoryCut(
+                ((prefix_end, starts[dropped]),),
+                replacement=(*marker_ids, *previous, *self.suffix_token_ids),
+            )
+            self.previous_content_ids = previous
+        del self.unit_spoken_token_ids[:dropped]
+        return self.apply_cut(cut, set(range(dropped)))
+
+    def apply_cut(self, cut: HistoryCut, dropped: set[int]) -> HistoryCut:
+        self.unit_starts = [
+            cut.new_position(unit_start)
+            for index, unit_start in enumerate(self.unit_starts)
+            if index not in dropped
+        ]
+        self.reply_units = [
+            unit
+            for unit in self.reply_units
+            if not any(
+                start < unit.kept_token_count <= end for start, end in cut.ranges
+            )
+        ]
+        for unit in self.reply_units:
+            unit.kept_token_count = cut.new_position(unit.kept_token_count)
+        return cut
 
 
 @dataclass(kw_only=True)
