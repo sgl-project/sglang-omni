@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+from bisect import bisect_left
 from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -54,6 +55,8 @@ from sglang_omni.platforms.device_graph import ReplayableGraph
 ESTIMATOR_GUIDANCE_AXIS = 2
 logger = logging.getLogger(__name__)
 FLOW_NOISE_SEED = 123
+# note (Junnan Li): stepaudio2 Token2wav keeps the prompt plus this many frames so positions stay in range.
+FLOW_CACHE_TAIL_FRAMES = 100
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -572,6 +575,45 @@ class CausalConditionalCFM(torch.nn.Module):
         )
 
 
+def retained_estimator_cache(
+    current: torch.Tensor,
+    history: torch.Tensor,
+    prompt_frames: int,
+    previous_ends: torch.Tensor | None,
+) -> dict[str, torch.Tensor]:
+    """Copy the newest generated frames and the prompt out of the reusable attention window."""
+    prompt_start = history.shape[4] - prompt_frames
+    ends = previous_ends.tolist() if previous_ends is not None else []
+    assert (ends[-1] if ends else 0) == prompt_start
+    remaining = FLOW_CACHE_TAIL_FRAMES - current.shape[4]
+    if remaining <= 0:
+        current = current[..., -FLOW_CACHE_TAIL_FRAMES:, :]
+        parts = [current, history[..., prompt_start:, :]]
+        ends = []
+    elif prompt_start > remaining:
+        # note (goldenfox2025): The estimator prepends windows but keeps rows within each window chronological, so a partial window must keep its suffix.
+        boundary = bisect_left(ends, remaining)
+        start = ends[boundary - 1] if boundary else 0
+        end = ends[boundary]
+        skipped = end - remaining
+        parts = [
+            current,
+            history[..., :start, :],
+            history[..., start + skipped : end, :],
+            history[..., prompt_start:, :],
+        ]
+        ends = ends[:boundary] + [remaining]
+    else:
+        parts = [current, history]
+    frame_count = current.shape[4]
+    return {
+        "estimator_attention_cache": torch.cat(parts, dim=4),
+        "estimator_window_ends": torch.tensor(
+            [frame_count] + [frame_count + offset for offset in ends], device="cpu"
+        ),
+    }
+
+
 class CausalMaskedDiffWithXvec(torch.nn.Module):
 
     def __init__(
@@ -757,10 +799,12 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         caches: list[dict[str, torch.Tensor]],
         is_last_chunk: list[bool],
         n_timesteps: int = 10,
+        *,
+        prompt_frame_counts: list[int] | None = None,
     ) -> list[tuple[torch.Tensor, dict[str, torch.Tensor]]]:
         """Decode one streaming chunk of each of several streams with one estimator pass or chunk graph replay.
 
-        Pops each stream's estimator attention cache; the returned caches replace it.
+        Consumes each estimator cache. With prompt lengths, retain the prompt and the most recent generated frames.
         """
         speaker_embeddings = F.normalize(speaker_embeddings, dim=1)
         speaker_embeddings = self.speaker_embedding_projection(speaker_embeddings)
@@ -883,15 +927,12 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         for row, (cache, history_count) in enumerate(
             zip(caches, history_counts, strict=True)
         ):
-            history = cache.pop("estimator_attention_cache")
-            for guidance_row, window_row in enumerate((row, window_streams + row)):
-                attention_window[
-                    :, :, window_row, :, padded_frames : padded_frames + history_count
-                ] = history[:, :, guidance_row]
-                # note (Junnan Li): Masked keys still multiply their values, so padding must be finite.
-                attention_window[
-                    :, :, window_row, :, padded_frames + history_count :
-                ].zero_()
+            # note (heavywood): The padded stream count separates the conditioned and unconditioned rows even when a graph has spare rows.
+            window = attention_window[:, :, row::window_streams]
+            end = padded_frames + history_count
+            window[..., padded_frames:end, :] = cache.pop("estimator_attention_cache")
+            # note (Junnan Li): Masked keys still multiply their values, so padding must be finite.
+            window[..., end:, :].zero_()
         if graph is None:
             predicted_mel, estimator_convolution_cache, attention_window = (
                 self.decoder.forward_chunk(
@@ -917,25 +958,20 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         for row, (frame_count, history_count) in enumerate(
             zip(frame_counts, history_counts, strict=True)
         ):
-            attention_cache = attention_window.new_empty(
-                attention_window.shape[0],
-                attention_window.shape[1],
-                2,
-                attention_window.shape[3],
-                frame_count + history_count,
-                attention_window.shape[5],
-            )
-            for guidance_row, window_row in enumerate((row, window_streams + row)):
-                attention_cache[:, :, guidance_row, :, :frame_count] = attention_window[
-                    :, :, window_row, :, :frame_count
-                ]
-                attention_cache[:, :, guidance_row, :, frame_count:] = attention_window[
-                    :,
-                    :,
-                    window_row,
-                    :,
-                    padded_frames : padded_frames + history_count,
-                ]
+            window = attention_window[:, :, row::window_streams]
+            current = window[..., :frame_count, :]
+            history = window[..., padded_frames : padded_frames + history_count, :]
+            if prompt_frame_counts is None:
+                estimator_cache = {
+                    "estimator_attention_cache": torch.cat((current, history), dim=4)
+                }
+            else:
+                estimator_cache = retained_estimator_cache(
+                    current,
+                    history,
+                    prompt_frame_counts[row],
+                    caches[row].get("estimator_window_ends"),
+                )
             results.append(
                 (
                     predicted_mel[row : row + 1, :, :frame_count],
@@ -953,7 +989,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
                             ),
                             dim=ESTIMATOR_GUIDANCE_AXIS,
                         ),
-                        "estimator_attention_cache": attention_cache,
+                        **estimator_cache,
                     },
                 )
             )

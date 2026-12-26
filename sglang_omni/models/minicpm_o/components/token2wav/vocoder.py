@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
@@ -26,6 +25,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
 )
 from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
 from sglang_omni.models.minicpm_o.components.token2wav.flow import (
+    FLOW_CACHE_TAIL_FRAMES,
     CausalConditionalCFM,
     CausalMaskedDiffWithXvec,
 )
@@ -47,8 +47,6 @@ from sglang_omni.scheduling.reference_encoder import (
 )
 from sglang_omni.utils.audio import load_with_torchaudio
 
-# note (Junnan Li): stepaudio2 Token2wav keeps the prompt plus this many frames so positions stay in range.
-FLOW_CACHE_TAIL_FRAMES = 100
 SILENCE_TOKEN_ID = 4218
 MEL_CACHE_FRAMES = 8
 SAMPLES_PER_MEL_FRAME = 480
@@ -439,59 +437,11 @@ class Token2Wav(torch.nn.Module):
                     torch.zeros(rows, 1, 0, device=self.device),
                 )
 
-    def trim_attention_history(
+    def trim_conformer_history(
         self,
-        chunk: StreamChunk,
-        new_frame_count: int,
+        prompt_mel_frames: int,
         flow_cache: dict[str, torch.Tensor],
     ) -> None:
-        prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
-        estimator = flow_cache["estimator_attention_cache"]
-        prompt_start_frame = estimator.shape[4] - prompt_mel_frames
-        # note (goldenfox2025): the estimator prepends windows but keeps rows within each window chronological, so a partial window must keep its suffix.
-        window_end_frames = [new_frame_count]
-        previous_end_frames = chunk.caches[0].get("estimator_window_ends")
-        if previous_end_frames is not None:
-            window_end_frames.extend(
-                new_frame_count + end_frame
-                for end_frame in previous_end_frames.tolist()
-            )
-        else:
-            assert prompt_start_frame == new_frame_count, (
-                prompt_start_frame,
-                new_frame_count,
-            )
-        if prompt_start_frame > FLOW_CACHE_TAIL_FRAMES:
-            boundary_window_index = bisect_left(
-                window_end_frames, FLOW_CACHE_TAIL_FRAMES
-            )
-            window_start_frame = (
-                window_end_frames[boundary_window_index - 1]
-                if boundary_window_index
-                else 0
-            )
-            window_end_frame = window_end_frames[boundary_window_index]
-            skipped_frame_count = window_end_frame - FLOW_CACHE_TAIL_FRAMES
-            flow_cache["estimator_attention_cache"] = torch.cat(
-                (
-                    estimator[..., :window_start_frame, :],
-                    estimator[
-                        ...,
-                        window_start_frame + skipped_frame_count : window_end_frame,
-                        :,
-                    ],
-                    estimator[..., prompt_start_frame:, :],
-                ),
-                dim=4,
-            )
-            window_end_frames = window_end_frames[:boundary_window_index] + [
-                FLOW_CACHE_TAIL_FRAMES
-            ]
-        else:
-            pass
-        flow_cache["estimator_window_ends"] = torch.tensor(
-            window_end_frames, device="cpu"
-        )
         conformer = flow_cache["conformer_attention_cache"]
         if conformer.shape[3] > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES:
             # note (goldenfox2025): lower-rate layers pack repeated whole histories, so trim in token units before repeating.
@@ -539,13 +489,16 @@ class Token2Wav(torch.nn.Module):
                 ),
                 caches=[chunk.caches[0] for chunk in chunks],
                 is_last_chunk=[chunk.is_last_chunk for chunk in chunks],
+                prompt_frame_counts=[
+                    chunk.prompt.prompt_mel.shape[1] for chunk in chunks
+                ],
                 n_timesteps=self.n_timesteps,
             )
         groups: dict[HiftBatchKey, list[int]] = defaultdict(list)
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
         ):
-            self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
+            self.trim_conformer_history(chunk.prompt.prompt_mel.shape[1], flow_cache)
             hift_cache = chunk.caches[1]
             groups[
                 (
