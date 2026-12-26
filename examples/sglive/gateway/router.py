@@ -13,7 +13,12 @@ from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    with_call_id,
+    with_reasoning,
+)
 from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
@@ -527,9 +532,11 @@ async def ask_router(
     http: httpx.AsyncClient, base_url: str, body: dict[str, object]
 ) -> object:
     try:
-        async with asyncio.timeout(ROUTE_LIMIT_S):
+        async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             response = await http.post(
-                f"{base_url}/chat/completions", json=body, headers=executor_headers()
+                f"{base_url}/chat/completions",
+                json=with_call_id(body, call_id),
+                headers=executor_headers(),
             )
     except TimeoutError as exc:
         raise httpx.ReadTimeout(

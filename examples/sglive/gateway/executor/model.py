@@ -46,9 +46,11 @@ from gateway.executor.requests import (
     data_url,
     executor_headers,
     line_body,
+    model_call,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
     with_reasoning,
 )
 from gateway.executor.speculation import Speculation, Usage
@@ -338,10 +340,11 @@ class ModelCalls:
         calls_finished = False
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=self.request(body),
+                json=with_call_id(self.request(body), call_id),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -805,10 +808,11 @@ class ModelCalls:
                 pass
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body,
+                json=with_call_id(body, call_id),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):

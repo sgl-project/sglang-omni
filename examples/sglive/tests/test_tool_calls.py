@@ -302,6 +302,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         def respond(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
+            # Each request has an id of its own.
+            del body["rid"]
             bodies.append(body)
             if "tools" in body:
                 function = {"name": "key", "arguments": '{"key":"Enter"}'}
@@ -346,8 +348,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after, expected)
 
     async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
-        """A gpt-* vision model gets no chat_template_kwargs or continuous_usage_stats: OpenAI's hosted
-        Chat Completions API rejects both as unrecognized fields. A self-served gpt-oss model, matching
+        """A gpt-* vision model gets no chat_template_kwargs, continuous_usage_stats or rid: OpenAI's hosted
+        Chat Completions API rejects them as unrecognized fields. A self-served gpt-oss model, matching
         the gpt- prefix but not actually OpenAI's hosted API, keeps them, like any other model.
         """
         bodies = []
@@ -374,8 +376,10 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "continuous_usage_stats", openai_body.get("stream_options", {})
         )
         self.assertIn("include_usage", openai_body.get("stream_options", {}))
+        self.assertNotIn("rid", openai_body)
         for kept in (gpt_oss_body, other_body):
             self.assertIn("chat_template_kwargs", kept)
+            self.assertIn("rid", kept)
             self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
 
     async def test_openai_hosted_model_renames_max_tokens(self) -> None:
@@ -442,7 +446,10 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
-            bodies.append(json.loads(request.content))
+            body = json.loads(request.content)
+            # Each request has an id of its own.
+            del body["rid"]
+            bodies.append(body)
             message = {"content": None, "tool_calls": []}
             return httpx.Response(200, json={"choices": [{"message": message}]})
 
