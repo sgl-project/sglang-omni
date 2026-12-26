@@ -92,6 +92,8 @@ TIME_FIELD_FORMS = {
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+# note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
+AUTO_ADVANCE_TIMEOUT_MS = 60
 # A page that has changed, waits for no answer and looks the same here as at the last early frame gets no more time. Of 245 clicks on 24 public sites, 73 ended here, and one of them showed something else at 0.4 s.
 ANSWERED_AT_S = 0.25
 
@@ -555,7 +557,7 @@ class BrowserActions:
             # note (Songyi Li): A page can capitalize a code or move focus before a box fills. Check length and focus before each key.
             check = await self.answered(
                 first.evaluate_handle(
-                    """(first, append) => {
+                    """(first, [append, timeoutMs]) => {
                         const form = first.form, root = first.getRootNode();
                         const textTypes = ['text', 'tel'];
                         const plain = textTypes.includes(first.type);
@@ -563,10 +565,23 @@ class BrowserActions:
                             (!plain && first.maxLength !== 1)) return () => 'stop';
                         const types = plain ? textTypes : [first.type];
                         let field = first, used = 0;
-                        return character => {
+                        return async character => {
                             const replace = !used && !append && first.maxLength === 1 && first.value;
                             if (!replace && field.value.length !== used) return 'changed';
                             if (!character) return 'done';
+                            if (used && used === field.maxLength && field.matches(':focus')) {
+                                await new Promise(resolve => {
+                                    const finish = () => {
+                                        clearTimeout(timer);
+                                        field.removeEventListener('blur', finish);
+                                        resolve();
+                                    };
+                                    const timer = setTimeout(finish, timeoutMs);
+                                    field.addEventListener('blur', finish);
+                                });
+                                if (field.value.length !== used) return 'changed';
+                                if (field.matches(':focus')) return 'stop';
+                            }
                             if (!field.matches(':focus')) {
                                 if (!used || used !== field.maxLength) return 'stop';
                                 field = root.activeElement;
@@ -581,7 +596,7 @@ class BrowserActions:
                             return 'type';
                         };
                     }""",
-                    append,
+                    [append, AUTO_ADVANCE_TIMEOUT_MS],
                 )
             )
             self.handles.append(check)
