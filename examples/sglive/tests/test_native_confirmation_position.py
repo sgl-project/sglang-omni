@@ -16,6 +16,8 @@ from gateway.bar.state import MAX_TEXT_CHARACTERS, Bar
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import macos as bar_macos
+    from gateway.bar.box import box_origin
+    from gateway.bar.confirmation import ConfirmationContent
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 
@@ -39,7 +41,7 @@ class NativePanelSession:
         self.views = queue.Queue()
         self.bar = Bar(chinese=True)
         self.panel = Mock(editing=False)
-        self.subtitle = Mock()
+        self.box = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
         self.content = AppKit.NSView.alloc().initWithFrame_(self.frame)
@@ -73,9 +75,7 @@ class NativePanelSession:
         appkit = NativeAppKit(**replacements)
         monkeypatch.setattr(bar_macos, "AppKit", appkit)
         monkeypatch.setattr(bar_macos, "FloatingPanel", self.factory)
-        monkeypatch.setattr(
-            bar_macos, "AgentSubtitleOverlay", Mock(return_value=self.subtitle)
-        )
+        monkeypatch.setattr(bar_macos, "TaskBox", Mock(return_value=self.box))
         monkeypatch.setattr(bar_macos, "screen_in_use", lambda: self.screen)
         monkeypatch.setattr(bar_macos, "start_reading", lambda **kwargs: self.views)
         monkeypatch.setattr(
@@ -173,9 +173,9 @@ def test_every_text_of_the_capsule_has_both_languages(
                 found += [view.stringValue(), view.placeholderString()]
             else:
                 pass
-        if session.subtitle.show.called:
-            shown = session.subtitle.show.call_args
-            found += [*shown.args[:2], shown.kwargs["overflow_hint"]]
+        if session.box.show.called:
+            shown = session.box.show.call_args.args[0]
+            found += [shown.title, shown.text, shown.needs]
         else:
             pass
         return [str(text or "") for text in found]
@@ -320,145 +320,6 @@ def test_same_display_visible_frame_change_repositions_confirmation(
         assert session.origin() != previous_origin
         assert 0 <= session.frame.origin.x <= 1024 - session.frame.size.width
         assert 0 <= session.frame.origin.y <= 480 - session.frame.size.height
-
-    session.run(scenario)
-
-
-def test_native_progress_expires_without_events_and_question_does_not(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-
-    def scenario() -> None:
-        session.event({"type": "session_state", "connected": True})
-        session.event(
-            {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
-        )
-        card = session.content.subviews()[0]
-        assert card.isHidden()
-        assert session.subtitle.show.call_args.args[:2] == ("正在处理", "")
-        assert session.frame.size.width == 227 and session.frame.size.height == 51
-        session.subtitle.hide.reset_mock()
-        session.now += bar_macos.PROGRESS_SECONDS + 1
-        session.tick()
-        assert card.isHidden() and session.frame.size.width == 227
-        session.subtitle.hide.assert_called()
-        session.subtitle.show.reset_mock()
-        session.tick()
-        session.subtitle.show.assert_not_called()
-        session.event(
-            {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
-        )
-        assert session.subtitle.show.call_args.args[0] == "正在处理"
-        question = "请给出完整目标 🙂 " * 80 + "末尾"
-        session.event(
-            {"type": "assistant_message", "kind": "question", "id": 1, "text": question}
-        )
-        session.now += 100
-        session.tick()
-        assert card.isHidden()
-        assert session.subtitle.show.call_args.args[:2] == (question, "点击输入条回复")
-        assert session.frame.size.width == 227 and session.frame.size.height == 51
-        session.event({"type": "mic_state", "active": True})
-        assert (
-            session.subtitle.show.call_args.args[1] == "直接说出答案，或点击输入条回复"
-        )
-        session.event({"type": "speech_started"})
-        session.controls.begin_editing()
-        session.tick()
-        assert session.subtitle.show.call_args.args[0] == question
-        session.controls.cancel_editing()
-        session.controls.primary_action()
-        bar_macos.send_message.assert_called_with(
-            {"type": "bar_command", "command": "stop"}
-        )
-        session.subtitle.show.reset_mock()
-        session.subtitle.hide.reset_mock()
-        session.event(
-            {"type": "confirm_request", "action": {"action": "click", "target": "发送"}}
-        )
-        assert not card.isHidden()
-        session.subtitle.hide.assert_called()
-        session.subtitle.show.assert_not_called()
-        scroll = next(
-            view for view in card.subviews() if isinstance(view, AppKit.NSScrollView)
-        )
-        assert scroll.documentView().string() == "点击 发送"
-        labels = [
-            view.stringValue()
-            for view in card.subviews()
-            if isinstance(view, AppKit.NSTextField)
-        ]
-        assert "请说“确认”或“取消”" in labels
-        session.event({"type": "question_answered", "id": 1, "text": "old answer"})
-        assert scroll.documentView().string() == "点击 发送"
-        assert session.bar.view().confirming
-
-    session.run(scenario)
-
-
-def test_failed_task_hides_subtitle_without_resizing_capsule(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A no-command result used to replace progress with a raw error beside the pointer."""
-    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-
-    def scenario() -> None:
-        session.event({"type": "session_state", "connected": True})
-        session.event({"type": "task", "text": "整理报告", "route": "look"})
-        session.event(
-            {"type": "assistant_message", "kind": "progress", "text": "正在检查报告。"}
-        )
-        session.subtitle.show.assert_called()
-        size = session.frame.size
-        session.subtitle.show.reset_mock()
-        session.subtitle.hide.reset_mock()
-        session.event(
-            {
-                "type": "done",
-                "status": "failed",
-                "answer": "The model wrote no command for this request.",
-            }
-        )
-        session.tick()
-        session.subtitle.show.assert_not_called()
-        session.subtitle.hide.assert_called()
-        assert session.frame.size == size
-
-    session.run(scenario)
-
-
-def test_subtitle_tracks_the_displayed_pointer_after_each_animation_frame(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-    pointer = Mock(shown_cursor_point=(100, 100))
-    monkeypatch.setattr(bar_macos, "AgentPointerOverlay", Mock(return_value=pointer))
-    monkeypatch.setattr(sys, "argv", ["bar_macos", "--controls", "--cursor"])
-
-    def scenario() -> None:
-        session.event(
-            {"type": "session_state", "connected": True, "desktop_point": (900, 700)}
-        )
-        pointer.shown_cursor_point = (300, 250)
-        session.event(
-            {
-                "type": "assistant_message",
-                "kind": "question",
-                "id": 1,
-                "text": "要继续吗？",
-            }
-        )
-        assert session.subtitle.show.call_args.args[2] == (300, 250)
-
-        def animate() -> None:
-            pointer.shown_cursor_point = (360, 280)
-
-        pointer.refresh.side_effect = animate
-        session.tick()
-        assert session.subtitle.show.call_args.args[2] == (360, 280)
-        assert session.bar.view().cursor_point == (900, 700)
-        assert session.frame.size.width == 227
 
     session.run(scenario)
 
@@ -672,18 +533,23 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
             for view in capsule.subviews()
             if isinstance(view, AppKit.NSTextField) and view.isEditable()
         )
-        status_button = next(
+        status_button, step_button = (
             view
             for view in capsule.subviews()
             if isinstance(view, bar_macos.StatusButton)
         )
+
+        def status() -> str:
+            line = status_button if step_button.isHidden() else step_button
+            return str(line.attributedTitle().string())
+
         overlong_text = "a" * (MAX_TEXT_CHARACTERS + 1)
 
         # Over-limit submission during a running task keeps the notice visible across subsequent task updates.
         session.controls.begin_editing()
         field.setStringValue_(overlong_text)
         session.controls.finish_editing()
-        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert status() == expected_notice
 
         session.event(
             {
@@ -691,7 +557,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
                 "action": {"action": "click", "target": "Notes"},
             }
         )
-        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert status() == expected_notice
 
         session.event(
             {
@@ -701,18 +567,18 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
                 "action": {"action": "click", "target": "Notes"},
             }
         )
-        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert status() == expected_notice
 
         # Once LIMIT_NOTICE_SECONDS elapses, the next refresh restores the latest task status with no new event.
         session.now += bar_macos.LIMIT_NOTICE_SECONDS
         session.tick()
-        assert str(status_button.attributedTitle().string()) == expected_step_status
+        assert status() == expected_step_status
 
         # A safety confirmation request preempts the notice immediately.
         session.controls.begin_editing()
         field.setStringValue_(overlong_text)
         session.controls.finish_editing()
-        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert status() == expected_notice
 
         session.event(
             {
@@ -720,25 +586,25 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
                 "action": {"action": "click", "target": "Delete"},
             }
         )
-        assert str(status_button.attributedTitle().string()) == expected_confirm_status
+        assert status() == expected_confirm_status
 
         # Over-limit submission during an active confirmation never obscures the confirmation prompt.
         session.controls.begin_editing()
         field.setStringValue_(overlong_text)
         session.controls.finish_editing()
-        assert str(status_button.attributedTitle().string()) == expected_confirm_status
+        assert status() == expected_confirm_status
 
         # Clearing limit_notice_until during confirmation ensures no stale notice resurfaces once declined.
         session.event(
             {"type": "declined", "action": {"action": "click", "target": "Delete"}}
         )
-        assert str(status_button.attributedTitle().string()) == expected_declined_status
+        assert status() == expected_declined_status
 
         # Disconnect clears the notice even when reconnect arrives in the same refresh batch.
         session.controls.begin_editing()
         field.setStringValue_(overlong_text)
         session.controls.finish_editing()
-        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert status() == expected_notice
 
         session.views.put(
             session.bar.apply({"type": "session_state", "connected": False})
@@ -747,6 +613,97 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
             session.bar.apply({"type": "session_state", "connected": True})
         )
         session.tick()
-        assert str(status_button.attributedTitle().string()) == expected_idle_status
+        assert status() == expected_idle_status
 
     session.run(scenario)
+
+
+def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "整理报告", "route": "look"})
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "甲：检查中"}
+        )
+        assert session.box.show.call_args.args[0].text == "甲：检查中"
+        assert session.frame.size.width == 227 and session.frame.size.height == 51
+        session.box.hide.reset_mock()
+        session.now += 1000
+        session.tick()
+        session.box.hide.assert_not_called()
+        session.controls.dismiss_box()
+        session.box.show.reset_mock()
+        session.tick()
+        session.box.hide.assert_called()
+        session.box.show.assert_not_called()
+        session.event({"type": "done", "answer": "报告好了。"})
+        assert session.box.show.call_args.args[0].text == "甲：检查中\n\n报告好了。"
+
+    session.run(scenario)
+
+
+def test_the_native_box_makes_room_for_a_confirmation_and_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    question = {"type": "assistant_message", "kind": "question", "id": 1}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event(question | {"text": "发给谁？"})
+        content, _, can_close = session.box.show.call_args.args[:3]
+        assert (content.text, content.needs) == ("发给谁？", "点击输入条回复")
+        assert not can_close
+        session.box.hide.reset_mock()
+        session.event({"type": "pointer_lock", "id": 1})
+        session.box.hide.assert_called()
+        session.event({"type": "pointer_unlock", "id": 1})
+        session.box.show.reset_mock()
+        session.event(
+            {"type": "confirm_request", "action": {"action": "click", "target": "发送"}}
+        )
+        card = session.content.subviews()[0]
+        assert not card.isHidden()
+        session.box.show.assert_not_called()
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "capsule, screen, origin",
+    [
+        ((600, 12, 227, 51), (0, 0, 1440, 900), (543.5, 71)),
+        ((0, 840, 227, 51), (0, 0, 1440, 900), (0, 632)),
+        ((-300, 12, 227, 51), (-1920, 0, 1920, 1080), (-356.5, 71)),
+    ],
+)
+def test_the_box_is_next_to_the_capsule_and_on_the_screen(
+    capsule: tuple[float, ...], screen: tuple[float, ...], origin: tuple[float, float]
+) -> None:
+    assert box_origin((340, 200), capsule, screen) == origin
+
+
+def test_the_native_box_scrolls_to_a_reply_and_keeps_the_place_of_the_reader() -> None:
+    AppKit.NSApplication.sharedApplication()
+    view = AppKit.NSView.alloc().initWithFrame_(((0, 0), (340, 240)))
+    white = AppKit.NSColor.whiteColor()
+    content = ConfirmationContent(
+        view, AppKit.NSFont.systemFontOfSize_(13.5), white, white
+    )
+
+    def offset() -> float:
+        return content.scroll_view.contentView().bounds().origin.y
+
+    rows = "🙂 一行\n" * 20
+    reply = "回复\n" * 40
+    height = content.layout(rows + reply, 340, 240, "任务", footer="点击输入条回复")
+    assert height == 240 and offset() == 0
+    content.layout(rows + reply + "。", 340, 240, "任务", first_character=len(rows))
+    start = offset()
+    assert start > 0
+    content.layout(rows + reply + "！", 340, 240, "任务", first_character=None)
+    assert offset() == start

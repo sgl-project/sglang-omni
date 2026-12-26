@@ -1242,7 +1242,7 @@ def test_pending_question_survives_phase_and_ignored_until_terminal_ignored(
     assert ended.assistant_kind is None and not bar.is_looking
 
 
-def test_terminal_ignored_clears_progress_subtitle() -> None:
+def test_terminal_ignored_ends_the_task() -> None:
     bar = Bar(chinese=True)
     bar.apply(LOOK)
     bar.apply({"type": "assistant_message", "kind": "progress", "text": "正在观察"})

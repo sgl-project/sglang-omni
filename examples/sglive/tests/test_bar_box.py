@@ -1,0 +1,248 @@
+"""The task box above the capsule: one line per thing that got done, and the reply until the next one."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+from gateway.bar.image import (
+    BUTTON_LEFT,
+    BarFonts,
+    Control,
+    box_layout,
+    control_at,
+    draw_base,
+    wrapped_lines,
+)
+from gateway.bar.state import (
+    BAR_HEIGHT,
+    BOX_HEIGHT,
+    GAP,
+    WIDTH,
+    Bar,
+    BarView,
+    box_content,
+    capsule_lines,
+)
+from PIL import ImageFont
+from test_windows_bar import HEIGHT, LINE, FakeWindows
+
+FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
+CONNECTED = {"type": "session_state", "connected": True}
+TASK = {"type": "task", "text": "整理三份报告", "route": "look"}
+SEND = {"action": "click", "element": "发送"}
+
+
+def progress(text: str, **extra: object) -> dict[str, object]:
+    return {"type": "assistant_message", "kind": "progress", "text": text, **extra}
+
+
+def follow(*events: dict[str, object]) -> tuple[Bar, BarView]:
+    bar = Bar(chinese=True)
+    view = bar.view()
+    for event in (CONNECTED, *events):
+        view = bar.apply(event)
+    return bar, view
+
+
+def test_the_capsule_names_the_task_above_the_current_step() -> None:
+    bar, view = follow(TASK, {"type": "action_started", "action": SEND})
+    assert capsule_lines(view, view.status) == ("整理三份报告", "准备 点击 发送")
+    view = bar.apply({"type": "action", "step": 1, "action": SEND})
+    assert capsule_lines(view, view.status) == ("整理三份报告", "步骤 2 · ✓ 点击 发送")
+    # The box has the whole answer, so the small line does not repeat it.
+    view = bar.apply({"type": "done", "answer": "三份都好了。"})
+    assert capsule_lines(view, view.status) == ("整理三份报告", "✓ 已完成")
+
+
+@pytest.mark.parametrize(
+    "event",
+    [{"type": "speech_started"}, {"type": "phase", "phase": "routing"}],
+)
+def test_a_new_request_is_not_shown_under_the_task_before_it(
+    event: dict[str, object],
+) -> None:
+    bar, _ = follow(TASK)
+    assert bar.apply(event).task == "整理三份报告"
+    bar, _ = follow(TASK, {"type": "done", "answer": ""})
+    view = bar.apply(event)
+    assert view.task == "" and capsule_lines(view, "正在监听") == ("正在监听", "")
+
+
+def test_each_thing_has_one_line_that_changes_in_place() -> None:
+    _, view = follow(
+        TASK,
+        progress("报告甲：检查中"),
+        progress("报告乙：检查中"),
+        progress("报告甲：已提交"),
+        progress("看完两份"),
+        progress("看完两份"),
+    )
+    assert view.rows == ("报告甲：已提交", "报告乙：检查中", "看完两份")
+    assert box_content(view).title == "整理三份报告"
+
+
+@pytest.mark.parametrize(
+    "events, row",
+    [
+        ([], "等待确认：点击 发送"),
+        ([{"type": "action_started", "action": SEND}], "等待确认：点击 发送"),
+        ([{"type": "action", "step": 0, "action": SEND}], "✓ 点击 发送"),
+        (
+            [{"type": "action", "step": 0, "action": SEND, "status": "failed"}],
+            "执行失败：点击 发送",
+        ),
+        (
+            [
+                {"type": "action", "step": 0, "action": SEND},
+                {"type": "action_feedback", "status": "no_effect"},
+            ],
+            "屏幕未发生变化：点击 发送",
+        ),
+        (
+            [
+                {"type": "action", "step": 0, "action": SEND},
+                {"type": "action_started", "action": {"action": "wait"}},
+                {"type": "action_feedback", "status": "no_effect"},
+            ],
+            "✓ 点击 发送",
+        ),
+        ([{"type": "declined", "action": SEND}], "已取消：点击 发送"),
+        ([{"type": "stopped", "reason": "key"}], "未完成：点击 发送"),
+    ],
+)
+def test_a_confirmed_action_keeps_its_line_and_tells_how_it_went(
+    events: list[dict[str, object]], row: str
+) -> None:
+    _, view = follow(TASK, {"type": "confirm_request", "action": SEND}, *events)
+    assert view.rows == (row,)
+    # While the user is asked, only the question is shown.
+    assert (box_content(view) is None) is view.confirming
+
+
+def test_the_reply_stays_until_the_next_one() -> None:
+    bar, first = follow(
+        TASK, progress("甲：好了"), {"type": "done", "answer": "都好了。"}
+    )
+    assert box_content(first).text == "甲：好了\n\n都好了。"
+    for event in (
+        {"type": "speech_started"},
+        {"type": "speech_stopped"},
+        {"type": "error", "message": "没听清"},
+        {"type": "ignored", "text": "嗯", "terminal": True},
+        {"type": "task", "text": "打开日历", "route": "look"},
+        {"type": "action", "step": 0, "action": SEND},
+        {"type": "stopped", "reason": "key"},
+    ):
+        view = bar.apply(event)
+        # The old reply still says which task it belongs to.
+        assert box_content(view) == box_content(first), event
+        assert view.assistant_revision == first.assistant_revision
+    bar.apply({"type": "task", "text": "查天气", "route": "look"})
+    view = bar.apply({"type": "done", "answer": "今天晴。"})
+    assert box_content(view).title == "查天气" and box_content(view).text == "今天晴。"
+    assert view.assistant_revision > first.assistant_revision
+    ended = bar.apply({"type": "session_state", "connected": False})
+    assert box_content(ended) is None
+    # A box closed by hand is closed for its own session only.
+    assert ended.assistant_revision > view.assistant_revision
+
+
+def test_the_last_line_says_what_the_user_has_to_do() -> None:
+    bar, view = follow(
+        TASK,
+        progress("甲：好了"),
+        {"type": "assistant_message", "kind": "question", "id": 1, "text": "发给谁？"},
+    )
+    assert box_content(view).text.endswith("发给谁？")
+    assert box_content(view).needs == "点击输入条回复"
+    view = bar.apply({"type": "mic_state", "active": True})
+    assert box_content(view).needs == "直接说出答案，或点击输入条回复"
+    view = bar.apply({"type": "question_answered", "id": 1})
+    assert view.rows == ("甲：好了",) and box_content(view).needs == ""
+
+
+def test_an_answered_status_question_is_no_line_of_the_task() -> None:
+    _, view = follow(TASK, progress("甲：好了"), progress("第 2 步", requested=True))
+    assert view.rows == ("甲：好了",) and view.assistant_text == "第 2 步"
+
+
+def long_reply() -> BarView:
+    return follow(TASK, {"type": "done", "answer": "第一行\n" + "很长的回复 " * 400})[1]
+
+
+def test_a_long_reply_scrolls_inside_a_box_of_fixed_height() -> None:
+    view = long_reply()
+    layout = box_layout(view, 1.0, FONTS)
+    assert layout.last_first_line > 0
+    top = draw_base(view, 1.0, FONTS, controls=True)
+    end = draw_base(view, 1.0, FONTS, controls=True, first_line=layout.last_first_line)
+    assert top.size == end.size == (WIDTH, BOX_HEIGHT + GAP + BAR_HEIGHT)
+    assert top.tobytes() != end.tobytes()
+    # The screen shows through the box and the capsule, but not so much that their text gets lost.
+    for y in (4, BOX_HEIGHT + GAP + 4):
+        assert 180 < top.getpixel((WIDTH // 2, y))[3] < 230
+
+
+def test_only_a_box_without_a_question_can_be_closed() -> None:
+    view = long_reply()
+    assert control_at(WIDTH - 16, 16, 300, view) is Control.DISMISS
+    assert control_at(BUTTON_LEFT, 16, 300, view) is None
+    question = replace(view, assistant_kind="question", question_id=1)
+    assert control_at(WIDTH - 16, 16, 300, question) is None
+    assert control_at(WIDTH - 16, 16, 300) is None
+
+
+def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+
+    def height() -> int:
+        return windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def picture() -> bytes:
+        return windows.buffers[-1].raw
+
+    def script() -> None:
+        view = long_reply()
+        windows.show(view)
+        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
+        top = picture()
+        windows.mouse_wheel(-120)
+        assert picture() != top
+        windows.mouse_wheel(1200)
+        assert picture() == top
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        # A line more in the same box does not bring it back.
+        windows.show(replace(view, rows=("甲：好了",)))
+        assert height() == HEIGHT
+        windows.show(replace(view, assistant_revision=view.assistant_revision + 1))
+        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
+        # The capsule kept its place at the bottom, so its button is still where it was.
+        windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
+        windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
+        assert windows.sent()[-1]["command"] == "toggle_mic"
+
+    windows.run(script)
+
+
+def test_a_space_in_chinese_text_does_not_end_the_line_early() -> None:
+    text = "1. 第 1 个要点" + "很长" * 30
+    lines = wrapped_lines(text, FONTS.body, 200)
+    assert len(lines[0]) > len("1. 第 1 ") + 1 and "".join(lines) == text
+
+
+def test_no_line_starts_with_punctuation() -> None:
+    text = (
+        "把长任务拆成小步，每一步都能单独检查（出错时）。”只需要重做那一步，不用从头再来！"
+        * 3
+    )
+    for width in range(60, 400, 7):
+        lines = wrapped_lines(text, FONTS.body, width)
+        assert "".join(lines) == text
+        assert not [line for line in lines if line[0] in "，。）”！"], width
+        assert all(FONTS.body.getlength(line) <= width for line in lines)

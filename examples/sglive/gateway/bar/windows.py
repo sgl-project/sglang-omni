@@ -11,12 +11,15 @@ import sys
 import time
 import tkinter
 from ctypes import wintypes
+from dataclasses import replace
 
 from gateway.bar.image import (
     BUTTON_LEFT,
     STATUS_LEFT,
     BarFonts,
+    BoxLayout,
     Control,
+    box_layout,
     control_at,
     draw_base,
     draw_wave,
@@ -44,6 +47,9 @@ CLICK_THROUGH = 0x00000020
 BAR_STYLE = 0x00080000 | CLICK_THROUGH | 0x08000000 | 0x00000080
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 DRAG_THRESHOLD_POINTS = 4
+# As high as the task and the step together, which it covers.
+FIELD_HEIGHT = 38
+WHEEL_DELTA, WHEEL_LINES = 120, 3
 SPI_GETWORKAREA = 0x0030
 PER_MONITOR_AWARE = 2
 MONITOR_DEFAULTTOPRIMARY = 1
@@ -348,8 +354,51 @@ def main() -> None:
     base: Image.Image | None = None
     current: BarView | None = None
     is_shown = not has_controls
+    layout: BoxLayout | None = None
+    first_line = 0
+    shown_revision, closed_revision = 0, -1
+    max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
+
+    def redraw() -> None:
+        """Draws the view again. A new reply starts at its first line, and new lines are followed only from the end."""
+        nonlocal base, layout, first_line, shown_revision
+        view = current
+        if view.assistant_revision == closed_revision and view.question_id is None:
+            view = replace(view, rows=(), assistant_text="")
+        else:
+            pass
+        was_at_end = layout is None or first_line >= layout.last_first_line
+        layout = box_layout(view, scale, fonts, max_height) if has_controls else None
+        if layout is None:
+            first_line = 0
+        elif view.assistant_revision != shown_revision:
+            first_line = layout.reply_line
+        elif was_at_end:
+            first_line = layout.last_first_line
+        else:
+            pass
+        shown_revision = view.assistant_revision
+        first_line = min(first_line, layout.last_first_line) if layout else 0
+        base = draw_base(
+            view,
+            scale,
+            fonts,
+            max_height=max_height,
+            controls=has_controls,
+            first_line=first_line,
+        )
+        show(draw_wave(base, phase, time.monotonic(), scale))
+
+    def scroll(event: tkinter.Event) -> None:
+        nonlocal first_line
+        if layout is not None:
+            wanted = first_line - round(event.delta / WHEEL_DELTA * WHEEL_LINES)
+            first_line = max(0, min(wanted, layout.last_first_line))
+            redraw()
+        else:
+            pass
 
     def set_click_through(is_through: bool) -> None:
         style = user32.GetWindowLongW(window, GWL_EXSTYLE)
@@ -394,12 +443,17 @@ def main() -> None:
         nonlocal pressed_at
         was_pressed, pressed_at = pressed_at is not None and drag_from is None, None
         if was_pressed and current is not None and current.interactive:
-            click(control_at(event.x / scale, event.y / scale, height / scale))
+            view = current if layout is not None else None
+            click(control_at(event.x / scale, event.y / scale, height / scale, view))
         else:
             pass
 
     def click(control: Control | None) -> None:
-        if control is Control.CLOSE:
+        nonlocal closed_revision
+        if control is Control.DISMISS:
+            closed_revision = current.assistant_revision
+            redraw()
+        elif control is Control.CLOSE:
             field.close(submit=False)
             send_command("end")
         elif control is Control.BUTTON:
@@ -409,8 +463,8 @@ def main() -> None:
             else:
                 pass
         elif control is Control.COMPOSE and not field.is_open:
-            field_height = round(24 * scale)
-            field_top = top + height - round((BAR_HEIGHT + 24) / 2 * scale)
+            field_height = round(FIELD_HEIGHT * scale)
+            field_top = top + height - round((BAR_HEIGHT + FIELD_HEIGHT) / 2 * scale)
             field_left = left + round(STATUS_LEFT * scale)
             field_width = round((BUTTON_LEFT - 8 - STATUS_LEFT) * scale)
             field.open(
@@ -425,6 +479,7 @@ def main() -> None:
         root.bind("<ButtonPress-1>", press)
         root.bind("<B1-Motion>", drag)
         root.bind("<ButtonRelease-1>", release)
+        root.bind("<MouseWheel>", scroll)
         # Nothing is connected yet.
         user32.ShowWindow(window, SW_HIDE)
     else:
@@ -449,7 +504,7 @@ def main() -> None:
         root.bind(moment, lambda event: hand_back())
 
     def refresh() -> None:
-        nonlocal phase, base, current, is_shown
+        nonlocal phase, current, is_shown
         hand_back()
         latest = None
         ack_ids = []
@@ -466,8 +521,11 @@ def main() -> None:
                 ack_ids.append(view.pointer_ack_id)
             else:
                 pass
+        if latest is not None:
+            current, phase = latest, latest.phase
+        else:
+            pass
         if latest is not None and has_controls:
-            current = latest
             set_click_through(not latest.interactive)
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
@@ -483,17 +541,13 @@ def main() -> None:
                 pass
         else:
             pass
-        if latest is not None:
-            phase, base = latest.phase, draw_base(
-                latest,
-                scale,
-                fonts,
-                max_height=work_area.bottom - work_area.top - round(2 * MARGIN * scale),
-                controls=has_controls,
-            )
         # An idle wave stands still, so the window is left alone until the view changes.
-        if base is not None and (latest is not None or phase is not Phase.IDLE):
+        if latest is not None:
+            redraw()
+        elif base is not None and phase is not Phase.IDLE:
             show(draw_wave(base, phase, time.monotonic(), scale))
+        else:
+            pass
         root.after(POLL_MILLISECONDS, refresh)
 
     try:

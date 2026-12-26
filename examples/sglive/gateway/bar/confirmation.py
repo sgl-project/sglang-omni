@@ -1,4 +1,4 @@
-"""A pinned reply hint and a complete, scrollable native confirmation action."""
+"""A pinned line above and below a complete, scrollable native text."""
 
 import math
 import sys
@@ -22,6 +22,10 @@ class ConfirmationContent:
         self.guidance = AppKit.NSTextField.labelWithString_("")
         self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(12))
         self.guidance.setTextColor_(secondary)
+        self.guidance.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+        self.footer = AppKit.NSTextField.labelWithString_("")
+        self.footer.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        self.footer.setTextColor_(foreground)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
         self.scroll_view.setBorderType_(AppKit.NSNoBorder)
         self.scroll_view.setDrawsBackground_(False)
@@ -46,8 +50,9 @@ class ConfirmationContent:
         self.action_view.textContainer().setWidthTracksTextView_(True)
         self.scroll_view.setDocumentView_(self.action_view)
         self.view.addSubview_(self.guidance)
+        self.view.addSubview_(self.footer)
         self.view.addSubview_(self.scroll_view)
-        self.content: tuple[str, float, float, str] | None = None
+        self.content: tuple[str, float, float, str, str] | None = None
         self.height_points = 0.0
 
     def layout(
@@ -56,11 +61,22 @@ class ConfirmationContent:
         width_points: float,
         maximum_height_points: float,
         guidance: str,
+        *,
+        footer: str = "",
+        first_character: int | None = 0,
     ) -> float:
-        content = action, width_points, maximum_height_points, guidance
+        """Shows the text from this character on. Without one the reader stays where they are, or at the end."""
+        content = action, width_points, maximum_height_points, guidance, footer
         if content == self.content:
             return self.height_points
         self.content = content
+        shown = self.scroll_view.contentView().bounds()
+        was_at_end = (
+            shown.origin.y + shown.size.height
+            >= self.action_view.frame().size.height - 1
+        )
+        self.footer.setStringValue_(footer)
+        self.footer.setHidden_(not footer)
         self.guidance.setStringValue_(guidance)
         self.guidance.setHidden_(not guidance)
         text_width_points = max(1, width_points - 2 * PADDING_POINTS)
@@ -74,8 +90,12 @@ class ConfirmationContent:
         text_height_points = max(
             1, math.ceil(manager.usedRectForTextContainer_(container).size.height)
         )
-        inset_height_points = 2 * PADDING_POINTS + (
-            GUIDANCE_HEIGHT_POINTS + GUIDANCE_GAP_POINTS if guidance else 0
+        line_height_points = GUIDANCE_HEIGHT_POINTS + GUIDANCE_GAP_POINTS
+        footer_height_points = line_height_points if footer else 0
+        inset_height_points = (
+            2 * PADDING_POINTS
+            + (line_height_points if guidance else 0)
+            + footer_height_points
         )
         self.height_points = min(
             maximum_height_points, text_height_points + inset_height_points
@@ -91,18 +111,36 @@ class ConfirmationContent:
                 (text_width_points, GUIDANCE_HEIGHT_POINTS),
             )
         )
+        self.footer.setFrame_(
+            (
+                (PADDING_POINTS, PADDING_POINTS),
+                (text_width_points, GUIDANCE_HEIGHT_POINTS),
+            )
+        )
         self.scroll_view.setHasVerticalScroller_(
             text_height_points > viewport_height_points
         )
         self.scroll_view.setFrame_(
             (
-                (PADDING_POINTS, PADDING_POINTS),
+                (PADDING_POINTS, PADDING_POINTS + footer_height_points),
                 (text_width_points, viewport_height_points),
             )
         )
         self.action_view.setFrameSize_(
             (text_width_points, max(text_height_points, viewport_height_points))
         )
-        self.scroll_view.contentView().scrollToPoint_((0, 0))
+        last_offset = max(0, text_height_points - viewport_height_points)
+        if first_character:
+            # AppKit counts UTF-16 units, so an emoji is two.
+            unit = len(action[:first_character].encode("utf-16-le")) // 2
+            glyph = manager.glyphIndexForCharacterAtIndex_(unit)
+            offset = manager.boundingRectForGlyphRange_inTextContainer_(
+                (glyph, 1), container
+            ).origin.y
+        elif first_character is None:
+            offset = last_offset if was_at_end else shown.origin.y
+        else:
+            offset = 0
+        self.scroll_view.contentView().scrollToPoint_((0, min(offset, last_offset)))
         self.scroll_view.reflectScrolledClipView_(self.scroll_view.contentView())
         return self.height_points

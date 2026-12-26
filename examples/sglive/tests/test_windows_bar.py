@@ -187,6 +187,9 @@ class FakeWindows:
         left, top = self.places[-1]
         self.handlers[name](SimpleNamespace(x=x, y=y, x_root=left + x, y_root=top + y))
 
+    def mouse_wheel(self, delta: int) -> None:
+        self.handlers["<MouseWheel>"](SimpleNamespace(delta=delta))
+
     def click(self, x: float) -> None:
         self.mouse("<ButtonPress-1>", x, LINE)
         self.mouse("<ButtonRelease-1>", x, LINE)
