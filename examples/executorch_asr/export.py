@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import platform
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,7 @@ import executorch.backends.cuda.quantize_op_dispatch  # noqa: F401  (sends quant
 import torch
 import torch._inductor.config as inductor_config
 import torch.nn as nn
-from draft import Draft, Prefill, Round
+from draft import Draft, Exchange, Prefill, Round
 from executorch.backends.cuda.cuda_backend import CudaBackend
 from executorch.backends.cuda.cuda_partitioner import CudaPartitioner
 from executorch.backends.cuda.dp4a_planar_int6_tensor import CudaDp4aPlanarInt6Tensor
@@ -47,9 +48,11 @@ from torchao.quantization import IntxUnpackedToInt8Tensor
 from transformers import Qwen2TokenizerFast
 from triton import Config
 
-CACHE_LENGTH = 2048
+# note (XXXXRT): a minute of audio, a dictionary of 500 terms and the transcript.
+CACHE_LENGTH = 6144
+SPARE_CACHE_LENGTH = 4096
+MAX_PREFILL_ROWS = 2048
 MAX_WINDOWS = 2
-MAX_AUDIO_ROWS = 1500
 # note (XXXXRT): 18 s, above which leaving out silence made the encoder slower on an H100.
 MAX_SHORT_ROWS = 227
 # note (XXXXRT): lengths that also get a program of their own, because a CUDA graph needs fixed ones.
@@ -75,6 +78,13 @@ MODELS = {
         checkpoint_revision="5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
         draft="wilsonzheng0327/Qwen3-ASR-0.6B-dflash",
         draft_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+        is_attention_int6=False,
+    ),
+    "qwen3-asr-1.7b": ModelSource(
+        checkpoint="Qwen/Qwen3-ASR-1.7B",
+        checkpoint_revision="7278e1e70fe206f11671096ffdd38061171dd6e5",
+        draft="wilsonzheng0327/Qwen3-ASR-1.7B-dflash",
+        draft_revision="d62bd4051e68282e02f93de774036a35f22f1373",
         is_attention_int6=False,
     ),
     "moss-transcribe-diarize": ModelSource(
@@ -184,8 +194,8 @@ def compile_for_other_machines(is_for_windows: bool) -> None:
 def lower(
     programs: dict[str, ExportedProgram], name: str, output: Path, is_for_windows: bool
 ) -> None:
-    """Compile the programs and write them as one name.pte with their weights in name.ptd."""
-    target_platform = b"windows" if is_for_windows else b"linux"
+    """Compile the programs and write them as one name.pte in the folder of their system, with their weights, which are the same for every system and GPU, in name.ptd."""
+    system = "windows" if is_for_windows else "linux"
     started = time.perf_counter()
     partitioners = {
         method: [
@@ -193,7 +203,7 @@ def lower(
                 [
                     CudaBackend.generate_method_name_compile_spec(method),
                     CudaBackend.generate_data_name_compile_spec(name),
-                    CompileSpec("platform", target_platform),
+                    CompileSpec("platform", system.encode()),
                 ]
             )
         ]
@@ -218,7 +228,8 @@ def lower(
             ),
         )
     )
-    with (output / f"{name}.pte").open("wb") as file:
+    (output / system).mkdir(exist_ok=True)
+    with (output / system / f"{name}.pte").open("wb") as file:
         program.write_to_file(file)
     program.write_tensor_data_to_file(str(output))
     print(f"{name}: exported in {time.perf_counter() - started:.0f} s", flush=True)
@@ -302,6 +313,8 @@ def main() -> None:
     settings = {
         "model": arguments.model,
         "cache_length": CACHE_LENGTH,
+        "spare_cache_length": SPARE_CACHE_LENGTH,
+        "prefill_rows": MAX_PREFILL_ROWS,
         "encoder_windows": MAX_WINDOWS,
         "hidden_size": hidden_size,
         "fixed_rows": FIXED_ROWS,
@@ -309,6 +322,8 @@ def main() -> None:
     }
     if isinstance(encoder, MossEncoder):
         settings |= {"short_rows": MAX_SHORT_ROWS, "fixed_frames": FIXED_FRAMES}
+        settings["audio_token_id"] = tokenizer.convert_tokens_to_ids("<|audio_pad|>")
+        shutil.copy(checkpoint / "processor_config.json", output)
     (output / "settings.json").write_text(json.dumps(settings))
 
     encoder.cuda()
@@ -351,9 +366,9 @@ def main() -> None:
     quantize(draft, is_attention_int6=False)
     decoder.cuda()
     draft.cuda()
-    rows = Dim("rows", min=2, max=CACHE_LENGTH - 1)
-    audio_rows = Dim("audio_rows", min=2, max=MAX_AUDIO_ROWS)
-    output_rows = Dim("output_rows", min=1, max=CACHE_LENGTH - 1)
+    rows = Dim("rows", min=2, max=MAX_PREFILL_ROWS)
+    audio_rows = Dim("audio_rows", min=2, max=MAX_PREFILL_ROWS)
+    output_rows = Dim("output_rows", min=1, max=MAX_PREFILL_ROWS)
     prefill = export(
         Prefill(decoder, draft),
         (
@@ -374,7 +389,15 @@ def main() -> None:
     )
     one = torch.zeros(1, dtype=torch.long, device="cuda")
     draft_round = export(Round(decoder, draft), (one, one.clone()), strict=True)
-    decoder_programs = {"round": draft_round, "prefill": prefill}
+    exchange_caches = Exchange(decoder, draft, SPARE_CACHE_LENGTH)
+    exchange_caches.spares.cuda()
+    exchange = export(
+        exchange_caches,
+        (torch.arange(512, device="cuda"),),
+        dynamic_shapes=({0: Dim("exchanged", min=2, max=SPARE_CACHE_LENGTH)},),
+        strict=True,
+    )
+    decoder_programs = {"round": draft_round, "prefill": prefill, "exchange": exchange}
     for fixed in FIXED_ROWS:
         numbers = torch.arange(fixed, device="cuda")
         decoder_programs[f"prefill_{fixed}"] = export(

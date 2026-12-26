@@ -1,12 +1,12 @@
 # Speech recognition with ExecuTorch on NVIDIA GPUs
 
-An experiment: Qwen3-ASR 0.6B and MOSS-Transcribe-Diarize, each with its DFlash draft, quantized and compiled to ExecuTorch programs that run without SGLang. The number that matters is the final latency: how long the text takes once the user stops speaking. `replay.py` measures it.
+Qwen3-ASR 0.6B and 1.7B and MOSS-Transcribe-Diarize, each with its DFlash draft, quantized and compiled to ExecuTorch programs that run without SGLang. The number that matters is the final latency: how long the text takes once the user stops speaking. `replay.py` measures it.
 
 The scripts need their own environment, because ExecuTorch 1.7 pins another PyTorch than `sglang-omni` does.
 
 ## Time it on your GPU
 
-You need an RTX 30, RTX 40, RTX 50, H100 or H200, an NVIDIA driver of version 580 or newer, a CPU with AVX2, and x86-64 Linux (glibc 2.34 or newer) or Windows. For another GPU or an ARM machine such as a DGX Spark, [export the programs](#export-the-programs) instead of downloading them. The commands are for Linux; [Windows](#windows) needs three others.
+You need an RTX 30, RTX 40, RTX 50, H100 or H200, an NVIDIA driver of version 580 or newer, a CPU with AVX2, and x86-64 Linux (glibc 2.34 or newer) or Windows. For another GPU or an ARM machine such as a DGX Spark, [export the programs](#export-the-programs) instead of downloading them. The commands are for Linux; [Windows](#windows) needs another to start with.
 
 ```bash
 cd examples/executorch_asr
@@ -21,7 +21,11 @@ uv pip install torch==2.16.0 torchao executorch==1.7.0 transformers soundfile ra
 ```
 
 ```bash
-hf download XXXXRT/executorch-asr-cuda --exclude "windows/*" --local-dir programs
+hf download XXXXRT/executorch-asr-cuda --revision qwen3-asr-0.6b --local-dir programs/qwen3-asr-0.6b
+```
+
+```bash
+hf download XXXXRT/executorch-asr-cuda --revision moss-transcribe-diarize --local-dir programs/moss-transcribe-diarize
 ```
 
 ```bash
@@ -55,25 +59,17 @@ A CUDA graph starts all kernels of a program at once, but only if the program al
 
 ### Windows
 
-Install the latest [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), then use the commands above in PowerShell with these changes:
+Install the latest [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), then use the commands above in PowerShell, but activate the environment with:
 
 ```powershell
 uv venv --python 3.12; .venv\Scripts\activate
 ```
 
-```powershell
-hf download XXXXRT/executorch-asr-cuda --include "windows/*" --local-dir programs
-```
-
-```powershell
-python replay.py programs/windows/qwen3-asr-0.6b
-```
-
 With ExecuTorch 1.6 the programs crashed on Windows while they loaded a CUDA graph. Version 1.7 fixed that, which testers confirmed on RTX 30, RTX 40 and RTX 50 cards. At the end it prints `Failed to remove temporary shared library`, which does no harm.
 
-## Without Python
+## The servers for Voxt
 
-`native/` is the same recognizer in C++: one server program of 0.8 MB, which needs the exported programs and the ExecuTorch and CUDA libraries, but neither Python nor PyTorch. It writes the texts of `benchmark.py` except where a rounding difference in the spectrogram, which it computes on the CPU, tips a close decision. The pip packages from above bring the headers and libraries, so it needs only a C++20 compiler and three more packages:
+`sglang_omni_mlx/native/executorch` has servers that run the same programs in C++, without Python or PyTorch. They have the API of Voxt's MLX servers, whose code they share for everything but the models: realtime previews, dictionaries, long recordings and voice detection. The pip packages from above bring the headers and libraries, so on Linux they need only a C++20 compiler, ICU (`libicu-dev` on Ubuntu) and three more packages:
 
 ```bash
 uv pip install cmake ninja "nvidia-cuda-crt==13.2.*"
@@ -84,24 +80,26 @@ SITE=$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
 ```
 
 ```bash
-cmake -G Ninja -S native -B build "-DCMAKE_PREFIX_PATH=$SITE/executorch;$SITE/nvidia/cu13" && cmake --build build
+cmake -G Ninja -S ../../sglang_omni_mlx/native/executorch -B build "-DCMAKE_PREFIX_PATH=$SITE/executorch;$SITE/nvidia/cu13" && cmake --build build
 ```
 
 ```bash
-build/executorch_asr_server programs/qwen3-asr-0.6b --port 8000
+build/qwen3_asr_server --model-path programs/qwen3-asr-0.6b --port 8000
 ```
 
-It listens on 127.0.0.1 only and takes 16 kHz mono WAV files of up to 115 seconds:
+`build/moss_transcribe_diarize_server` does the same for MOSS-Transcribe-Diarize. Both listen on 127.0.0.1 only:
 
 ```bash
 curl -F file=@recording.wav http://127.0.0.1:8000/v1/audio/transcriptions
 ```
 
-The server is made for one user who dictates. It remembers the last recording, and if the next one starts with the same samples, it continues from there. So a client gets previews by sending the recording so far with the field `preview=true`, and the final text by sending the whole recording. A new request stops a preview that still runs. The models sometimes repeat a sentence until the token limit, mostly on silence. The server stops them once the text ends in three copies and has more than 12 tokens for each second of audio, which is faster than anyone speaks, and keeps one copy. It has not been built on Windows yet.
+For Windows there is `sglang_omni_mlx/native/scripts/build_executorch_windows.ps1`.
 
-### Compare it with MLX
+### Compare them with MLX
 
-`compare_servers.py` sends the same clips to this server and to Voxt's MLX server (`sglang_omni_mlx/native`, built with MLX's CUDA backend) and measures both from outside, HTTP included. Each server gets its previews in its own fastest way: this one as above, the MLX one over its realtime socket, as Voxt does it. Start both on the same GPU, then:
+The easiest way needs neither Python nor a compiler: [the ready-made package](https://github.com/XXXXRT666/sglang-omni/releases/tag/asr-compare) for Windows and Linux holds the servers of both engines and a program that downloads the models, starts one engine after the other, plays recordings through Voxt's own client and prints a table. The recordings play 8 times faster than they were spoken, two of them for 2 and 5 minutes of speech, so it takes about 15 minutes after the downloads. Unpack it and run `asr-compare.cmd` on Windows or `./asr-compare` on Linux.
+
+`compare_servers.py` does the same for two servers that already run on the same GPU, without Voxt's client:
 
 ```bash
 uv pip install websockets
@@ -111,7 +109,7 @@ uv pip install websockets
 python compare_servers.py --executorch 127.0.0.1:8000 --mlx 127.0.0.1:8001
 ```
 
-Add `--moss` for MOSS-Transcribe-Diarize. It plays 28 clips at normal speed, because the MLX server schedules part of its preview work by the clock and would lose by a faster playback, so a run takes about 15 minutes. `--every 1 --no-previews` times all 448 clips from scratch in about two minutes. Without `--mlx` it measures only this server.
+Add `--moss` for MOSS-Transcribe-Diarize. It plays 28 clips, also 8 times faster. Both servers schedule part of their preview work by the clock, so some final texts take longer than at normal speed (`--speed 1`), more so with MOSS-Transcribe-Diarize. `--every 1 --no-previews` times all 448 clips from scratch in about two minutes. Without `--mlx` it measures only this server.
 
 ## Export the programs
 

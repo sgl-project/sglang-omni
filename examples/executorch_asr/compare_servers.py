@@ -1,4 +1,4 @@
-"""Compare the C++ server of this folder with Voxt's MLX server, both on the same GPU: how long texts take without and with previews while the user speaks."""
+"""Compare Voxt's ExecuTorch and MLX servers on the same GPU: how long texts take without and with previews while the user speaks."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import soundfile
 from benchmark import (
     LENGTH_BUCKETS_SECONDS,
     MOSS_PROMPT,
+    MOSS_TAG,
     SAMPLE_RATE,
     error_rate,
     load_clips,
@@ -86,53 +87,27 @@ class Playback:
         time.sleep(max(0.0, seconds / self.speed - now))
 
 
-class ExecuTorchServer:
-    """Previews are requests with the recording so far, which the server continues by itself."""
-
-    name = "ExecuTorch"
-
-    def __init__(self, address: str) -> None:
-        self.address = address
-        self.previews = ThreadPoolExecutor(1)
-
-    def transcribe(self, samples: np.ndarray) -> Answer:
-        return post(self.address, samples, {})
-
-    def dictate(self, samples: np.ndarray, speed: float) -> Answer:
-        playback = Playback(speed)
-        preview: Future[Answer] | None = None
-        for second in range(1, -(-len(samples) // SAMPLE_RATE)):
-            playback.wait_until(second)
-            if preview is None or preview.done():
-                heard = samples[: second * SAMPLE_RATE]
-                preview = self.previews.submit(
-                    post, self.address, heard, {"preview": "true"}
-                )
-        playback.wait_until(len(samples) / SAMPLE_RATE)
-        # note (XXXXRT): the server stops a preview that still runs.
-        answer = post(self.address, samples, {})
-        if preview is not None:
-            preview.result()
-        return answer
-
-
-class MlxServer:
+class Server:
     """Previews come from a realtime session, whose results the final request names, as Voxt does it."""
 
-    name = "MLX"
-
-    def __init__(self, address: str, is_moss: bool) -> None:
+    def __init__(self, name: str, address: str, is_moss: bool) -> None:
+        self.name = name
         self.address = address
         self.is_moss = is_moss
         self.windows = ThreadPoolExecutor(1)
         self.fields = {"stop_at_end_of_text": "true", "stop_on_token_loop": "true"}
         if is_moss:
-            self.fields |= {"prompt": MOSS_PROMPT, "independent_chunks": "true"}
+            self.fields |= {"independent_chunks": "true", "prompt": MOSS_PROMPT}
         else:
             self.fields |= {"audio_layout": "voxt_swift"}
 
-    def transcribe(self, samples: np.ndarray) -> Answer:
-        return post(self.address, samples, self.fields)
+    def transcribe(
+        self, samples: np.ndarray, fields: dict[str, str] | None = None
+    ) -> Answer:
+        answer = post(self.address, samples, self.fields | (fields or {}))
+        if self.is_moss:
+            answer.text = " ".join(MOSS_TAG.sub(" ", answer.text).split())
+        return answer
 
     def dictate(self, samples: np.ndarray, speed: float) -> Answer:
         session: dict[str, str | None] = {
@@ -152,7 +127,7 @@ class MlxServer:
             )
             reader.start()
             window = self.play(socket, samples, speed)
-            fields = dict(self.fields)
+            fields = {}
             if self.is_moss:
                 fields["guessed_text"] = join_segments(
                     [text for _, text in sorted(segments.items())]
@@ -160,7 +135,7 @@ class MlxServer:
             else:
                 fields["realtime_session"] = event["session_id"]
                 fields["guess_auto_language"] = "true"
-            answer = post(self.address, samples, fields)
+            answer = self.transcribe(samples, fields)
             if window is not None:
                 window.result()
         reader.join()
@@ -214,8 +189,8 @@ def main() -> None:
     parser.add_argument(
         "--speed",
         type=float,
-        default=1,
-        help="how much faster to play the clips; the MLX server schedules part of its preview work by the clock, so it loses by this",
+        default=8,
+        help="how much faster to play the clips; the servers schedule part of their preview work by the clock, so some texts take longer than at normal speed",
     )
     parser.add_argument(
         "--no-previews", action="store_true", help="only time clips without previews"
@@ -223,11 +198,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="write every result to this JSONL")
     arguments = parser.parse_args()
 
-    servers: list[ExecuTorchServer | MlxServer] = [
-        ExecuTorchServer(arguments.executorch)
-    ]
+    servers = [Server("ExecuTorch", arguments.executorch, arguments.moss)]
     if arguments.mlx:
-        servers.append(MlxServer(arguments.mlx, arguments.moss))
+        servers.append(Server("MLX", arguments.mlx, arguments.moss))
     clips = load_clips(arguments.every)
     for server in servers:
         for clip in spread_by_length(clips):

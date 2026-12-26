@@ -11,6 +11,7 @@ from modules import (
     Decoder,
     DecoderConfig,
     DecoderLayer,
+    KeyValueCache,
     RMSNorm,
     load_weights,
     merge_projections,
@@ -108,3 +109,26 @@ class Round(SpeculativeProgram):
         predicted = decoder.predict(self.run_target(embeddings, positions, cos, sin))[0]
         accepted = (proposed == predicted[:-1]).long().cumprod(0).sum()
         return torch.cat((accepted[None], predicted))
+
+
+class Exchange(SpeculativeProgram):
+    """Exchange the keys and values at positions [n] with those of a second cache, so that two prompts stay filled with the weights loaded once."""
+
+    def __init__(self, decoder: Decoder, draft: Draft, spare_length: int) -> None:
+        super().__init__(decoder, draft)
+        caches = [layer.self_attn.cache for layer in (*decoder.layers, *draft.layers)]
+        self.spares = nn.ModuleList(
+            KeyValueCache(cache.keys.shape[1], spare_length, cache.keys.shape[3])
+            for cache in caches
+        )
+
+    def forward(self, positions: torch.Tensor) -> torch.Tensor:
+        layers = (*self.decoder.layers, *self.draft.layers)
+        for layer, spare in zip(layers, self.spares, strict=True):
+            cache = layer.self_attn.cache
+            kept = cache.keys[:, :, positions], cache.values[:, :, positions]
+            cache.update(
+                positions, spare.keys[:, :, positions], spare.values[:, :, positions]
+            )
+            spare.update(positions, *kept)
+        return positions[-1:]
