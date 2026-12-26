@@ -1114,6 +1114,10 @@ class BrowserActions:
                 self.page.mouse.move(*self.pixel(action))
             async with self.number_field_held():
                 await self.page.mouse.wheel(0, action["dy"])
+            if not DESKTOP:
+                await self.wait_for_frame()
+            else:
+                pass
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1138,6 +1142,18 @@ class BrowserActions:
         else:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
+
+    async def wait_for_frame(self) -> None:
+        # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
+        # is shifted or blank. The second callback comes after a drawn frame.
+        try:
+            await self.answered(
+                self.page.evaluate(
+                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))"
+                )
+            )
+        except PlaywrightError:
+            pass
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
