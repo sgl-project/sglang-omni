@@ -89,6 +89,30 @@ func TestTaskPanelDraggedOverTheEdge(t *testing.T) {
 	}
 }
 
+// TestTaskPanelResizedOverTheEdge: a side of the task card dragged past the
+// screen's edge leaves the other side where it is, as on the other cards,
+// and the card goes back on the screen once let go.
+func TestTaskPanelResizedOverTheEdge(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.panelShowTask(r.begin("report").id)
+	area := mygo.Rectangle{Width: 1500, Height: 1000}
+	a.panel.win.area = area
+	from := a.panelFrame()
+	from.X = area.Width - from.Width + layout.Pad // against the screen's right edge
+	a.keepVoicePlace(from, area, !a.voiceOpensDown(area), false)
+	from = a.panelFrame()
+
+	a.resizeTaskCard(cardEdgeRight, 120, 0)
+	if held := a.panelFrame(); held.X != from.X || held.Width != from.Width+120 {
+		t.Errorf("resized by its right edge: %+v, want 120 wider with its left edge at %d", held, from.X)
+	}
+	a.endTaskResize()
+	if frame := a.panelFrame(); frame.Width != from.Width+120 || frame.X+frame.Width != area.Width+layout.Pad {
+		t.Errorf("let go: %+v, want it 120 wider and back on the screen", frame)
+	}
+}
+
 func TestTaskPanelLockedTabDrag(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a

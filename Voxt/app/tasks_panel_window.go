@@ -213,7 +213,7 @@ func (a *app) panelFrame() mygo.Rectangle {
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
+		return pw.resize.resizedFrame(frame) // on the screen once let go
 	}
 	return frame
 }
