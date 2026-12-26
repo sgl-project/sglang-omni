@@ -86,6 +86,12 @@ def dictation(text: str, skip: str) -> dict:
         ("Please type information here.", "Please type in", "information here."),
         ("Write download instructions.", "write down", "download instructions."),
         ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
+        ("type5个苹果", "type", "5个苹果"),
+        ("Please type5个苹果", "Please type", "5个苹果"),
+        ("Typeこんにちは", "Type", "こんにちは"),
+        ("type안녕하세요", "type", "안녕하세요"),
+        ("Please type A4 paper", "Please type A", "A4 paper"),
+        ("Please type 100", "Please type 1", "100"),
     ],
 )
 def test_leaves_out_the_instruction_words(text, skip, typed):
@@ -109,6 +115,8 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("帮我输入法换成中文", "帮我输入"),
         ("TypeScript is useful.", "type"),
         ("Type hello", "Ty"),
+        ("Type2 diabetes is common", "Type"),
+        ("type_name is a field", "type"),
     ],
 )
 def test_keeps_words_that_are_not_an_instruction(text, skip):

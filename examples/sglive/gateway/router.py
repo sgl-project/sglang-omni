@@ -369,7 +369,8 @@ ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
     r"打字|输入|写|记(?!得|录(?:显示|表明))|帮我|请"
-    r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?=\b|[\u4e00-\u9fff])",
+    # The text can follow with no space, as in type5个苹果 and Typeこんにちは, but not in TypeScript or Type2 diabetes.
+    r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?![0-9]*[a-z_]|[0-9]+\b)",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
@@ -856,6 +857,9 @@ async def route_request(
             0 < len(skip) < len(text)
             and text[len(skip)] in ASCII_WORD_CHARS
             and text[: len(skip)].casefold() == skip.casefold()
+            and all(
+                word.end() != len(skip) for word in INSTRUCTION_WORDS.finditer(text)
+            )
         ):
             skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
