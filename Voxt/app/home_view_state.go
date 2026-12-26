@@ -185,7 +185,7 @@ func buildHomeModels(translator *i18n.Translator, input homeViewStateInput) []ho
 				language.State, language.Status = translator.T("Ready"), "success"
 			}
 		case item.Key == "home-llm":
-			language.Name, language.State, language.Status = translator.T("No AI service yet"), translator.T("Translate and Ask need one"), "warning"
+			language.Name, language.State, language.Status = translator.T("No AI service yet"), translator.T("Translate and Rewrite need one"), "warning"
 			language.Action, language.Fix = translator.T("Set up…"), item.Fix
 		}
 	}
@@ -225,7 +225,7 @@ func buildHomeSteps(translator *i18n.Translator, input homeViewStateInput) (step
 	}
 	done := 0
 	for _, step := range []homeStepViewState{
-		{ID: "ai", Title: translator.T("Set up AI polish"), Text: translator.T("Removes ums and repeats. Translate and Ask need it too"), Action: translator.T("Set up…"), Done: aiReady},
+		{ID: "ai", Title: translator.T("Set up AI polish"), Text: translator.T("Removes ums and repeats. Translate and Rewrite need it too"), Action: translator.T("Set up…"), Done: aiReady},
 		{ID: settings.HideTranslate, Title: translator.T("Try Translate"), Text: translator.T("Speak, or select text, and get it in another language"), Action: translator.T("Try"), Done: input.Usage.used["translate"]},
 		{ID: "dictionary", Title: translator.T("Add names you use"), Text: translator.T("So people, products and terms are typed right"), Action: translator.T("Open Dictionary"), Done: input.Usage.used["dictionary"]},
 		{ID: "meetings", Title: translator.T("Record your next call"), Text: translator.T("A live transcript of both sides, then the summary"), Action: translator.T("Open Meetings"), Done: input.Usage.used["meetings"]},

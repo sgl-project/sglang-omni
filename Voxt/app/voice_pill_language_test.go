@@ -9,8 +9,8 @@ import (
 )
 
 // TestBarLanguageOpensTheMenu: a click on the bar's language opens the
-// languages under it, the current one checked; the end of the recording
-// takes the menu away.
+// languages above it, as the bar is near the bottom of the screen, the
+// current one checked; the end of the recording takes the menu away.
 func TestBarLanguageOpensTheMenu(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	recording := session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Recording, Switchable: true, TargetLanguage: "ja"}
@@ -22,7 +22,7 @@ func TestBarLanguageOpensTheMenu(t *testing.T) {
 	if !a.ov.lang.shown || menu == nil || menu.Kind != sessionMenuLanguage || menu.SelectedIndex < 0 || menu.Options[menu.SelectedIndex].Language != "ja" {
 		t.Fatalf("menu shown=%v %+v", a.ov.lang.shown, menu)
 	}
-	if m, pill := a.ov.lang.frame, a.ov.frame; m.Y+layout.Pad < pill.Y+pill.Height-layout.Pad {
+	if m, pill := a.ov.lang.frame, a.ov.frame; m.Y+m.Height-layout.Pad > pill.Y+layout.Pad {
 		t.Errorf("menu %+v covers the bar %+v", m, pill)
 	}
 	recording.State = session.Recognizing

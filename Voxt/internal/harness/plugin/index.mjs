@@ -9,15 +9,200 @@
 // with, which the runtime would go on with.
 //
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
-import { relative } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 export const name = 'voxt-host';
-export const inject = ['agents', 'permissionPresets', 'fs'];
+export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Use the same deny rules for both permission presets. Keep the SDK's
+// workspace write policy in the same profile: macOS rejects nested sandboxes.
+export function protect(ctx, roots, cwd, pluginDir) {
+  if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/')) {
+    throw Error('Missing private task paths');
+  }
+  const dataPath = path => path.replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
+  const key = path => dataPath(path).normalize().toLowerCase() + '/';
+  const denied = roots.map(key);
+  const check = path => {
+    const file = key(path);
+    if (denied.some(root => file.startsWith(root))) throw Error('Private files are unavailable to tasks. Stop and ask the user to complete this step.');
+  };
+  // A new file may not exist yet. Resolve its nearest existing parent
+  // as well so an alias to a private directory cannot hide the target.
+  const checkPath = path => {
+    const full = resolve(path);
+    check(full);
+    let base = full;
+    for (;;) {
+      try {
+        const real = resolve(realpathSync.native(base), relative(base, full));
+        check(real);
+        return real;
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        const parent = dirname(base);
+        if (parent === base) throw error;
+        base = parent;
+      }
+    }
+  };
+  const fs = ctx.fs;
+  const workspace = realpathSync.native(cwd);
+  const root = dataPath(workspace);
+  const inside = path => dataPath(path) === root || dataPath(path).startsWith(root + '/');
+  const grants = new WeakMap();
+  const dispatch = new AsyncLocalStorage();
+  // Only direct, absolute invocations of a single installed tool qualify.
+  // Never make the containing directory or a symlink target readable.
+  const home = realpathSync.native(homedir());
+  const toolDirs = [resolve(home, 'bin'), resolve(home, '.local/bin')];
+  function executable(command) {
+    if (typeof command !== 'string' || !/^\/[\w./+-]+(?: +[\w./+=:@-]+)*$/.test(command)) return;
+    const path = command.split(' ', 1)[0];
+    if (!toolDirs.includes(dirname(path)) || inside(path)) return;
+    try {
+      if (checkPath(path) !== path) return;
+      const info = lstatSync(path, { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || info.uid !== BigInt(process.getuid()) ||
+          !(info.mode & 0o100n) || (info.mode & 0o6022n)) return;
+      return { path, version: [info.dev, info.ino, info.ctimeNs].join(':') };
+    } catch { return; }
+  }
+  ctx.on('tools/pre-execute', async function (exec, next) {
+    const tool = exec.name === 'bash' && executable(exec.arguments.command);
+    if (!tool && exec.name !== 'read') return next();
+    let path;
+    if (!tool) {
+      try {
+        const target = await fs.resolve(exec.arguments.file_path, { signal: exec.signal });
+        path = checkPath(fs.processPath(target));
+      } catch {
+        return { kind: 'deny', reason: 'File unavailable to tasks.' };
+      }
+    }
+    const gate = await next();
+    if ((!tool && inside(path)) || gate.kind === 'deny' || gate.kind === 'cancel') return gate;
+    if (!exec.agent || exec.parent || exec.agent.session.header.parentSession || !exec.callId ||
+        (!tool && (path !== exec.arguments.file_path || /[\x00-\x1f\x7f]/.test(path)))) {
+      return { kind: 'deny', reason: 'Use an exact absolute path in the main task.' };
+    }
+    // The unrestricted preset rejects ordinary SDK asks before they
+    // reach Voxt. Route through this call's scoped approval channel.
+    if (gate.kind === 'allow') {
+      const { signal, agent, callId } = exec;
+      if (signal.aborted) return { kind: 'cancel' };
+      let cancel;
+      const interrupted = new Promise(resolve => {
+        cancel = () => resolve('cancelled');
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+      try {
+        const approval = ctx.waterfall(this, 'approval/request', {
+          agent, signal, callId, toolName: exec.name, reason: tool ? 'voxt-home-tool' : 'voxt-outside-read',
+        }, () => Promise.resolve('unavailable'));
+        const result = await Promise.race([approval, interrupted]);
+        if (signal.aborted) return { kind: 'cancel' };
+        if (result !== 'allowed-once') return { kind: 'deny', reason: 'Access declined. Stop.' };
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    } else if (gate.kind !== 'ask') return { kind: 'deny', reason: 'Access unavailable.' };
+    grants.set(exec.token, { path, tool });
+    return gate;
+  }, { prepend: true });
+  ctx.on('tools/execute', (exec, next) => {
+    // This waterfall runs only after the SDK has approved the call.
+    const grant = grants.get(exec.token);
+    grants.delete(exec.token);
+    return dispatch.run(grant ?? {}, next);
+  }, { prepend: true });
+  const checkRead = path => {
+    const real = checkPath(path);
+    const current = dispatch.getStore();
+    if (current && !inside(real) && current.path !== real) {
+      throw Error('Use read and request approval for this file outside the task folder.');
+    }
+  };
+  // lstat takes an unresolved path and optional working directory.
+  // The other SDK methods take resolved FsTargets.
+  const lstat = fs.lstat.bind(fs);
+  fs.lstat = (path, options, ...args) => {
+    checkRead(resolve(options?.cwd ?? '.', path));
+    return lstat(path, options, ...args);
+  };
+  const reads = new Set(['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat']);
+  for (const name of [
+    ...reads,
+    'writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile',
+  ]) {
+    const run = fs[name].bind(fs);
+    fs[name] = (target, ...args) => {
+      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target));
+      if (name === 'moveFile') {
+        if (!inside(checkPath(fs.processPath(target)))) throw Error('Cannot move files from outside the task folder.');
+        checkPath(fs.processPath(args[0]));
+      }
+      return run(target, ...args);
+    };
+  }
+
+  // macOS mktemp without a template ignores TMPDIR. Keep its default
+  // files in the task directory without opening the user's system temp tree.
+  const bin = resolve(pluginDir, 'bin');
+  mkdirSync(bin, { mode: 0o700 });
+  const mktemp = resolve(bin, 'mktemp');
+  writeFileSync(mktemp, `#!/bin/sh
+if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "-d" ]; }; then
+  exec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXXXX"
+fi
+exec /usr/bin/mktemp "$@"
+`, { flag: 'wx', mode: 0o700 });
+
+  // Pass paths as data, never as Seatbelt source.
+  const params = roots.flatMap((root, i) => ['-D', 'VOXT_PRIVATE_' + i + '=' + root]);
+  const paths = roots.map((_, i) => '(subpath (param "VOXT_PRIVATE_' + i + '"))').join(' ');
+  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + home, '-D', 'VOXT_MKTEMP=' + mktemp);
+  const rules = exception => ' (deny file-read-data file-write* ' + paths + ')' +
+    ' (deny file-read-data file-write-unlink (require-all ' + exception + ' (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
+    ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
+    ' (subpath "/private/tmp") (subpath "/private/var"))))';
+  for (const method of ['spawn', 'spawnTerminal']) {
+    const spawn = ctx.subprocess[method].bind(ctx.subprocess);
+    ctx.subprocess[method] = (options, ...rest) => {
+      let { argv } = options;
+      let profile = '(version 1) (allow default)';
+      if (argv[0] === 'sandbox-exec' || argv[0] === '/usr/bin/sandbox-exec') {
+        if (argv[1] !== '-p' || !argv[2]?.startsWith(profile + ' (deny file-write*)')) {
+          throw Error('Unrecognized task sandbox policy');
+        }
+        profile = argv[2];
+        argv = argv.slice(argv[3] === '--' ? 4 : 3);
+      }
+      const grant = dispatch.getStore()?.tool;
+      let exception = '';
+      const bindings = [...params];
+      if (grant) {
+        if (executable(grant.path)?.version !== grant.version) throw Error('The approved tool changed.');
+        bindings.push('-D', 'VOXT_TOOL=' + grant.path);
+        exception = '(require-not (literal (param "VOXT_TOOL")))';
+        profile += ' (deny file-write* (literal (param "VOXT_TOOL")))';
+      }
+      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...bindings, '-p', profile + rules(exception),
+        // Never expose personal Git credentials or global configuration to a task.
+        '/usr/bin/env', 'GIT_CONFIG_GLOBAL=/dev/null', 'XDG_CONFIG_HOME=/dev/null', 'TMPDIR=' + workspace + '/',
+        'PATH=' + bin + ':' + (options.env?.PATH ?? process.env.PATH), ...argv] }, ...rest);
+    };
+  }
+}
 
 // Preserve any stricter SDK intent. Otherwise bind the replacement to
 // the version we backed up, even if someone edits the file during the copy.
@@ -51,8 +236,196 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-export function apply(ctx, { socket: path }) {
+// Remember only prompts attested by the host during this process. A user
+// quoting our instructions, a different backup setting, or history restored
+// from another process must not be mistaken for a redundant host suffix.
+export function promptHistory() {
+  let current;
+  const known = new Map();
+  function begin(sessionId, description) {
+    if (current && current.sessionId !== sessionId) known.clear();
+    current = { sessionId, digest: description?.digest, suffixBytes: description?.suffixBytes };
+  }
+  function project(request) {
+    if (!current?.digest || request.sessionId !== current.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
+    const { messages } = request;
+    let projected, suffix;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
+          m.content[0]?.type !== 'text' || typeof m.content[0].text !== 'string') continue;
+      if (suffix && known.get(m.id)?.suffixBytes !== current.suffixBytes) continue;
+      const { text } = m.content[0];
+      const digest = createHash('sha256').update(text).digest('hex');
+      if (!suffix) {
+        if (digest !== current.digest) return request;
+        const bytes = Buffer.from(text);
+        if (bytes.length <= current.suffixBytes) return request;
+        suffix = bytes.subarray(-current.suffixBytes).toString();
+        if (!suffix.startsWith('\n\n')) return request;
+        known.set(m.id, current);
+        if (known.size > 64) known.delete(known.keys().next().value);
+        continue;
+      }
+      if (known.get(m.id)?.digest !== digest || !text.endsWith(suffix)) continue;
+      const block = Object.freeze({ ...m.content[0], text: text.slice(0, -suffix.length) });
+      projected ??= messages.slice();
+      projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
+    }
+    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+  }
+  return { begin, project };
+}
+
+// Project only the final model input. The SDK freezes the request used for
+// replay. Never edit its messages, tools, call IDs or persisted transcript.
+export function compactReads(request) {
+  if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
+  const { messages } = request;
+  const calls = new Map(), reads = [];
+  for (const [index, message] of messages.entries()) {
+    if (!Array.isArray(message?.content)) continue;
+    if (message.role === 'assistant') {
+      calls.clear();
+      for (const block of message.content) {
+        if (block?.type === 'tool-call' && block.id) calls.set(block.id, calls.has(block.id) ? null : block);
+      }
+      continue;
+    }
+    if (message.role !== 'tool') continue;
+    const call = calls.get(message.toolCallId);
+    calls.delete(message.toolCallId);
+    if (!call || message.isError !== false || message.content.length !== 1 ||
+        message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
+    if (call.name !== 'read' && call.name !== 'voxt_browser') continue;
+    let args;
+    try { args = JSON.parse(call.arguments); } catch { continue; }
+    const browser = call.name === 'voxt_browser';
+    if (browser && args?.action !== 'read') continue;
+    const target = browser ? args.url : args?.file_path;
+    if (!target || typeof target !== 'string') continue;
+    const text = message.content[0].text;
+    if (text.length >= 512) reads.push({ index, browser, target, text });
+  }
+  let projected, pages = 0, files = 0;
+  function replace(index, replacement) {
+    const original = messages[index];
+    const block = Object.freeze({ ...original.content[0], text: replacement });
+    projected ??= messages.slice();
+    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+  }
+  // Keep recent reads from completed turns within a shared UTF-8 budget.
+  // The current task can still use its full results under the turn limit.
+  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+  let remaining = 48 * 1024;
+  const seen = new Map();
+  for (let i = reads.length - 1; i >= 0; i--) {
+    const { index, browser, target, text } = reads[i];
+    if (index < current) {
+      const size = Buffer.byteLength(text);
+      if (size > remaining) {
+        replace(index, '[Earlier read omitted to limit context. Read again if needed.]');
+        continue;
+      }
+      remaining -= size;
+    }
+    const key = JSON.stringify([browser, target, text]);
+    const later = seen.get(key);
+    if (later === undefined) seen.set(key, index);
+    // File reads must not age out the current page's live controls.
+    if ((browser ? ++pages : ++files) <= 2) continue;
+    let replacement;
+    if (later !== undefined) {
+      replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
+    } else if (browser) {
+      // Stale element identifiers cannot be used to click. Retain the page
+      // text, media state and labels, including labels absent from body text.
+      let page;
+      try { page = JSON.parse(text); } catch { continue; }
+      if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
+          !page.controls.every(c => typeof c?.label === 'string')) continue;
+      const { controls, ...rest } = page;
+      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
+    }
+    if (!replacement || replacement.length >= text.length) continue;
+    replace(index, replacement);
+  }
+  return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+}
+
+// A tool can run before the SDK delivers assistant/message to Go. Close
+// dispatch synchronously, then let Session handle cancellation and the UI.
+// Keep thresholds aligned with internal/harness/usage.go.
+export function guardUsage(ctx) {
+  let turn;
+  const reset = () => { turn = { total: 0, unmetered: 0, stopped: false }; };
+  reset();
+  ctx.on('llm/stream', async function* (options, next) {
+    const current = turn;
+    if (current.stopped) {
+      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Task budget reached' } } };
+      return;
+    }
+    let tokens, tool = false;
+    for await (const chunk of next()) {
+      // A usage chunk replaces any earlier estimate in this response.
+      if (chunk.type === 'usage') tokens = chunk.usage.totalTokens;
+      if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') tool = true;
+      if (chunk.type === 'finish' && !options.purpose && options.sessionId) {
+        if (Number.isSafeInteger(tokens) && tokens > 0) current.total += tokens;
+        else current.unmetered++;
+        const remaining = 100_000 - current.total;
+        if (remaining <= 0 || current.unmetered >= 25 ||
+            ((tool || chunk.reason.kind === 'tool-calls') && tokens > remaining)) current.stopped = true;
+      }
+      yield chunk;
+    }
+  }, { prepend: true });
+  ctx.on('tools/pre-execute', async (_, next) => {
+    const current = turn;
+    if (current.stopped) return { kind: 'cancel' };
+    const gate = await next();
+    return current !== turn || current.stopped ? { kind: 'cancel' } : gate;
+  }, { prepend: true });
+  // The SDK resolves permission prompts after pre-execute. Recheck the
+  // limit before dispatch in case another agent used the remaining budget.
+  ctx.inject(['tools'], scope => {
+    scope.tools.guard(() => turn.stopped ? 'Task budget reached' : undefined);
+  });
+  return reset;
+}
+
+export function apply(ctx, { socket: path, computer, browserLabels }) {
+  const resetUsage = guardUsage(ctx);
+  const history = promptHistory();
+  ctx.inject(['llm'], scope => {
+    const llm = scope.llm;
+    if (typeof llm.forAdapter !== 'function') return;
+    const project = llm.forAdapter.bind(llm);
+    llm.forAdapter = (...args) => compactReads(history.project(project(...args)));
+  });
+  let endBrowser;
+  // One SDK process per conversation. Restrict the actual registry before
+  // step capture so removed tools cannot be selected on a retry either.
+  let mode = 'normal', release;
+  function select(agent) {
+    release?.();
+    release = undefined;
+    if (mode === 'normal') return;
+    const allow = [mode === 'browser' ? 'voxt_browser' : 'read'];
+    release = agent.ctx.tools.restrict({ allow });
+  }
+  if (computer) ctx.inject(['tools'], async scope => {
+    try {
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
+    } catch {
+      console.error('Optional computer tool unavailable');
+    }
+  });
   const cwd = process.cwd();
+  if (process.platform === 'darwin') {
+    protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd, dirname(fileURLToPath(import.meta.url)));
+  }
   let failed = false;
   let versions = false;
   const pending = new Map();
@@ -119,6 +492,17 @@ export function apply(ctx, { socket: path }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'toolset') {
+      const request = JSON.parse(text);
+      if (!['browser', 'read', 'normal'].includes(request.mode)) return { ok: false };
+      history.begin(sessionId, request.mode === 'normal' ? request : null);
+      resetUsage();
+      mode = request.mode;
+      const current = ctx.agents.get(sessionId);
+      if (current) select(current);
+      return { ok: true };
+    }
+    if (method === 'privacy') return { ok: process.platform === 'darwin' };
     if (method === 'versions') {
       failed = false;
       versions = text === 'true';
@@ -137,13 +521,21 @@ export function apply(ctx, { socket: path }) {
       agent.steer(Object.freeze({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }));
       return { ok: true, was };
     }
-    if (method === 'cancel') return cancel(agent);
+    if (method === 'cancel') {
+      await endBrowser?.();
+      return cancel(agent);
+    }
     const agents = family(agent);
-    return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs: running(agents).map((job) => job.id) };
+    const jobs = running(agents).map((job) => job.id);
+    // The SDK stays warm across turns. Do not leave the private browser playing
+    // media or registered as a user-started service when the task is idle.
+    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) await endBrowser?.();
+    return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
   };
 
   ctx.on('agent/created', ({ agent }) => {
     // A subagent has what the one that started it gave it.
+    if (!agent.session.header.parentSession) select(agent);
     if (!agent.session.header.parentSession) ctx.permissionPresets.set(agent.session, process.env.DSH_PERMISSION_MODE);
   });
 

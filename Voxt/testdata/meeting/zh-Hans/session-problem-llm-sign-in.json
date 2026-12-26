@@ -36,7 +36,7 @@
       "can_think": false
     },
     "notice": {
-      "text": "语言模型出错：ChatGPT 的登录已失效，请在“设置 › AI 与语音”里重新登录",
+      "text": "语言模型出错：ChatGPT 的登录已失效，请在“设置 › 模型”里重新登录",
       "action": "signin",
       "action_label": "登录",
       "tone": "error"
@@ -44,10 +44,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     }

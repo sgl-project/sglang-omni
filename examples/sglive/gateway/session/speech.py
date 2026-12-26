@@ -16,7 +16,7 @@ from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
-from gateway.session.listen_ahead import LISTEN_AHEAD
+from gateway.model_profiles import model_profile
 from gateway.session.options import (
     ASR_MODEL,
     ASR_URL,
@@ -47,12 +47,11 @@ else:
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
-# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+# An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
+# steady noise cannot grow it without end and a long sentence is kept.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
-if LISTEN_PREFILL and LISTEN_AHEAD:
-    raise RuntimeError("LISTEN_PREFILL=1 and LISTEN_AHEAD=1 cannot be used together")
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125
@@ -72,6 +71,7 @@ class Speech:
 
     current_progress: CurrentProgress
     input_generation: int
+    is_unheard: bool
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
@@ -98,19 +98,26 @@ class Speech:
         if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
-            # Speech meant for one window must not be typed into another.
+            # Speech meant for one window must not be typed into another. Words to a running task belong to no window, and
+            # the task itself changes the window in front.
             moved = (
                 DESKTOP
                 and not CLIENT
+                and (self.dictating or self.task is None or self.task.done())
                 and self.tabs.page.foreground() != self.input_target
             )
-            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
-            self.carried = self.pending_audio if keep else b""
+            if moved or self.held_confirmation_id != self.confirmation_id:
+                self.carried = b""
+            elif self.carried_bytes <= MAX_CARRIED_BYTES:
+                self.carried = self.pending_audio
+            else:
+                self.carried = self.pending_audio[: self.carried_bytes]
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
         else:
             pass
+        self.held_confirmation_id = self.confirmation_id
         self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
@@ -129,17 +136,27 @@ class Speech:
         else:
             pass
         self.held_progress = None
-        if self.executor and not self.composing:
+        if (
+            self.executor
+            and not self.composing
+            and not self.is_unheard
+            and self.hooks.may_release()
+        ):
             self.executor.may_act.set()
         else:
             pass
+
+    def resume_unheard(self) -> None:
+        """The user has been understood again, so a task that waited for them goes on."""
+        self.is_unheard = False
+        self.release()
 
     def open_screen(self) -> None:
         if (
             LISTEN_PREFILL
             and STYLE == "line"
             and not DESKTOP
-            and not VISION_MODEL.startswith("claude-")
+            and not model_profile(VISION_MODEL).anthropic_api
             and is_own_server(VISION_URL)
             and not self.dictating
             and not self.pending_confirm
@@ -220,12 +237,10 @@ class Speech:
         reply = await self.http.post(
             f"{ASR_URL}/audio/transcriptions",
             files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
-            # Other ASR models reject a prompt or take it as the instruction.
             data={"model": ASR_MODEL}
             | (
                 {"prompt": f"Keywords: {VOCABULARY}"}
-                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                if VOCABULARY.strip() and model_profile(ASR_MODEL).vocabulary_prompt
                 else {}
             ),
         )
@@ -317,10 +332,15 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
+                self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                if not self.carried:
+                    self.speech_offer = self.offer
+                else:
+                    pass
                 self.close_screen()
                 self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
@@ -332,10 +352,7 @@ class Speech:
                 )
                 self.carried_bytes = len(self.carried)
                 self.carried = b""
-                if self.connecting is None or self.connecting.done():
-                    self.connecting = asyncio.create_task(self.connect_early())
-                else:
-                    pass
+                self.start_connecting()
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
@@ -418,7 +435,13 @@ class Speech:
                 or self.consumed_speech_reason is not None
             )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if (
+            if self.hooks.hears_user:
+                # The front heard the words itself: no transcript and no routing.
+                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
+                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
+                else:
+                    pass
+            elif (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
                 and not self.pending
@@ -447,6 +470,7 @@ class Speech:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
+                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
             self.notify_speech_change()
@@ -460,4 +484,5 @@ class Speech:
                 }
             )
             self.front_seq += 1
-        self.mic_ms += seconds * 1000
+            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
+            self.mic_ms += seconds * 1000

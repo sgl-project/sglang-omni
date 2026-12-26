@@ -55,9 +55,9 @@ func pillHint(c *ui.Context, hint string) {
 	ui.Text(c, hint).FontSize(layout.HintSize).TextColor(tok(c.Theme()).Text3).SingleLine().Shrink(0)
 }
 
-func hintText(text string) ovSized { return ovSized{text, layout.HintSize, 0, 0, ""} }
+func hintText(text string) ovSized { return ovSized{text, layout.HintSize, 0, 0, "", 0} }
 
-func langText(text string) ovSized { return ovSized{text, layout.HintSize, 500, 0, ""} }
+func langText(text string) ovSized { return ovSized{text, layout.HintSize, 500, 0, "", 0} }
 
 // langArrow is the language chip's arrow, langArrowW with the gap before it.
 const langArrow, langArrowW = 10, 14

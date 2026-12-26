@@ -6,12 +6,15 @@
     "Close window", "Post", "post", " Post ", "Post!", "Post now", "Post comment", "Post reply", "the Post button", "Publish",
     "Publish changes", "Tweet all", "✓ Publish", "→ Post",
     "发送", "发送消息", "提交", "删除", "支付", "立即支付", "付款", "购买", "下单", "转账", "卸载", "关机", "退出应用",
+    "發送", "傳送", "送出", "刪除", "購買", "下單", "轉賬", "轉帳", "卸載", "解除安裝", "關機", "退出應用程式", "結束應用程式",
+    "【立即 發 佈 文章】", "確認發布", "發表評論", "張貼留言", "發帖", "發佈動態 按鈕",
     "发布", "发 布", "发　布", "立即发布", "确认发布", "发布文章", "发表评论", "发帖", "发布按钮", "【发布】", "发布动态按钮"
   ],
   "does_not_ask": [
     "", " ", "OK", "Cancel", "Save", "Search", "Next", "Inbox", "Drafts", "Reply", "Blog posts", "Posts", "Post office", "Post 文章",
     "文章 Post", "Postpone", "Published", "Publisher", "Tweets", "The post is here", "Post_", "Information", "information", "INFORMATION", "Informatics",
     "Place", "Places", "Place an order", "displace order", "再place order", "Displace the order", "Order", "Confirm", "Shut", "Shut  down", "Close", "Close all",
+    "發佈時間", "已發佈", "開發表單",
     "发布时间", "发布会", "已发布", "发布 时间", "重新发布", "开发表单", "发现", "发票", "取消", "确定", "保存", "搜索", "信息", "付", "关闭"
   ]
 }

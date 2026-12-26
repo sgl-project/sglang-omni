@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from types import ModuleType
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -52,3 +52,22 @@ def patched_all(package: str, **values: object) -> Iterator[None]:
         for name, value in values.items():
             patches.enter_context(patched(package, name, value))
         yield
+
+
+def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[str]]:
+    """judge_for_task for a test that scripts route_request: a request to look at the screen changes the running task."""
+
+    async def judge(*request: object) -> str:
+        action = (await route(*request))["action"]
+        return "change" if action == "look" else action
+
+    return judge
+
+
+def unfocused_page() -> AsyncMock:
+    """A page without a focused control, as the executor asks for it before it types."""
+    page = AsyncMock()
+    page.evaluate_handle.return_value = AsyncMock(
+        as_element=MagicMock(return_value=None)
+    )
+    return page

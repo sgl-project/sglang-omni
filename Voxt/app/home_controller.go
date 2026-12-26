@@ -234,7 +234,7 @@ func (a *app) startHomeStep(id string) {
 	case "login":
 		a.setOpenAtLogin(true)
 	case "translate", "rewrite":
-		a.navigate("/lab-" + id) // where it can be tried
+		a.navigate("/settings/" + id) // where it can be tried
 	default:
 		a.navigate("/" + id)
 	}

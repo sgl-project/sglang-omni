@@ -63,7 +63,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		sessionProblemFixture("session-error-failed", session.ProblemInternal, nil),
 		sessionFixtureScenario{name: "session-state-delivering", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "session-delivering", State: session.Recording})
-			snap(a, session.Snapshot{ID: "session-delivering", State: session.Delivering, Result: "Delivery in progress"})
+			snap(a, session.Snapshot{ID: "session-delivering", State: session.Delivering, Result: "Delivery in progress", Pasting: true})
 		}},
 		sessionFixtureScenario{name: "session-state-cancelled", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "session-cancelled", State: session.Recording})

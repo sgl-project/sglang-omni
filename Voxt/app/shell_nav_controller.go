@@ -87,9 +87,9 @@ func (a *app) navModel() *navViewState {
 			}
 		}
 		a.navView = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
-			Appearance: a.prefs.Appearance,
-			Features:   a.prefs.Features,
-			Current:    section(a.router.Path()), LabChanged: a.labChanged(),
+			Appearance:   a.prefs.Appearance,
+			Features:     a.prefs.Features,
+			Current:      section(a.router.Path()),
 			SettingsOpen: a.settingsOpen,
 			Notices:      len(a.notices),
 			Badges:       badges,
@@ -106,9 +106,4 @@ func (a *app) navLocal() *navLocalUI {
 		a.navUI.nav, a.navUI.noticesOpen, a.navUI.narrow = &a.nav, &a.noticesOpen, &a.narrowWindow
 	}
 	return &a.navUI
-}
-
-// labChanged reports whether a setting in Lab is not Voxt's default.
-func (a *app) labChanged() bool {
-	return len(buildLabChanges(i18n.CurrentTranslator(), a.prefs, nil)) > 0
 }

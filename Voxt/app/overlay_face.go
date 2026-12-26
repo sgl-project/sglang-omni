@@ -65,6 +65,18 @@ type pillLook struct {
 	phase  float64
 	wave   func(time.Time) layout.Wave
 	w      int
+	// linesW and linesH are the room of the live text in lines.
+	linesW, linesH float32
+}
+
+// linesRoom is that room in a face of w by h: ten lines, or the whole lines
+// that the size the user dragged the bar to leaves.
+func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
+	lines := layout.LinesMax
+	if pill.Frame.W > 0 {
+		lines = (h-layout.LinesHeight(0))/layout.LineH + 1
+	}
+	return linesWrap(pill, w), float32(lines * layout.LineH)
 }
 
 // overlayPill is the capture bar: one
@@ -76,7 +88,11 @@ type pillLook struct {
 // lies on its bottom edge.
 func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	if state.Mode != ovRecording {
-		pillWorkingCapsule(c, state, look, actions)
+		if look.lines && state.Pill.LockedText != "" {
+			pillWorkingLines(c, state, look, actions)
+		} else {
+			pillWorkingCapsule(c, state, look, actions)
+		}
 		return
 	}
 	pill := &state.Pill
@@ -87,7 +103,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	dim := pill.LivePreview || pill.LiveHint
 	// The face's border takes layout.Border of its padding (MyGo's border box).
 	padX := float32(layout.PillPadX)
-	col := ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, padX-layout.Border)
+	col := ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, padX-layout.Border).Clip() // a line shows as the face grows to it
 	col.Children(func() {
 		k := tok(c.Theme())
 		_, parts := pillRowW(c, state, actions)
@@ -116,7 +132,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 		})
 		switch {
 		case text != "" && look.lines:
-			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, dim, look.font)
+			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, dim, look)
 		case text != "":
 			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW))-2*padX, look.motion, dim, look.font)
 		}
@@ -148,6 +164,23 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 	})
 }
 
+// pillWorkingLines is the bar while it works on words the recording showed:
+// the recording's face at its size, those words where they were, and the
+// glowing word in its row (× once the work is slow).
+func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
+	pill := &state.Pill
+	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Clip().Children(func() {
+		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
+			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+			ui.Box(c).Grow(1).MinWidth(0)
+			if pill.Slow && actions != nil {
+				pillControls(c, false, pill.CancelTip, actions)
+			}
+		})
+		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, pill.LockedText, true, look)
+	})
+}
+
 // startingIcon is the feature's icon while the microphone or the speech
 // model starts (Voxt's initializing icon): it breathes, and a ring pings
 // out of it (layout.MicRing, layout.MicPulse); still without motion.
@@ -171,13 +204,13 @@ type linesScroll struct {
 	follow bool
 }
 
-// liveLines is session id's live text wrapped at layout.LinesTextW, as a
+// liveLines is session id's live text wrapped at look.linesW, as a
 // text box types it (Overlay.LiveLines): as high as its lines up to
-// layout.LinesMax of them, then it scrolls (l, nil for none kept),
+// look.linesH, then it scrolls (l, nil for none kept),
 // following the newest words unless the wheel took it up to read what
 // came before, until it is back at the end (#3644: the lines before the
 // last ten were out of reach).
-func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, font string) {
+func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, look pillLook) {
 	if l == nil {
 		l = &linesScroll{}
 	}
@@ -188,12 +221,12 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, fon
 	if l.follow {
 		l.st.Y = math.MaxFloat32 // the end, wherever the new words put it
 	}
-	ui.Scroll(c).Width(layout.LinesTextW).MaxHeight(layout.LinesMax * layout.LineH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
+	ui.Scroll(c).Width(look.linesW).MaxHeight(look.linesH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
 		color := ovInk(c, ovLiveAlpha)
 		if preview {
 			color = ovInk(c, ovPreviewAlpha)
 		}
-		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(font, layout.LiveWeight)).TextColor(color).Shrink(0), font)
+		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(look.font, layout.LiveWeight)).FixedLineHeight(layout.LineH).TextColor(color).Shrink(0), look.font)
 	})
 }
 

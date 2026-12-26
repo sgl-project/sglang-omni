@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Ask",
+      "Rewrite",
       "More"
     ],
     "passed": [
@@ -72,7 +72,7 @@
           "text": "The speech model is still downloading (33%).",
           "more": "",
           "action": "models",
-          "action_label": "Open AI and speech"
+          "action_label": "Open Models"
         },
         "failure_text": "",
         "show_result": false,

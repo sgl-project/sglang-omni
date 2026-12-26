@@ -1589,18 +1589,21 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def poll_request_timeout_aborts(self) -> tuple[RequestTimeoutAbort, ...]:
         now = time.perf_counter()
-        timeout_aborts: list[RequestTimeoutAbort] = []
+        # note (shichangs): TP defers aborts until broadcast, so companion rows must share one error here.
+        timeout_aborts: dict[str, RequestTimeoutAbort] = {}
         waiting_timeout_s = envs.SGLANG_REQ_WAITING_TIMEOUT.get()
         if waiting_timeout_s > 0:
             waiting_deadline = now - waiting_timeout_s
             for queued_request in self.waiting_queue:
                 entry_time = queued_request.time_stats.wait_queue_entry_time
                 if 0 < entry_time < waiting_deadline:
-                    timeout_aborts.append(
+                    request_id = self.request_id_for_row(queued_request.rid)
+                    timeout_aborts.setdefault(
+                        request_id,
                         RequestTimeoutAbort(
-                            rid=self.request_id_for_row(queued_request.rid),
+                            rid=request_id,
                             abort_message="Request waiting timeout reached.",
-                        )
+                        ),
                     )
                 else:
                     pass
@@ -1617,11 +1620,13 @@ class OmniScheduler(Generic[RequestDataT]):
                         0 < entry_time < running_deadline
                         and not running_request.finished()
                     ):
-                        timeout_aborts.append(
+                        request_id = self.request_id_for_row(running_request.rid)
+                        timeout_aborts.setdefault(
+                            request_id,
                             RequestTimeoutAbort(
-                                rid=self.request_id_for_row(running_request.rid),
+                                rid=request_id,
                                 abort_message="Request running timeout reached.",
-                            )
+                            ),
                         )
                     else:
                         pass
@@ -1629,7 +1634,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
         else:
             pass
-        return tuple(timeout_aborts)
+        return tuple(timeout_aborts.values())
 
     def enqueue(self, msg: IncomingMessage) -> None:
         """Queue a stage message; with early request builds, start a new request's build first."""
@@ -2643,10 +2648,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     row.priority = req.priority
                 else:
                     pass
-                if len(request_rows) > 1:
-                    row.time_stats.set_wait_queue_entry_time(enqueue_seconds)
-                else:
-                    pass
+                row.time_stats.set_wait_queue_entry_time(enqueue_seconds)
                 row._coalesce_enqueue_t = (
                     enqueue_seconds  # noqa: leading-underscore  # upstream spelling
                 )
@@ -2759,7 +2761,13 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         deferred: list[StagePayload] = []
-        for req_id in list(self.dirty_deferred_request_ids):
+        ready_ids = list(self.dirty_deferred_request_ids)
+        if len(ready_ids) > 1 and self.tp_size > 1:
+            # note (shichangs): Set iteration can differ across TP processes even after the same broadcast.
+            ready_ids.sort()
+        else:
+            pass
+        for req_id in ready_ids:
             payload = self.deferred_request_payloads.pop(req_id, None)
             if payload is not None:
                 deferred.append(payload)
@@ -5943,6 +5951,15 @@ class OmniScheduler(Generic[RequestDataT]):
             checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
         )
 
+    def drain_ready_requests(self) -> None:
+        received_requests = self.recv_requests()
+        # note (wangzihao): A local stop must not leave peers alone in this step's collectives.
+        if self.running or self.tp_size > 1:
+            received_requests.extend(self.take_deferred_request_payloads())
+            self.process_input_requests(received_requests)
+        else:
+            pass
+
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
     def event_loop_normal(self) -> None:
@@ -5955,10 +5972,22 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
-            recv_reqs = self.recv_requests()
-            recv_reqs.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(recv_reqs)
-            if self.pause_state.paused:
+            self.recheck_inbox_before_prefill: bool = False
+            self.drain_ready_requests()
+            # note (wangzihao): A second receive on TP ranks would require another coordinated broadcast.
+            if (
+                self.recheck_inbox_before_prefill
+                and self.tp_size == 1
+                and self.running
+                and not self.pause_state.paused
+                and not self.inbox.empty()
+            ):
+                self.drain_ready_requests()
+            else:
+                pass
+            if not self.running and self.tp_size == 1:
+                break
+            elif self.pause_state.paused:
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue

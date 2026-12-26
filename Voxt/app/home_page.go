@@ -51,8 +51,11 @@ func homeSidebarMenu(menu *ui.Menu, state homeSidebarState, actions homeActions)
 		}
 	}
 	item("/notes", i18n.T("Notes"))
-	item("/meetings", i18n.T("Meetings"))
 	menu.Separator()
+	item("/transcribe", i18n.T("Transcribe"))
+	item("/translate", i18n.T("Translate"))
+	item("/rewrite", i18n.T("Rewrite"))
+	item("/meetings", i18n.T("Meetings"))
 	item(tasksPath, i18n.T("Tasks"))
 	if state.SGLiveOn {
 		item(sglivePath, "SGLive")

@@ -280,8 +280,8 @@ func TestHistoryTabs(t *testing.T) {
 	}
 	a.showHistoryTab(3)
 	frames(tt)
-	if !has(tt, "No answers yet") {
-		t.Errorf("no empty state on the Ask tab: %q", firstTexts(tt))
+	if !has(tt, "No rewrites yet") {
+		t.Errorf("no empty state on the Rewrite tab: %q", firstTexts(tt))
 	}
 	a.showHistoryTab(1)
 	frames(tt)
@@ -312,7 +312,7 @@ func TestHistoryAllTab(t *testing.T) {
 	if len(list) != 8 || kinds[store.KindTranscribe] != 4 || kinds[store.KindTranslate] != 2 || kinds[store.KindRewrite] != 2 {
 		t.Fatalf("All tab %v", historyIDs(a))
 	}
-	for _, s := range []string{"Transcribe in Notes, 5 min ago", "Translate in Slack, 8 min ago", "Ask in Mail, 20 min ago"} {
+	for _, s := range []string{"Transcribe in Notes, 5 min ago", "Translate in Slack, 8 min ago", "Rewrite in Mail, 20 min ago"} {
 		if !hasPrefix(tt, s) {
 			t.Errorf("no row %q in %q", s, firstTexts(tt))
 		}
@@ -450,7 +450,7 @@ func TestHistoryDetail(t *testing.T) {
 		t.Errorf("clipboard = %q", got)
 	}
 	fallback := keptInFallbackFolder(t, a, histInserted+".wav")
-	chooseHistoryMenu(t, tt, "Show recording in Finder")
+	chooseHistoryMenu(t, tt, i18n.Platform("Show recording in Finder", "Show recording in File Explorer"))
 	if want := fallback; len(revealed) != 1 || revealed[0] != want {
 		t.Errorf("revealed %v, want %s", revealed, want)
 	}
@@ -465,7 +465,7 @@ func TestHistoryDetail(t *testing.T) {
 		t.Errorf("no failure notice: %q", tt.Texts())
 	}
 	clickControl(t, tt, "More about this entry")
-	if slices.Contains(tt.Menu(), "Show recording in Finder") {
+	if slices.Contains(tt.Menu(), i18n.Platform("Show recording in Finder", "Show recording in File Explorer")) {
 		t.Error("Show in Finder without a recording")
 	}
 	tt.CloseMenu()

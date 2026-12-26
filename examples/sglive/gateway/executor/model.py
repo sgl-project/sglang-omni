@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 
 import anthropic
 import httpx
@@ -37,7 +37,6 @@ from gateway.executor.prompts import (
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
-    uses_pixel_coordinates,
 )
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
@@ -51,6 +50,8 @@ from gateway.executor.requests import (
     sse_payload,
     with_reasoning,
 )
+from gateway.executor.speculation import Speculation, Usage
+from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta
 from playwright.async_api import Error as PlaywrightError
 
@@ -154,6 +155,38 @@ class ModelCalls:
     last_reasoning: str = ""
     last_tool_calls: str = ""
     stop_reason: str = ""
+    speculation: Speculation | None = None
+    speculative_usage: Usage | None = None
+
+    @asynccontextmanager
+    async def visual_request(self):
+        async with screen_upload(self.emit):
+            run = self.speculation
+            if run is None or run.outcome:
+                yield
+                return
+            run.totals["requests_started"] += 1
+            usage = self.speculative_usage = Usage()
+            result = "closed"
+            try:
+                yield
+            except GeneratorExit:
+                usage.consumer_closed = True
+                raise
+            except asyncio.CancelledError:
+                result = "cancelled"
+                raise
+            except Exception:
+                result = "failed"
+                raise
+            finally:
+                self.speculative_usage = None
+                run.finish(usage, result)
+
+    def observe_usage(self, data: dict) -> None:
+        self.usage = data.get("usage") or self.usage
+        if self.speculative_usage is not None:
+            self.speculative_usage.observe(data)
 
     async def until_lost(
         self, response: AsyncIterator[tuple[dict, str | dict]]
@@ -185,14 +218,14 @@ class ModelCalls:
 
     @property
     def pixel_coordinates(self) -> bool:
-        return uses_pixel_coordinates(self.model)
+        return model_profile(self.model).pixel_coordinates
 
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
         if not self.pixel_coordinates:
             return prompt
-        elif self.model.startswith("claude-"):
+        elif model_profile(self.model).anthropic_api:
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             return prompt.replace(
                 GRID_COORDS,
@@ -304,7 +337,7 @@ class ModelCalls:
         pending: dict[int, ToolCall] = {}
         calls_finished = False
         async with (
-            screen_upload(self.emit),
+            self.visual_request(),
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -324,7 +357,7 @@ class ModelCalls:
                 if data.get("error"):
                     raise ValueError("Model returned an error in the tool call stream")
                 else:
-                    self.usage = data.get("usage") or self.usage
+                    self.observe_usage(data)
                     choices = data.get("choices", [])
                 if calls_finished or not choices or choices[0].get("index", 0) != 0:
                     continue
@@ -693,7 +726,8 @@ class ModelCalls:
         system = system or self.line_system_prompt()
         self.cut_off = False
         self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
-        if self.model.startswith("claude-"):
+        profile = model_profile(self.model)
+        if profile.anthropic_api:
             assert isinstance(image, str)
             params = dict(
                 model=self.model,
@@ -716,25 +750,33 @@ class ModelCalls:
                     }
                 ],
             )
-            if self.model.startswith("claude-sonnet"):
-                params.update(
-                    thinking={"type": "between_tools"}, output_config={"effort": "low"}
-                )
-            elif self.model.startswith("claude-haiku"):
-                params["thinking"] = {"type": "disabled"}
-            else:
-                params.update(max_tokens=4000, output_config={"effort": "low"})
+            params.update(profile.anthropic_params)
             for attempt in range(3):
                 started = False
                 try:
                     async with (
-                        screen_upload(self.emit),
+                        self.visual_request(),
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
                             started = True
                             yield delta
                         final = await stream.get_final_message()
+                        usage = getattr(final, "usage", None)
+                        if self.speculative_usage is not None and usage is not None:
+                            self.speculative_usage.observe(
+                                {
+                                    "choices": [],
+                                    "usage": {
+                                        "prompt_tokens": getattr(
+                                            usage, "input_tokens", None
+                                        ),
+                                        "completion_tokens": getattr(
+                                            usage, "output_tokens", None
+                                        ),
+                                    },
+                                }
+                            )
                         self.stop_reason = final.stop_reason or ""
                         self.cut_off = self.stop_reason == "max_tokens"
                     return
@@ -746,14 +788,17 @@ class ModelCalls:
         body = self.request(line_body(self.model, image, text, system, max_tokens))
         if self.prefill:
             draft = self.prefill.take(body)
-            self.used_draft = bool(draft)
-            for raw in draft:
-                for content in self.read_chunk(raw):
-                    yield content
-            if draft:
+            self.used_draft = draft is not None
+            if draft is not None:
+                async with aclosing(draft.read()) as lines:
+                    async for raw in lines:
+                        for content in self.read_chunk(raw):
+                            yield content
                 return
+            else:
+                pass
         async with (
-            screen_upload(self.emit),
+            self.visual_request(),
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -794,7 +839,7 @@ class ModelCalls:
             raise ValueError("Model returned an error in the action stream")
         else:
             pass
-        self.usage = data.get("usage") or self.usage
+        self.observe_usage(data)
         choices = data.get("choices", [])
         contents: list[str] = []
         for choice in choices:

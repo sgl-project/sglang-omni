@@ -9,7 +9,7 @@ import (
 // the meeting cards and the language menu draw their words with these, so
 // one kind of text looks the same on every card.
 
-// cardTitle is a card's name in its header ("Ask", "Translate").
+// cardTitle is a card's name in its header ("Rewrite", "Translate").
 func cardTitle(c *ui.Context, s string) ui.Element {
 	return ui.Text(c, s).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(tok(c.Theme()).Text)
 }

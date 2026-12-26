@@ -38,16 +38,16 @@
     "notice": {
       "text": "还没设置语言模型",
       "action": "language",
-      "action_label": "打开 AI 与语音",
+      "action_label": "打开模型",
       "tone": "error"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     }
