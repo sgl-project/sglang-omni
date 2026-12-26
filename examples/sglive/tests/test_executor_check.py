@@ -20,7 +20,7 @@ UNSAVED = "- save it | Save | no\n" + SAVE
 
 
 @pytest.fixture(autouse=True)
-def with_check(without_check: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def with_check(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor, "CHECKS", True)
 
 

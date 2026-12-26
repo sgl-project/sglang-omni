@@ -148,7 +148,7 @@ class Settings(BaseModel):
         "write the next reply while a click settles, on a server of your own",
     )
     executor_check: bool = option(
-        True,
+        False,
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
