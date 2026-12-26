@@ -243,10 +243,20 @@ class SessionMemory:
         self.events.clear()
         self.request_number = 0
 
-    def lines(self) -> list[str]:
-        return [line for request in self.folded for line in request.lines()] + [
-            event.kind.value.format(event.text) for event in self.events
-        ]
+    def lines(self, *, for_vision: bool = False) -> list[str]:
+        lines = [line for request in self.folded for line in request.lines()]
+        for event in self.events:
+            # note (1WanSicheng): The executor may copy a command from history even though its coordinates were omitted.
+            if (
+                for_vision
+                and event.kind is EventKind.ACTION
+                and not event.text.startswith("FAILED:")
+            ):
+                action, _, detail = event.text.partition(" ")
+                lines.append(f"Past {action}: {detail}" if detail else f"Past {action}")
+            else:
+                lines.append(event.kind.value.format(event.text))
+        return lines
 
     def recent_lines(self) -> list[str]:
         """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
