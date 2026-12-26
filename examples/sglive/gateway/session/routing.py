@@ -63,6 +63,8 @@ TYPED_STOP_WAIT_SECONDS = 2
 DICTATION_ROUTE_TIMEOUT_S = 3
 # note (XXXXRT): a page that is loading or hangs answers late or never, and the router works without its title.
 TITLE_TIMEOUT_S = 0.2
+# The page chooses its title, and a very long one would slow every routing call.
+MAX_TITLE_LENGTH = 200
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
@@ -1095,7 +1097,7 @@ class Routing:
                 title = await self.tabs.page.title()
         except (PlaywrightError, TimeoutError):
             return ""
-        return f"Open page: {title}" if title else ""
+        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""

@@ -496,12 +496,13 @@ def test_the_router_gets_the_title_of_the_only_tab(
     monkeypatch.setattr(routing, "route_request", route)
 
     async def run() -> None:
-        async with session("<title>Thermostat</title>") as (gateway, _, page):
+        title = "Thermostat " * 100
+        async with session(f"<title>{title}</title>") as (gateway, _, page):
             if hangs:
                 monkeypatch.setattr(page, "title", asyncio.Event().wait)
             await ask(gateway, "a bit warmer, please")
             screen = route.await_args.args[5]
-            assert screen == ("" if hangs else "Open page: Thermostat")
+            assert screen == ("" if hangs else f"Open page: {title[:200]}")
 
     asyncio.run(run())
 
