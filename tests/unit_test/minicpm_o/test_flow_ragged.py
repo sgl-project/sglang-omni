@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -605,18 +607,21 @@ def test_single_chunk_wider_than_tail_keeps_newest_suffix_and_prompt() -> None:
 class TinyCode2Wav:
     def __init__(self, token2wav: Token2Wav) -> None:
         self.token2wav = token2wav
-        self.decode_stream = torch.cpu.Stream()
+        self.decode_stream = torch.get_device_module(token2wav.device).Stream()
 
     def resolve_reference_key(self, reference: bytes) -> tuple[str, bytes]:
         return reference.decode(), reference
 
     def prepare_references(self, references: list[bytes]) -> list[SpeakerPrompt]:
+        device = self.token2wav.device
         return [
             SpeakerPrompt(
-                prompt_tokens=random_token_ids(PROMPT_TOKENS, int(reference)),
-                prompt_token_lengths=torch.tensor([PROMPT_TOKENS]),
-                speaker_embedding=speaker_embedding(int(reference)),
-                prompt_mel=prompt_mel(int(reference)),
+                prompt_tokens=random_token_ids(PROMPT_TOKENS, int(reference)).to(
+                    device
+                ),
+                prompt_token_lengths=torch.tensor([PROMPT_TOKENS], device=device),
+                speaker_embedding=speaker_embedding(int(reference)).to(device),
+                prompt_mel=prompt_mel(int(reference)).to(device),
             )
             for reference in references
         ]
@@ -728,3 +733,199 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
         together.sessions["2"].caches[0]["estimator_attention_cache"].shape[4]
         == PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES
     )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "tail",
+        "ragged",
+        "turn",
+        "start",
+        "partial",
+        "narrow",
+        "empty",
+        "single",
+        "long_single",
+    ],
+)
+def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the same deterministic Flow weights on both paths and record the stream fences."""
+    token2wav = tiny_token2wav()
+    runtime = MiniCPMOVocoderRuntime(
+        TinyCode2Wav(token2wav),
+        max_state_bytes_per_session=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+        max_open_sessions=2,
+    )
+    primary, side = Mock(), Mock()
+    npu = Mock()
+    npu.current_stream.return_value = primary
+    npu.stream.side_effect = lambda stream: nullcontext()
+    monkeypatch.setattr(torch, "npu", npu, raising=False)
+    render = Mock(wraps=token2wav.render_npu_tails)
+    monkeypatch.setattr(token2wav, "render_npu_tails", render)
+
+    def run() -> tuple[list[int], list[bytes]]:
+        sessions = range(1 if mode in {"single", "long_single"} else 2)
+        for i in sessions:
+            runtime.open_session(str(i), reference_audio=str(i).encode())
+        if mode != "empty":
+            list(
+                runtime.synthesize_batch(
+                    [unit(i, 0, 25, True, False) for i in sessions]
+                )
+            )
+        else:
+            pass
+        tail_codec_tokens = 90 if mode == "long_single" else 60
+        tails = [
+            replace(
+                unit(
+                    i,
+                    1,
+                    10 if mode == "ragged" and i else tail_codec_tokens,
+                    mode == "start",
+                    True,
+                ),
+                is_input_end=mode != "turn",
+            )
+            for i in sessions
+        ]
+        pieces: list[bytes] = []
+        result = list(
+            runtime.synthesize_batch(
+                tails,
+                emit_audio_chunk=(
+                    (lambda index, pcm: pieces.append(pcm))
+                    if mode == "partial"
+                    else None
+                ),
+            )
+        )
+        for i in sessions:
+            assert not runtime.sessions[str(i)].has_pending_turn
+            runtime.close_session(str(i))
+        return [index for index, _ in result], pieces + [
+            pcm.tobytes() for _, pcm in result
+        ]
+
+    expected = run()
+    assert not render.called
+    runtime.hift_stream = side
+    runtime.overlap_width = 1 if mode == "narrow" else 2
+    assert run() == expected
+    assert render.call_count == (1 if mode in {"tail", "long_single"} else 0)
+    if mode in {"tail", "long_single"}:
+        expected_rounds = 4 if mode == "long_single" else 3
+        assert (
+            primary.wait_stream.call_count
+            == side.wait_stream.call_count
+            == expected_rounds
+        )
+        primary.wait_stream.assert_called_with(side)
+        side.wait_stream.assert_called_with(primary)
+    else:
+        side.wait_stream.assert_not_called()
+
+
+@pytest.mark.accelerator
+def test_npu_hift_overlap_long_tail_replay() -> None:
+    if torch_npu is None or not torch.npu.is_available():
+        pytest.skip("Requires an Ascend NPU")
+    else:
+        pass
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests.unit_test.minicpm_o.test_flow_ragged import check_npu_hift_overlap_long_tail\n"
+            "check_npu_hift_overlap_long_tail()",
+        ],
+        cwd=Path(__file__).resolve().parents[3],
+        env={
+            **os.environ,
+            "PER_STREAM_QUEUE": "1",
+            "TASK_QUEUE_ENABLE": "1",
+            "ASCEND_LAUNCH_BLOCKING": "0",
+        },
+        check=True,
+        timeout=120,
+    )
+
+
+@torch.inference_mode()
+def check_npu_hift_overlap_long_tail() -> None:
+    """Real graph outputs must remain valid while later rounds replay on the primary stream."""
+    device = torch.device("npu", torch.npu.current_device())
+    torch.npu.config.allow_internal_format = False
+    torch.use_deterministic_algorithms(True)
+    token2wav = tiny_token2wav()
+    token2wav.device = device
+    token2wav.flow.to(device)
+    token2wav.speech_window = token2wav.speech_window.to(device)
+    runtime = MiniCPMOVocoderRuntime(
+        TinyCode2Wav(token2wav),
+        max_state_bytes_per_session=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+        max_open_sessions=4,
+    )
+    runtime.warm_up(b"0", chunk_graph_max_streams=4)
+    runtime.enable_npu_hift_overlap()
+    assert runtime.hift_stream is None
+    overlap_width = runtime.overlap_width
+    replay = Mock(wraps=token2wav.flow.decoder.replay_chunk)
+    token2wav.flow.decoder.replay_chunk = replay
+    render = Mock(wraps=token2wav.render_npu_tails)
+    token2wav.render_npu_tails = render
+
+    def run(stream_count: int, full_round_count: int) -> list[tuple[int, bytes]]:
+        sessions = range(stream_count)
+        for index in sessions:
+            runtime.open_session(str(index), reference_audio=str(index).encode())
+        list(
+            runtime.synthesize_batch(
+                [unit(index, 0, CODEC_CHUNK_SIZE, True, False) for index in sessions]
+            )
+        )
+        tails = [
+            replace(
+                unit(
+                    index,
+                    1,
+                    full_round_count * CODEC_CHUNK_SIZE + 15 + index,
+                    False,
+                    True,
+                ),
+                is_input_end=True,
+            )
+            for index in sessions
+        ]
+        replay.reset_mock()
+        render.reset_mock()
+        results = list(runtime.synthesize_batch(tails))
+        torch.npu.synchronize()
+        assert replay.call_count == full_round_count + 1
+        assert [index for index, _ in results] == list(sessions)
+        waveforms = []
+        for index, waveform in results:
+            assert waveform is not None and waveform.size > 0
+            waveforms.append((index, waveform.tobytes()))
+            assert not runtime.sessions[str(index)].has_pending_turn
+            runtime.close_session(str(index))
+        return waveforms
+
+    for stream_count, full_round_count in ((1, 2), (1, 4), (2, 4), (3, 4), (4, 4)):
+        runtime.overlap_width = 0
+        expected = run(stream_count, full_round_count)
+        render.assert_not_called()
+        runtime.overlap_width = overlap_width
+        actual = run(stream_count, full_round_count)
+        if stream_count == 1 and full_round_count == 2:
+            render.assert_not_called()
+            assert runtime.hift_stream is None
+        else:
+            render.assert_called_once()
+            assert runtime.hift_stream is not None
+        assert actual == expected
