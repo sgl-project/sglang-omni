@@ -25,6 +25,7 @@ from sglang_omni.models.gpt_sovits.encoders.reference import (
 from sglang_omni.models.gpt_sovits.engine_builder import REQUEST_ERROR_PREFIX, SEED_BITS
 from sglang_omni.models.gpt_sovits.frontend.text_frontend import (
     FrontendLanguage,
+    FrontendResult,
     TextFrontend,
     split_sentences,
 )
@@ -288,6 +289,15 @@ class PromptFeatures:
     bert_features: torch.Tensor
 
 
+@dataclass(frozen=True, kw_only=True)
+class EncodedTexts:
+    """A request's sentences and their features [bert_feature_size, phones], one sentence after the other."""
+
+    request: GPTSoVITSRequest
+    targets: list[FrontendResult]
+    features: torch.Tensor
+
+
 class StoredPromptFeatures(TypedDict):
     phone_ids: tuple[int, ...]
     bert_features: torch.Tensor
@@ -411,18 +421,80 @@ class GPTSoVITSPreprocessor:
                 self.stream.synchronize()
                 return result
 
+    def target_texts(self, request: GPTSoVITSRequest) -> list[str]:
+        if request.split_sentences:
+            texts = split_sentences(request.text)
+        else:
+            texts = [request.text]
+        # note (XXXXRT666): reject oversized later sentences before the first audio commits the HTTP response.
+        return [
+            self.frontend.prepare_target_text(text, request.language) for text in texts
+        ]
+
+    def encode_texts(self, request: GPTSoVITSRequest, texts: list[str]) -> EncodedTexts:
+        targets = self.frontend.process_batch(texts, request.language)
+        segments = [segment for target in targets for segment in target.segments]
+        return EncodedTexts(
+            request=request,
+            targets=targets,
+            features=self.bert_encoder.phone_features(segments),
+        )
+
+    def encode_waiting(self, payloads: list[StagePayload]) -> list[EncodedTexts | None]:
+        """Pass the texts of waiting requests through the BERT models together.
+
+        None leaves a request to prepare_batches: it streams, no other request waits in its language, or its text has an error to report.
+        """
+        encoded: list[EncodedTexts | None] = [None] * len(payloads)
+        groups: dict[
+            FrontendLanguage, list[tuple[int, GPTSoVITSRequest, list[str]]]
+        ] = {}
+        for index, payload in enumerate(payloads):
+            if payload.request.params.get("stream"):
+                continue
+            else:
+                pass
+            try:
+                request = parse_request(payload.request, self.sovits_version)
+                texts = self.target_texts(request)
+            except ValueError:
+                # note (XXXXRT666): prepare_batches meets the same error and fails only this request.
+                continue
+            groups.setdefault(request.language, []).append((index, request, texts))
+        for group in groups.values():
+            if len(group) == 1:
+                continue
+            else:
+                pass
+            try:
+                together = self.encode_texts(
+                    group[0][1], [text for _, _, texts in group for text in texts]
+                )
+            except ValueError:
+                # note (XXXXRT666): one by one, only the request with the bad text fails.
+                continue
+            first_target = first_phone = 0
+            for index, request, texts in group:
+                targets = together.targets[first_target : first_target + len(texts)]
+                phones = sum(len(target.phone_ids) for target in targets)
+                encoded[index] = EncodedTexts(
+                    request=request,
+                    targets=targets,
+                    features=together.features[:, first_phone : first_phone + phones],
+                )
+                first_target += len(texts)
+                first_phone += phones
+        return encoded
+
     def prepare_sentences(
         self,
-        request: GPTSoVITSRequest,
-        texts: list[str],
+        encoded: EncodedTexts,
         prompt: PromptFeatures,
         reference: ReferenceFeatures,
         start: int,
     ) -> list[TextToSemanticState]:
-        targets = self.frontend.process_batch(texts, request.language)
-        all_target_features = self.bert_encoder.phone_features(
-            [segment for target in targets for segment in target.segments]
-        )
+        request, targets = encoded.request, encoded.targets
+        all_target_features = encoded.features
         prompt_phone_count = len(prompt.phone_ids)
         sentence_phone_lengths = [
             prompt_phone_count + len(target.phone_ids) for target in targets
@@ -492,25 +564,23 @@ class GPTSoVITSPreprocessor:
         return next(self.prepare_batches(payload, stream_first=False))
 
     def prepare_batches(
-        self, payload: StagePayload, *, stream_first: bool
+        self,
+        payload: StagePayload,
+        *,
+        stream_first: bool,
+        encoded: EncodedTexts | None = None,
     ) -> Iterator[StagePayload]:
-        request = parse_request(payload.request, self.sovits_version)
+        if encoded is None:
+            request = parse_request(payload.request, self.sovits_version)
+        else:
+            request = encoded.request
         # note (XXXXRT666): the frontend, BERT, the audio decoder and the reference encoder reject text and clips they cannot use with ValueError
         try:
             if self.prompt_cache is None:
                 prompt = self.prompt_hook.encode_one(request.prompt_text)
             else:
                 prompt = self.prompt_cache.get_or_encode(request.prompt_text)
-            texts = (
-                split_sentences(request.text)
-                if request.split_sentences
-                else [request.text]
-            )
-            # note (XXXXRT666): reject oversized later sentences before the first audio commits the HTTP response.
-            texts = [
-                self.frontend.prepare_target_text(text, request.language)
-                for text in texts
-            ]
+            texts = self.target_texts(request) if encoded is None else []
             reference_audio = ReferenceAudio(
                 source=request.reference_audio_source,
                 audio_bytes=decode_audio_data_uri(request.reference_audio_source),
@@ -520,9 +590,13 @@ class GPTSoVITSPreprocessor:
             else:
                 reference = self.reference_cache.get_or_encode(reference_audio)
             stream_first = stream_first and len(texts) > SMALL_DOCUMENT_SENTENCES
-            sentences = self.prepare_sentences(
-                request, texts[:1] if stream_first else texts, prompt, reference, 0
-            )
+            if encoded is None:
+                encoded = self.encode_texts(
+                    request, texts[:1] if stream_first else texts
+                )
+            else:
+                pass
+            sentences = self.prepare_sentences(encoded, prompt, reference, 0)
         except ValueError as error:
             raise ValueError(f"{REQUEST_ERROR_PREFIX} {error}") from error
         speech_parameters = mapping_parameter(payload.request.metadata, "tts_params")
@@ -569,7 +643,7 @@ class GPTSoVITSPreprocessor:
             yield replace(result, data=replace(state))
             try:
                 state.sentences = sentences + self.prepare_sentences(
-                    request, texts[1:], prompt, reference, 1
+                    self.encode_texts(request, texts[1:]), prompt, reference, 1
                 )
             except ValueError as error:
                 raise ValueError(f"{REQUEST_ERROR_PREFIX} {error}") from error

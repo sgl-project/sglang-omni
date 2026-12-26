@@ -49,6 +49,14 @@ KNOWN_GAPS = {
         "running_batch",
     ): "omni's own loops call it without arguments",
     (
+        "GPTSoVITSScheduler.get_next_batch_to_run",
+        "last_batch",
+    ): "omni's own loops call it without arguments",
+    (
+        "GPTSoVITSScheduler.get_next_batch_to_run",
+        "running_batch",
+    ): "omni's own loops call it without arguments",
+    (
         "SGLModelRunner.post_capture_resize_kv_pool",
         "draft_runners",
     ): "only SGLang's scheduler constructor passes it, and omni resizes from its own runner",
