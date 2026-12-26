@@ -67,7 +67,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
 
-MAX_REQUESTS = 400
+MAX_REQUESTS = 600
 MIN_INTERVAL_S = 6.4
 last_request = 0.0
 request_count = 0
