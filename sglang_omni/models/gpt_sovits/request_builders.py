@@ -29,8 +29,11 @@ from sglang_omni.models.gpt_sovits.frontend.text_frontend import (
     TextFrontend,
     split_sentences,
 )
-from sglang_omni.models.gpt_sovits.model_runner import TextToSemanticState
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    SentenceStream,
+    TextToSemanticState,
+)
 from sglang_omni.models.gpt_sovits.sovits.config import (
     FLOW_MATCHING_VERSIONS,
     SoVITSVersion,

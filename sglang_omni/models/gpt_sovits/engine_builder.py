@@ -24,9 +24,11 @@ from sglang_omni.models.gpt_sovits.hf_config import (
 from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSModelRunner,
     GPTSoVITSRequestData,
+)
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
     TextToSemanticState,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState
 from sglang_omni.models.gpt_sovits.scheduler import GPTSoVITSScheduler
 from sglang_omni.models.gpt_sovits.sglang_model import (
     GPTSoVITSTextToSemanticModel,
