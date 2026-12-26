@@ -126,8 +126,9 @@ class StepScheduler:
                 while self.running:
                     self.wakeup.clear()
                     with self.lock:
-                        self.admit_messages()
+                        # note (shichangs): settled and cancelled tasks can free slots for arrivals on this wakeup.
                         self.collect_results()
+                        self.admit_messages()
                         self.launch_steps(executor)
                     if self.running:
                         self.wakeup.wait()
