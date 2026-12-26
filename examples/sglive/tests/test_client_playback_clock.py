@@ -1664,6 +1664,110 @@ console.log(JSON.stringify(contexts[0].starts));
             self.run_client_harness(DUPLICATE_PAGE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_toggle_voice_controls_flush_and_desktop_language_switch(self) -> None:
+        """Toggle hotkey, flush order before voice_toggle(false), promise return, pagehide, and bilingual desktopSummary."""
+        scenario = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const makeModeBtn = (mode) => {
+  const attrs = {};
+  return {
+    dataset: { mode },
+    disabled: false,
+    setAttribute(name, value) { attrs[name] = value; },
+    getAttribute(name) { return attrs[name]; },
+    closest(selector) { return selector === "button" ? this : null; },
+  };
+};
+const vadBtn = makeModeBtn("vad");
+const toggleBtn = makeModeBtn("toggle");
+getElement("voiceModes").children = [vadBtn, toggleBtn];
+const langZh = { lang: "zh", setAttribute() {} };
+const langEn = { lang: "en", setAttribute() {} };
+getElement("languages").children = [langZh, langEn];
+const tracks = [];
+function makeStream() {
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+  tracks.push(track);
+  return { getTracks: () => [track] };
+}
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
+
+async function run() {
+  activeWs.onopen();
+  emit({ type: "ready", screen: "browser", voice_mode: "toggle", voice_hotkey: "F9" });
+  assert.equal(vadBtn.getAttribute("aria-pressed"), false);
+  assert.equal(toggleBtn.getAttribute("aria-pressed"), true);
+
+  // Verify F9 hotkey in browser mode works without HTMLElement global.
+  let prevented = false;
+  for (const fn of listeners.get("keydown") || []) {
+    fn({
+      key: "F9",
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      repeat: false,
+      target: { tagName: "DIV", isContentEditable: false },
+      preventDefault() { prevented = true; },
+    });
+  }
+  assert.equal(prevented, true);
+  // Wait for mic open + startToggleOnMicActive send.
+  for (let i = 0; i < 10 && !sent.some(e => e.type === "voice_toggle" && e.recording === true); i++) {
+    await Promise.resolve();
+  }
+  assert.deepEqual(sent.filter(e => e.type === "voice_toggle"), [{ type: "voice_toggle", recording: true }]);
+
+  // Simulate worklet flushing a tail PCM chunk strictly before voice_toggle(false).
+  const node = workletNodes[0];
+  const order = [];
+  const originalSend = activeWs.send.bind(activeWs);
+  activeWs.send = (data) => {
+    if (typeof data === "string") order.push(JSON.parse(data).type);
+    else order.push("pcm");
+    originalSend(data);
+  };
+  node.port.postMessage = (msg) => {
+    if (msg && msg.type === "flush") {
+      const tail = new Int16Array([1000, -1000]).buffer;
+      node.port.onmessage({ data: { pcm: tail, silentSeconds: 0 } });
+      node.port.onmessage({ data: { flushed: msg.id } });
+    }
+  };
+  emit({ type: "speech_started" });
+  const stopPromise = getElement("mic").onclick();
+  assert.equal(typeof stopPromise.then, "function");
+  await stopPromise;
+  const pcmIdx = order.indexOf("pcm");
+  const toggleIdx = order.indexOf("voice_toggle");
+  assert.ok(pcmIdx !== -1 && toggleIdx !== -1 && pcmIdx < toggleIdx, JSON.stringify(order));
+
+  emit({ type: "speech_stopped" });
+  // Verify nativeControls desktopSummary switches cleanly between zh and en with no Chinese left.
+  emit({ type: "session_state", connected: true, native_controls: true });
+  emit({ type: "mic_state", active: true, pending: false });
+  assert.match(getElement("desktopSummary").textContent, /桌面模式/);
+  getElement("languages").onclick({ target: { lang: "en" } });
+  assert.doesNotMatch(getElement("desktopSummary").textContent, /[\u4e00-\u9fff]/);
+  assert.match(getElement("desktopSummary").textContent, /Ready \(F9\)/);
+  emit({ type: "speech_started" });
+  assert.match(getElement("desktopSummary").textContent, /Recording \(F9\)/);
+  emit({ type: "voice_mode", mode: "vad", hotkey: "F9" });
+  assert.match(getElement("desktopSummary").textContent, /Listening/);
+
+  // Verify pagehide marks ended before releaseMic so no mic_state(false) leaks.
+  const micStatesBefore = sent.filter(e => e.type === "mic_state").length;
+  for (const fn of listeners.get("pagehide") || []) fn();
+  assert.equal(sent.filter(e => e.type === "mic_state").length, micStatesBefore);
+  assert.equal(tracks[0].stopped, 1);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        self.assertEqual(self.run_client_harness(scenario), {"passed": True})
+
 
 if __name__ == "__main__":
     unittest.main()

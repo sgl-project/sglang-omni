@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
 import yaml
+from gateway.voice_hotkey import DEFAULT_VOICE_HOTKEY, VoiceMode, parse_voice_hotkey
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -126,6 +127,16 @@ class Settings(BaseModel):
         gt=0,
         allow_inf_nan=False,
     )
+    voice_mode: VoiceMode = option(
+        "vad",
+        "voice",
+        "voice input mode: vad detects speech automatically, toggle uses a hotkey",
+    )
+    voice_hotkey: str = option(
+        DEFAULT_VOICE_HOTKEY,
+        "voice",
+        "hotkey that starts and stops recording in toggle mode",
+    )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(
         0.0,
@@ -224,6 +235,12 @@ class Settings(BaseModel):
                 f"executor_{name}", defaults[f"executor_{name}"].default
             )
         return values
+
+    @field_validator("voice_hotkey", mode="before")
+    @classmethod
+    def validate_voice_hotkey(cls, value: object) -> str:
+        # Reject booleans and malformed specifications without echoing the raw value.
+        return parse_voice_hotkey(value).display_name
 
     @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
     @classmethod

@@ -26,6 +26,7 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import is_stop, only_vocabulary
 from gateway.session.progress import CurrentProgress
+from gateway.voice_hotkey import VoiceMode
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -50,6 +51,10 @@ VAD_EARLY_S = 0.25
 # An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
 # steady noise cannot grow it without end and a long sentence is kept.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
+MIN_TOGGLE_RECORDING_SECONDS = 0.1
+MIN_TOGGLE_RECORDING_BYTES = int(MIN_TOGGLE_RECORDING_SECONDS * MIC_RATE * 2)
+MAX_TOGGLE_RECORDING_SECONDS = 120.0
+MAX_TOGGLE_RECORDING_BYTES = int(MAX_TOGGLE_RECORDING_SECONDS * MIC_RATE * 2)
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
 if LISTEN_PREFILL and LISTEN_AHEAD:
@@ -79,12 +84,215 @@ class Speech:
         self.speech_event.set()
         self.speech_event = asyncio.Event()
 
+    def sync_voice_hotkey(self) -> None:
+        if self.hotkey_listener is not None:
+            self.hotkey_listener.hotkey_enabled = self.voice_mode == "toggle"
+        else:
+            pass
+
+    def voice_mode_event(self) -> dict[str, object]:
+        return {
+            "type": "voice_mode",
+            "mode": self.voice_mode,
+            "hotkey": self.voice_hotkey,
+        }
+
+    async def set_voice_mode(self, mode: VoiceMode) -> None:
+        if mode not in ("vad", "toggle"):
+            return
+        else:
+            pass
+        changed = mode != self.voice_mode
+        self.voice_mode = mode
+        self.sync_voice_hotkey()
+        if changed:
+            self.start_toggle_on_mic_active = False
+            if self.toggle_recording or self.speech:
+                await self.discard_speech(is_recognizing_discarded=False)
+            else:
+                pass
+        else:
+            pass
+        await self.broadcast(self.voice_mode_event())
+
+    def schedule_voice_toggle(self) -> None:
+        if self.voice_mode != "toggle":
+            return
+        else:
+            asyncio.create_task(self.toggle_voice())
+
+    async def toggle_voice(
+        self, recording: bool | None = None, *, refresh_target: bool = True
+    ) -> None:
+        async with self.toggle_lock:
+            if self.voice_mode != "toggle":
+                return
+            else:
+                pass
+            target = not self.toggle_recording if recording is None else recording
+            if target == self.toggle_recording:
+                return
+            elif target:
+                await self.start_toggle_utterance()
+            else:
+                await self.finish_toggle_utterance(refresh_target=refresh_target)
+
+    def refresh_toggle_target(self, *, allow_own_fallback: bool = True) -> None:
+        foreground = self.tabs.page.foreground()
+        if not foreground:
+            return
+        else:
+            pass
+        own_process_ids = {
+            process_id
+            for process_id in (
+                self.bar.process.pid if self.bar else None,
+                self.client_process_id,
+            )
+            if process_id is not None
+        }
+        owner_process_id = (
+            self.tabs.page.process_id(foreground) if own_process_ids else None
+        )
+        is_own = owner_process_id is not None and owner_process_id in own_process_ids
+        if not is_own or (allow_own_fallback and self.input_target is None):
+            self.input_target = foreground
+            self.input_focus = (
+                self.tabs.page.focus(self.input_target) if MACOS else None
+            )
+        else:
+            pass
+
+    async def start_toggle_utterance(self) -> None:
+        now = time.perf_counter()
+        generation = self.stop_generation
+        has_pending_confirm = (
+            self.pending_confirm is not None and not self.pending_confirm.done()
+        )
+        has_pending_question = self.pending_question is not None
+        has_active_task = self.task is not None and not self.task.done()
+        has_pending_route = self.pending is not None and not self.pending.done()
+        preserve_context = (
+            has_pending_confirm or has_pending_question or self.dictating
+        )
+        cancelled_task = False
+        if not preserve_context and (has_active_task or has_pending_route):
+            if has_pending_route:
+                old_pending, self.pending = self.pending, None
+                self.utterance_final = None
+                self.pending_text = None
+                self.checking_stop = False
+                old_pending.cancel()
+                await asyncio.gather(old_pending, return_exceptions=True)
+            else:
+                pass
+            if has_active_task:
+                cancelled_task = True
+                await self.stop("superseded", now)
+            else:
+                pass
+        else:
+            pass
+        if self.tts is not None and not cancelled_task:
+            await self.tts.cancel("speech_started", stop_queued_audio=True)
+        else:
+            pass
+        if self.voice_mode != "toggle" or self.stop_generation != generation:
+            return
+        else:
+            pass
+        self.tts_barge_in_speech_seconds = 0.0
+        self.is_tts_interrupted_by_voice = False
+        previous_target, previous_focus = self.input_target, self.input_focus
+        self.hold()
+        if DESKTOP and not CLIENT:
+            self.input_target, self.input_focus = previous_target, previous_focus
+            self.refresh_toggle_target(allow_own_fallback=False)
+        else:
+            pass
+        carried = self.carried if preserve_context else b""
+        if not preserve_context:
+            self.pending_audio = b""
+        else:
+            pass
+        self.carried = b""
+        self.carried_bytes = len(carried)
+        self.speech_question_id = self.current_question_id()
+        self.close_screen()
+        self.speech = [carried] if carried else []
+        self.preroll.clear()
+        self.silence_s = 0.0
+        self.last_speech_end = None
+        self.toggle_recording = True
+        self.toggle_recorded_bytes = 0
+        self.toggle_voiced_bytes = 0
+        self.speech_generation += 1
+        self.notify_speech_change()
+        if self.connecting is None or self.connecting.done():
+            self.connecting = asyncio.create_task(self.connect_early())
+        else:
+            pass
+        await self.broadcast({"type": "speech_started"})
+
+    async def finish_toggle_utterance(self, *, refresh_target: bool = True) -> None:
+        if not self.toggle_recording:
+            return
+        else:
+            pass
+        now = time.perf_counter()
+        pcm = b"".join(self.speech)
+        recorded_bytes = self.toggle_recorded_bytes
+        voiced_bytes = self.toggle_voiced_bytes
+        carried_bytes = self.carried_bytes
+        question_id = self.speech_question_id
+        self.drop_speech()
+        self.preroll.clear()
+        self.carried = b""
+        self.carried_bytes = 0
+        self.silence_s = 0.0
+        if carried_bytes == 0 and (
+            recorded_bytes < MIN_TOGGLE_RECORDING_BYTES or not pcm or voiced_bytes == 0
+        ):
+            self.release()
+            await self.broadcast({"type": "speech_stopped"})
+            await self.broadcast({"type": "ignored", "text": "", "reason": "no_speech"})
+            return
+        else:
+            pass
+        has_pending_interaction = (
+            self.pending_confirm is not None and not self.pending_confirm.done()
+        ) or self.pending_question is not None
+        if DESKTOP and not CLIENT and refresh_target and not has_pending_interaction:
+            self.refresh_toggle_target(allow_own_fallback=False)
+        else:
+            pass
+        self.pause_screen()
+        self.last_speech_end = now
+        final = asyncio.Event()
+        final.set()
+        self.utterance_final = final
+        self.pending_audio = pcm
+        self.checking_stop = self.held_progress is not None
+        self.pending = asyncio.create_task(
+            self.handle_utterance(
+                pcm,
+                now,
+                final,
+                carried_bytes,
+                question_id=question_id,
+            )
+        )
+        await self.broadcast({"type": "speech_stopped"})
+
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
             self.chunk_rms_levels.clear()
         else:
             pass
+        self.toggle_recording = False
+        self.toggle_recorded_bytes = 0
+        self.toggle_voiced_bytes = 0
         self.speech.clear()
         self.notify_speech_change()
 
@@ -130,7 +338,7 @@ class Speech:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if self.speech or self.pending:
+        if self.speech or self.toggle_recording or self.pending:
             return
         elif self.partials:
             # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
@@ -264,7 +472,7 @@ class Speech:
 
     async def discard_speech(self, is_recognizing_discarded: bool) -> None:
         """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
-        had_speech = bool(self.speech)
+        had_speech = bool(self.speech) or self.toggle_recording
         self.drop_speech()
         self.preroll.clear()
         self.carried = self.pending_audio = b""
@@ -295,6 +503,7 @@ class Speech:
         """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""
         self.microphone_held = held
         if held:
+            self.start_toggle_on_mic_active = False
             self.close_screen()
             for transcripts in (self.listen_ahead, self.partials):
                 if transcripts:
@@ -311,6 +520,50 @@ class Speech:
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
+        if self.voice_mode == "toggle":
+            if not self.toggle_recording:
+                self.mic_ms += seconds * 1000
+                return
+            else:
+                pass
+            if VAD_TRACE:
+                trace(f"rms {rms:.0f}")
+            else:
+                pass
+            remaining_bytes = MAX_TOGGLE_RECORDING_BYTES - self.toggle_recorded_bytes
+            if remaining_bytes <= 0:
+                await self.finish_toggle_utterance()
+                self.mic_ms += seconds * 1000
+                return
+            else:
+                chunk = pcm if len(pcm) <= remaining_bytes else pcm[:remaining_bytes]
+            self.speech.append(chunk)
+            self.toggle_recorded_bytes += len(chunk)
+            if rms >= VAD_RMS:
+                self.toggle_voiced_bytes += len(chunk)
+            else:
+                pass
+            self.speech_generation += 1
+            self.notify_speech_change()
+            if self.front:
+                await self.front_send(
+                    {
+                        "type": "input_audio_buffer.append",
+                        "audio": base64.b64encode(chunk).decode(),
+                        "sglang": {"seq": self.front_seq},
+                    }
+                )
+                self.front_seq += 1
+            else:
+                pass
+            self.mic_ms += seconds * 1000
+            if self.toggle_recorded_bytes >= MAX_TOGGLE_RECORDING_BYTES:
+                await self.finish_toggle_utterance()
+            else:
+                pass
+            return
+        else:
+            pass
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
         if self.quiet_s >= VAD_SILENCE_S:
             self.chunk_rms_levels.clear()

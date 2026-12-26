@@ -1297,3 +1297,50 @@ def test_describe_formats_browser_tab_append_and_goto(
 ) -> None:
     assert describe(action, chinese=False) == english
     assert describe(action, chinese=True) == chinese
+
+
+@pytest.mark.parametrize(
+    ("chinese", "idle_status", "recording_voice", "no_speech_status"),
+    [
+        (
+            False,
+            "Ready · Press F8 to talk",
+            "Recording · Press F8 to send",
+            "No speech heard",
+        ),
+        (
+            True,
+            "等待指令 · 按 F8 说话",
+            "正在录音 · 再按 F8 发送",
+            "未检测到语音",
+        ),
+    ],
+)
+def test_bar_shows_toggle_voice_mode_copy(
+    chinese: bool,
+    idle_status: str,
+    recording_voice: str,
+    no_speech_status: str,
+) -> None:
+    bar = Bar(chinese=chinese)
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "voice_mode", "mode": "toggle", "hotkey": "F8"})
+    bar.apply({"type": "mic_state", "active": True, "pending": False})
+    idle = bar.view()
+    assert idle.voice_mode == "toggle"
+    assert idle.voice_hotkey == "F8"
+    assert idle.status == idle_status
+
+    bar.apply({"type": "speech_started"})
+    recording = bar.view()
+    assert recording.phase is Phase.HEARING
+    assert recording.voice == recording_voice
+
+    bar.apply({"type": "speech_stopped"})
+    bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
+    ignored = bar.view()
+    assert ignored.phase is Phase.IDLE
+    assert ignored.status == no_speech_status
+
+    bar.apply({"type": "voice_mode", "mode": "vad", "hotkey": "F8"})
+    assert bar.view().voice_mode == "vad"

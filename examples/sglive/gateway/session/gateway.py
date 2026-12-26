@@ -8,6 +8,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 import httpx
 from fastapi import WebSocket
@@ -41,6 +42,7 @@ from gateway.session.tts import (
     format_interrupted_memory_entry,
     speech_text_for_event,
 )
+from gateway.voice_hotkey import VoiceHotkey, VoiceMode, parse_voice_hotkey
 
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
@@ -67,6 +69,10 @@ MODEL_ORDER = ("router", "executor", "asr")
 MEMORY_BUDGET_CHARACTERS = 2000
 # The conversations of a client whose memory is kept; the one used longest ago is forgotten first.
 MAX_CONVERSATIONS = 20
+
+
+class HotkeyToggleState(Protocol):
+    hotkey_enabled: bool
 
 
 class ModelClient(httpx.AsyncClient):
@@ -105,6 +111,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        self.voice_mode: VoiceMode = settings.voice_mode
+        self.voice_hotkey: str = settings.voice_hotkey
+        self.parsed_voice_hotkey: VoiceHotkey = parse_voice_hotkey(self.voice_hotkey)
+        self.toggle_recording = False
+        self.toggle_recorded_bytes = 0
+        self.toggle_voiced_bytes = 0
+        self.start_toggle_on_mic_active = False
+        self.toggle_lock = asyncio.Lock()
+        self.hotkey_listener: HotkeyToggleState | None = None
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None
@@ -362,7 +377,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
         for writable in blocked:
             await writable.wait()
-        if self.tts is not None and self.clients and not self.speech:
+        if (
+            self.tts is not None
+            and self.clients
+            and not self.speech
+            and not self.toggle_recording
+        ):
             if event.get("requested") and (
                 self.pending is not asyncio.current_task()
                 or self.held_progress is not self.current_progress()
@@ -541,6 +561,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             else:
                 pass
             self.dictating, self.typed_target = False, None
+            self.start_toggle_on_mic_active = False
             pending, self.pending = self.pending, None
             self.checking_stop = False
             self.pending_text = None
