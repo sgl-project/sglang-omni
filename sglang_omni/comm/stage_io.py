@@ -461,8 +461,12 @@ def unpack_stream_chunk_batch(
         dtype = torch_dtype(dtype_name)
         if chunk_bytes:
             data = torch.frombuffer(bytearray(chunk_bytes), dtype=dtype).reshape(shape)
-        else:
+        elif 0 in shape:
             data = torch.empty(shape, dtype=dtype)
+        else:
+            raise ValueError(
+                f"stream chunk {chunk_id} for request {request_id!r} is missing tensor bytes for shape {shape}"
+            )
         chunks.append(
             BatchedStreamChunk(
                 request_id=request_id,
