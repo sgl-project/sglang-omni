@@ -850,6 +850,35 @@ def test_take_deferred_request_payloads_is_event_driven() -> None:
     assert scheduler.dirty_deferred_request_ids == set()
 
 
+def test_tp_deferred_streams_resume_in_a_rank_independent_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identical stream completions could produce different row orders across TP ranks."""
+
+    class ReverseRequestIds(set[str]):
+        def __iter__(self) -> Iterator[str]:
+            return iter(sorted(super().__iter__(), reverse=True))
+
+    install_tp_broadcast(monkeypatch)
+    ranks = [tp_rank_scheduler(rank, 2, "waiting") for rank in range(2)]
+    ranks[0].dirty_deferred_request_ids = ReverseRequestIds()
+    request_ids = [f"stream-{index}" for index in range(8)]
+    for scheduler in ranks:
+        for request_id in request_ids:
+            scheduler.deferred_request_payloads[request_id] = new_stage_payload(
+                request_id
+            )
+        scheduler.deferred_request_payloads["idle"] = new_stage_payload("idle")
+    for request_id in reversed(request_ids):
+        ranks[0].inbox.put(IncomingMessage(request_id, "stream_done"))
+
+    for scheduler in ranks:
+        assert scheduler.recv_requests() == []
+        ready = scheduler.take_deferred_request_payloads()
+        assert [payload.request_id for payload in ready] == request_ids
+        assert list(scheduler.deferred_request_payloads) == ["idle"]
+
+
 def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) -> None:
     """Forward failures are owned by the scheduler, not model executors."""
     release_calls: list[tuple[str, object, bool]] = []

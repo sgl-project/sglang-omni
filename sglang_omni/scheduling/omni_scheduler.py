@@ -2761,7 +2761,13 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         deferred: list[StagePayload] = []
-        for req_id in list(self.dirty_deferred_request_ids):
+        ready_ids = list(self.dirty_deferred_request_ids)
+        if len(ready_ids) > 1 and self.tp_size > 1:
+            # note (shichangs): Set iteration can differ across TP processes even after the same broadcast.
+            ready_ids.sort()
+        else:
+            pass
+        for req_id in ready_ids:
             payload = self.deferred_request_payloads.pop(req_id, None)
             if payload is not None:
                 deferred.append(payload)
