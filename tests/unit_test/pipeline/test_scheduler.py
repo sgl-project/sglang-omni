@@ -1498,7 +1498,7 @@ def test_deferred_stream_keeps_its_queue_slot_when_a_new_request_arrives(
     with pytest.raises(StopIteration):
         getattr(scheduler, loop_name)()
 
-    assert [req.rid for req in scheduler.waiting_queue] == ["stream"]
+    assert [request.rid for request in scheduler.waiting_queue] == ["stream"]
     assert aborts == ["new"]
     error = scheduler.outbox.get_nowait()
     assert error.request_id == "new"
