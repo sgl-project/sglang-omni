@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 from gateway import config
 from gateway.executor.prompts import SYSTEM_PROMPT
+from gateway.model_profiles import model_profile
 from pydantic import JsonValue
 
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
@@ -49,14 +50,6 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def uses_sglang_extensions(model: str) -> bool:
-    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
-    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
-    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return not name.startswith("gpt-") or name.startswith("gpt-oss")
-
-
 def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     """RFC 7386, as Voxt applies the request settings of a service."""
     merged = dict(document)
@@ -71,26 +64,13 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def rejects_custom_temperature(model: str) -> bool:
-    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
-    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
-    """
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith("gpt-6")
-
-
-def is_kimi_k3(model: str) -> bool:
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith("kimi-k3")
-
-
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     shape = config.request_shape
+    profile = model_profile(body["model"])
     extra_body = dict(shape.extra_body) if shape else {}
-    if is_kimi_k3(body["model"]) and extra_body.get("thinking") == THINKING_OFF:
-        # Voxt turns thinking off for all of Moonshot's models. Kimi K3 has only effort levels; without thinking it
-        # writes its reasoning into the reply, often in place of the commands.
+    if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
+        # Voxt turns thinking off for all of Moonshot's models.
         del extra_body["thinking"]
         reasoning = reasoning or "low"
     else:
@@ -100,18 +80,18 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    if shape or not uses_sglang_extensions(body["model"]):
+    if shape or not profile.sglang_extensions:
         if not reasoning:
             body.pop("chat_template_kwargs", None)
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
-    if rejects_custom_temperature(body["model"]):
+    if not profile.custom_temperature:
         body.pop("temperature", None)
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
         return merge_patch(body, extra_body)
-    elif not uses_sglang_extensions(body["model"]) and "max_tokens" in body:
+    elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
 

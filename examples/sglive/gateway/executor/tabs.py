@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urldefrag
 
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, Request
+from playwright.async_api import Frame, Page, Request
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 # A request that takes longer than this is no answer to the last click, such as one that waits for news.
@@ -35,6 +36,7 @@ class Tabs:
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
     # The pages that show the answer to a form they sent, which a reload sends again.
     posted: set[Page] = field(default_factory=set, init=False)
+    navigations: dict[Frame, Request] = field(default_factory=dict, init=False)
     # When each request that has no answer yet was sent.
     requests: dict[Request, float] = field(default_factory=dict, init=False)
     # The tabs that have not said their title in time, until they do.
@@ -56,12 +58,17 @@ class Tabs:
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
             page.on("crash", self.crashed.add)
+            page.on("framenavigated", self.navigated)
         context.on("page", self.add)
         context.on("request", self.expect)
         context.on("requestfinished", self.finish_request)
         context.on("requestfailed", self.finish_request)
 
     def finish_request(self, request: Request) -> None:
+        if request.is_navigation_request() and request in self.navigations.values():
+            self.navigations.pop(request.frame)
+        else:
+            pass
         self.opening.discard(request)
         self.requests.pop(request, None)
 
@@ -86,10 +93,23 @@ class Tabs:
             self.expect_window(request)
             return
         if frame.parent_frame is not None:
-            pass
+            return
         elif request.method == "POST":
+            # A history step can miss the cached POST result and leave an error page that still resubmits on reload.
+            self.navigations.pop(frame, None)
             self.posted.add(frame.page)
+        elif frame.page in self.posted:
+            self.navigations[frame] = request
         else:
+            pass
+
+    def navigated(self, frame: Frame) -> None:
+        """Only a committed navigation replaces the form result that a reload would send again."""
+        request = self.navigations.get(frame)
+        if request is None or urldefrag(request.url).url != urldefrag(frame.url).url:
+            return
+        else:
+            self.navigations.pop(frame)
             self.posted.discard(frame.page)
 
     def expect_window(self, window: Page | Request) -> None:
@@ -101,6 +121,7 @@ class Tabs:
 
     async def add(self, page: Page) -> None:
         page.on("crash", self.crashed.add)
+        page.on("framenavigated", self.navigated)
         # A window whose link downloaded a file has no address and never loads.
         if page.url:
             self.expect_window(page)

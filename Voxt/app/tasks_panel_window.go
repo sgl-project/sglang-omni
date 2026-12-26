@@ -194,11 +194,20 @@ func (a *app) panelFace() (int, int) {
 			h := panelCardH
 			if a.panel.current == "" {
 				h = panelDraftH
+			} else if item := a.task(a.panel.current); item != nil && len(item.snap.Asks) > 0 {
+				ask := item.snap.Asks[0]
+				if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+					h = 540 // Leave room for the recipient list and message before the fixed send controls.
+				}
 			}
 			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
+			w = a.sessionWidth(pw.area)
+		}
+		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:

@@ -20,7 +20,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
@@ -226,6 +226,24 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+def test_send_rechecks_the_address_after_confirmation() -> None:
+    """A confirmation for the original recipient allowed sending to a different one."""
+
+    async def check(page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert "a@b.c" in question["target"]
+            await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(MAIL, check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
@@ -366,6 +384,34 @@ def shadow(host: str, inside: str) -> str:
 
 def frame(content: str, sandbox: str = "") -> str:
     return f'<iframe {sandbox} style="{PLACE};width:400px;height:300px;border:0" srcdoc="{html.escape(content)}"></iframe>'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        frame("<textarea></textarea>", "sandbox=allow-scripts"),
+        shadow("<div id=host></div>", "<textarea></textarea>"),
+    ],
+)
+def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
+    """Alt+Left took the browser back instead of reaching the focused editor."""
+
+    async def check(page: Page) -> None:
+        await page.evaluate(
+            "history.replaceState(null, '', '#start'); history.pushState(null, '', '#editing')"
+        )
+        editor = page.frames[-1].locator("textarea")
+        await editor.focus()
+        await editor.evaluate("e => e.onkeydown = event => e.value = event.key")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert page.url.endswith("#editing")
+        assert await editor.input_value() == "ArrowLeft"
+        await editor.blur()
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert not page.url.endswith("#editing")
+
+    run_on_page(content, check)
 
 
 NESTED = {
@@ -520,7 +566,94 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
-@pytest.mark.parametrize("option", ["B", "missing"])
+@pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
+def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
+    """A reload discarded a draft even though its editor asked before unloading."""
+
+    async def check(page: Page) -> None:
+        editor = page.frame_locator("iframe").locator("textarea")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": "F5"}, None)
+        await editor.fill("draft")
+        assert not await runner.allowed({"action": "key", "key": "F5"}, None)
+
+    run_on_page(
+        frame(
+            "<textarea></textarea><script>onbeforeunload = event => {"
+            "if (document.querySelector('textarea').value) event.preventDefault()"
+            "}</script>",
+            sandbox,
+        ),
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "dropdown,greyed",
+    [
+        ("<select disabled {}><option>A<option>B</select>", "the dropdown"),
+        (
+            "<fieldset disabled><select {}><option>A<option>B</select></fieldset>",
+            "the dropdown",
+        ),
+        ("<select aria-disabled=true {}><option>A<option>B</select>", "the dropdown"),
+        ("<select {}><option>A<option disabled>B</select>", "the option 'B'"),
+        (
+            "<select {}><option>A<optgroup label=C disabled><option>B</optgroup></select>",
+            "the option 'B'",
+        ),
+    ],
+)
+def test_select_of_something_greyed_out_fails_at_once(
+    dropdown: str, greyed: str
+) -> None:
+    """Playwright waited 30 s for it, and the model read only that the time was over."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match=f"^{greyed} is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+@pytest.mark.parametrize(
+    "dropdown",
+    [
+        "<select {}><option disabled>A<option>B</select>",
+        "<div aria-disabled=true><select aria-disabled=false {}><option>A<option>B</select></div>",
+    ],
+)
+def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.locator("select").input_value() == "B"
+
+    run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
+    async def check(page) -> None:
+        # The page greys the dropdown out after the gateway has looked at it.
+        await page.evaluate(
+            "() => { const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'options').get;"
+            "const select = document.querySelector('select');"
+            "Object.defineProperty(select, 'options', {get() { setTimeout(() => { select.disabled = true });"
+            "return options.call(this) }}) }"
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "B"}
+        with pytest.raises(PlaywrightError, match="Timeout 5000ms"):
+            await asyncio.wait_for(runner.execute(action), timeout=8)
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+
+
+@pytest.mark.parametrize("option", ["B", "missing", "C", "greyed dropdown"])
 def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
     """The open picker covered the next checkbox when the model retried a selection."""
 
@@ -538,12 +671,76 @@ def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) ->
             with pytest.raises(PlaywrightError, match="no option"):
                 await runner.execute(action)
             assert await dropdown.input_value() == "A"
+        elif option == "C":
+            with pytest.raises(PlaywrightError, match="greyed out"):
+                await runner.execute(action)
+            assert await dropdown.input_value() == "A"
+        elif option == "greyed dropdown":
+            await dropdown.evaluate("e=>e.setAttribute('aria-disabled','true')")
+            with pytest.raises(PlaywrightError, match="the dropdown is greyed out"):
+                await runner.execute(action | {"option": "B"})
+            assert await dropdown.input_value() == "A"
         else:
             await runner.execute(action)
             assert await dropdown.input_value() == option
         assert not await dropdown.evaluate("e=>e.matches(':open')")
 
-    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>B<option disabled>C</select>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("closes", ["popup.hidden = true", "popup.remove()"])
+def test_select_in_a_popup_that_closes_when_the_focus_leaves(closes: str) -> None:
+    """Closing the picker takes the focus away for a moment, and such a popup was gone before the option was chosen."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.title() == "B"
+
+    run_on_page(
+        f'<div id=popup><select style="{PLACE}"><option>A<option>B</select></div>'
+        "<script>popup.onchange = event => document.title = event.target.value;"
+        f"popup.addEventListener('focusout', () => {{ {closes} }})</script>",
+        check,
+    )
+
+
+def test_select_of_an_option_that_opens_another_page() -> None:
+    """The page that had the picker is gone by then, and there is nothing left to close."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        await page.route(
+            "http://jump.test/*",
+            lambda route: route.fulfill(
+                content_type="text/html", body="<title>there</title>"
+            ),
+        )
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        await page.wait_for_url("http://jump.test/b")
+
+    run_on_page(
+        f'<select style="{PLACE}" onchange="location=this.value">'
+        "<option value=http://jump.test/a>A<option value=http://jump.test/b>B</select>",
+        check,
+    )
 
 
 def test_select_leaves_a_closed_picker_alone() -> None:

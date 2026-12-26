@@ -131,8 +131,13 @@ class PageChecks:
             elif move == "reload" and self.page in self.tabs.posted:
                 return True
             else:
-                return await self.page.evaluate(LEAVE_ASKS)
-        except PlaywrightError:
+                async with asyncio.timeout(1):
+                    return any(
+                        await asyncio.gather(
+                            *(frame.evaluate(LEAVE_ASKS) for frame in self.page.frames)
+                        )
+                    )
+        except (PlaywrightError, TimeoutError):
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
 
@@ -358,6 +363,7 @@ class PageChecks:
         deletes_text = (
             MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
+        addresses = []
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
@@ -380,6 +386,8 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        if addresses and addresses != await self.addresses(action):
+            raise PlaywrightError("The confirmation target changed")
         if (
             MACOS
             and sensitive

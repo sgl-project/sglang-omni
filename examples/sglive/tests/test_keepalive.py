@@ -247,10 +247,11 @@ def test_routing_ends_when_the_model_keeps_sending_but_never_answers(
     [("https://models.example/v1", 2), ("http://127.0.0.1:1/v1", 0)],
     ids=["hosted", "own server"],
 )
-def test_speech_opens_the_connections_of_the_coming_request(
-    monkeypatch: pytest.MonkeyPatch, url: str, expected: int
+@pytest.mark.parametrize("is_typed", [False, True], ids=["speech", "typing"])
+def test_words_open_the_connections_of_the_coming_request(
+    monkeypatch: pytest.MonkeyPatch, url: str, expected: int, is_typed: bool
 ) -> None:
-    """The first request after a long pause waited about 0.6 s for its connection, once the user had stopped talking."""
+    """The first request after a long pause waited about 0.6 s for its connection, once the user had stopped talking or typing."""
     patch_all(monkeypatch, "session", "EXECUTOR_URL", url)
     patch_all(monkeypatch, "session", "VISION_URL", url)
     paths: list[str] = []
@@ -263,9 +264,13 @@ def test_speech_opens_the_connections_of_the_coming_request(
         gateway = Gateway()
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
             gateway.http = client
-            loud = array("h", [5000] * 2048).tobytes()
-            await gateway.on_mic(loud)
-            await gateway.on_mic(loud)
+            if is_typed:
+                gateway.set_composing(True)
+                gateway.set_composing(True)
+            else:
+                loud = array("h", [5000] * 2048).tobytes()
+                await gateway.on_mic(loud)
+                await gateway.on_mic(loud)
             await gateway.connecting
 
     asyncio.run(run())

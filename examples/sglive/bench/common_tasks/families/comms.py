@@ -181,8 +181,14 @@ async def open_conversation(env: Env, name: str) -> None:
     await env.click(button(env, name))
 
 
+async def chat_changes(env: Env) -> dict[str, dict | None]:
+    state = await env.state()
+    env.identical_chat_sends = state["identicalChatSends"]
+    return state["changes"]
+
+
 async def check_reaction(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     ok = changes == {
         "plants": {"reactions": {"heart": ["Elena Ruiz"], "thumb": ["me"]}}
     }
@@ -208,7 +214,7 @@ def sent_messages(changes: dict[str, dict]) -> list[tuple[str, str | None, str]]
 
 
 async def check_thread(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     sent = sent_messages(changes)
     ok = len(changes) == 1 and sent == [("设计组", "home_color", words("用蓝色那一版"))]
     return ok, f"sent={sent} changes={len(changes)}"
@@ -239,7 +245,7 @@ NEWS = "The demo moved to Wednesday."
 
 
 async def check_edit_and_tell(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     sent = sent_messages(changes)
     edited = changes.get("demo") or {}
     ok = (
