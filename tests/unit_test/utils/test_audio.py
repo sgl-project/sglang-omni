@@ -438,3 +438,43 @@ def test_models_decode_audio_files_through_the_shared_loader() -> None:
             else:
                 pass
     assert direct_loads == []
+
+
+@pytest.mark.parametrize("samples", [1, 160, 200])
+def test_pad_waveform_for_feature_extractor_covers_the_stft_minimum(
+    samples: int,
+) -> None:
+    """Clips of n_fft // 2 samples or fewer used to fail in torch.stft."""
+    from transformers import WhisperFeatureExtractor
+
+    from sglang_omni.utils.audio import pad_waveform_for_feature_extractor
+
+    feature_extractor = WhisperFeatureExtractor()
+    padded = pad_waveform_for_feature_extractor(
+        np.zeros(samples, dtype=np.float32), feature_extractor
+    )
+
+    assert padded.shape == (feature_extractor.n_fft // 2 + 1,)
+    extracted = feature_extractor(
+        padded,
+        sampling_rate=16000,
+        return_tensors="pt",
+        return_attention_mask=True,
+    )
+    assert int(extracted.attention_mask.sum()) >= 1
+
+
+def test_pad_waveform_for_feature_extractor_only_pads_short_clips() -> None:
+    from transformers import WhisperFeatureExtractor
+
+    from sglang_omni.utils.audio import pad_waveform_for_feature_extractor
+
+    feature_extractor = WhisperFeatureExtractor()
+    waveform = np.ones(320, dtype=np.float32)
+    assert pad_waveform_for_feature_extractor(waveform, feature_extractor) is waveform
+
+    short = np.ones(10, dtype=np.float32)
+    padded = pad_waveform_for_feature_extractor(short, feature_extractor)
+    assert padded.shape == (201,)
+    np.testing.assert_array_equal(padded[:10], short)
+    assert not padded[10:].any()

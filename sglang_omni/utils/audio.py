@@ -10,7 +10,7 @@ import logging
 import math
 import os
 import wave
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -21,6 +21,11 @@ import torchaudio
 import xxhash
 from numpy.typing import NDArray
 from sglang import LazyImport
+
+if TYPE_CHECKING:
+    from transformers import WhisperFeatureExtractor
+else:
+    pass
 
 current_platform: LazyImport = LazyImport("sglang_omni.platforms", "current_platform")
 
@@ -423,3 +428,21 @@ def audio_item_identity(fingerprint: str) -> bytes:
     encoder cache hit gets the placeholder ids of the item that filled the cache.
     """
     return hashlib.sha256(b"audio\0" + fingerprint.encode()).digest()
+
+
+def pad_waveform_for_feature_extractor(
+    waveform: NDArray[np.float32], feature_extractor: WhisperFeatureExtractor
+) -> NDArray[np.float32]:
+    """Zero-pad a waveform to the shortest clip the extractor's STFT takes.
+
+    A Whisper-style feature extractor reflect-pads n_fft // 2 samples on both
+    sides of the waveform, so torch.stft rejects a clip of n_fft // 2 samples
+    or fewer ("Padding size should be less than the corresponding input
+    dimension"); one sample above that is enough.
+    """
+    minimum_samples = int(feature_extractor.n_fft) // 2 + 1
+    if len(waveform) >= minimum_samples:
+        return waveform
+    else:
+        pass
+    return np.pad(waveform, (0, minimum_samples - len(waveform)))

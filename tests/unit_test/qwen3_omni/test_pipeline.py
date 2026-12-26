@@ -487,13 +487,23 @@ def test_qwen_preprocessor_two_videos_and_audio_with_real_processor(
     assert [span.count(tokens["audio_token"]) for span in spans] == [3, 5, 8]
 
 
+_EXPLICIT_AUDIO = np.ones(320, dtype=np.float32)
+_EMBEDDED_AUDIO = np.zeros(320, dtype=np.float32)
+
+
 @pytest.mark.parametrize(
     ("explicit", "embedded", "requested", "expected_audio", "expected_video_audio"),
     [
-        ([], ["embedded"], True, ["embedded"], True),
+        ([], [_EMBEDDED_AUDIO], True, [_EMBEDDED_AUDIO], True),
         ([], [None], True, None, False),
-        (["explicit"], [None], True, ["explicit"], False),
-        (["explicit"], ["embedded"], True, ["embedded", "explicit"], True),
+        ([_EXPLICIT_AUDIO], [None], True, [_EXPLICIT_AUDIO], False),
+        (
+            [_EXPLICIT_AUDIO],
+            [_EMBEDDED_AUDIO],
+            True,
+            [_EMBEDDED_AUDIO, _EXPLICIT_AUDIO],
+            True,
+        ),
         ([], None, False, None, False),
         ([], None, None, None, None),
     ],
@@ -513,6 +523,8 @@ def test_qwen_preprocessor_passes_embedded_video_audio_to_processor(
     processor_calls = []
 
     class FakeProcessor:
+        feature_extractor = SimpleNamespace(n_fft=400)
+
         def apply_chat_template(self, *_args, **_kwargs):
             return "prompt"
 
@@ -2297,6 +2309,8 @@ def decoded_audio_preprocessor(monkeypatch):
     from sglang_omni.models.qwen3_omni.components import preprocessor as mod
 
     class Processor:
+        feature_extractor = SimpleNamespace(n_fft=400)
+
         def __init__(self):
             self.audio_calls = []
 
@@ -3059,6 +3073,7 @@ class ProcessorCalled(Exception):
 
 def bare_preprocessor(processor: Mock) -> preprocessor_mod.Qwen3OmniPreprocessor:
     pre = object.__new__(preprocessor_mod.Qwen3OmniPreprocessor)
+    processor.feature_extractor = SimpleNamespace(n_fft=400)
     pre.processor = processor
     pre.max_seq_len = None
     for name in (
