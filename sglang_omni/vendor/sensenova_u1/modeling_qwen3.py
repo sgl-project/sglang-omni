@@ -11,7 +11,7 @@ from sglang.srt.utils import is_xpu
 from torch import nn
 from transformers import Qwen3Config
 from transformers.activations import ACT2FN
-from transformers.cache_utils import Cache, DynamicCache
+from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
@@ -228,6 +228,44 @@ def _flash_or_sdpa(
         softmax_scale=softmax_scale,
         causal=causal,
         attention_mask=attention_mask,
+    )
+
+
+def write_generation_kv(
+    layer: DynamicLayer, key_states: torch.Tensor, value_states: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Write the image tokens after the prefix and return both, laid out [B, S, H, D]."""
+    start = layer.flash_prefix_len
+    end = start + key_states.shape[1]
+    layer.flash_k_cache[:, start:end].copy_(key_states)
+    layer.flash_v_cache[:, start:end].copy_(value_states)
+    return layer.flash_k_cache[:, :end], layer.flash_v_cache[:, :end]
+
+
+def attend_generation_cache(
+    layer: DynamicLayer,
+    query_states: torch.Tensor,
+    key_states: torch.Tensor,
+    value_states: torch.Tensor,
+    softmax_scale: float,
+) -> torch.Tensor:
+    """Attend image tokens, laid out [B, H, S, D], to a prepared prefix cache."""
+    q, k, v = (
+        states.transpose(1, 2).contiguous()
+        for states in (query_states, key_states, value_states)
+    )
+    k, v = write_generation_kv(layer, k, v)
+    return _flash_or_sdpa(
+        q,
+        k,
+        v,
+        dropout_p=0.0,
+        softmax_scale=softmax_scale,
+        causal=False,
+        attention_mask=None,
+        actual_seq_lengths_kv=layer.flash_actual_seq_lengths_kv,
+        kv_padding_size=layer.flash_kv_padding_size,
+        input_layout="BSND",
     )
 
 
@@ -818,6 +856,14 @@ class Qwen3Attention(nn.Module):
         )
         key_states = torch.cat([key_states_t, key_states_h, key_states_w], dim=-1)
 
+        graph_attention = kwargs.get("graph_attention")
+        if graph_attention is not None:
+            attn_output = graph_attention(
+                query_states, key_states, value_states, self.layer_idx, self.scaling
+            )
+            attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+            return self.o_proj_mot_gen(attn_output), None
+
         update_cache = kwargs.get("update_cache", True)
 
         # ------------------------------------------------------------------
@@ -884,16 +930,7 @@ class Qwen3Attention(nn.Module):
                             getattr(layer, "flash_k_cache", None) is not None
                             and getattr(layer, "flash_v_cache", None) is not None
                         ):
-                            prefix_len = layer.flash_prefix_len
-                            cur_len = k_cur.shape[1]
-                            layer.flash_k_cache[
-                                :, prefix_len : prefix_len + cur_len
-                            ].copy_(k_cur)
-                            layer.flash_v_cache[
-                                :, prefix_len : prefix_len + cur_len
-                            ].copy_(v_cur)
-                            k = layer.flash_k_cache[:, : prefix_len + cur_len]
-                            v = layer.flash_v_cache[:, : prefix_len + cur_len]
+                            k, v = write_generation_kv(layer, k_cur, v_cur)
                             actual_seq_lengths_kv = getattr(
                                 layer, "flash_actual_seq_lengths_kv", None
                             )

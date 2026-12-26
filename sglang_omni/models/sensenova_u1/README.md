@@ -127,6 +127,37 @@ The cache stays mounted between requests. A request with the same settings and g
 
 With `tp_size=1` and `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
 
+## CUDA graph replay
+
+On one NVIDIA GPU, the generation stage can capture a denoising step during server warmup and replay it for later text-to-image requests. Replay is off by default. To enable it, list one resolution for each pixel count you serve.
+
+```yaml
+stages:
+  generation:
+    factory:
+      server_args_overrides:
+        enable_breakable_cuda_graph: true
+        warmup_mode: server
+        warmup_resolutions: ["1024x1024", "2048x2048"]
+        warmup_sampling_params:
+          quality: lossless
+```
+
+A graph captured at 1024x1024 also serves 2048x512. Attention reads the current prompt and guidance branch between graph segments, so prompts can vary in length and a `high` request can reuse a `lossless` warmup.
+
+Replay roughly halved text-to-image latency at 512x512 and gave no speedup at 2048x2048 on one 48 GB RTX 4090. We tested SenseNova-U1.5-8B-MoT in BF16 with 50 steps, guidance scale 4 and one request at a time. Mean latency includes HTTP and RGB decoding after warmup.
+
+| Resolution | Replay off (s/image) | Replay on (s/image) | Extra startup time | Extra peak GPU memory (NVML) |
+| --- | ---: | ---: | ---: | ---: |
+| 512x512 | 8.371 | 4.121 | 4.20 s | 88 MiB |
+| 2048x2048 | 56.791 | 56.881 | 55.19 s | 348 MiB |
+
+Each server warmed up one resolution. SGLang 1.0.0 ran 50 warmup steps with replay enabled and 2 with it disabled. The extra startup time includes those additional steps.
+
+Editing, batches of multiple prompts, Cache-DiT requests and other pixel counts run without replay. Capture requires a dense backbone on one NVIDIA GPU with `tp_size=1` and layerwise offload disabled.
+
+On SGLang 1.0.0, the server may fail to start if it runs out of GPU memory when capture begins. Try a smaller warmup resolution or disable replay.
+
 ## Devices smaller than the checkpoint
 
 The bf16 checkpoint needs 32.7 GiB because the MoT backbone carries a second expert branch for image tokens. A device whose free memory covers the checkpoint loads it alone. Otherwise the loader walks the visible devices from the launch one upwards and places the backbone on as many of them as the weights need, skipping any whose free memory cannot hold a layer, so the devices it selects rise in index but need not be adjacent; the rest stay free. It sizes that placement from the dense backbone's uniform layers and refuses to split the MoE backbone, whose layers vary. On Intel XPU with 24 GiB Arc Pro B60 cards the checkpoint needs two cards, so the launcher needs at least two visible devices with that much free. Devices that draw on host memory keep single-device loading, because their free device memory omits page cache the kernel can reclaim. Spanning works only outside an Omni stage, such as under `sglang generate`, because a stage shares its visible devices with other stages and cannot tell a free device from one a later stage owns but has not loaded into yet. On Intel XPU, a stage using a single native rank shares its visible devices with other stages, so it cannot span a checkpoint larger than one card.

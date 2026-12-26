@@ -2,6 +2,8 @@
 """Execute native SenseNova image generation."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
@@ -23,12 +25,17 @@ from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_co
 )
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages.base import PipelineStage
+from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.sensenova_u1.native.cache_dit import (
     SenseNovaCacheDit,
     guidance_branch_count,
+    spans_multiple_devices,
+)
+from sglang_omni.models.sensenova_u1.native.generation_graph import (
+    GraphGenerationBlocks,
 )
 from sglang_omni.models.sensenova_u1.native.options import (
     DEFAULT_CFG_INTERVAL,
@@ -42,6 +49,7 @@ from sglang_omni.models.sensenova_u1.native.options import (
 )
 from sglang_omni.vendor.sensenova_u1.image_edit import it2i_generate
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from sglang_omni.vendor.sensenova_u1.modeling_qwen3 import Qwen3Model
 
 
 def estimate_additional_layer_weight_bytes(
@@ -108,6 +116,7 @@ class SenseNovaU1GenerationStage(PipelineStage):
         tokenizer: PreTrainedTokenizerBase,
         *,
         tp_group: GroupCoordinator | None = None,
+        enable_breakable_cuda_graph: bool = False,
     ) -> None:
         super().__init__()
         self.model: NEOChatModel = model
@@ -116,6 +125,8 @@ class SenseNovaU1GenerationStage(PipelineStage):
         self.cache_dit: SenseNovaCacheDit = SenseNovaCacheDit(
             tp_group=tp_group.device_group if tp_group is not None else None
         )
+        self.enable_breakable_cuda_graph: bool = enable_breakable_cuda_graph
+        self.graph_blocks: GraphGenerationBlocks | None = None
 
     @property
     def role_affinity(self) -> RoleType:
@@ -130,6 +141,40 @@ class SenseNovaU1GenerationStage(PipelineStage):
             ]  # noqa: leading-underscore  # upstream spelling
         else:
             return []
+
+    @contextmanager
+    def use_generation_graph(self, batch: Req) -> Iterator[None]:
+        """Bind the graph view only for the current text-to-image request."""
+        decoder = self.model.language_model.model
+        if (
+            not self.enable_breakable_cuda_graph
+            or (self.graph_blocks is None and not batch.is_warmup)
+            or not current_platform.is_cuda()
+            or self.tp_group is not None
+            or self.cache_dit.active_key is not None
+            or type(decoder) is not Qwen3Model
+            or is_layerwise_offloaded_module(self.model)
+            or spans_multiple_devices(decoder)
+        ):
+            yield
+        else:
+            if self.graph_blocks is None:
+                self.graph_blocks = GraphGenerationBlocks(decoder)
+                decoder.release_cuda_graphs = self.graph_blocks.release_cuda_graphs
+            else:
+                pass
+            self.graph_blocks.should_capture = batch.is_warmup
+            decoder.set_generation_blocks(self.graph_blocks)
+            try:
+                yield
+            finally:
+                decoder.set_generation_blocks(None)
+
+    def drop_breakable_cuda_graphs(self, reason: str) -> None:
+        if self.graph_blocks is None:
+            pass
+        else:
+            self.graph_blocks.release_cuda_graphs(reason)
 
     def forward(self, batch: Req, server_args: ServerArgs) -> OutputBatch:
         generation_options = SenseNovaU1GenerationOptions.from_batch(batch)
@@ -244,21 +289,22 @@ class SenseNovaU1GenerationStage(PipelineStage):
                     memory_budget_bytes=memory_budget_bytes,
                 )
         else:
-            generation_result = self.model.t2i_generate(
-                self.tokenizer,
-                batch.prompt,
-                image_size=(int(batch.width), int(batch.height)),
-                cfg_scale=float(batch.guidance_scale),
-                cfg_norm=generation_options.cfg_norm,
-                timestep_shift=generation_options.timestep_shift,
-                enable_timestep_shift=generation_options.enable_timestep_shift,
-                cfg_interval=generation_options.cfg_interval,
-                num_steps=int(batch.num_inference_steps),
-                batch_size=prompt_count,
-                t_eps=generation_options.t_eps,
-                think_mode=generation_options.think_mode,
-                seed=seed,
-            )
+            with self.use_generation_graph(batch):
+                generation_result = self.model.t2i_generate(
+                    self.tokenizer,
+                    batch.prompt,
+                    image_size=(int(batch.width), int(batch.height)),
+                    cfg_scale=float(batch.guidance_scale),
+                    cfg_norm=generation_options.cfg_norm,
+                    timestep_shift=generation_options.timestep_shift,
+                    enable_timestep_shift=generation_options.enable_timestep_shift,
+                    cfg_interval=generation_options.cfg_interval,
+                    num_steps=int(batch.num_inference_steps),
+                    batch_size=prompt_count,
+                    t_eps=generation_options.t_eps,
+                    think_mode=generation_options.think_mode,
+                    seed=seed,
+                )
         think_text = None
         if generation_options.think_mode:
             image_tensors, think_text = generation_result
