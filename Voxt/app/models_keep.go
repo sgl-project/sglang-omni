@@ -1,6 +1,6 @@
 package main
 
-// Keep speech models loaded, in Settings → AI and speech. Runtime idle timers
+// Keep speech models loaded, in Settings → Models. Runtime idle timers
 // and the saved setting are owned by models_controller.go.
 
 import (

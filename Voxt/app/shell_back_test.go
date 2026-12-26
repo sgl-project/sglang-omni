@@ -39,7 +39,7 @@ func TestTopBarWayBack(t *testing.T) {
 			t.Fatalf("back to %s went to %s, want %s", title, got, want)
 		}
 	}
-	for _, path := range []string{"/history", "/notes", "/meetings", "/dictionary", "/snippets", "/lab", "/home"} {
+	for _, path := range []string{"/history", "/notes", "/meetings", "/dictionary", "/snippets", "/home"} {
 		a.navigate(path)
 		none(path)
 	}

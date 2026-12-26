@@ -77,7 +77,7 @@ func TestRemoteDemoActionControls(t *testing.T) {
 		{name: "chat sign out", fixture: "en/remote-chatgpt-signed-in", steps: remoteSteps(remoteDemoStep{label: "Sign out of ChatGPT"}), want: []string{"signOutChatGPT"}},
 		{name: "chat dismiss error", fixture: "en/remote-chatgpt-problem-denied", steps: remoteSteps(remoteDemoStep{label: "Dismiss"}), want: []string{"dismissChatGPTError"}},
 		{name: "debug close", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Close"}), want: []string{"openRemoteLanguageModels"}},
-		{name: "debug open models", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Open AI and speech"}), want: []string{"openRemoteLanguageModels"}},
+		{name: "debug open models", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Open Models"}), want: []string{"openRemoteLanguageModels"}},
 		{name: "debug preset", fixture: "en/remote-debug-transcribe", steps: remoteSteps(remoteDemoStep{label: "Request", click: true}, remoteDemoStep{label: "Rewrite", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			saved := ""
 			for _, preset := range host.current().state.RemoteDebug.PresetStates {

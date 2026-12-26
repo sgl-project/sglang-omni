@@ -221,6 +221,12 @@ class FramePrefill:
         return reply
 
     def close(self) -> None:
-        for task in self.inflight.values():
+        for frame_key, task in self.inflight.items():
             task.cancel()
+            # Note (Yanyadua): cancellation before the first turn skips the finally block in send.
+            draft = self.replies.pop(frame_key, None)
+            if draft is not None:
+                draft.end()
+            else:
+                pass
         self.inflight.clear()

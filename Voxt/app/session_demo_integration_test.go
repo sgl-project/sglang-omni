@@ -152,7 +152,7 @@ func TestSessionOverlayDemoMatchesProduction(t *testing.T) {
 				}
 			}
 			a.measureHook = nil
-			a.ov.live.id, a.ov.live.w = "", 0
+			a.ov.live = liveFace{}
 			a.ov.stream.h = 0
 			a.ov.textW = nil
 			a.ov.projection.pillReady = false

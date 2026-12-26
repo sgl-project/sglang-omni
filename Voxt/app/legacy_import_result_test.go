@@ -89,7 +89,7 @@ func TestLegacyCodexLeftOut(t *testing.T) {
 		want                   []string
 		absent                 []string
 	}{
-		{"setup only", codexSetup, "", []string{"Codex setup: sign in to ChatGPT (Codex) in Settings › AI and speech"}, []string{"used by", "not available"}},
+		{"setup only", codexSetup, "", []string{"Codex setup: sign in to ChatGPT (Codex) in Settings › Models"}, []string{"used by", "not available"}},
 		{"all features", codexSetup, `{"transcription":{"llmEnabled":true,"llmSelectionID":"remote-llm:codex"},"translation":{"modelSelectionID":"remote-llm:codex"},"rewrite":{"llmSelectionID":"remote-llm:codex"}}`,
 			[]string{"Codex (used by Transcribe, Translate, Ask): sign in to ChatGPT (Codex) or choose another language model"}, []string{"Codex setup", "not available"}},
 		{"Transcribe had clean-up off", codexSetup, `{"transcription":{"llmEnabled":false,"llmSelectionID":"remote-llm:codex"},"rewrite":{"llmSelectionID":"remote-llm:codex"}}`,

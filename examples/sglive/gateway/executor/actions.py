@@ -339,7 +339,10 @@ def parse_action(line: str) -> dict:
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
     r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (if212): in Traditional Chinese, where Taiwan and Hong Kong have their own words for some of these: 傳送, 送出, 轉帳, 解除安裝, 結束應用, and 張貼 below.
+    r"|發送|傳送|送出|刪除|購買|下單|轉賬|轉帳|卸載|解除安裝|關機|退出應用|結束應用"
     # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:立即|確認)?\s*(?:發\s*(?:布|佈|帖|表)|張貼)\s*(?:文章|評論|留言|動態)?\s*(?:按鈕)?\W*$"
     r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )

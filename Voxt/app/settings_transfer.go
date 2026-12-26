@@ -89,9 +89,7 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 			}
 		})
 	})
-	if s.Enabled {
-		transferSync(c, s, send)
-	}
+	transferSync(c, s, send, withPassword, local)
 	if ui.Button(c.Key("xf-history"), i18n.T("Version history")).Disabled(s.Busy).Clicked() {
 		send("history", "", "")
 	}
@@ -108,15 +106,54 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 	}
 }
 
-// transferSync turns off a folder sync already on, which voxt-sync cannot do.
-func transferSync(c *ui.Context, s *settingsTransferViewState, send func(op, key, value string)) {
-	settingGroup(c, "", func() {
+// transferSync sets up, reviews and turns off sync through a shared folder.
+func transferSync(c *ui.Context, s *settingsTransferViewState, send func(op, key, value string), withPassword func(op string), local *settingsStorageLocalUI) {
+	t := c.Theme()
+	settingGroup(c, i18n.T("Encrypted folder sync"), func() {
 		settingRowNote(c, "xf-folder", i18n.T("Sync folder"), s.Folder, func() {
-			if ui.Button(c.Key("xf-stop"), i18n.T("Turn off sync")).Disabled(s.Busy).Clicked() {
-				send("stop", "", "")
+			if ui.Button(c.Key("xf-choose"), i18n.T("Choose folder…")).Disabled(s.Enabled || s.Busy).Clicked() {
+				send("folder", "", "")
+			}
+		})
+		settingRowNote(c, "xf-mode-row", i18n.T("Sync direction"), i18n.T("Send only never changes this device. Receive only never publishes a file."), func() {
+			mode := s.Mode
+			if ui.Select(c.Key("xf-mode"), &mode, s.Modes).Label(i18n.T("Sync direction")).Disabled(s.Busy || s.Enabled).Width(px(t, 180)).Changed() {
+				send("mode", "", mode)
 			}
 		})
 	})
+	caption(c, i18n.T("Choose the same cloud folder and password on both devices. Changes sync after three seconds while Voxt runs."))
+	ui.Row(c).Wrap().Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+		if s.Enabled {
+			if ui.Button(c.Key("xf-stop"), i18n.T("Turn off sync")).Disabled(s.Busy).Clicked() {
+				send("stop", "", "")
+			}
+		} else if ui.Button(c.Key("xf-enable"), i18n.T("Set up automatic sync")).Disabled(s.Busy || s.Folder == "" || !s.Selected).Clicked() {
+			withPassword("enable")
+		}
+		if ui.Button(c.Key("xf-sync"), i18n.T("Review sync")).Disabled(s.Busy || s.Folder == "" || !s.Selected).Clicked() {
+			if s.Enabled {
+				// The active pairing already has a credential. Never send an
+				// unrelated password typed for a one-time file to the watcher.
+				local.clearTransferPassword()
+				send("sync", "", "")
+			} else {
+				withPassword("sync")
+			}
+		}
+	})
+	if s.Device != "" {
+		caption(c, s.Device)
+	}
+	for _, dev := range s.Devices {
+		allowed := dev.Checked
+		if checkbox(c.Key("xf-device-"+dev.Key), &allowed, dev.Title).Disabled(s.Busy).Changed() {
+			send("device", dev.Key, "")
+		}
+	}
+	if len(s.Devices) > 0 {
+		caption(c, i18n.T("Uncheck a device to ignore its file here. This does not revoke access to the shared folder."))
+	}
 }
 
 func transferPreview(c *ui.Context, s *settingsTransferViewState, actions settingsTransferActions) {

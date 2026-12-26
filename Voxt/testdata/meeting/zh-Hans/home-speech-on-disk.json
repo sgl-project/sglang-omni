@@ -884,7 +884,7 @@
         "name": "还没有语音识别模型",
         "state": "所有功能都需要它",
         "status": "warning",
-        "action": "打开 AI 与语音",
+        "action": "打开模型",
         "fix": "speech-models"
       },
       {

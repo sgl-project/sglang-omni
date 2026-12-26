@@ -1,8 +1,7 @@
 package main
 
-// The texts Lab edits, all in one sheet (lab_sheet.go): a feature's rules, a
-// meeting's two, the user's own instructions, About the speech, and an app
-// rule's instruction.
+// The texts of the instructions, all in one sheet (lab_sheet.go): a feature's rules, a
+// meeting's two, About the speech, and an app rule's instruction.
 
 import (
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 // The texts, by id; labCorrection and labSummary are two more.
 const (
-	labNotes       = "notes"
 	labAbout       = "about"
 	labRulesPrefix = "rules."
 	labAppPrefix   = "app."
@@ -35,8 +33,6 @@ type labSheetViewState struct {
 func (a *app) labOwnText(id string) string {
 	prefs := a.prefs
 	switch id {
-	case labNotes:
-		return prefs.Dictionary.Notes
 	case labAbout:
 		return prefs.Dictionary.SpeechContext
 	case labCorrection:
@@ -58,8 +54,6 @@ func (a *app) setLabText(id, text string) {
 	}
 	a.updateSettings(func(s *settings.Settings) {
 		switch id {
-		case labNotes:
-			s.Dictionary.Notes = text
 		case labAbout:
 			s.Dictionary.SpeechContext = text
 		case labCorrection:
@@ -89,17 +83,9 @@ func (a *app) saveLabText(id, text string) {
 	if text == strings.TrimSpace(a.labBuiltin(id)) {
 		text = "" // Voxt's own words are no words of the user's
 	}
-	was, off := a.labOwnText(id), a.prefs.Dictionary.NotesOff
+	was := a.labOwnText(id)
 	a.setLabText(id, text)
-	if id == labNotes && off {
-		a.updateSettings(func(s *settings.Settings) { s.Dictionary.NotesOff = false })
-	}
-	a.toastUndo(i18n.T("Saved"), func() {
-		a.setLabText(id, was)
-		if id == labNotes && off {
-			a.updateSettings(func(s *settings.Settings) { s.Dictionary.NotesOff = true })
-		}
-	})
+	a.toastUndo(i18n.T("Saved"), func() { a.setLabText(id, was) })
 }
 
 func (a *app) restoreLabText(id string) {
@@ -122,11 +108,8 @@ func (a *app) labSheetModel() *labSheetViewState {
 	}
 	rules := i18n.T("Your version is used instead of Voxt’s. Words in braces, like USER_MAIN_LANGUAGE, are filled in for you")
 	switch id {
-	case labNotes:
-		state.Title, state.Sub = i18n.T("Your instructions for every feature"), i18n.T("Sent after the rules of Transcribe, Translate, Ask and meetings")
-		state.Placeholder = i18n.T("For example: “Kimi” is the product, “Moonshot” the company")
 	case labAbout:
-		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Every speech model gets it, online ones too")
+		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Speech models get it as context for hearing you, online ones too. It is not a prompt for the language model")
 		state.Placeholder = i18n.T("For example: I work on LLM serving and speak Chinese with English technical terms.")
 	case labCorrection:
 		state.Title, state.Sub = i18n.T("Correction rules"), rules
@@ -136,7 +119,7 @@ func (a *app) labSheetModel() *labSheetViewState {
 		if group, ok := strings.CutPrefix(id, labAppPrefix); ok {
 			rule, _ := a.aeRules.Group(group)
 			state.Title = i18n.T("Instruction for %s", rule.Name)
-			state.Sub = i18n.T("Sent after your instructions, only in %s", appEnhancementGroupSummary(i18n.CurrentTranslator(), rule))
+			state.Sub = i18n.T("Sent after your personal dictionary, only in %s", appEnhancementGroupSummary(i18n.CurrentTranslator(), rule))
 			state.Placeholder = appRulePlaceholder(i18n.CurrentTranslator())
 			break
 		}
@@ -159,10 +142,6 @@ func labLayerText(feature, layer, rule string) string {
 			return feature
 		}
 		return labRulesPrefix + feature
-	case layerNotes:
-		return labNotes
-	case layerAbout:
-		return labAbout
 	case layerApp:
 		if rule != "" {
 			return labAppPrefix + rule

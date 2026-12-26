@@ -98,7 +98,7 @@ async def make_gateway(
 @pytest.fixture
 def page(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The gateway's only page, in place of a browser."""
-    page = AsyncMock()
+    page = AsyncMock(on=Mock())
     page.evaluate.return_value = ["", False, False]
     shot = io.BytesIO()
     Image.new("RGB", (1280, 800)).save(shot, "JPEG")

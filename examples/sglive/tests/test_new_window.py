@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gateway.executor import options
+from gateway.executor import tabs as executor_tabs
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
@@ -158,6 +159,43 @@ def test_the_model_is_told_that_a_window_is_still_opening(
             assert "new tab is still opening" in texts[1]
             assert await tabs.page.title() == "slow"
             assert "still opening" not in texts[-1].splitlines()[-1]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ["/", "/image.png"])
+def test_a_window_that_never_loads_is_not_waited_for_in_later_requests(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """The model was told in every later request that a new tab was still opening, and never got to see a window that lacked only a picture."""
+    monkeypatch.setattr(executor_tabs, "OPENING_LIMIT_S", 0.5)
+
+    async def scenario() -> None:
+        async def serve(reader, writer) -> None:
+            if (await reader.readline()).split()[1].decode() == missing:
+                await asyncio.Event().wait()
+            else:
+                pass
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                b"<title>window</title><img src=/image.png>"
+            )
+            writer.close()
+
+        web = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        async with browsing(monkeypatch) as (tabs, run):
+            await tabs.page.set_content(
+                f'<title>opener</title><a href="{url}" target="_blank" style="position:absolute;inset:0">Open</a>'
+            )
+            await run("click 250 125 Open")
+            assert tabs.opening
+            async with asyncio.timeout(10):
+                while tabs.opening or (missing != "/" and not tabs.opened):
+                    await asyncio.sleep(0.02)
+            await run("done ok")
+            shown = "opener" if missing == "/" else "window"
+            assert await tabs.page.title() == shown
 
     asyncio.run(scenario())
 

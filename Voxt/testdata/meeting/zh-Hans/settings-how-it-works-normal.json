@@ -1,0 +1,150 @@
+{
+  "name": "settings-how-it-works-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/how-it-works",
+    "shown_path": "/settings/how-it-works",
+    "sections": [
+      {
+        "id": "models",
+        "title": "模型",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "通用",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "快捷键",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "语言",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "外观",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "麦克风与声音",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "隐私",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "历史与存储",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "诊断与关于",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI 服务",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "转录",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+      },
+      {
+        "id": "translate",
+        "title": "翻译",
+        "english": "Translate shortcut target language review before inserting instructions rules test"
+      },
+      {
+        "id": "rewrite",
+        "title": "提问",
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+      },
+      {
+        "id": "meetings",
+        "title": "会议",
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
+      }
+    ],
+    "lab": {
+      "features": [
+        {
+          "feature": "transcribe",
+          "title": "转录",
+          "note": "需要语音识别模型"
+        },
+        {
+          "feature": "translate",
+          "title": "翻译",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "rewrite",
+          "title": "提问",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "meetings",
+          "title": "会议",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "tasks",
+          "title": "任务",
+          "note": "在 ~/Voxt Tasks 里工作"
+        }
+      ],
+      "hears": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "polishes": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "words": "无",
+      "notes": "无",
+      "about": "无",
+      "rules": "无",
+      "hints": true
+    }
+  }
+}
