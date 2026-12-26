@@ -1,11 +1,12 @@
 # Builds the ExecuTorch speech servers (../executorch) for Windows x64 into a
 # self-contained directory: the servers, the ExecuTorch libraries of PyTorch's
-# package and the MSVC runtime, so that they run with only an NVIDIA driver installed.
+# package, the CUDA runtime and the MSVC runtime, so that they run with only an
+# NVIDIA driver installed.
 #
 #   build_executorch_windows.ps1 -Output <dir> [-Work <dir>]
 #
 # Needs Visual Studio 2022 or later (C++), the CUDA Toolkit 13 ($env:CUDA_PATH; only its
-# headers and cudart_static.lib), CMake, Ninja and Git on PATH.
+# headers, cudart_static.lib and cudart64_13.dll), CMake, Ninja and Git on PATH.
 param(
   [Parameter(Mandatory = $true)][string]$Output,
   [string]$Work = ""
@@ -53,6 +54,11 @@ Invoke-Native cmake -S $source -B $cmakeDir -G Ninja -DCMAKE_BUILD_TYPE=Release 
   "-Dexecutorch_DIR=$package/executorch/share/cmake" "-DCMAKE_INSTALL_PREFIX=$Output"
 Invoke-Native cmake --build $cmakeDir
 Invoke-Native cmake --install $cmakeDir
+
+# The exported programs import it; the servers have it linked in, so no probe below misses it.
+$cudart = @(Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Filter 'cudart64_13.dll')[0]
+if (-not $cudart) { throw "no cudart64_13.dll under $env:CUDA_PATH\bin" }
+Copy-Item $cudart.FullName $Output -Force
 
 $crt = @(Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory)[0]
 foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll') {
