@@ -45,13 +45,27 @@ def should_generate_audio_output(
     return modalities is None or "audio" in modalities
 
 
-def code2wav_reference_audio(payload: StagePayload) -> bytes | None:
-    """Read an explicit, inline speaker reference from request parameters."""
+def uses_streaming_speech(payload: StagePayload) -> bool:
+    return bool(
+        (payload.request.params or {}).get("stream")
+    ) and should_generate_audio_output(payload)
+
+
+def talker_stream_targets(request_id: str, payload: StagePayload) -> list[str]:
+    """Select Talker stream targets from the payload alone. The routing interface also supplies request_id."""
+    return [CODE2WAV_STAGE] if uses_streaming_speech(payload) else []
+
+
+def extract_code2wav_reference_audio(
+    params: Mapping[str, object] | None,
+    metadata: Mapping[str, object] | None = None,
+) -> bytes | None:
+    """Read an explicit, inline speaker reference from request params and metadata."""
     from sglang_omni.utils.audio import decode_audio_data_uri
     from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
-    params = payload.request.params or {}
-    metadata = payload.request.metadata or {}
+    params = params or {}
+    metadata = metadata or {}
     stage_params = params.get("stage_params") or {}
     sources = (
         stage_params.get(CODE2WAV_STAGE) or {},
@@ -88,6 +102,26 @@ def code2wav_reference_audio(payload: StagePayload) -> bytes | None:
                 "URI; encode local files before sending"
             )
     return None
+
+
+def validate_speaker_reference_length(samples: int, sample_rate: int) -> None:
+    """CAMPPlus needs three filterbank frames for two observations after stride two."""
+    # note (goldenfox2025): Kaldi uses a 25 ms window and 10 ms hop. Resampling rounds the output length up.
+    minimum_samples = 400 + 2 * 160
+    if sample_rate <= 0 or samples * 16000 <= (minimum_samples - 1) * sample_rate:
+        raise ValueError(
+            f"MiniCPM-o speaker reference needs at least {minimum_samples} samples "
+            "after resampling to 16 kHz"
+        )
+    else:
+        pass
+
+
+def code2wav_reference_audio(payload: StagePayload) -> bytes | None:
+    """Read an explicit, inline speaker reference from a StagePayload."""
+    return extract_code2wav_reference_audio(
+        payload.request.params, payload.request.metadata
+    )
 
 
 def has_inline_reference_audio(payload: StagePayload) -> bool:
@@ -132,6 +166,8 @@ def resolve_speech_preprocessing_next_stages(
     stages = resolve_preprocessing_next_stages(request_id, output)
     if should_generate_audio_output(output) and has_inline_reference_audio(output):
         stages.append(REFERENCE_STAGE)
+    elif uses_streaming_speech(output):
+        stages.append(CODE2WAV_STAGE)
     else:
         pass
     return stages
@@ -145,7 +181,9 @@ def resolve_code2wav_wait_sources(
     request_id: str, from_stage: str, payload: StagePayload
 ) -> list[str] | None:
     """Select fan-in sources; request_id is required by the wait-source interface."""
-    if from_stage != TALKER_STAGE:
+    if uses_streaming_speech(payload):
+        return [from_stage]
+    elif from_stage != TALKER_STAGE:
         return None
     elif has_inline_reference_audio(payload):
         return [TALKER_STAGE, REFERENCE_STAGE]
@@ -225,7 +263,7 @@ def project_thinker_to_talker(payload: StagePayload) -> StagePayload:
 def project_talker_to_code2wav(payload: StagePayload) -> StagePayload:
     state = MiniCPMOPipelineState.from_dict(payload.data)
     projected = MiniCPMOPipelineState(
-        engine_outputs={TALKER_STAGE: state.engine_outputs.get(TALKER_STAGE) or {}},
+        engine_outputs={TALKER_STAGE: state.engine_outputs[TALKER_STAGE]},
     )
     return payload_with_state(payload, projected)
 

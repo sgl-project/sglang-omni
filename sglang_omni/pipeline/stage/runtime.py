@@ -1548,6 +1548,7 @@ class Stage:
                 IncomingMessage(
                     request_id=request_id,
                     type="stream_done",
+                    generation=generation,
                 )
             )
         else:
@@ -1576,7 +1577,12 @@ class Stage:
 
     def route_stream_item(self, request_id: str, item: StreamItem) -> None:
         self.scheduler.inbox.put(
-            IncomingMessage(request_id=request_id, type="stream_chunk", data=item)
+            IncomingMessage(
+                request_id=request_id,
+                type="stream_chunk",
+                data=item,
+                generation=self.request_generation(request_id),
+            )
         )
 
     async def execute(self, payload: StagePayload) -> None:
@@ -3568,7 +3574,10 @@ class Stage:
         else:
             pass
         completed_gen = self.completed_requests.get(request_id)
-        if completed_gen is not None and generation < completed_gen:
+        # Only nonterminal stages can receive a return hop in the same generation.
+        if self.is_terminal and generation > 0 and generation == completed_gen:
+            return True
+        elif completed_gen is not None and generation < completed_gen:
             if generation == 0:
                 logger.warning(
                     "Stage %s: dropping untagged payload (generation=0) for %s "

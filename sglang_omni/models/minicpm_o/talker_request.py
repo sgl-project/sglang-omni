@@ -9,10 +9,20 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
+from sglang_omni.models.minicpm_o.payload_types import (
+    MiniCPMOPipelineState,
+    SpeechCommit,
+)
 from sglang_omni.models.minicpm_o.request_builders import resolve_sampling_seed
-from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, payload_with_state
+from sglang_omni.models.minicpm_o.routing import (
+    CODE2WAV_STAGE,
+    TALKER_STAGE,
+    payload_with_state,
+    uses_streaming_speech,
+)
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.types import RequestOutput
 
 if TYPE_CHECKING:
     from sglang_omni.models.minicpm_o.components.sglang_talker import (
@@ -186,6 +196,7 @@ def build_sglang_talker_request(
         talker_model_inputs={
             "rep_penalty": rep_penalty,
             "min_new_tokens": min_new_tokens,
+            "speech_input_tokens": tts_token_ids.numel(),
         },
         max_new_tokens=int(sampling_params.max_new_tokens),
         output_ids=req.output_ids,
@@ -228,7 +239,7 @@ def make_talker_scheduler_adapters(
         payload = data.stage_payload
         state = MiniCPMOPipelineState.from_dict(payload.data)
         if data.talker_model_inputs.get("empty_span"):
-            codec = torch.empty(0, dtype=torch.long)
+            output_ids: list[int] = []
         else:
             output_ids = [int(t) for t in data.output_ids]
             # note (0xtoward): a speculative block can commit tokens past the stop, so the
@@ -237,8 +248,47 @@ def make_talker_scheduler_adapters(
                 output_ids = output_ids[: output_ids.index(int(codec_eos_id))]
             else:
                 pass
-            codec = torch.tensor(output_ids, dtype=torch.long)
-        state.engine_outputs[TALKER_STAGE] = {"codec_tokens": codec}
+        if uses_streaming_speech(payload):
+            speech_input_tokens = data.talker_model_inputs["speech_input_tokens"]
+            assert isinstance(speech_input_tokens, int)
+            state.engine_outputs[TALKER_STAGE] = SpeechCommit(
+                codec_count=len(output_ids),
+                speech_input_tokens=speech_input_tokens,
+                finish_reason=data.finish_reason,
+                spec_tokens_details=data.spec_tokens_details,
+            )
+        else:
+            state.engine_outputs[TALKER_STAGE] = {
+                "codec_tokens": torch.tensor(output_ids, dtype=torch.long)
+            }
         return payload_with_state(payload, state)
 
     return request_builder, result_adapter
+
+
+def codec_stream_output(
+    request_id: str, request: SGLangARRequestData, output: RequestOutput
+) -> list[OutgoingMessage]:
+    """Emit one committed codec token per decode step to Code2Wav for streaming speech."""
+    if output.data is None or not uses_streaming_speech(request.stage_payload):
+        return []
+    elif request.talker_model_inputs["empty_span"] or request.talker_model_inputs.get(
+        "codec_ended"
+    ):
+        return []
+    else:
+        pass
+    codec_token_id = int(output.data)
+    if codec_token_id in request.req.eos_token_ids:
+        request.talker_model_inputs["codec_ended"] = True
+        return []
+    else:
+        return [
+            OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                target=CODE2WAV_STAGE,
+                data=torch.tensor([codec_token_id]),
+                metadata={"modality": "audio_codes", "stream": True},
+            )
+        ]

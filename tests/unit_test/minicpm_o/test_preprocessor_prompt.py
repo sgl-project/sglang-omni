@@ -281,6 +281,77 @@ def test_speech_read_prompt_follows_the_language_then_the_text(
     assert tts_read_prompt(text, language) == prompt
 
 
+@pytest.mark.parametrize(
+    ("metadata", "reference", "error"),
+    [
+        (
+            {"task": "tts"},
+            "voice.wav",
+            "MiniCPM-o ref_audio must be inline audio bytes",
+        ),
+        (
+            {"task": "tts"},
+            "data:audio/wav;base64,!!!",
+            "Invalid base64 audio data URI",
+        ),
+        (
+            {"output_modalities": ["text", "audio"]},
+            "/etc/passwd",
+            "MiniCPM-o ref_audio must be inline audio bytes",
+        ),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_streaming_speech_rejects_invalid_reference_before_routing(
+    metadata: dict[str, object], reference: str, error: str, stream: bool
+) -> None:
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor.speech_enabled = True
+    preprocessor.tokenizer = SpeechTokenizer()
+    request = OmniRequest(
+        inputs="你好",
+        params={"stream": stream, "ref_audio": reference},
+        metadata=metadata,
+    )
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(preprocessor(StagePayload("speech", request, None)))
+
+
+@pytest.mark.parametrize("encoding", ["bytes", "data_uri"])
+def test_buffered_chat_accepts_inline_reference_above_speech_transport_cap(
+    encoding: str,
+) -> None:
+    """Buffered chat audio.ref_audio (bytes or data URI) is not rejected by the speech transport 10 MiB cap."""
+    from sglang_omni.serve.speech_limits import MAX_REFERENCE_AUDIO_BYTES
+
+    class ChatTokenizer:
+        def __call__(
+            self, prompt_text: str, return_tensors: str
+        ) -> dict[str, torch.Tensor]:
+            del prompt_text, return_tensors
+            return {"input_ids": torch.tensor([[1, 2]])}
+
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor.speech_enabled = True
+    preprocessor.tokenizer = ChatTokenizer()
+    large_wav = b"RIFF" + (b"\x00" * MAX_REFERENCE_AUDIO_BYTES)
+    ref_value: bytes | str = (
+        large_wav
+        if encoding == "bytes"
+        else "data:audio/wav;base64," + base64.b64encode(large_wav).decode("ascii")
+    )
+    request = OmniRequest(
+        inputs="你好",
+        params={"stream": False},
+        metadata={
+            "output_modalities": ["text", "audio"],
+            "audio_config": {"ref_audio": ref_value},
+        },
+    )
+    result = asyncio.run(preprocessor(StagePayload("chat-large-ref", request, None)))
+    assert result.request_id == "chat-large-ref"
+
+
 def test_speech_request_prefills_its_text() -> None:
     preprocessor = object.__new__(MiniCPMOPreprocessor)
     preprocessor.tokenizer = SpeechTokenizer()

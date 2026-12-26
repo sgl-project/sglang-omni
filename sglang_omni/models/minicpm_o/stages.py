@@ -27,12 +27,16 @@ from sglang_omni.models.minicpm_o.bootstrap import (
     create_thinker_scheduler,
 )
 from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioEncoder
-from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
+from sglang_omni.models.minicpm_o.components.code2wav import (
+    STREAM_BASE_CACHE_CAPACITY,
+    MiniCPMOCode2Wav,
+)
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerReferenceEncoder,
 )
+from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.merge import build_decode_result
 from sglang_omni.models.minicpm_o.native_config import (
@@ -41,10 +45,10 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
-from sglang_omni.models.minicpm_o.routing import (
-    IMAGE_STAGE,
-    TALKER_STAGE,
-    code2wav_reference_audio,
+from sglang_omni.models.minicpm_o.routing import IMAGE_STAGE, code2wav_reference_audio
+from sglang_omni.models.minicpm_o.streaming_vocoder import (
+    STREAM_FORWARD_CACHE_BUDGET_BYTES,
+    SpeechVocoderScheduler,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
@@ -478,9 +482,7 @@ def vocode_code2wav_payloads(
     references: list[bytes | None] = []
     for payload in payloads:
         state = MiniCPMOPipelineState.from_dict(payload.data)
-        token_ids = (
-            state.engine_outputs[TALKER_STAGE]["codec_tokens"].reshape(-1).tolist()
-        )
+        token_ids = state.buffered_codec_tokens.reshape(-1).tolist()
         codec_tokens.append(token_ids)
         references.append(code2wav_reference_audio(payload))
 
@@ -493,6 +495,7 @@ def vocode_code2wav_payloads(
     voiced_waveforms = model.vocode(
         [codec_tokens[index] for index in voiced],
         [references[index] for index in voiced],
+        request_ids=[payloads[index].request_id for index in voiced],
     )
     waveforms = [np.zeros(0, dtype=np.float32) for _ in codec_tokens]
     for index, waveform in zip(voiced, voiced_waveforms, strict=True):
@@ -533,11 +536,25 @@ def create_code2wav_executor(
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
-) -> SimpleScheduler[StagePayload, StagePayload]:
+    max_stream_batch_size: int | None = None,
+    stream_chunk_graph_max_streams: int = 0,
+    stream_base_cache_capacity: int = STREAM_BASE_CACHE_CAPACITY,
+    stream_forward_cache_budget_bytes: int = STREAM_FORWARD_CACHE_BUDGET_BYTES,
+) -> SpeechVocoderScheduler:
+    effective_max_batch_size = max(1, max_batch_size)
+    effective_stream_batch_size = (
+        effective_max_batch_size
+        if max_stream_batch_size is None
+        else min(effective_max_batch_size, max_stream_batch_size)
+    )
+    effective_chunk_graph_max_streams = min(
+        stream_chunk_graph_max_streams, effective_stream_batch_size
+    )
     model = MiniCPMOCode2Wav(
         model_path,
         device=str(resolve_concrete_device(device, gpu_id)),
         dtype=dtype,
+        request_streaming=True,
         enable_dit_torch_compile=enable_dit_torch_compile,
         enable_hift_torch_compile=enable_hift_torch_compile,
         enable_flow_variable_length=enable_flow_variable_length,
@@ -549,21 +566,44 @@ def create_code2wav_executor(
         flow_cuda_graph_capture_shapes=flow_cuda_graph_capture_shapes,
         packed_dit_cuda_graph_capture_shapes=packed_dit_cuda_graph_capture_shapes,
         hift_cuda_graph_capture_shapes=hift_cuda_graph_capture_shapes,
+        stream_chunk_graph_max_streams=effective_chunk_graph_max_streams,
+        stream_codec_chunk_size=CODEC_CHUNK_SIZE,
+        stream_base_cache_capacity=stream_base_cache_capacity,
     )
 
     def codec_token_cost(payload: StagePayload) -> int:
         state = MiniCPMOPipelineState.from_dict(payload.data)
-        return int(state.engine_outputs[TALKER_STAGE]["codec_tokens"].numel())
+        return int(state.buffered_codec_tokens.numel())
+
+    scheduler: SpeechVocoderScheduler | None = None
 
     def prefetch_reference(payload: StagePayload) -> None:
+        if payload.request.params.get("stream"):
+            return
+        else:
+            pass
         try:
             reference = code2wav_reference_audio(payload)
         except ValueError:
             return
+        active_scheduler = scheduler
+        if active_scheduler is None:
+            should_publish = None
+            publish_lock = None
+        else:
+            req_id = payload.request_id
+
+            def still_active() -> bool:
+                return req_id not in active_scheduler.aborted_request_ids
+
+            should_publish = still_active
+            publish_lock = active_scheduler.abort_lock
         model.prefetch_reference(
             payload.request_id,
             reference,
             features=MiniCPMOPipelineState.from_dict(payload.data).reference_features,
+            should_publish=should_publish,
+            publish_lock=publish_lock,
         )
 
     def vocode_and_release(payloads: list[StagePayload]) -> list[StagePayload]:
@@ -573,18 +613,21 @@ def create_code2wav_executor(
             for payload in payloads:
                 model.release_reference(payload.request_id)
 
-    return SimpleScheduler(
+    scheduler = SpeechVocoderScheduler(
+        model,
         lambda payload: vocode_and_release([payload])[0],
-        batch_compute_fn=vocode_and_release,
+        batch_compute=vocode_and_release,
         max_batch_size=max_batch_size,
+        max_stream_batch_size=max_stream_batch_size,
+        forward_cache_budget_bytes=stream_forward_cache_budget_bytes,
         max_batch_wait_ms=max_batch_wait_ms,
         batch_wait_when_idle=batch_wait_when_idle,
-        request_cost_fn=codec_token_cost,
+        request_cost=codec_token_cost,
         max_batch_cost=max_batch_cost,
         abort_callback=model.release_reference,
-        shutdown_callback=model.close_reference_pool,
         request_arrival_hook=prefetch_reference,
     )
+    return scheduler
 
 
 def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:

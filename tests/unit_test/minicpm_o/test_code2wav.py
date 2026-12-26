@@ -59,13 +59,13 @@ from sglang_omni.models.minicpm_o.routing import (
     project_talker_to_code2wav,
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
+from sglang_omni.models.minicpm_o.streaming_vocoder import SpeechVocoderScheduler
 from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
-from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.serve.openai_api import (
     ChatCompletionRequest,
@@ -73,6 +73,7 @@ from sglang_omni.serve.openai_api import (
 )
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -410,7 +411,7 @@ def code2wav_stage_factory() -> FactoryArgs:
 
 def build_code2wav_stage(
     model: MiniCPMOCode2Wav, monkeypatch: pytest.MonkeyPatch
-) -> SimpleScheduler:
+) -> SpeechVocoderScheduler:
     monkeypatch.setattr(stages, "MiniCPMOCode2Wav", MagicMock(return_value=model))
     factory = code2wav_stage_factory()
     return stages.create_code2wav_executor(
@@ -577,11 +578,11 @@ def test_mixed_reference_batch_matches_single_row_mels(
 
 
 @pytest.mark.parametrize(
-    "compile_dense,variable_length,enable_graph,expected_order",
+    "compile_dense,variable_length,enable_graph,streaming,expected_order",
     [
-        (True, False, True, ["compile", "warmup", "capture"]),
-        (False, True, True, ["capture"]),
-        (True, False, False, ["compile", "warmup"]),
+        (True, False, True, True, ["compile", "warmup", "capture"]),
+        (False, True, True, False, ["capture"]),
+        (True, False, False, False, ["compile", "warmup"]),
     ],
 )
 def test_flow_graph_capture_follows_compile_warmup(
@@ -591,16 +592,19 @@ def test_flow_graph_capture_follows_compile_warmup(
     compile_dense: bool,
     variable_length: bool,
     enable_graph: bool,
+    streaming: bool,
     expected_order: list[str],
 ) -> None:
     order: list[str] = []
     block = MagicMock()
+    eager = block.forward
+    compiled = MagicMock(wraps=eager)
     fake_token2wav.flow.decoder.estimator.blocks = [block]
     monkeypatch.setattr(
         torch,
         "compile",
         MagicMock(
-            side_effect=lambda *args, **kwargs: order.append("compile") or block.forward
+            side_effect=lambda *args, **kwargs: order.append("compile") or compiled
         ),
     )
     monkeypatch.setattr(torch, "zeros", MagicMock(return_value=torch.empty(1)))
@@ -615,6 +619,7 @@ def test_flow_graph_capture_follows_compile_warmup(
     )
     model = MiniCPMOCode2Wav(
         str(tmp_path),
+        request_streaming=streaming,
         enable_dit_torch_compile=compile_dense,
         enable_flow_variable_length=variable_length,
         enable_flow_cuda_graph=enable_graph,
@@ -627,6 +632,11 @@ def test_flow_graph_capture_follows_compile_warmup(
     )
     try:
         assert order == expected_order
+        if compile_dense and streaming:
+            assert fake_token2wav.flow.decoder.estimator.dense_blocks == [compiled]
+            assert block.forward is eager
+        elif compile_dense:
+            assert block.forward is compiled
         assert (
             fake_token2wav.flow.decoder.estimator.enable_variable_length
             is variable_length
@@ -728,6 +738,162 @@ def test_compiled_flow_serves_new_batches_without_recompiling(
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
+def test_compiled_streaming_and_offline_vocode_do_not_recompile() -> None:
+    """Default compiled+graphed streaming (bs=1,2,4) and offline vocoding run without Dynamo recompiles."""
+    from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+        StreamChunk,
+        clone_stream_caches,
+    )
+
+    checkpoint = find_checkpoint_dir()
+    device = resolve_concrete_device(None)
+    if checkpoint is None or device.type != "cuda":
+        pytest.skip(
+            "Set MINICPMO_CHECKPOINT and provide CUDA for compiled streaming checks"
+        )
+    else:
+        pass
+    factory = code2wav_stage_factory()
+    model = MiniCPMOCode2Wav(
+        str(checkpoint),
+        device=str(device),
+        dtype=factory.dtype,
+        request_streaming=True,
+        enable_dit_torch_compile=True,
+        enable_hift_torch_compile=True,
+        enable_flow_variable_length=factory.enable_flow_variable_length,
+        enable_flow_cuda_graph=True,
+        flow_cuda_graph_capture_shapes=factory.flow_cuda_graph_capture_shapes,
+        packed_dit_cuda_graph_capture_shapes=factory.packed_dit_cuda_graph_capture_shapes,
+        reference_workers=factory.reference_workers,
+        prompt_cache_capacity=factory.prompt_cache_capacity,
+        decode_stream_priority=factory.decode_stream_priority,
+        enable_flow_block_compile=factory.enable_flow_block_compile,
+        stream_chunk_graph_max_streams=4,
+        stream_codec_chunk_size=25,
+    )
+    try:
+        prompt = model.prefetch_reference("req-0", None).result()
+        chunk_tokens = (CHECKPOINT_CODEC_TOKENS * 6)[:28]
+        assert len(chunk_tokens) == 28
+        tail_tokens = (CHECKPOINT_CODEC_TOKENS * 3)[:12]
+        assert len(tail_tokens) == 12
+        max_graph_history = max(
+            graph.history_capacity
+            for graph in model.token2wav.flow.decoder.chunk_graphs
+        )
+        eager_prompt_tokens = (max_graph_history + 20) // model.token2wav.flow.up_rate
+        eager_prompt = SpeakerPrompt(
+            prompt_tokens=prompt.prompt_tokens.repeat(
+                1, (eager_prompt_tokens // prompt.prompt_tokens.shape[1]) + 1
+            )[:, :eager_prompt_tokens].contiguous(),
+            prompt_token_lengths=torch.tensor(
+                [eager_prompt_tokens], dtype=torch.int32, device=device
+            ),
+            speaker_embedding=prompt.speaker_embedding,
+            prompt_mel=prompt.prompt_mel.repeat(
+                1,
+                (
+                    (eager_prompt_tokens * model.token2wav.flow.up_rate)
+                    // prompt.prompt_mel.shape[1]
+                )
+                + 1,
+                1,
+            )[:, : eager_prompt_tokens * model.token2wav.flow.up_rate].contiguous(),
+        )
+        replay_spy = MagicMock(wraps=model.token2wav.flow.decoder.replay_chunk)
+        model.token2wav.flow.decoder.replay_chunk = replay_spy
+        dense_block_0 = model.token2wav.flow.decoder.estimator.dense_blocks[0]
+        dense_spy = MagicMock(wraps=dense_block_0)
+        model.token2wav.flow.decoder.estimator.dense_blocks[0] = dense_spy
+        hift_spy = MagicMock(wraps=model.token2wav.hift.compiled_decode_body)
+        model.token2wav.hift.compiled_decode_body = hift_spy
+        # 400 tokens -> 300 prompt + 800 generated = 1100 mel frames (> 1024 max batch-1 Flow graph bucket, CFG batch 2 < MIN_PACKED_BATCH_SIZE=3).
+        long_offline_tokens = CHECKPOINT_CODEC_TOKENS * 80
+        assert len(long_offline_tokens) == 400
+        with torch.compiler.set_stance("fail_on_recompile"):
+            with model.device_context, torch.cuda.stream(model.decode_stream):
+                base_caches = model.open_stream_caches("req-0", prompt)
+                for bs in (1, 2, 4):
+                    before_replays = replay_spy.call_count
+                    chunks = [
+                        StreamChunk(
+                            token_ids=chunk_tokens,
+                            prompt=prompt,
+                            caches=clone_stream_caches(base_caches),
+                            is_last_chunk=False,
+                            noise_generator=torch.Generator(device=device).manual_seed(
+                                i
+                            ),
+                        )
+                        for i in range(bs)
+                    ]
+                    out1 = model.token2wav.stream_waveforms(chunks)
+                    chunks2 = [
+                        StreamChunk(
+                            token_ids=chunk_tokens,
+                            prompt=prompt,
+                            caches=out1[i][1],
+                            is_last_chunk=False,
+                            noise_generator=chunks[i].noise_generator,
+                        )
+                        for i in range(bs)
+                    ]
+                    out2 = model.token2wav.stream_waveforms(chunks2)
+                    assert replay_spy.call_count == before_replays + 2
+                    assert all(np.isfinite(w).all() for w, _ in (*out1, *out2))
+                    if bs == 1:
+                        tail_replays_before = replay_spy.call_count
+                        tail_out = model.token2wav.stream_waveforms(
+                            [
+                                StreamChunk(
+                                    token_ids=tail_tokens,
+                                    prompt=prompt,
+                                    caches=out2[0][1],
+                                    is_last_chunk=True,
+                                    noise_generator=chunks[0].noise_generator,
+                                )
+                            ]
+                        )
+                        assert replay_spy.call_count == tail_replays_before + 1
+                        assert np.isfinite(tail_out[0][0]).all()
+                    else:
+                        pass
+                # Cold eager miss: prompt history strictly exceeds all chunk graph buckets.
+                eager_replays_before = replay_spy.call_count
+                cold_eager_caches = model.token2wav.open_stream(eager_prompt)
+                cold_eager_out = model.token2wav.stream_waveforms(
+                    [
+                        StreamChunk(
+                            token_ids=chunk_tokens,
+                            prompt=eager_prompt,
+                            caches=cold_eager_caches,
+                            is_last_chunk=False,
+                            noise_generator=torch.Generator(device=device).manual_seed(
+                                9
+                            ),
+                        )
+                    ]
+                )
+                assert replay_spy.call_count == eager_replays_before
+                assert np.isfinite(cold_eager_out[0][0]).all()
+            off_graphed = model.vocode(
+                [CHECKPOINT_CODEC_TOKENS * 2, CHECKPOINT_CODEC_TOKENS * 3], [None, None]
+            )
+            assert all(np.isfinite(w).all() for w in off_graphed)
+            dense_before = dense_spy.call_count
+            hift_before = hift_spy.call_count
+            off_compiled = model.vocode([long_offline_tokens], [None])
+            assert dense_spy.call_count > dense_before
+            assert hift_spy.call_count > hift_before
+            assert all(np.isfinite(w).all() for w in off_compiled)
+        model.release_reference("req-0")
+    finally:
+        model.close_reference_pool()
+
+
+@pytest.mark.accelerator
 def test_compiled_flow_matches_eager(compiled_vocoder: MiniCPMOCode2Wav) -> None:
     device = compiled_vocoder.token2wav.device
     tokens = torch.tensor(
@@ -760,12 +926,13 @@ def test_compiled_hift_matches_eager(compiled_vocoder: MiniCPMOCode2Wav) -> None
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.serial
 @pytest.mark.parametrize("compile_body", [False, True])
 def test_hift_graph_matches_decode_across_shapes_and_replays(
     compile_body: bool,
 ) -> None:
     """Graphs preserve waveform boundaries, new inputs and earlier pooled outputs."""
+    require_cuda()
     # note (MayDomine): backend flags are dynamic attributes; restore values instead of monkeypatching them.
     previous_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
     try:
@@ -776,7 +943,7 @@ def test_hift_graph_matches_decode_across_shapes_and_replays(
             torch.manual_seed(7)
             hift = HiFTGenerator(base_channels=32).cuda().eval()
             if compile_body:
-                hift.decode_body = torch.compile(
+                hift.compiled_decode_body = torch.compile(
                     hift.decode_body,
                     dynamic=True,
                     fullgraph=True,
@@ -784,7 +951,9 @@ def test_hift_graph_matches_decode_across_shapes_and_replays(
                 )
             else:
                 pass
-            runner = HiftBodyCudaGraphRunner(hift.decode_body)
+            runner = HiftBodyCudaGraphRunner(
+                hift.compiled_decode_body or hift.decode_body
+            )
             device = hift.stft_window.device
             runner.capture(
                 ((1, 4), (2, 6)),
@@ -1383,7 +1552,7 @@ def drain_reference_worker(model: MiniCPMOCode2Wav) -> None:
 
 
 def enqueue_talker_request(
-    scheduler: SimpleScheduler, request_id: str, reference_audio: str
+    scheduler: SpeechVocoderScheduler, request_id: str, reference_audio: str
 ) -> None:
     payload = talker_payload(
         request_id=request_id, params={"ref_audio": reference_audio}
@@ -1394,10 +1563,15 @@ def enqueue_talker_request(
 def test_prefetched_reference_serves_its_batch_without_second_preparation(
     build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
 ) -> None:
-    model = build_code2wav_model()
-    model.prefetch_reference("req-a", b"a")
-    prompts = model.prepare_references([b"a"])
-    assert prompts[0].prompt_tokens[0, 0].item() == ord("a")
+    model = build_code2wav_model(reference_workers=1)
+    first = model.prefetch_reference("req-a", b"a")
+    drain_reference_worker(model)
+    (prompt,) = model.prepare_references([b"a"])
+    assert prompt is first.result() and prompt.prompt_tokens.item() == ord("a")
+    cached = model.prefetch_reference("req-b", b"a")
+    assert cached.done() and cached.result() is prompt
+    model.release_reference("req-a")
+    model.release_reference("req-b")
     fake_token2wav.prepare_prompt.assert_called_once()
 
 
@@ -1480,6 +1654,54 @@ def test_code2wav_stage_prepares_reference_on_arrival(
     enqueue_talker_request(scheduler, "req-a", wav_data_uri(b"a"))
     drain_reference_worker(model)
     fake_token2wav.prepare_prompt.assert_called_once()
+
+
+def test_late_buffered_payload_does_not_pin_a_retired_reference(
+    build_code2wav_model: Code2WavBuilder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale payload could reserve a speaker before the scheduler discarded it."""
+    model = build_code2wav_model(reference_workers=1)
+    scheduler = build_code2wav_stage(model, monkeypatch)
+    first = project_talker_to_code2wav(
+        talker_payload(params={"ref_audio": wav_data_uri(b"a")})
+    )
+    message = IncomingMessage("test", "new_request", first, generation=1)
+    scheduler.enqueue(message)
+    scheduler.handle_new_request_batch([scheduler.inbox.get_nowait()])
+    assert scheduler.outbox.get_nowait().type == "result"
+    scheduler.enqueue(message)
+    assert not model.reference_reservations
+    scheduler.abort("canceled")
+    canceled = talker_payload(request_id="canceled", params={"ref_audio": b"b"})
+    scheduler.enqueue(IncomingMessage("canceled", "new_request", canceled, 2))
+    assert not model.reference_reservations
+
+
+def test_streaming_reference_is_reserved_once_at_admission(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = build_code2wav_model(reference_workers=1)
+    scheduler = build_code2wav_stage(model, monkeypatch)
+    fake_token2wav.prepare_prompt_from_features.side_effect = (
+        fake_prepare_prompt_from_features
+    )
+    request = OmniRequest(inputs=None, params={"ref_audio": b"a", "stream": True})
+    seed = StagePayload(
+        "clone", request, {"reference_features": fake_reference_features(b"a")}
+    )
+    scheduler.enqueue(IncomingMessage("clone", "new_request", seed))
+    assert not model.reference_reservations
+    batch = scheduler.collect_new_request_batch(scheduler.inbox.get_nowait())
+    scheduler.handle_new_request_batch(batch)
+    drain_reference_worker(model)
+    fake_token2wav.prepare_prompt_from_features.assert_called_once()
+    fake_token2wav.prepare_prompt.assert_not_called()
+    assert list(model.reference_reservations.values()) == [1]
+    scheduler.abort("clone")
+    assert not model.reference_reservations and not model.prompt_cache
 
 
 def test_code2wav_stage_queues_invalid_reference_without_preparing_it(
@@ -1670,8 +1892,7 @@ def test_an_aborted_clone_leaves_the_request_that_shares_its_reference_alone(
         )
         queued.append(scheduler.inbox.get_nowait().data)
 
-    # note (0xtoward): the stage hands an abort to release_reference, the same callback a finished batch uses.
-    model.release_reference("clone-abort")
+    scheduler.abort("clone-abort")
     (output,) = scheduler.batch_fn([queued[0]])
 
     np.testing.assert_array_equal(
@@ -1683,42 +1904,43 @@ def test_an_aborted_clone_leaves_the_request_that_shares_its_reference_alone(
     assert not model.reference_reservations, "the abort left no reservation"
 
 
-def test_a_prompt_prepared_after_its_only_request_aborted_is_not_cached(
+@pytest.mark.parametrize("outcome", ["success", "error", "cancel"])
+def test_aborted_clone_releases_its_key_when_preparation_settles(
     build_code2wav_model: Code2WavBuilder,
     fake_token2wav: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
 ) -> None:
-    """A clone's prompt finishes after its only request aborted, so Code2Wav drops it on arrival."""
-    preparing = threading.Event()
-    released = threading.Event()
-
-    def prepare_once_released(
-        features: SpeakerReferenceFeatures,
-    ) -> SpeakerPrompt:
-        preparing.set()
-        released.wait(THREAD_WAIT_SECONDS)
-        return fake_prepare_prompt_from_features(features)
-
-    fake_token2wav.prepare_prompt_from_features.side_effect = prepare_once_released
+    """A failed preparation used to retain the voice key after its last owner left."""
     model = build_code2wav_model(reference_workers=1)
-    scheduler = build_code2wav_stage(model, monkeypatch)
-    talker = talker_payload(
-        request_id="clone-abort", params={"ref_audio": wav_data_uri(b"a")}
+    fake_token2wav.prepare_prompt_from_features.side_effect = (
+        ValueError("bad voice")
+        if outcome == "error"
+        else fake_prepare_prompt_from_features
     )
-    state = MiniCPMOPipelineState.from_dict(talker.data)
-    state.reference_features = fake_reference_features(b"a")
-    scheduler.enqueue(
-        IncomingMessage("clone-abort", "new_request", payload_with_state(talker, state))
-    )
-
-    assert preparing.wait(THREAD_WAIT_SECONDS), "the worker began preparing the prompt"
-    model.release_reference("clone-abort")
-    released.set()
+    release_worker = threading.Event()
+    model.reference_executor.submit(release_worker.wait)
+    try:
+        prompt = model.prefetch_reference(
+            "a", b"a", features=fake_reference_features(b"a")
+        )
+        assert model.prefetch_reference("b", b"a") is prompt
+        model.release_reference("a")
+        model.release_reference("b")
+        if outcome == "cancel":
+            assert prompt.cancel()
+    finally:
+        release_worker.set()
     drain_reference_worker(model)
 
-    assert not model.prompt_cache, "the aborted clone's prompt reached the cache"
-    assert not model.prepared_reference_keys, "the aborted clone left its key behind"
-    assert not model.pending_references, "the preparation finished"
+    if outcome == "error":
+        with pytest.raises(ValueError, match="bad voice"):
+            prompt.result()
+    elif outcome == "success":
+        assert prompt.result().prompt_tokens.item() == ord("a")
+    else:
+        fake_token2wav.prepare_prompt_from_features.assert_not_called()
+    assert not model.prompt_cache and not model.prepared_reference_keys
+    assert not model.pending_references and not model.reference_reservations
 
 
 def test_a_reference_the_stage_cannot_encode_fails_in_the_stage(
@@ -1798,3 +2020,260 @@ def test_reference_stage_hooks_build_the_prompt_the_vocoder_prepares_itself(
         torch.testing.assert_close(
             getattr(actual, field), getattr(expected, field), rtol=0, atol=0
         )
+
+
+def test_open_stream_caches_clones_cached_base_and_clears_on_flush(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    """Default speaker base caches are prefilled once, cloned independently, refused while reserved, and cleared by /flush_cache."""
+    fake_token2wav.open_stream.side_effect = lambda prompt: (
+        {"estimator_attention_cache": torch.zeros(2, 2)},
+        {"mel": torch.zeros(1, 2, 1)},
+    )
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+
+    prompt_a = model.prefetch_reference("req-a", None).result()
+    prompt_b = model.prefetch_reference("req-b", None).result()
+    drain_reference_worker(model)
+
+    caches_a = model.open_stream_caches("req-a", prompt_a)
+    caches_a[0]["estimator_attention_cache"].fill_(9.0)
+    caches_a[1]["mel"].fill_(7.0)
+
+    caches_b = model.open_stream_caches("req-b", prompt_b)
+    fake_token2wav.open_stream.assert_called_once()
+    assert torch.equal(caches_b[0]["estimator_attention_cache"], torch.zeros(2, 2))
+    assert torch.equal(caches_b[1]["mel"], torch.zeros(1, 2, 1))
+
+    assert registry.clear() == ([], ["prompt_cache:1"])
+    model.release_reference("req-a")
+    model.release_reference("req-b")
+    assert registry.clear() == (["prompt_cache:1"], [])
+
+    prompt_c = model.prefetch_reference("req-c", None).result()
+    drain_reference_worker(model)
+    model.open_stream_caches("req-c", prompt_c)
+    assert fake_token2wav.open_stream.call_count == 2
+    model.release_reference("req-c")
+
+
+def test_open_stream_caches_shares_active_clone_then_evicts_on_last_release(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    """Concurrent requests sharing an uploaded clone reuse its base caches, then drop them on release."""
+    fake_token2wav.open_stream.side_effect = lambda prompt: (
+        {"estimator_attention_cache": torch.ones(2, 2)},
+        {"mel": torch.zeros(1, 2, 1)},
+    )
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+    features = fake_reference_features(b"cloned")
+    prompt_a = model.prefetch_reference(
+        "clone-a", b"cloned", features=features
+    ).result()
+    prompt_b = model.prefetch_reference(
+        "clone-b", b"cloned", features=features
+    ).result()
+    drain_reference_worker(model)
+
+    model.open_stream_caches("clone-a", prompt_a)
+    model.open_stream_caches("clone-b", prompt_b)
+    fake_token2wav.open_stream.assert_called_once()
+
+    model.release_reference("clone-a")
+    prompt_c = model.prefetch_reference(
+        "clone-c", b"cloned", features=features
+    ).result()
+    drain_reference_worker(model)
+    model.open_stream_caches("clone-c", prompt_c)
+    fake_token2wav.open_stream.assert_called_once()
+
+    model.release_reference("clone-b")
+    model.release_reference("clone-c")
+    prompt_d = model.prefetch_reference(
+        "clone-d", b"cloned", features=features
+    ).result()
+    drain_reference_worker(model)
+    model.open_stream_caches("clone-d", prompt_d)
+    assert fake_token2wav.open_stream.call_count == 2
+    assert not model.stream_base_caches, "solo clone does not duplicate base cache"
+    model.release_reference("clone-d")
+
+
+def test_stream_base_cache_bounds_entries_even_while_distinct_voices_are_reserved(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    """Prefilled stream bases stay strictly LRU-bounded even when more distinct voices are concurrently pinned."""
+    fake_token2wav.open_stream.side_effect = lambda prompt: (
+        {"estimator_attention_cache": torch.ones(1)},
+        {"mel": torch.zeros(1)},
+    )
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=8)
+    prompts: dict[bytes, SpeakerPrompt] = {}
+    for voice in (b"v1", b"v2", b"v3"):
+        request_id = voice.decode()
+        prompts[voice] = model.prefetch_reference(request_id, voice).result()
+    drain_reference_worker(model)
+
+    for voice in (b"v1", b"v2", b"v3"):
+        model.open_stream_caches(voice.decode(), prompts[voice])
+    assert fake_token2wav.open_stream.call_count == 3
+
+    # v2 and v3 remain cached while v1 was evicted despite still being reserved.
+    model.open_stream_caches("v2", prompts[b"v2"])
+    model.open_stream_caches("v3", prompts[b"v3"])
+    assert fake_token2wav.open_stream.call_count == 3
+    model.open_stream_caches("v1", prompts[b"v1"])
+    assert fake_token2wav.open_stream.call_count == 4
+    for voice in (b"v1", b"v2", b"v3"):
+        model.release_reference(voice.decode())
+
+
+def test_aborted_request_does_not_publish_stream_base_cache_entry(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    """A request released while open_stream runs must not publish into the shared base cache."""
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+    prompt_a = model.prefetch_reference("req-a", b"voice").result()
+    prompt_b = model.prefetch_reference("req-b", b"voice").result()
+    drain_reference_worker(model)
+
+    def open_and_release_a(
+        prompt: SpeakerPrompt,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        if fake_token2wav.open_stream.call_count == 1:
+            model.release_reference("req-a")
+        else:
+            pass
+        return (
+            {"estimator_attention_cache": torch.ones(1)},
+            {"mel": torch.zeros(1)},
+        )
+
+    fake_token2wav.open_stream.side_effect = open_and_release_a
+    model.open_stream_caches("req-a", prompt_a)
+    model.open_stream_caches("req-b", prompt_b)
+    assert fake_token2wav.open_stream.call_count == 2
+    model.release_reference("req-b")
+
+
+def test_warm_up_streaming_caches_default_speaker_and_clamps_chunk_graph_width(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Streaming warmup prefills default base caches and stage wiring clamps chunk graphs to serving width."""
+    fake_token2wav.open_stream.side_effect = lambda prompt: (
+        {"estimator_attention_cache": torch.zeros(1)},
+        {"mel": torch.zeros(1)},
+    )
+    fake_token2wav.flow.up_rate = 2
+    fake_token2wav.flow.pre_lookahead_len = 3
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+
+    model.warm_up_streaming(codec_chunk_size=25, chunk_graph_max_streams=2)
+    fake_token2wav.prepare_prompt.assert_called_once()
+    fake_token2wav.open_stream.assert_called_once()
+    fake_token2wav.capture_chunk_graphs.assert_called_once()
+    _, kwargs = fake_token2wav.capture_chunk_graphs.call_args
+    assert kwargs["stream_counts"] == (1, 2)
+    assert kwargs["frame_counts"] == (50, 54)
+    assert kwargs["extended_history_capacities"]
+    assert all(
+        cap > model.prompt_cache[next(iter(model.prompt_cache))].prompt_mel.shape[1]
+        for cap in kwargs["extended_history_capacities"]
+    )
+
+    # First streaming request with default reference reuses the warmed prompt and base caches.
+    prompt = model.prefetch_reference("first", None).result()
+    model.open_stream_caches("first", prompt)
+    fake_token2wav.prepare_prompt.assert_called_once()
+    fake_token2wav.open_stream.assert_called_once()
+    model.release_reference("first")
+
+    # Stage wiring clamps stream_chunk_graph_max_streams to effective max_stream_batch_size.
+    captured_ctor_kwargs: dict[str, object] = {}
+
+    def record_ctor(*args: object, **ctor_kwargs: object) -> MiniCPMOCode2Wav:
+        captured_ctor_kwargs.update(ctor_kwargs)
+        return model
+
+    monkeypatch.setattr(stages, "MiniCPMOCode2Wav", record_ctor)
+    factory = code2wav_stage_factory()
+    scheduler = stages.create_code2wav_executor(
+        "unused",
+        device=None,
+        gpu_id=0,
+        max_batch_size=factory.max_batch_size,
+        max_stream_batch_size=2,
+        stream_chunk_graph_max_streams=4,
+        max_batch_wait_ms=factory.max_batch_wait_ms,
+        batch_wait_when_idle=factory.batch_wait_when_idle,
+        enable_dit_torch_compile=factory.enable_dit_torch_compile,
+        enable_hift_torch_compile=factory.enable_hift_torch_compile,
+        hift_cuda_graph_capture_shapes=factory.hift_cuda_graph_capture_shapes,
+        enable_flow_cuda_graph=factory.enable_flow_cuda_graph,
+        flow_cuda_graph_capture_shapes=factory.flow_cuda_graph_capture_shapes,
+        packed_dit_cuda_graph_capture_shapes=factory.packed_dit_cuda_graph_capture_shapes,
+        enable_flow_variable_length=factory.enable_flow_variable_length,
+        reference_workers=factory.reference_workers,
+        prompt_cache_capacity=factory.prompt_cache_capacity,
+        decode_stream_priority=factory.decode_stream_priority,
+        enable_flow_block_compile=factory.enable_flow_block_compile,
+    )
+    assert captured_ctor_kwargs["stream_chunk_graph_max_streams"] == 2
+    assert scheduler.max_stream_batch_size == 2
+
+
+def test_warm_up_streaming_falls_back_to_eager_on_prefill_oom(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+) -> None:
+    """OOM during optional streaming warmup prefill falls back to eager without breaking buffered speech."""
+    from torch._dynamo.exc import TorchDynamoException
+
+    fake_token2wav.open_stream.side_effect = torch.cuda.OutOfMemoryError(
+        "simulated prefill OOM"
+    )
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+
+    model.warm_up_streaming(codec_chunk_size=25, chunk_graph_max_streams=2)
+    fake_token2wav.prepare_prompt.assert_called_once()
+    fake_token2wav.open_stream.assert_called_once()
+    fake_token2wav.capture_chunk_graphs.assert_not_called()
+    assert model.stream_base_caches == {}
+    assert model.prompt_cache == {}
+
+    # Buffered speech still works cleanly after streaming warmup OOM fallback.
+    (waveform,) = model.vocode([[1, 2, 3]], [None])
+    assert waveform.size > 0
+
+    # Dynamo recompile errors are not swallowed by the warmup fallback.
+    fake_token2wav.open_stream.side_effect = TorchDynamoException("simulated recompile")
+    with pytest.raises(TorchDynamoException):
+        model.warm_up_streaming(codec_chunk_size=25, chunk_graph_max_streams=2)
+
+
+def test_open_stream_caches_at_zero_capacity_skips_publish_and_clone(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stream_base_cache_capacity=0 returns the exclusive prefill directly without caching or cloning."""
+    prefilled = ({"attn": torch.ones(1)}, {"mel": torch.zeros(1)})
+    fake_token2wav.open_stream.return_value = prefilled
+    monkeypatch.setattr(
+        code2wav,
+        "clone_stream_caches",
+        lambda _caches: (_ for _ in ()).throw(
+            AssertionError("must not clone when stream_base_cache_capacity=0")
+        ),
+    )
+    model = build_code2wav_model(reference_workers=1, prompt_cache_capacity=4)
+    model.stream_base_cache_capacity = 0
+    prompt = model.prefetch_reference("req-zero-cap", None).result()
+    result = model.open_stream_caches("req-zero-cap", prompt)
+    assert result is prefilled
+    assert model.stream_base_caches == {}
+    model.release_reference("req-zero-cap")

@@ -26,6 +26,7 @@ from typing import Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch._dynamo.exc import TorchDynamoException
 from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
@@ -327,6 +328,7 @@ class CausalConditionalCFM(torch.nn.Module):
         history_capacity: int,
         convolution_cache: torch.Tensor,
         attention_cache: torch.Tensor,
+        extended_history_capacities: tuple[int, ...] = (),
     ) -> None:
         """Capture a stream continuation's Euler loop for every stream count and chunk length.
 
@@ -339,128 +341,217 @@ class CausalConditionalCFM(torch.nn.Module):
         else:
             pass
         device_module = torch.get_device_module(device)
+        mem_get_info = (
+            getattr(device_module, "mem_get_info", None)
+            if device.type != "cpu"
+            else None
+        )
+        minimum_free_bytes = (
+            self.graph_runner.minimum_free_bytes
+            if self.graph_runner is not None
+            else int(3.0 * 1024**3)
+        )
         steps, depth, _, heads, _, key_value_width = attention_cache.shape
         convolution_channels, convolution_history = convolution_cache.shape[3:]
         activation_dtype = attention_cache.dtype
         channels = self.out_channels
-        window_storage = torch.empty(
-            steps
-            * depth
-            * 2
-            * max(stream_counts)
-            * heads
-            * (max(frame_counts) + history_capacity)
-            * key_value_width,
-            dtype=activation_dtype,
-            device=device,
+        max_frames = max(frame_counts)
+        stream_frame_budget = max(stream_counts) * (max_frames + history_capacity)
+        window_elements = (
+            steps * depth * 2 * stream_frame_budget * heads * key_value_width
+        )
+        window_bytes = window_elements * activation_dtype.itemsize
+        if mem_get_info is not None:
+            free_bytes, _ = mem_get_info(device)
+            if free_bytes < minimum_free_bytes + window_bytes:
+                logger.warning(
+                    f"MiniCPM-o streaming chunk graph skipped: free VRAM "
+                    f"{free_bytes / 1024**3:.1f} GB is below "
+                    f"{(minimum_free_bytes + window_bytes) / 1024**3:.1f} GB headroom; "
+                    f"using eager"
+                )
+                return
+            else:
+                pass
+        else:
+            pass
+        try:
+            window_storage = torch.empty(
+                window_elements,
+                dtype=activation_dtype,
+                device=device,
+            )
+        except RuntimeError as exc:
+            logger.warning(
+                f"MiniCPM-o streaming chunk graph window allocation failed: {exc}; "
+                f"using eager"
+            )
+            return
+        # note (goldenfox2025): Narrower graphs reuse idle slices of window_storage so longer cloned voices stay graphed at zero extra window VRAM.
+        capacities = sorted(
+            {
+                history_capacity,
+                *(c for c in extended_history_capacities if c > history_capacity),
+            }
         )
         pool = backend.graph_pool_handle()
-        for stream_count in sorted(stream_counts, reverse=True):
-            for frame_count in sorted(frame_counts, reverse=True):
-                guided_rows = 2 * stream_count
-                window_shape = (
-                    steps,
-                    depth,
-                    guided_rows,
-                    heads,
-                    frame_count + history_capacity,
-                    key_value_width,
-                )
-                attention_window = (
-                    window_storage[: math.prod(window_shape)].view(window_shape).zero_()
-                )
-                noise = torch.zeros(
-                    stream_count,
-                    channels,
-                    frame_count,
-                    dtype=self.rand_noise.dtype,
-                    device=device,
-                )
-                mu = torch.zeros(
-                    stream_count,
-                    channels,
-                    frame_count,
-                    dtype=activation_dtype,
-                    device=device,
-                )
-                speaker_embeddings = torch.zeros(
-                    stream_count, channels, dtype=activation_dtype, device=device
-                )
-                convolution = torch.zeros(
-                    steps,
-                    depth,
-                    guided_rows,
-                    convolution_channels,
-                    convolution_history,
-                    dtype=convolution_cache.dtype,
-                    device=device,
-                )
-                attention_mask = (
-                    RaggedLayout(
-                        frame_counts=[frame_count] * stream_count,
-                        history_counts=[0] * stream_count,
-                        padded_frames=frame_count,
-                        padded_history=history_capacity,
-                    )
-                    .attention_mask(device)
-                    .repeat(2, 1, 1)
-                )
-                valid_frame_counts = torch.full(
-                    (guided_rows,), frame_count, device=device
-                )
-                states = [
-                    DiTState(
-                        convolution=convolution[step],
-                        attention=attention_window[step],
-                        attention_mask=attention_mask,
-                        valid_frame_counts=valid_frame_counts,
-                    )
-                    for step in range(steps)
-                ]
+        for graph_history_capacity in capacities:
+            for stream_count in sorted(stream_counts, reverse=True):
+                if (
+                    stream_count * (max_frames + graph_history_capacity)
+                    > stream_frame_budget
+                ):
+                    continue
+                else:
+                    pass
+                for frame_count in sorted(frame_counts, reverse=True):
+                    if mem_get_info is not None:
+                        free_bytes, _ = mem_get_info(device)
+                        if free_bytes < minimum_free_bytes:
+                            logger.warning(
+                                f"MiniCPM-o streaming chunk graph skipped streams={stream_count} "
+                                f"frames={frame_count} history={graph_history_capacity}: "
+                                f"free VRAM {free_bytes / 1024**3:.1f} GB is below "
+                                f"{minimum_free_bytes / 1024**3:.1f} GB headroom; using eager"
+                            )
+                            continue
+                        else:
+                            pass
+                    else:
+                        pass
+                    try:
+                        guided_rows = 2 * stream_count
+                        window_shape = (
+                            steps,
+                            depth,
+                            guided_rows,
+                            heads,
+                            frame_count + graph_history_capacity,
+                            key_value_width,
+                        )
+                        attention_window = (
+                            window_storage[: math.prod(window_shape)]
+                            .view(window_shape)
+                            .zero_()
+                        )
+                        noise = torch.zeros(
+                            stream_count,
+                            channels,
+                            frame_count,
+                            dtype=self.rand_noise.dtype,
+                            device=device,
+                        )
+                        mu = torch.zeros(
+                            stream_count,
+                            channels,
+                            frame_count,
+                            dtype=activation_dtype,
+                            device=device,
+                        )
+                        speaker_embeddings = torch.zeros(
+                            stream_count,
+                            channels,
+                            dtype=activation_dtype,
+                            device=device,
+                        )
+                        convolution = torch.zeros(
+                            steps,
+                            depth,
+                            guided_rows,
+                            convolution_channels,
+                            convolution_history,
+                            dtype=convolution_cache.dtype,
+                            device=device,
+                        )
+                        attention_mask = (
+                            RaggedLayout(
+                                frame_counts=[frame_count] * stream_count,
+                                history_counts=[0] * stream_count,
+                                padded_frames=frame_count,
+                                padded_history=graph_history_capacity,
+                            )
+                            .attention_mask(device)
+                            .repeat(2, 1, 1)
+                        )
+                        valid_frame_counts = torch.full(
+                            (guided_rows,), frame_count, device=device
+                        )
+                        states = [
+                            DiTState(
+                                convolution=convolution[step],
+                                attention=attention_window[step],
+                                attention_mask=attention_mask,
+                                valid_frame_counts=valid_frame_counts,
+                            )
+                            for step in range(steps)
+                        ]
 
-                def run_chunk() -> tuple[torch.Tensor, torch.Tensor]:
-                    # note (Junnan Li): Constant inputs are made inside the run, so the graph's pool owns them.
-                    mel, next_states = self.solve_euler(
-                        noise,
-                        self.time_span(steps, device, activation_dtype),
-                        mu,
-                        torch.ones_like(mu[:, :1]),
-                        speaker_embeddings,
-                        torch.zeros_like(mu),
-                        states,
-                    )
-                    assert next_states is not None
-                    return mel, torch.stack(
-                        [state.convolution for state in next_states]
-                    )
+                        def run_chunk() -> tuple[torch.Tensor, torch.Tensor]:
+                            # note (Junnan Li): Constant inputs are made inside the run, so the graph's pool owns them.
+                            mel, next_states = self.solve_euler(
+                                noise,
+                                self.time_span(steps, device, activation_dtype),
+                                mu,
+                                torch.ones_like(mu[:, :1]),
+                                speaker_embeddings,
+                                torch.zeros_like(mu),
+                                states,
+                            )
+                            assert next_states is not None
+                            return mel, torch.stack(
+                                [state.convolution for state in next_states]
+                            )
 
-                current_stream = device_module.current_stream(device)
-                side_stream = device_module.Stream(device=device)
-                side_stream.wait_stream(current_stream)
-                with device_module.stream(side_stream):
-                    run_chunk()
-                current_stream.wait_stream(side_stream)
-                with backend.capture(pool=pool) as graph:
-                    mel, next_convolution_cache = run_chunk()
-                self.chunk_graphs.append(
-                    ChunkGraph(
-                        graph=graph,
-                        stream_count=stream_count,
-                        frame_count=frame_count,
-                        history_capacity=history_capacity,
-                        noise=noise,
-                        mu=mu,
-                        speaker_embeddings=speaker_embeddings,
-                        convolution_cache=convolution,
-                        attention_window=attention_window,
-                        attention_mask=attention_mask,
-                        valid_frame_counts=valid_frame_counts,
-                        mel=mel,
-                        next_convolution_cache=next_convolution_cache,
+                        current_stream = device_module.current_stream(device)
+                        side_stream = device_module.Stream(device=device)
+                        side_stream.wait_stream(current_stream)
+                        try:
+                            with device_module.stream(side_stream):
+                                run_chunk()
+                        finally:
+                            current_stream.wait_stream(side_stream)
+                        try:
+                            with backend.capture(pool=pool) as graph:
+                                mel, next_convolution_cache = run_chunk()
+                        finally:
+                            after_capture_stream = device_module.current_stream(device)
+                            if after_capture_stream != current_stream:
+                                device_module.set_stream(current_stream)
+                                current_stream.wait_stream(after_capture_stream)
+                            else:
+                                pass
+                    except TorchDynamoException:
+                        raise
+                    except RuntimeError as exc:
+                        logger.warning(
+                            f"MiniCPM-o streaming chunk graph capture failed for "
+                            f"streams={stream_count} frames={frame_count} "
+                            f"history={graph_history_capacity}: {exc}; using eager"
+                        )
+                        continue
+                    self.chunk_graphs.append(
+                        ChunkGraph(
+                            graph=graph,
+                            stream_count=stream_count,
+                            frame_count=frame_count,
+                            history_capacity=graph_history_capacity,
+                            noise=noise,
+                            mu=mu,
+                            speaker_embeddings=speaker_embeddings,
+                            convolution_cache=convolution,
+                            attention_window=attention_window,
+                            attention_mask=attention_mask,
+                            valid_frame_counts=valid_frame_counts,
+                            mel=mel,
+                            next_convolution_cache=next_convolution_cache,
+                        )
                     )
-                )
         self.chunk_graphs.sort(
-            key=lambda graph: (graph.stream_count, graph.frame_count)
+            key=lambda graph: (
+                graph.stream_count,
+                graph.frame_count,
+                graph.history_capacity,
+            )
         )
         logger.info(
             f"Speech Flow captured {len(self.chunk_graphs)} chunk graphs "
@@ -957,4 +1048,5 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
                     },
                 )
             )
+        del attention_window
         return results
