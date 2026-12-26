@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import VoxtKit
+@testable import VoxtUI
 
 /// The 1.7B's repository serves its files whole: ModelDownloader fetches them range by range.
 @MainActor @Suite struct ANEDownloadTests {
@@ -21,7 +22,7 @@ import Testing
         return (store, whole)
     }
 
-    private func manager(_ store: Qwen3ASRANEModelStore, _ fixture: ModelsFixture, _ device: Qwen3ASRANEDeviceCapability = .supported) -> Qwen3ASRANEModelManager {
+    private func manager(_ store: Qwen3ASRANEModelStore, _ fixture: ModelsFixture, _ device: Qwen3ASRANEDeviceCapability = .supported, free: Int64 = .max) -> Qwen3ASRANEModelManager {
         let manager = Qwen3ASRANEModelManager(engine: Qwen3ASRANESpeechEngine(store: store, capabilityProvider: { device })) {
             func configuration(_ name: String) -> URLSessionConfiguration {
                 let c = URLSessionConfiguration.ephemeral
@@ -31,7 +32,7 @@ import Testing
             }
             return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: $0.stagingDirectory, configuration: configuration("background"),
                                    foreground: configuration("front"), maximumConcurrentChunks: 4, reserveBytes: 0,
-                                   reuseFolders: [$0.rootDirectory], freeBytes: { _ in .max })
+                                   reuseFolders: [$0.rootDirectory], freeBytes: { _ in free })
         }
         manager.busy = { true }  // no compile: the files are not a model
         return manager
@@ -156,6 +157,11 @@ import Testing
         manager.startDownload()
         await wait("failed") { if case .failed = manager.phase { true } else { false } }
         #expect(store.isDownloaded && store.isOlder)
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir.appendingPathComponent("app"),
+                           aneModelManager: manager, microphoneAllowed: { true })
+        #expect(!app.isQwenANEReady)
+        store.markCompiled()
+        #expect(app.isQwenANEReady, "the older one, compiled before, can still be chosen")
         for (path, data) in older { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
         #expect(!FileManager.default.fileExists(atPath: store.rootDirectory.appendingPathExtension("older").path))
     }
@@ -178,5 +184,23 @@ import Testing
         #expect(manager(store, fixture).downloader == nil, "a launch has nothing to go on with")
         first.startDownload()
         await wait("downloaded again on a tap") { store.isCurrent && first.phase == .downloaded }
+    }
+
+    /// An update that cannot finish says why, and the version before goes on working.
+    @Test(arguments: [true, false]) func anUpdateThatCannotFinishLeavesTheOlderVersion(full: Bool) async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, fixture) = try make(dir, older: ["cai/main.bin": Data("old".utf8), "vocab.json": Data("{}".utf8)])
+        try Data("abcdefghiX".utf8).write(to: dir.appendingPathComponent("served/main.bin"))  // damaged on the server
+        let manager = manager(store, fixture, free: full ? 5 : .max)
+        manager.startDownload()
+        await wait("failed") { if case .downloadFailed = manager.phase { true } else { false } }
+        switch manager.phase {
+        case .downloadFailed(.insufficientSpace(_, availableBytes: 5)): #expect(full && !fixture.site.requests.contains("main.bin"))
+        case .downloadFailed(.corruptChunk): #expect(!full && fixture.site.requests.filter { $0 == "main.bin" }.count <= 5)
+        default: Issue.record("\(manager.phase)")
+        }
+        #expect(store.isDownloaded && store.isOlder)
+        #expect(try Data(contentsOf: store.fileURL(for: "cai/main.bin")) == Data("old".utf8))
     }
 }

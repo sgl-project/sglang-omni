@@ -631,6 +631,7 @@ extension AppModel {
         switch aneModelManager.phase {
         case .ready, .downloaded, .compiling: true
         case .downloading, .downloadFailed: aneModelManager.store.isDownloaded  // the older version, while a new one comes
+        case .failed: aneModelManager.store.isCompiled  // the older version, back after the new one did not compile
         default: false
         }
     }
