@@ -110,6 +110,8 @@ from scripts.docs_review.visibility import find_visibility_issues
 
 # Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
 NEEDS_HUMAN_EXIT_CODE = 3
+# The fields of a question a person fills in; a question file with any of them set holds answers.
+ANSWER_FIELDS = ("decision", "decided_by", "note")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -981,8 +983,10 @@ def check_question_file(
             entries = None
     else:
         entries = []
+    # A note or a name typed before the decision is a person's work as much as the decision.
     is_answered = not isinstance(entries, list) or any(
-        not isinstance(entry, dict) or entry.get("decision") for entry in entries
+        not isinstance(entry, dict) or any(entry.get(name) for name in ANSWER_FIELDS)
+        for entry in entries
     )
     if missing:
         raise ValueError(

@@ -1855,3 +1855,59 @@ def test_replay_keeps_a_question_file_that_holds_an_answer(
         f"out of {out} first\n"
     )
     assert files_in(out) == before
+
+
+@pytest.mark.parametrize(
+    ("field", "typed"),
+    [("note", "the port line moved"), ("decided_by", "annotator-a")],
+)
+@pytest.mark.parametrize(
+    ("command", "name", "overwrite"),
+    [
+        ("rescore", QUESTIONS, "write over it"),
+        ("views", "model_only_undecided.json", "write over it or remove it"),
+    ],
+)
+def test_a_question_file_with_only_a_note_or_a_name_is_kept(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    typed: str,
+    command: str,
+    name: str,
+    overwrite: str,
+) -> None:
+    """A question file where a person had typed only a note, or only their name, before deciding used to count as unanswered, so rescore wrote over it and views wrote over it or removed it."""
+    cases_file, run = asking_run(tmp_path)
+    assert rescore_into(cases_file, run, tmp_path / "asked") == 0
+    questions = json.loads((tmp_path / "asked" / QUESTIONS).read_text(encoding="utf-8"))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / name).write_text(
+        json.dumps([{**questions[0], field: typed}, *questions[1:]], indent=2),
+        encoding="utf-8",
+    )
+    before = files_in(out)
+    capsys.readouterr()
+
+    exit_code = main(
+        [
+            command,
+            "--cases",
+            str(cases_file),
+            "--run",
+            str(run),
+            "--scoring",
+            "evidence-v2",
+            "--output-directory",
+            str(out),
+        ]
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == (
+        f"{out / name} holds answers, or cannot be read as questions, and "
+        f"{command} would {overwrite}; give it with --match-decisions and another "
+        f"--output-directory, or move it out of {out} first\n"
+    )
+    assert files_in(out) == before
