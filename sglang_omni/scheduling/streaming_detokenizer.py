@@ -95,8 +95,10 @@ class StreamingDetokenizeScheduler:
         pass
 
     def is_aborted_locked(self, request_id: str) -> bool:
-        return request_id in self.aborted_seen or (
-            self.in_flight_request_id == request_id and self.in_flight_aborted
+        return (
+            self.stopped
+            or request_id in self.aborted_seen
+            or (self.in_flight_request_id == request_id and self.in_flight_aborted)
         )
 
     def start(self) -> None:
@@ -121,7 +123,9 @@ class StreamingDetokenizeScheduler:
             else:
                 pass
             with self.state_lock:
-                if msg.request_id in self.aborted_seen:
+                if self.stopped:
+                    return
+                elif msg.request_id in self.aborted_seen:
                     continue
                 else:
                     pass
@@ -163,6 +167,8 @@ class StreamingDetokenizeScheduler:
         with self.state_lock:
             self.stopped = True
             self.is_running = False
+            self.request_states.clear()
+            self.done_seen.clear()
         self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
 
     def record_abort_locked(self, request_id: str) -> None:
@@ -301,14 +307,13 @@ class StreamingDetokenizeScheduler:
         is_streaming = bool(
             (request_state.payload.request.params or {}).get("stream", False)
         )
-        request_state.payload.data = self.build_result(
-            request_state.payload, is_streaming
-        )
+        result = self.build_result(request_state.payload, is_streaming)
         with self.state_lock:
             if self.is_aborted_locked(request_id):
                 return
             else:
                 pass
+            request_state.payload.data = result
             if leftover:
                 self.emit_text_delta(request_id, leftover)
             else:

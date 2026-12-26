@@ -8,6 +8,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+import pytest
+
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.streaming_detokenizer import (
@@ -335,6 +337,52 @@ def test_chunk_error_isolates_request_and_drops_subsequent_queued_chunks() -> No
     ]
     assert "req-bad" not in sched.request_states
     assert "req-bad" not in sched.done_seen
+
+
+@pytest.mark.parametrize("phase", ["decode", "result", "error"])
+def test_stop_during_detokenization_suppresses_late_output(phase: str) -> None:
+    """A callback finishing after shutdown must not publish a delta, result or error."""
+    callback_entered = threading.Event()
+    allow_finish = threading.Event()
+
+    class BlockingTokenizer(ByteTokenizer):
+        def decode(
+            self, token_ids: list[int], skip_special_tokens: bool = False
+        ) -> str:
+            callback_entered.set()
+            assert allow_finish.wait(timeout=5.0)
+            return super().decode(token_ids, skip_special_tokens)
+
+    def build_result(payload: StagePayload, is_streaming: bool) -> dict:
+        callback_entered.set()
+        assert allow_finish.wait(timeout=5.0)
+        if phase == "error":
+            raise ValueError("decoder failed during shutdown")
+        else:
+            return default_build_result(payload, is_streaming)
+
+    scheduler = StreamingDetokenizeScheduler(
+        tokenizer=BlockingTokenizer({1: b"late"}),
+        eos_token_id=None,
+        build_result=build_result,
+    )
+    payload = make_payload("request", stream=False)
+    if phase == "decode":
+        scheduler.inbox.put(IncomingMessage("request", "stream_chunk", FakeChunk(1)))
+    else:
+        scheduler.inbox.put(IncomingMessage("request", "new_request", payload))
+    worker = threading.Thread(target=scheduler.start, daemon=True)
+    worker.start()
+    try:
+        assert callback_entered.wait(timeout=2.0)
+        scheduler.stop()
+    finally:
+        allow_finish.set()
+        worker.join(timeout=2.0)
+    assert not worker.is_alive()
+    assert drain_outbox(scheduler) == []
+    assert payload.data == {"ok": True}
+    assert not scheduler.request_states
 
 
 def test_stop_before_start_exits_promptly() -> None:
