@@ -35,11 +35,13 @@ func labSteps(translator *i18n.Translator, input labViewStateInput, feature stri
 	polish := labStepViewState{Step: translator.X("Lab step", "Polish"), Title: shortModel(cmp.Or(model.LLM, missing))}
 	result := labStepViewState{Step: translator.T("Result"), Title: translator.T("Typed where you are"), Note: translator.T("Or a card")}
 	card := prefs.Features.ShowsCard(feature)
+	off, onlyInApps := labPolishOff(prefs, input.Groups, feature)
+	if off {
+		polish.Title, polish.Note = translator.T("Off"), translator.T("Typed as heard")
+	} else if onlyInApps {
+		polish.Title = translator.T("Only in some apps")
+	}
 	switch feature {
-	case hotkey.Transcribe:
-		if !prefs.Features.Transcribe.Enhance {
-			polish.Title = translator.T("Off")
-		}
 	case hotkey.Translate:
 		target := session.TranslateTarget(prefs, translator.Locale(), "")
 		result.Title = translator.T("Typed in %s", compose.LanguageName(target, translator.Locale()))
@@ -66,13 +68,18 @@ func labSteps(translator *i18n.Translator, input labViewStateInput, feature stri
 	if card {
 		result.Title, result.Note = translator.T("Shown in a card"), translator.T("Or typed where you are")
 	}
-	if feature != labTasks {
+	if feature != labTasks && !off {
 		instructions := feature
 		if feature == settings.HideMeetings {
 			instructions = labCorrection // the first list its page shows
 		}
-		layers := len(buildLabLayers(translator, labLayersInput{Settings: prefs, Feature: instructions}))
-		polish.Note = translator.N(layers, "%d layer", "%d layers", layers)
+		sent := 0
+		for _, layer := range buildLabLayers(translator, labLayersInput{Settings: prefs, Feature: instructions, Terms: input.Terms}) {
+			if !layer.Unsent {
+				sent++
+			}
+		}
+		polish.Note = translator.N(sent, "%d layer sent", "%d layers sent", sent)
 		if n := labRules(prefs, input.Groups, feature); n > 0 {
 			polish.Note = translator.T("%s, plus %s", polish.Note, translator.N(n, "%d app rule", "%d app rules", n))
 		}

@@ -4,6 +4,7 @@ package main
 // is sent, in the order compose and meeting build it.
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
@@ -68,7 +69,7 @@ type labLayersInput struct {
 
 func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLayerViewState {
 	prefs := input.Settings
-	off := translator.T("Off") // a switch only the settings file has
+	off := translator.T("Off")
 	var layers []labLayerViewState
 	add := func(layer labLayerViewState) {
 		layer.Text = strings.TrimSpace(layer.Text)
@@ -191,6 +192,16 @@ func labGroups(prefs settings.Settings, groups []appctx.Group, feature string) [
 		}
 	}
 	return out
+}
+
+// labPolishOff reports whether feature's instructions go nowhere, as AI
+// polish is off, and whether only the apps whose rule turns it on use them.
+func labPolishOff(prefs settings.Settings, groups []appctx.Group, feature string) (off, onlyInApps bool) {
+	if feature != hotkey.Transcribe || prefs.Features.Transcribe.Enhance {
+		return false, false
+	}
+	onlyInApps = slices.ContainsFunc(labGroups(prefs, groups, feature), func(group appctx.Group) bool { return group.TranscribeCleanup == appctx.CleanupOn })
+	return !onlyInApps, onlyInApps
 }
 
 // labMeetingRules are the instructions a meeting's correction or summary

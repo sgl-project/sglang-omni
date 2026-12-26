@@ -511,7 +511,6 @@
   "Longest caption in Subtitles": "字幕每条的最长时间",
   "Speech models left out of the menus": "不在菜单里显示的语音识别模型",
   "Speed-up models switched by hand": "手动开关过的加速模型",
-  "Basic clean-up for Transcribe": "转录的基础整理",
   "Clean up what you say to Ask": "整理对提问说的话",
   "Also copy the result to the clipboard": "同时把结果复制到剪贴板",
   "Send selected text and a copied picture together": "同时发送选中的文字和复制的图片",

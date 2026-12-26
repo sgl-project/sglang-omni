@@ -47,7 +47,11 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 				}
 			})
 		})
-		groupNote(c, i18n.T("Sent to the AI in this order, every time. Open one to read or change it."))
+		note := i18n.T("Sent to the AI in this order, every time. Open one to read or change it.")
+		if state.OnlyInApps {
+			note = i18n.T("AI polish is off. These are sent, in this order, only in the apps whose rule turns it on.")
+		}
+		groupNote(c, note)
 		if !local.full {
 			return
 		}

@@ -84,7 +84,7 @@ func customisedPopover(c *ui.Context, anchor ui.Element, items []featureCustomis
 }
 
 func polishTiming(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
-	structure, when := state.Structure, state.When.Value
+	cleanup, structure, when := state.Cleanup, state.Structure, state.When.Value
 	note := ""
 	for _, option := range state.When.Options {
 		if option.Label == when {
@@ -103,6 +103,12 @@ func polishTiming(c *ui.Context, state *featureCleanupViewState, actions feature
 			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
 			if segmentedSome(c.Key("tr-clean-when-sel"), &selected, options, nil, nil).Label(i18n.T("When it polishes")).Changed() {
 				actions.setFeatureCleanWhen(state.When.Options[selected].Value)
+			}
+		})
+	settingRow(c, "tr-cleanup", i18n.T("Voxt’s clean-up rules"),
+		i18n.T("Take out ums and false starts, and add punctuation. Turn them off to send only your own rules."), func() {
+			if toggle(c.Key("tr-cleanup-switch"), &cleanup).Label(i18n.T("Voxt’s clean-up rules")).Changed() {
+				actions.setFeatureCleanup(cleanup)
 			}
 		})
 	settingRow(c, "tr-structure", i18n.T("Paragraphs and lists"),

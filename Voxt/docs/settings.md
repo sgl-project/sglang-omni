@@ -307,7 +307,7 @@ And their own fields:
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `features.transcribe.enhance` | bool | `true` | AI polish |
-| `features.transcribe.cleanup` | bool | `true` | In this file only: Lab lists it once changed, and puts it back |
+| `features.transcribe.cleanup` | bool | `true` | | Lab → Transcribe → Polish → Voxt’s clean-up rules |
 | `features.transcribe.structure` | bool | `false` | Lab → Transcribe → Polish → Paragraphs and lists |
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Lab → Transcribe → Polish → When it polishes → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | Lab → Transcribe → Polish → When it polishes → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
@@ -502,7 +502,6 @@ These are only in the settings file: every setting taken out of the window is he
 | `features.translate.showCard` | Translate shows a card | `false` |
 | `features.rewrite.showCard` | Ask shows a card | `true` |
 | `features.strictShortcuts` | Strict shortcuts | `false` |
-| `features.transcribe.cleanup` | Basic clean-up for Transcribe | `true` |
 | `features.translate.cleanup` | Basic clean-up for Translate | `true` |
 | `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |
 | `features.rewrite.polishInstruction` | Polish what you say to Ask | `true` |

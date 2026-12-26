@@ -16,6 +16,7 @@ type featureActions interface {
 	openFeatureLanguageModels()
 	selectFeatureModel(feature, kind, id string)
 	setFeatureEnhance(on bool)
+	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
 	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)

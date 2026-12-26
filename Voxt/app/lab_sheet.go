@@ -71,7 +71,7 @@ func labTextSheet(c *ui.Context, state *labSheetViewState, local *labSheetUI, sa
 	if local.filled != state.ID {
 		local.filled, local.text, local.height = state.ID, state.Text, 0
 	}
-	sheetFrame(c, "lab-sheet", &local.open, &local.motion, state.Title, state.Sub, 560, func() {
+	sheetFrame(c, "lab-sheet", &local.open, &local.motion, state.Title, state.Sub, 760, func() {
 		sheetText(c, &local.text, state.Title, state.Placeholder, &local.height)
 	}, func() {
 		if state.CanRestore && sheetButton(c, ui.Button(c.Key("restore"), i18n.T("Restore Voxt’s version"))).Clicked() {
@@ -91,7 +91,7 @@ func labTextSheet(c *ui.Context, state *labSheetViewState, local *labSheetUI, sa
 // sheetText is a sheet's text field, whose corner makes it taller: *height is
 // what that came to, 0 for its own.
 func sheetText(c *ui.Context, text *string, label, placeholder string, height *float32) {
-	const least = 160
+	const least = 400
 	t := c.Theme()
 	k := tok(t)
 	ui.Box(c.Key("field")).Shrink(1).MinHeight(px(t, 80)).Height(px(t, max(*height, least))).Children(func() {

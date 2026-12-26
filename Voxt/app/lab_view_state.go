@@ -13,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -79,6 +80,7 @@ type labViewStateInput struct {
 	Models   map[string]labModels
 	Words    int
 	Groups   []appctx.Group
+	Terms    []store.Term
 	// SpeechContextUnused: every feature's speech model takes no hint.
 	SpeechContextUnused bool
 	// TaskFolder is where tasks work
@@ -254,6 +256,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		}
 		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("AI service"), models[feature].LLM)
 		if feature == hotkey.Transcribe {
+			add(!now.Transcribe.Cleanup, feature, "cleanup", "/lab-transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/lab-transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
 			add(now.Transcribe.Structure, feature, "structure", "/lab-transcribe", translator.T("Paragraphs and lists"), onOff(true))
 		}
@@ -281,7 +284,7 @@ func buildFeatureCustomised(translator *i18n.Translator, prefs settings.Settings
 	var items []featureCustomisedViewState
 	for _, change := range buildLabChanges(translator, prefs, nil) {
 		switch change.ID {
-		case "transcribe.when", "transcribe.structure":
+		case "transcribe.cleanup", "transcribe.when", "transcribe.structure":
 			items = append(items, featureCustomisedViewState{Text: change.Text})
 		case "transcribe.prompt":
 			what := translator.T("edited")
@@ -325,6 +328,8 @@ func revertLabChange(s *settings.Settings, id string) {
 		s.Features.EndWord = ""
 	case "when":
 		s.Features.Transcribe.SetCleanWhen(was.Features.Transcribe.CleanWhen())
+	case "cleanup":
+		s.Features.Transcribe.Cleanup = was.Features.Transcribe.Cleanup
 	case "structure":
 		s.Features.Transcribe.Structure = false
 	case "livespeakers":

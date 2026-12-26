@@ -98,7 +98,6 @@
   "When off, Voxt's read command stops working. Programs running under your account can still open Voxt's data files directly.": "关闭时，Voxt 的读取命令不能用，但这个账户下运行的程序仍然可以直接打开 Voxt 的数据文件",
   "Which entries": "导出哪些记录",
   "Which recordings": "导出哪些录音",
-  "Typed as heard": "按听到的内容输入",
   "History settings": "历史设置",
   "More about this entry": "这条记录的更多信息",
   "Feature": "功能",

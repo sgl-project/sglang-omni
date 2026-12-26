@@ -126,6 +126,13 @@ func labFeature(c *ui.Context, state *featureViewState, lab *labViewState, actio
 				}
 			})
 		case stepPolish:
+			if test.Off {
+				ui.Column(c).Gap(px(c.Theme(), sp2)).Shrink(0).Children(func() {
+					settingGroup(c, "", func() { polishSetting(c, &state.Models.Cleanup, nil, actions, local) })
+					groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
+				})
+				return
+			}
 			if state.Feature == labTranscribe {
 				settingGroup(c, "", func() { polishTiming(c, &state.Models.Cleanup, actions) })
 			}

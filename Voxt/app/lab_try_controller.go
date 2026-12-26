@@ -219,7 +219,10 @@ type labTestStateInput struct {
 // labTestViewState is a feature's instructions in Lab, and their test.
 type labTestViewState struct {
 	Layers []labLayerViewState `json:"layers"`
-	Models []string            `json:"models,omitempty"` // none: no AI service is set up
+	// Off: nothing is sent. OnlyInApps: it is, in the apps whose rule says so.
+	Off        bool     `json:"off,omitempty"`
+	OnlyInApps bool     `json:"only_in_apps,omitempty"`
+	Models     []string `json:"models,omitempty"` // none: no AI service is set up
 	// Apps are where the test is: any other app, then each app rule by name.
 	Apps       []string `json:"apps,omitempty"`
 	InputLabel string   `json:"input_label"`
@@ -238,6 +241,7 @@ func buildLabTestViewState(translator *i18n.Translator, input labTestStateInput)
 		CanRun:  len(input.Models) > 0 && !input.Test.running && strings.TrimSpace(input.Test.input) != "" && !input.Test.skipped[layerSaid],
 		Running: input.Test.running,
 	}
+	state.Off, state.OnlyInApps = labPolishOff(input.Layers.Settings, input.Layers.Groups, input.Feature)
 	if labMeetingTest(input.Feature) {
 		state.InputLabel = translator.T("The transcript")
 	}

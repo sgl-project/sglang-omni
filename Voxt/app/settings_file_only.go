@@ -48,7 +48,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"features.translate.showCard", translator.T("Translate shows a card"), "", &s.Features.Translate.ShowCard},
 		{"features.rewrite.showCard", translator.T("Ask shows a card"), "", &s.Features.Rewrite.ShowCard},
 		{"features.strictShortcuts", translator.T("Strict shortcuts"), "", &s.Features.StrictShortcuts},
-		{"features.transcribe.cleanup", translator.T("Basic clean-up for Transcribe"), "", &s.Features.Transcribe.Cleanup},
 		{"features.translate.cleanup", translator.T("Basic clean-up for Translate"), "", &s.Features.Translate.Cleanup},
 		{"features.rewrite.cleanup", translator.T("Clean up what you say to Ask"), "", &s.Features.Rewrite.Cleanup},
 		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Ask"), "", &s.Features.Rewrite.PolishInstruction},

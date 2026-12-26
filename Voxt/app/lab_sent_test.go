@@ -122,12 +122,18 @@ func TestLabOneDictionary(t *testing.T) {
 	}
 }
 
-// TestLabCountsTheLayersShown: the chain says as many layers as the list
-// under it has.
-func TestLabCountsTheLayersShown(t *testing.T) {
+// TestLabCountsTheLayersSent: the chain counts the layers that are sent, not
+// those the list marks as off or empty.
+func TestLabCountsTheLayersSent(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	for feature, list := range map[string]string{labTranscribe: labTranscribe, "translate": "translate", labAsk: labAsk, labMeeting: labCorrection} {
-		want := fmt.Sprintf("%d layers", len(a.labTestModel(list).Layers))
+		sent := 0
+		for _, layer := range a.labTestModel(list).Layers {
+			if !layer.Unsent {
+				sent++
+			}
+		}
+		want := fmt.Sprintf("%d layers sent", sent)
 		steps := labSteps(i18n.NewTranslator("en"), labViewStateInput{Settings: a.prefs}, feature, nil)
 		if steps[1].Note != want {
 			t.Errorf("%s: the chain says %q, the list has %s", feature, steps[1].Note, want)
