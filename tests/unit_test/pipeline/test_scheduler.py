@@ -7170,6 +7170,43 @@ def test_stage_output_cache_tracks_bytes_and_detaches() -> None:
     assert cache.current_bytes == 8
 
 
+def test_stop_before_start_does_not_restart_a_closed_scheduler() -> None:
+    """A delayed start entered the serving loop after the stage had released its resources."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = Mock()
+    scheduler.async_d2h_worker = None
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = set()
+    scheduler.event_loop_normal = Mock()
+
+    scheduler.stop()
+    scheduler.start()
+
+    scheduler.event_loop_normal.assert_not_called()
+    assert not scheduler.running
+
+
+def test_async_decode_skips_admission_when_receiving_stop() -> None:
+    """A stop received with a new request still let that request reach admission."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.inbox.put(IncomingMessage("new", "new_request", new_stage_payload("new")))
+    scheduler.inbox.put(IncomingMessage("", "stop"))
+    scheduler.process_input_requests = Mock(
+        side_effect=AssertionError("admitted after stop")
+    )
+
+    scheduler.event_loop_async_decode()
+
+    assert not scheduler.running
+    scheduler.process_input_requests.assert_not_called()
+
+
 def test_omni_scheduler_stop_runs_shutdown_callback_once() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
