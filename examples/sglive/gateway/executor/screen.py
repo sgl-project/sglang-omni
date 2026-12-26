@@ -56,6 +56,8 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
+SCROLL_WAIT_S = 10
 
 
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:

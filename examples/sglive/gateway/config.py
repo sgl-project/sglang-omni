@@ -153,7 +153,7 @@ class Settings(BaseModel):
     draft_steps: bool = option(
         True,
         "executor",
-        "write the next reply while a click settles, on a server of your own",
+        "write the next reply while a click settles",
     )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"

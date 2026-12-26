@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,12 @@ import (
 //
 //go:embed plugin/index.mjs
 var plugin []byte
+
+//go:embed plugin/computer.mjs
+var computerPlugin []byte
+
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
+var browserModules embed.FS
 
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
@@ -92,6 +99,13 @@ func (s *Session) open() error {
 		"cwd": s.cfg.Dir, "provider": provider, "model": model,
 		"approvalRequests": true, "capabilities": map[string]any{"userQuestions": true},
 	})
+	// The SDK can finish initialization even if a plugin failed to load.
+	// Check before resuming a conversation or sending any user text.
+	if err == nil && runtime.GOOS == "darwin" {
+		if reply, e := p.plugin(2*time.Second, "privacy", "", ""); e != nil || !reply.OK {
+			err = errors.New("task file protection is unavailable")
+		}
+	}
 	id := s.Snapshot().ID
 	switch {
 	case err != nil:
@@ -134,10 +148,14 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	args := append(slices.Clone(cfg.Command[1:]), "--profile", "sdk", "--patch", patch)
-	cmd := exec.Command(cfg.Command[0], args...)
+	command, desktop := desktopInvocation(cfg.Command)
+	args := append(slices.Clone(command[1:]), "--profile", "sdk", "--patch", patch)
+	cmd := exec.Command(command[0], args...)
 	cmd.Dir = cfg.Dir
 	cmd.Env = append(environ(cfg), startedBy+dir)
+	if desktop {
+		cmd.Env = append(cmd.Env, "ELECTRON_RUN_AS_NODE=1")
+	}
 	cmd.SysProcAttr = newSession() // keep task services separate from the user’s processes
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
@@ -190,9 +208,42 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return "", "", err
 	}
+	if runtime.GOOS == "darwin" {
+		if err := writePrivatePaths(dir); err != nil {
+			return dir, patch, err
+		}
+	}
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
 	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
+	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
+		// A missing optional module must not prevent ordinary tasks from starting.
+		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
+			// An incomplete module set disables only the optional browser import.
+			modules, err := browserModules.ReadDir("plugin")
+			if err != nil {
+				return dir, patch, err
+			}
+			for _, module := range modules {
+				data, err := browserModules.ReadFile("plugin/" + module.Name())
+				if err != nil {
+					return dir, patch, err
+				}
+				if err := os.WriteFile(filepath.Join(dir, module.Name()), data, 0600); err != nil {
+					return dir, patch, err
+				}
+			}
+			labels, err := json.Marshal(cfg.BrowserLabels)
+			if err != nil {
+				return dir, patch, err
+			}
+			cli, _ := json.Marshal(command)
+			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + ", browserLabels: " + string(labels) + "}\n"
+		}
+	}
+	// Keep the user's global skill catalog out of task prompts. Project
+	// skills still resolve from the task folder.
+	yml += "- id: skill-filesystem\n  config: {agentsHome: " + dir + "}\n"
 	if cfg.BaseURL != "" {
 		// The SDK profile already mounts llm-pi-ai. Add only this process's
 		// route. JSON quoting keeps the address and model inert in YAML.

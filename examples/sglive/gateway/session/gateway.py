@@ -149,6 +149,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Where the request being routed and the last dictated sentence are typed.
         self.request_target = self.typed_target = None
         self.confirmation_id = 0
+        self.held_confirmation_id: int = 0
         self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None
@@ -551,8 +552,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.silence_s = 0.0
             if self.listen_ahead:
                 self.listen_ahead.reset()
-        if self.executor:
-            self.executor.stopped.set()
+        executor, front = self.executor, self.front
+        if executor:
+            executor.stopped.set()
+        else:
+            pass
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
@@ -571,7 +575,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         ]
         for task in interrupted:
             task.cancel()
-        if active in interrupted:
+        if active in interrupted and reason != "disconnect":
             # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
@@ -587,8 +591,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         await asyncio.gather(*interrupted, return_exceptions=True)
         # A follow-up request may be about the page that is still opening.
-        if reason != "superseded" and self.executor and not DESKTOP:
-            await self.executor.stop_loading()
+        if (
+            reason != "superseded"
+            and not DESKTOP
+            and executor is not None
+            and self.executor is executor
+        ):
+            await executor.stop_loading()
+        else:
+            pass
         if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",
@@ -596,21 +607,38 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
-        if self.front and self.hooks.cancel_on_stop:
+        if (
+            self.executor is executor
+            and front is not None
+            and self.front is front
+            and self.hooks.cancel_on_stop
+        ):
             if self.front_response_id is None:
                 self.cancel_pending = reason != "superseded"
             else:
                 self.remember_cancelled_response(self.front_response_id)
                 self.cancel_pending = False
             await self.front_send({"type": "response.cancel"})
-        if cancelled_call_id is not None and self.front:
+        else:
+            pass
+        if cancelled_call_id is not None and front is not None and self.front is front:
             outcome = (
                 "Task superseded by a new request."
                 if reason == "superseded"
                 else f"Task stopped ({reason})."
             )
             await self.send_delegate_output(cancelled_call_id, outcome)
+        else:
+            pass
+        if self.executor is not executor:
+            return
+        else:
+            pass
         await self.hooks.on_stop(reason)
+        if self.executor is not executor:
+            return
+        else:
+            pass
         await self.broadcast(
             {
                 "type": "stopped",
