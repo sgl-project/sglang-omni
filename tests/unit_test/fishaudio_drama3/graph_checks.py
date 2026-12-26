@@ -378,6 +378,8 @@ def expected_prefill_bucket(
     ]
     if not fitting_buckets:
         return None
+    elif token_count < min(prefill_cuda_graph_token_counts):
+        return min(fitting_buckets)
     elif min(fitting_buckets) > PREFILL_CUDA_GRAPH_PADDING_FACTOR * token_count:
         return None
     else:

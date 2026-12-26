@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+from array import array
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -52,7 +53,7 @@ def build_sglang_voxtral_request(
     model: "VoxtralSGLangTTSModel",
     voice_embeddings: dict[str, torch.Tensor],
 ) -> VoxtralSGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     state = VoxtralTTSState.from_dict(payload.data)
@@ -73,7 +74,7 @@ def build_sglang_voxtral_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         eos_token_ids={eos_id},
         vocab_size=model.voxtral_config.text_config.vocab_size,

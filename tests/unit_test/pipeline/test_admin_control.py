@@ -15,11 +15,11 @@ from unittest import mock
 
 import pytest
 import torch
-from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
-from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.gc_controller import GCController
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
@@ -534,10 +534,10 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     scheduler.last_batch = None
     scheduler.cur_batch = None
     scheduler.enable_overlap = False
+    scheduler.inflight_steps = InflightSteps()
     scheduler.pp_size = 1
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.deferred_responses = DeferredResponses(
-        disaggregation_mode=DisaggregationMode.NULL,
         output_streamer=mock.Mock(),
         request_retirer=mock.Mock(),
         send_abort=mock.Mock(),
@@ -563,7 +563,7 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     )
     scheduler.draft_worker = None
     scheduler.invariant_checker = mock.Mock(spec=SchedulerInvariantChecker)
-    scheduler.gc_freezer = GCFreezer(freeze_on_idle_secs=0)
+    scheduler.gc_controller = GCController(freeze_on_idle_secs=0)
 
     with get_context().override_server_args():
         assert OmniScheduler.flush_cache_after_update(scheduler) is True
@@ -593,7 +593,7 @@ def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     scheduler.abort = lambda request_id, **_kwargs: aborted.append(request_id)
     scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.is_entry_rank = True
     scheduler.outbox = queue.Queue()
 
@@ -1665,7 +1665,7 @@ def build_bare_omni_cache_scheduler(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.inbox = queue.Queue()
     scheduler.active_request_ids = lambda: []  # type: ignore[method-assign]
     scheduler.is_fully_idle = lambda: idle  # type: ignore[method-assign]
@@ -2307,7 +2307,7 @@ def test_omni_scheduler_flush_refuses_aborted_running_request_build() -> None:
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.mark_request_finished_immediately = lambda rid, batch, include_finished: []  # type: ignore[method-assign]
     scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
     scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
     scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]
@@ -2373,7 +2373,7 @@ def test_omni_scheduler_flush_refuses_aborted_deferred_admission() -> None:
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.mark_request_finished_immediately = lambda rid, batch, include_finished: []  # type: ignore[method-assign]
     scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
     scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
     scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]

@@ -8,6 +8,7 @@ from types import MethodType
 from typing import TYPE_CHECKING
 
 import torch
+from sglang.srt.layers.qk_norm import apply_qk_norm
 from torch import nn
 
 from sglang_omni.platforms import current_platform
@@ -262,8 +263,6 @@ def build_c0_logit_ids(stop_token: int, device: torch.device) -> torch.Tensor:
 def forward_prepare_unfused_qk_norm(self, positions, hidden_states, forward_batch):
     # note (ratish): the attention forward passes forward_batch by keyword;
     # the unfused path reads nothing from it.
-    from sglang.srt.models.utils import apply_qk_norm
-
     qkv, _ = self.qkv_proj(hidden_states)
     q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
     q, k = apply_qk_norm(

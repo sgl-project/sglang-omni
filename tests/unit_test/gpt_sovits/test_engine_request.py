@@ -17,12 +17,12 @@ import pytest
 import torch
 from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.managers.schedule_batch import (
+from sglang.srt.managers.req_types import (
     FINISH_ABORT,
     FINISH_LENGTH,
     FINISH_MATCHED_TOKEN,
-    ScheduleBatch,
 )
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,

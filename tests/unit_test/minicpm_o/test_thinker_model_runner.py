@@ -18,7 +18,7 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsMetadata
-from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.sampling.sampling_params import SamplingParams
 
@@ -259,6 +259,7 @@ def test_each_verify_row_takes_its_request_length_penalty_and_suppress_set() -> 
 
     bare_runner().apply_speculative_verify_logits(
         logits_output,
+        SimpleNamespace(),
         [verify_request(2.0, None), verify_request(1.0, [suppressed_token_id])],
         rows_per_request,
     )

@@ -10,6 +10,7 @@ from sglang.kernels.ops.speculative.dspark.dspark_accept import (
     AcceptGreedy,
     SoftmaxTemp,
 )
+from sglang.srt.configs.model_execution import in_draft_model_scope
 from sglang.srt.lora.layers import unwrap_lora_layer
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -18,6 +19,7 @@ from sglang.srt.model_executor.model_runner import SamplingPrewarmResult
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.verify_accept import BlockAccept
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dflash_utils import build_speculative_verify_target_probs
@@ -29,9 +31,8 @@ from sglang.srt.speculative.dspark_components.dspark_draft import (
 )
 from sglang.srt.speculative.dspark_components.dspark_planner import VerifyWindow
 from sglang.srt.speculative.dspark_components.dspark_verify import (
-    AcceptOuts,
     TargetVerifyExecutor,
-    build_accept_outs,
+    build_block_accept,
 )
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
@@ -47,7 +48,6 @@ from sglang_omni.sampling.speculative_noise import (
 from sglang_omni.speculative.dspark_sampling import (
     compiled_sample_draft_block,
     compiled_verify_draft_block,
-    filter_min_p,
     prepare_seeded_batch,
     sample_draft_block,
     verify_draft_block,
@@ -61,14 +61,11 @@ class PublishLengths(Protocol):
     ) -> None: ...
 
 
-class GrammarBarrier(Protocol):
-    def __call__(self) -> None: ...
-
-
 class SeededDraftProposer(DraftBlockProposer):
     sample_block = staticmethod(sample_draft_block)
     step_state: tuple[torch.Tensor, torch.Tensor] | None = None
 
+    @in_draft_model_scope
     def propose(
         self,
         *,
@@ -94,7 +91,6 @@ class SeededDraftProposer(DraftBlockProposer):
             draft_input=draft_input,
             verify_window=verify_window,
             bs=bs,
-            device=device,
             embed_module=embeddings,
             draft_sampler=self._draft_sampler,
             sampling_info=sampling_info,
@@ -170,14 +166,15 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
         prefix_lens: torch.Tensor,
         draft_tokens: torch.Tensor,
         simulate_bonus_sampling_info: SamplingBatchInfo | None = None,
-    ) -> AcceptOuts:
+    ) -> BlockAccept:
         assert self.step_state is not None
         assert not folded_accept and layout is None and target_logits is not None
         assert draft_block.corrected_logits is not None
         assert simulate_bonus_sampling_info is None
         seeds, positions = self.step_state
 
-        if sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling:
+        facts = sampling_info.facts
+        if facts.truncates:
             probabilities = build_speculative_verify_target_probs(
                 next_token_logits=target_logits,
                 sampling_info=sampling_info,
@@ -192,13 +189,6 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
                 temperatures=sampling_info.temperatures,
                 rows_per_request=self.verify_num_draft_tokens,
             ).view(bs, self.verify_num_draft_tokens, -1)
-        if sampling_info.need_min_p_sampling:
-            probabilities = filter_min_p(
-                probabilities.view(bs, self.verify_num_draft_tokens, -1),
-                sampling_info.min_ps[:bs],
-            )
-        else:
-            pass
         uniforms, noise = seeded_verify_noise(
             seeds,
             positions,
@@ -216,7 +206,7 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
             uniforms,
             noise,
         )
-        if sampling_info.is_any_greedy:
+        if facts.any_greedy:
             # note (IcyDesert): top-k can break logit ties differently from the greedy argmax.
             greedy_accepted, greedy_bonus, _ = AcceptGreedy.execute(
                 candidates=verify_ids_2d,
@@ -227,7 +217,7 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
             bonus = torch.where(draft_block.greedy_mask, greedy_bonus, bonus)
         else:
             pass
-        return build_accept_outs(
+        return build_block_accept(
             correct_len=accepted,
             bonus=bonus,
             cap_trim_lens=torch.zeros_like(accepted),
@@ -302,9 +292,6 @@ class SeededDSparkWorker(DSparkWorkerV2):
             self.seeded_proposer.attach_draft_sampler(
                 self._draft_sampler
             )  # noqa: leading-underscore  # upstream spelling
-            self.seeded_proposer.deferred_draft_kv = (
-                self._proposer.deferred_draft_kv
-            )  # noqa: leading-underscore  # upstream spelling
         else:
             pass
 
@@ -350,7 +337,7 @@ class SeededDSparkWorker(DSparkWorkerV2):
                 anchors[:, 0].detach(),
                 head.markov_w1.weight,
                 head.markov_w2.weight,
-                temperatures[:batch_size],
+                temperatures,
                 noise.view_as(logits),
             )
 
@@ -366,18 +353,15 @@ class SeededDSparkWorker(DSparkWorkerV2):
             residual = torch.ones(
                 batch_size, head.vocab_size, device=self.device, dtype=torch.float32
             )
-            # note (IcyDesert): warm up both forms of target probabilities that verify_block receives: a view of flat softmax rows and a freshly allocated filtered distribution.
-            for target in (probabilities, probabilities.clone()):
-                self.seeded_verifier.verify_block(
-                    target, corrected, tokens, temperatures, uniforms, residual
-                )
+            self.seeded_verifier.verify_block(
+                probabilities, corrected, tokens, temperatures, uniforms, residual
+            )
         return result
 
     def forward_batch_generation(
         self,
         batch: ScheduleBatch,
         on_publish: PublishLengths | None = None,
-        grammar_barrier: GrammarBarrier | None = None,
         *,
         pp_proxy_tensors: PPProxyTensors | None = None,
     ) -> GenerationBatchResult:
@@ -386,18 +370,13 @@ class SeededDSparkWorker(DSparkWorkerV2):
             or batch.forward_mode.is_extend()
             or batch.is_extend_in_batch
             or batch.forward_mode.is_idle()
-            or batch.sampling_info.is_all_greedy
+            or batch.sampling_info.facts.all_greedy
             or all(
-                request.sampling_params.sampling_seed is None
-                and (
-                    request.sampling_params.min_p == 0.0
-                    or request.sampling_params.top_k == 1
-                )
-                for request in batch.reqs
+                request.sampling_params.sampling_seed is None for request in batch.reqs
             )
         ):
             return super().forward_batch_generation(
-                batch, on_publish, grammar_barrier, pp_proxy_tensors=pp_proxy_tensors
+                batch, on_publish, pp_proxy_tensors=pp_proxy_tensors
             )
         else:
             pass
@@ -413,10 +392,6 @@ class SeededDSparkWorker(DSparkWorkerV2):
             self._proposer,
             self._verify_executor,
         )  # noqa: leading-underscore  # upstream spelling
-        # note (IcyDesert): both proposers stage temperatures into the same sampler buffers.
-        self.seeded_proposer._staged_params_key = (
-            native_proposer._staged_params_key
-        )  # noqa: leading-underscore  # upstream spelling
         self._proposer, self._verify_executor = (
             self.seeded_proposer,
             self.seeded_verifier,
@@ -424,12 +399,9 @@ class SeededDSparkWorker(DSparkWorkerV2):
 
         try:
             return super().forward_batch_generation(
-                batch, on_publish, grammar_barrier, pp_proxy_tensors=pp_proxy_tensors
+                batch, on_publish, pp_proxy_tensors=pp_proxy_tensors
             )
         finally:
-            native_proposer._staged_params_key = (
-                self.seeded_proposer._staged_params_key
-            )  # noqa: leading-underscore  # upstream spelling
             self._proposer, self._verify_executor = (
                 native_proposer,
                 native_verifier,

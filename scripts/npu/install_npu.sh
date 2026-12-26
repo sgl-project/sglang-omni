@@ -287,12 +287,27 @@ except ImportError:
     )
 else:
     try:
+        from sgl_kernel_npu.operators.activation import swiglu  # noqa: F401
+        from sgl_kernel_npu.operators.attention import (  # noqa: F401
+            flash_attention_qlens,
+            paged_attention,
+        )
+        from sgl_kernel_npu.operators.attention.gdn import fused_gdn_gating  # noqa: F401
+        from sgl_kernel_npu.operators.mamba import causal_conv1d_fn  # noqa: F401
+        from sgl_kernel_npu.operators.mem_cache import (  # noqa: F401
+            reshape_and_cache,
+            scatter_nd_update_,
+            scatter_pa_kv_cache,
+        )
         from sgl_kernel_npu.operators.moe import moe_gating_top_k  # noqa: F401
+        from sgl_kernel_npu.operators.norm import add_rms_norm, rms_norm  # noqa: F401
+        from sgl_kernel_npu.operators.quant import dynamic_quant  # noqa: F401
+        from sgl_kernel_npu.operators.rope import mrope, rotary_mul  # noqa: F401
         from sgl_kernel_npu.operators.sample import row_argmax  # noqa: F401
     except ImportError:
         errors.append(
-            "sgl-kernel-npu lacks the operators package SGLang 1.0.0 imports. "
-            f"Install 2026.11.0.post8 or later from:\n    {SGL_KERNEL_NPU_URL}"
+            "sgl-kernel-npu lacks the operators SGLang imports. "
+            f"Install 2026.12.0.post3 or later from:\n    {SGL_KERNEL_NPU_URL}"
         )
 
 if torch is not None and torch_npu is not None:

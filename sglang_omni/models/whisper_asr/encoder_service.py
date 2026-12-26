@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.multimodal.modality import MultimodalInputFormat
 from transformers.models.whisper.feature_extraction_whisper import (
     WhisperFeatureExtractor,

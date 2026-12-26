@@ -10,8 +10,8 @@ from unittest.mock import Mock
 
 import pytest
 from sglang.srt.managers.io_struct import AbortReq
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import CacheAgnosticPolicy
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -28,6 +28,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, UpstreamAbortSender
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
+    order_queue,
     paired_requests,
 )
 
@@ -84,7 +85,7 @@ def test_priority_orders_all_waiting_pairs_before_capacity_admission(
 ) -> None:
     """Clipping before sorting hid a higher-priority pair behind the queue head."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     requests = paired_requests([128, 128], 10)
     for index, request in enumerate(requests):
         request.priority = index // 2
@@ -107,7 +108,7 @@ def test_random_order_and_request_cap_preserve_pairs_until_queue_drains(
 ) -> None:
     """Random sorting must see every waiting pair once before row-cap admission."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.policy = CacheAgnosticPolicy.RANDOM
+    order_queue(scheduler, policy="random", by_priority=False)
     shuffled_queues: list[list[Req]] = []
 
     def separate_pairs(waiting_queue: list[Req]) -> None:
@@ -115,7 +116,8 @@ def test_random_order_and_request_cap_preserve_pairs_until_queue_drains(
         waiting_queue[:] = waiting_queue[::-2] + waiting_queue[-2::-2]
 
     monkeypatch.setattr(
-        "sglang.srt.managers.schedule_policy.random.shuffle", separate_pairs
+        "sglang.srt.managers.schedule_policies.rankers.cache_agnostic.random.shuffle",
+        separate_pairs,
     )
     requests = paired_requests([128] * 3, 10)
     move(requests, scheduler.waiting_queue)
@@ -185,7 +187,9 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
         scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
         scheduler.waiting_queue.reorder(
-            scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+            scheduler.schedule_planner.calc_priority(
+                scheduler.waiting_queue, running_batch.reqs
+            )
         )
         assert PREFILL_SELECTION.get().admitted_rows == 0
         assert list(scheduler.waiting_queue) == requests
@@ -248,10 +252,10 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
         105.0,
     ]
     assert all(request.priority == requests[0].priority for request in requests)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     scheduler.waiting_queue.reorder(list(scheduler.waiting_queue)[::-1])
     scheduler.waiting_queue.reorder(
-        scheduler.policy.calc_priority(scheduler.waiting_queue)
+        scheduler.schedule_planner.calc_priority(scheduler.waiting_queue)
     )
     assert list(scheduler.waiting_queue) == requests
     monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "10")

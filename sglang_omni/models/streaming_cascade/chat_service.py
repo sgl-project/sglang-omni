@@ -502,6 +502,7 @@ async def stream_continued_call(
     wire: chat_encoding_adapters.ChatWireResponse = (
         chat_encoding_adapters.OPENAI_CHAT_WIRE
     ),
+    **stream_options: object,
 ) -> AsyncIterator[str]:
     """SGLang's streamed tool call parsing, which first reads the call that a continued assistant message opened and left open, so the completion streams as that call's arguments rather than as text; the cascade's openai_chat node sends such a message with required_call_opening."""
     final_message = request.messages[-1]
@@ -532,6 +533,7 @@ async def stream_continued_call(
         continuous_usage_stats=continuous_usage_stats,
         flush=flush,
         wire=wire,
+        **stream_options,
     ):
         yield chunk
 

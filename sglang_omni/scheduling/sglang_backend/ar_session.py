@@ -16,8 +16,12 @@ from sglang.srt.managers.io_struct import (
     SessionParams,
     TokenizedGenerateReqInput,
 )
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
@@ -625,10 +629,9 @@ class ARSessionBridge:
         )
         session = self.sessions[unit.session_identity.id]
         history_length = retained_history_length(native_session)
-        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
+        # note (ratish): the whole max_new_tokens is granted only while the prompt and the budget together fit max_req_len.
         history_capacity = (
             self.bridge_scheduler.max_req_len
-            + 1
             - len(adapter_request.origin_input_ids)
             - int(adapter_request.sampling_params.max_new_tokens or 0)
             - self.speculative_reserve_tokens
@@ -667,7 +670,7 @@ class ARSessionBridge:
             priority=adapter_request.priority,
             routing_key=adapter_request.routing_key,
             extra_key=adapter_request.extra_key,
-            cache_salt=adapter_request.cache_salt,
+            cache_salt=adapter_request._plain_cache_salt(),  # noqa: leading-underscore  # upstream spelling
             http_worker_ipc=adapter_request.http_worker_ipc,
             top_logprobs_num=adapter_request.logprob.top_logprobs_num,
             token_ids_logprob=adapter_request.logprob.token_ids_logprob,

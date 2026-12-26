@@ -10,11 +10,13 @@ from unittest.mock import Mock
 import pytest
 import tiktoken
 import torch
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import (
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
+from sglang.srt.managers.schedule_policies.rankers.cache_agnostic import FcfsRanker
+from sglang.srt.managers.scheduler_components.prefill_admission import (
     AddReqResult,
     PrefillAdder,
-    SchedulePolicy,
 )
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -42,7 +44,7 @@ from sglang_omni.models.yue2.scheduler import (
     PREFILL_SELECTION,
     PrefillSelection,
     Yue2PrefillAdder,
-    Yue2SchedulePolicy,
+    Yue2SchedulePlanner,
     Yue2Scheduler,
     paired_queue,
 )
@@ -154,14 +156,13 @@ def test_admission_never_splits_a_cfg_pair(builder: Yue2RequestBuilder) -> None:
         SimpleNamespace(omni_data=data, origin_input_ids=data.prefix, output_ids=[])
         for data in (single, guided, guided.cfg_uncond)
     ]
-    running = SimpleNamespace(reqs=[])
 
     def limit(allocatable: int, budget: int) -> int:
         stub = SimpleNamespace(
             get_num_allocatable_reqs=lambda running_count: allocatable,
             max_prefill_tokens=budget,
         )
-        return Yue2Scheduler.admission_limit(stub, queue, running)
+        return Yue2Scheduler.admission_limit(stub, queue, [])
 
     assert limit(2, 100000) == 1
     assert limit(3, 100000) == 3
@@ -220,9 +221,7 @@ def test_prefill_adder_admits_both_cfg_rows_or_neither(
 
 def sort_by_priority(queue: list) -> None:
     """Sort the queue as SGLang does on each step with priority scheduling on."""
-    SchedulePolicy._sort_by_priority_and_fcfs(  # noqa: leading-underscore  # upstream spelling
-        queue, 1
-    )
+    FcfsRanker(priority_sign=1).sort(queue, set())
 
 
 def test_cfg_twin_is_sorted_with_its_request_under_priority_scheduling(
@@ -251,19 +250,19 @@ def test_cfg_pairs_stay_together_when_the_policy_reorders_the_queue(
     queue = [*cfg_pair(builder, "a"), *cfg_pair(builder, "b")]
 
     def calc_priority(
-        policy, waiting, running_batch=None, processed_tokens=0, bootstrap_queue=()
+        planner, waiting, running_reqs=None, processed_tokens=0, bootstrap_queue=()
     ) -> list:
         rows = list(waiting)
         # An order random.shuffle can produce.
         return [rows[index] for index in (2, 0, 3, 1)]
 
-    monkeypatch.setattr(SchedulePolicy, "calc_priority", calc_priority)
-    ordered = object.__new__(Yue2SchedulePolicy).calc_priority(queue)
+    monkeypatch.setattr(SchedulePlanner, "calc_priority", calc_priority)
+    ordered = object.__new__(Yue2SchedulePlanner).calc_priority(queue)
     assert [req.rid for req in ordered] == ["b", "b-cfg", "a", "a-cfg"]
 
 
 def unsorted_priority(
-    policy, waiting, running_batch=None, processed_tokens=0, bootstrap_queue=()
+    planner, waiting, running_reqs=None, processed_tokens=0, bootstrap_queue=()
 ) -> list:
     return list(waiting)
 
@@ -276,8 +275,8 @@ def admission_scheduler(
     move(rows, scheduler.waiting_queue)
     scheduler.max_prefill_tokens = input_budget_tokens
     scheduler.get_num_allocatable_reqs = lambda running_count: allocatable_rows
-    scheduler.policy = object.__new__(Yue2SchedulePolicy)
-    scheduler.policy.scheduler = scheduler
+    scheduler.schedule_planner = object.__new__(Yue2SchedulePlanner)
+    scheduler.schedule_planner.scheduler = scheduler
     return scheduler
 
 
@@ -294,8 +293,8 @@ def test_cfg_twins_share_a_prefill_batch_at_every_queue_depth(
 
     def admit(scheduler: Yue2Scheduler, running_batch: ScheduleBatch) -> NextBatchPlan:
         scheduler.waiting_queue.reorder(
-            scheduler.policy.calc_priority(
-                scheduler.waiting_queue, running_batch, bootstrap_queue=[]
+            scheduler.schedule_planner.calc_priority(
+                scheduler.waiting_queue, running_batch.reqs, bootstrap_queue=[]
             )
         )
         adder = object.__new__(Yue2PrefillAdder)
@@ -312,7 +311,7 @@ def test_cfg_twins_share_a_prefill_batch_at_every_queue_depth(
         admitted.append(adder.can_run_list)
         return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
 
-    monkeypatch.setattr(SchedulePolicy, "calc_priority", unsorted_priority)
+    monkeypatch.setattr(SchedulePlanner, "calc_priority", unsorted_priority)
     monkeypatch.setattr(
         PrefillAdder,
         "add_one_req",
@@ -342,9 +341,9 @@ def test_retracting_one_cfg_row_requeues_the_pair(
     rows = cfg_pair(builder, "b")
     retracted = [rows[index] for index in retraction_order]
     batch = SimpleNamespace(
-        reqs=[single] + [row for row in rows if all(row is not r for r in retracted)],
-        release_req=Mock(),
+        reqs=[single] + [row for row in rows if all(row is not r for r in retracted)]
     )
+    running_row_ids = [id(row) for row in batch.reqs[1:]]
 
     def filter_batch(keep_indices: list[int]) -> None:
         batch.reqs = [batch.reqs[index] for index in keep_indices]
@@ -365,11 +364,9 @@ def test_retracting_one_cfg_row_requeues_the_pair(
         )
     assert [id(req) for req in scheduler.waiting_queue] == [id(req) for req in rows]
     assert [id(req) for req in batch.reqs] == [id(single)]
-    assert batch.release_req.call_count == 2 - len(retracted)
-    assert all(
-        call.args[2] is scheduler.request_retirer
-        for call in batch.release_req.call_args_list
-    )
+    assert [
+        id(call.args[0]) for call in scheduler.request_retirer.retract.call_args_list
+    ] == running_row_ids
 
 
 @pytest.mark.parametrize("client_abort", [True, False])
@@ -379,7 +376,7 @@ def test_retracted_row_with_an_aborted_twin(
     guided, twin = cfg_pair(builder, "b")
     twin.to_finish = object()
     guided.to_finish = object() if client_abort else None
-    batch = SimpleNamespace(reqs=[twin] if client_abort else [], release_req=Mock())
+    batch = SimpleNamespace(reqs=[twin] if client_abort else [])
 
     def filter_batch(keep_indices: list[int]) -> None:
         batch.reqs = [batch.reqs[index] for index in keep_indices]
@@ -415,13 +412,15 @@ def test_cfg_pair_above_the_prefill_budget_is_admitted_whole(
     def record_budget(
         scheduler: Yue2Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
-        scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+        scheduler.schedule_planner.calc_priority(
+            scheduler.waiting_queue, running_batch.reqs
+        )
         budgets.append(
             (scheduler.max_prefill_tokens, PREFILL_SELECTION.get().admitted_rows)
         )
         return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
 
-    monkeypatch.setattr(SchedulePolicy, "calc_priority", unsorted_priority)
+    monkeypatch.setattr(SchedulePlanner, "calc_priority", unsorted_priority)
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", record_budget)
     scheduler = admission_scheduler(rows, 16, pair_tokens - 1)
     scheduler.get_new_batch_prefill(SimpleNamespace(reqs=[]))

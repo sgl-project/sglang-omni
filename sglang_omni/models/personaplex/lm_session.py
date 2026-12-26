@@ -6,11 +6,12 @@ forwards; SGLang extends the retained history by the one position each unit lack
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass
 
 import torch
 from sentencepiece import SentencePieceProcessor
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS
@@ -145,7 +146,7 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         sglang_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=lm_sampling_params(
                 session.sampling,
                 max_new_tokens=max_new_tokens,

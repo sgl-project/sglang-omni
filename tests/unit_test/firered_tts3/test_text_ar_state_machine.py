@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN
+from sglang.srt.managers.req_types import FINISH_MATCHED_TOKEN
 from sglang.srt.managers.utils import GenerationBatchResult
 
 from sglang_omni.models.firered_tts3.model_runner import (

@@ -215,6 +215,17 @@ def test_zonos2_engine_builder_disables_chunked_prefill() -> None:
     assert resolution_result(server_args, "chunked_prefill_size") == 0
 
 
+def test_an_operator_fp8_override_is_refused_where_experts_cannot_use_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An FP8 override on XPU would quantize expert weights that the checkpoint never fills."""
+    monkeypatch.setattr(eb, "current_platform", XPUOmniPlatform())
+    with pytest.raises(ValueError, match="fp8 is not supported on xpu"):
+        Zonos2EngineBuilder().adjust_overrides(
+            {"cuda_graph_max_bs": 16, "quantization": "fp8"}
+        )
+
+
 def test_zonos2_engine_builder_declares_model_arch_override() -> None:
     assert Zonos2EngineBuilder.model_arch_override == "Zonos2SGLangModel"
     assert Zonos2EngineBuilder.model_arch_override == Zonos2SGLangModel.__name__

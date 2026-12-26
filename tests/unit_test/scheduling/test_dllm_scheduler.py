@@ -13,8 +13,8 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.dllm.config import DllmConfig
+from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.managers.req_types import BaseFinishReason
-from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -478,10 +478,11 @@ def test_abort_between_blocks_releases_cached_tokens(
     req.kv.kv_allocated_len = req.kv.kv_committed_len = 32
     pool.req_to_token[req.kv.req_pool_idx, :32] = allocator.alloc(32).int()
     req.extend_end = 32
-    scheduler.post_step(SimpleNamespace(reqs=[req], filter_batch=lambda **kwargs: None))
-    scheduler.aborted_request_ids = {req.rid}
-
     with get_context().override_server_args(page_size=1):
+        scheduler.post_step(
+            SimpleNamespace(reqs=[req], filter_batch=lambda **kwargs: None)
+        )
+        scheduler.aborted_request_ids = {req.rid}
         scheduler.drain_and_purge()
 
     assert scheduler.staging_queue == []

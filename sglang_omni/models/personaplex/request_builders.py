@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import math
+from array import array
 from dataclasses import dataclass
 from typing import TypedDict
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.personaplex.architecture import (
@@ -276,7 +277,7 @@ def build_lm_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=input_ids,
+        origin_input_ids=array("q", input_ids),
         sampling_params=lm_sampling_params(
             sampling, max_new_tokens=timeline.num_frames, vocab_size=vocab_size
         ),

@@ -60,7 +60,7 @@ Install the matching CPU SGLang build:
 ```bash
 git clone https://github.com/sgl-project/sglang ../sglang
 cd ../sglang
-git checkout v1.0.0
+git checkout v1.0.1
 
 cd python
 cp pyproject_cpu.toml pyproject.toml
@@ -95,9 +95,11 @@ suites:
 SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu -v
 ```
 
-> **`SGLANG_USE_CPU_ENGINE=1` is required at runtime.** Without it the platform
-> layer reports `device_type == "cpu"` while `is_cpu()` stays `False`, so code
-> that branches on the platform silently takes the accelerator path.
+> SGLang selects its CPU platform when it was installed from
+> `python/pyproject_cpu.toml` (the `sglang-cpu` distribution) or when
+> `SGLANG_USE_CPU_ENGINE=1` is set. Set the variable when SGLang came from
+> another install. Otherwise code that branches on the platform takes the
+> accelerator path.
 
 ### Audio decoding fails with `libtorchcodec_core*.so`
 

@@ -12,7 +12,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
@@ -148,7 +149,7 @@ def test_talker_decode_graph_writes_kv_and_scopes_paged_attention(
         token_to_kv_pool=pool,
         req_to_token_pool=None,
         page_size=2,
-        max_context_len=2,
+        max_kv_len=2,
         forward_metadata=SimpleNamespace(
             block_tables=torch.tensor([[0], [1]], dtype=torch.int32),
             seq_lens=sequence_lengths,
@@ -209,7 +210,7 @@ def test_npu_talker_graph_refreshes_page_rows_and_lengths() -> None:
         token_to_kv_pool=pool,
         req_to_token_pool=None,
         page_size=128,
-        max_context_len=4096,
+        max_kv_len=4096,
         forward_metadata=SimpleNamespace(block_tables=tables, seq_lens=lengths),
     )
     query = torch.randn(2, 12, 64, generator=generator).to(keys)
@@ -469,7 +470,7 @@ class TalkerSessionScheduler:
     def __init__(self) -> None:
         self.req_to_token_pool = ReqToTokenPool(
             size=1,
-            max_context_len=TALKER_CONTEXT_LENGTH,
+            row_width=TALKER_CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )

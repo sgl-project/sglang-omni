@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 import torch
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.platforms import current_platform
@@ -20,6 +21,12 @@ else:
     pass
 
 VOCAB_SIZE = 3072
+
+
+@pytest.fixture(autouse=True)
+def published_config() -> Iterator[None]:
+    with get_context().override_server_args(enable_deterministic_inference=False):
+        yield
 
 
 def req(seed, request_id="req"):
@@ -37,15 +44,14 @@ def seed_runner() -> ModelRunner:
     return runner
 
 
-def make_fb(sampling_seed=None, *, top_p=False, top_k=False, min_p=False, device="cpu"):
+def make_fb(
+    sampling_seeds=None, *, top_p=False, top_k=False, min_p=False, device="cpu"
+):
     return SimpleNamespace(
         sampling_info=SimpleNamespace(
             device=device,
-            sampling_seed=sampling_seed,
-            rows_with_seed=None,
-            need_top_p_sampling=top_p,
-            need_top_k_sampling=top_k,
-            need_min_p_sampling=min_p,
+            sampling_seeds=sampling_seeds,
+            facts=SamplingFacts(need_top_p=top_p, need_top_k=top_k, need_min_p=min_p),
         )
     )
 
@@ -57,31 +63,26 @@ def test_installs_per_row_seeds_and_noops_without_one():
     fb = make_fb()
     requests = [req(42, "seeded"), req(None, "unseeded")]
     runner.install_sampling_seeds(fb, requests)
-    ss = fb.sampling_info.sampling_seed
+    ss = fb.sampling_info.sampling_seeds
     assert isinstance(ss, torch.Tensor) and ss.dtype == torch.long
     assert int(ss[0]) == 42 and ss.shape == (2,)
     assert int(ss[1]) == derive_sampling_seed("sglang-omni-unseeded-row", "unseeded")
+    assert fb.sampling_info.facts.seeded
     assert requests[1].data.req.sampling_params.sampling_seed is None
     # no seed anywhere -> left unseeded (preserves random sampling)
     fb2 = make_fb()
     runner.install_sampling_seeds(fb2, [req(None), req(None)])
-    assert fb2.sampling_info.sampling_seed is None
+    assert fb2.sampling_info.sampling_seeds is None
 
 
-def test_does_not_clobber_subclass_installed_seed():
+@pytest.mark.parametrize("min_p", [False, True])
+def test_keeps_the_seeds_of_deterministic_inference(min_p: bool) -> None:
     runner = seed_runner()
-    preset = torch.tensor([1, 2, 3])
-    fb = make_fb(sampling_seed=preset)
-    runner.install_sampling_seeds(fb, [req(42), req(42), req(42)])
-    assert fb.sampling_info.sampling_seed is preset
-
-
-def test_keeps_a_preinstalled_seed_on_a_min_p_batch():
-    runner = seed_runner()
-    preset = torch.tensor([1, 2])
-    fb = make_fb(sampling_seed=preset, min_p=True)
-    runner.install_sampling_seeds(fb, [req(42), req(42)])
-    assert fb.sampling_info.sampling_seed is preset
+    preset = torch.tensor([42, 42])
+    fb = make_fb(sampling_seeds=preset, min_p=min_p)
+    with get_context().override_server_args(enable_deterministic_inference=True):
+        runner.install_sampling_seeds(fb, [req(42), req(None)])
+    assert fb.sampling_info.sampling_seeds is preset
 
 
 def test_installs_seeds_on_a_min_p_batch():
@@ -89,7 +90,7 @@ def test_installs_seeds_on_a_min_p_batch():
     runner = seed_runner()
     fb = make_fb(min_p=True)
     runner.install_sampling_seeds(fb, [req(42, "seeded"), req(None, "min_p")])
-    assert fb.sampling_info.sampling_seed.tolist() == [
+    assert fb.sampling_info.sampling_seeds.tolist() == [
         42,
         derive_sampling_seed("sglang-omni-unseeded-row", "min_p"),
     ]
@@ -100,7 +101,7 @@ def test_installs_seeded_top_k_and_top_p_on_flashinfer() -> None:
     fb = make_fb(top_p=True, top_k=True)
     with get_context().override_server_args(sampling_backend="flashinfer"):
         runner.install_sampling_seeds(fb, [req(42)])
-    assert int(fb.sampling_info.sampling_seed[0]) == 42
+    assert int(fb.sampling_info.sampling_seeds[0]) == 42
 
 
 def test_reuses_seed_tensor_while_batch_is_unchanged() -> None:
@@ -110,7 +111,7 @@ def test_reuses_seed_tensor_while_batch_is_unchanged() -> None:
     runner.install_sampling_seeds(fb, requests)
     fb_next = make_fb()
     runner.install_sampling_seeds(fb_next, requests)
-    assert fb_next.sampling_info.sampling_seed is fb.sampling_info.sampling_seed
+    assert fb_next.sampling_info.sampling_seeds is fb.sampling_info.sampling_seeds
 
 
 def test_reuses_seed_tensor_after_normalizing_an_out_of_range_seed() -> None:
@@ -118,13 +119,13 @@ def test_reuses_seed_tensor_after_normalizing_an_out_of_range_seed() -> None:
     requests = [req(-1, "negative"), req(1 << 40, "wide")]
     fb = make_fb()
     runner.install_sampling_seeds(fb, requests)
-    assert fb.sampling_info.sampling_seed.tolist() == [
+    assert fb.sampling_info.sampling_seeds.tolist() == [
         resolve_row_seed(-1),
         resolve_row_seed(1 << 40),
     ]
     fb_next = make_fb()
     runner.install_sampling_seeds(fb_next, requests)
-    assert fb_next.sampling_info.sampling_seed is fb.sampling_info.sampling_seed
+    assert fb_next.sampling_info.sampling_seeds is fb.sampling_info.sampling_seeds
 
 
 def test_rebuilds_seed_tensor_when_batch_changes() -> None:
@@ -133,7 +134,7 @@ def test_rebuilds_seed_tensor_when_batch_changes() -> None:
     runner.install_sampling_seeds(make_fb(), [first, second])
     fb = make_fb()
     runner.install_sampling_seeds(fb, [second])
-    assert fb.sampling_info.sampling_seed.tolist() == [7]
+    assert fb.sampling_info.sampling_seeds.tolist() == [7]
 
 
 @pytest.mark.accelerator
@@ -144,47 +145,39 @@ def test_installs_cuda_seeds_without_a_host_wait() -> None:
     torch.cuda._sleep(1_000_000_000)  # noqa: leading-underscore  # upstream name
     runner.install_sampling_seeds(fb, [req(42, "seeded"), req(None, "unseeded")])
     assert not torch.cuda.current_stream().query()
-    assert fb.sampling_info.sampling_seed.tolist() == [
+    assert fb.sampling_info.sampling_seeds.tolist() == [
         42,
         derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
     ]
 
 
-def test_replaces_seeds_the_batch_builder_filled() -> None:
-    """Seeds the batch builder filled give way to masked user seeds and rank-shared unseeded seeds."""
-    seeds_by_rank = []
-    for filler_seed in (11, 12):
-        requests = [req(-1, "negative"), req(1 << 40, "wide"), req(None, "unseeded")]
-        forward_batch = SimpleNamespace(
-            sampling_info=SamplingBatchInfo(
-                temperatures=torch.full((3, 1), 0.9),
-                top_ps=torch.ones(3),
-                top_ks=torch.full((3,), 50, dtype=torch.int32),
-                min_ps=torch.zeros(3),
-                is_all_greedy=False,
-                is_any_greedy=False,
-                need_top_p_sampling=False,
-                need_top_k_sampling=True,
-                need_min_p_sampling=False,
-                vocab_size=VOCAB_SIZE,
-                sampling_seed=torch.tensor(
-                    [-1, 1 << 40, filler_seed], dtype=torch.long
-                ),
-                rows_with_seed=[True, True, False],
-                device="cpu",
-            )
+def test_replaces_the_seeds_of_the_batch() -> None:
+    """The batch seeds every unseeded row with 0, so two of them would draw the same tokens."""
+    requests = [
+        req(-1, "negative"),
+        req(1 << 40, "wide"),
+        req(None, "first"),
+        req(None, "second"),
+    ]
+    forward_batch = SimpleNamespace(
+        sampling_info=SamplingBatchInfo(
+            vocab_size=VOCAB_SIZE,
+            device="cpu",
+            temperatures=torch.full((4, 1), 0.9),
+            top_ps=torch.ones(4),
+            top_ks=torch.full((4,), 50, dtype=torch.int32),
+            min_ps=torch.zeros(4),
+            sampling_seeds=torch.tensor([-1, 1 << 40, 0, 0], dtype=torch.long),
+            facts=SamplingFacts(need_top_k=True, seeded=True),
         )
-        seed_runner().install_sampling_seeds(forward_batch, requests)
-        seeds_by_rank.append(forward_batch.sampling_info.sampling_seed.tolist())
-    assert (
-        seeds_by_rank[0]
-        == seeds_by_rank[1]
-        == [
-            resolve_row_seed(-1),
-            resolve_row_seed(1 << 40),
-            derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
-        ]
     )
+    seed_runner().install_sampling_seeds(forward_batch, requests)
+    assert forward_batch.sampling_info.sampling_seeds.tolist() == [
+        resolve_row_seed(-1),
+        resolve_row_seed(1 << 40),
+        derive_sampling_seed("sglang-omni-unseeded-row", "first"),
+        derive_sampling_seed("sglang-omni-unseeded-row", "second"),
+    ]
 
 
 @pytest.mark.accelerator

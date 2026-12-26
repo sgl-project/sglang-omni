@@ -352,6 +352,34 @@ def test_verify_guard_resumes_a_retracted_request_and_skips_other_rows() -> None
     assert torch.isfinite(logits[1]).all()
 
 
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="pins host memory")
+def test_a_draft_verify_blocks_the_loop_of_a_guarded_request_only() -> None:
+    """The guard is the runner's only verify hook, so a runner that stops opting in lets a draft loop."""
+    runner = TranslationRunner(
+        SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None)), None
+    )
+    runner.verify_loop_guard = VerifyLoopGuard(2, frozenset(), "cuda")
+    slots = torch.tensor([1, 0], device="cuda")
+    newest = torch.tensor([4, 4], device="cuda")
+    runner.verify_loop_guard.restart(slots, [[4] * 3, [4] * 3], newest)
+    logits = torch.zeros(2, 8, device="cuda")
+
+    assert runner.speculative_verify_takes_logits_hooks
+    runner.apply_speculative_verify_logits(
+        LogitsProcessorOutput(next_token_logits=logits),
+        SimpleNamespace(req_pool_indices=slots, input_ids=newest),
+        [
+            SimpleNamespace(data=SimpleNamespace(guard_repetition=is_guarded))
+            for is_guarded in (True, False)
+        ],
+        1,
+    )
+
+    assert logits[0, 4] == -torch.inf
+    assert torch.isfinite(logits[1]).all()
+
+
 def test_bundled_mtp_layer_becomes_the_draft(tmp_path: Path) -> None:
     engine = TranslationEngine()
     engine.checkpoint_dir = str(tmp_path)
@@ -628,7 +656,9 @@ def test_dense_omni_decode_graphs_and_admission(
     engine.adjust_overrides(overrides)
     normalize_decode_cuda_graph_overrides(overrides)
     limit = overrides["max_running_requests"]
-    server = ServerArgs(model_path=str(tmp_path), device="cuda", **overrides)
+    server = ServerArgs(
+        model_path=str(tmp_path), device="cuda", moe_a2a_backend="none", **overrides
+    )
     parse_cuda_graph_config(server)
     engine.validate_before_infrastructure(server)
     decode = resolved_view(server).cuda_graph_config.decode
@@ -716,7 +746,9 @@ def test_subtitle_decode_replay_preserves_admission(
     original = overrides["cuda_graph_bs"]
     engine.adjust_overrides(overrides)
     normalize_decode_cuda_graph_overrides(overrides)
-    server = ServerArgs(model_path=str(checkpoint), device="cuda", **overrides)
+    server = ServerArgs(
+        model_path=str(checkpoint), device="cuda", moe_a2a_backend="none", **overrides
+    )
     parse_cuda_graph_config(server)
     engine.validate_before_infrastructure(server)
     engine.result = TranslationResult(processor)

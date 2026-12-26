@@ -13,8 +13,9 @@ from sglang.srt.arg_groups.model_override_base import (
     resolved_view,
 )
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -182,7 +183,7 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
         )
         req_to_token_pool = ReqToTokenPool(
             size=max_running_requests,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )
@@ -197,8 +198,8 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
         scheduler = object.__new__(OmniScheduler)
         scheduler.disaggregation_mode = DisaggregationMode.NULL
         scheduler.max_new_tokens_limit = None
-        scheduler.max_req_len = CONTEXT_LENGTH - 1
-        scheduler.max_req_input_len = CONTEXT_LENGTH - 2
+        scheduler.max_req_len = CONTEXT_LENGTH
+        scheduler.max_req_input_len = CONTEXT_LENGTH - 3
         scheduler.max_total_num_tokens = max_total_tokens
         scheduler.kv_shard_widening = 1
         scheduler.page_size = page_size

@@ -140,6 +140,8 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             "enable_torch_compile": False,
             "mem_fraction_static": self.mem_fraction_static,
             "max_prefill_tokens": 4096,
+            # note (ratish): SGLang raises max_prefill_tokens to a larger chunk size, and its default chunk on an 80 GB card is 8192.
+            "chunked_prefill_size": 4096,
             "sampling_backend": (
                 "flashinfer" if current_platform.is_cuda() else "pytorch"
             ),
@@ -256,6 +258,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE
 
         model_worker.model_runner.model_config.vocab_size = TOTAL_VOCAB_SIZE
+        model_worker.model_runner.model_config.token_id_vocab_size = TOTAL_VOCAB_SIZE
 
         model = model_worker.model_runner.model
         if current_platform.is_cpu():

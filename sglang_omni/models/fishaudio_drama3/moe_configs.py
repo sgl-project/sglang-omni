@@ -15,7 +15,7 @@ from sglang.srt.layers.moe.moe_runner.triton_utils import fused_moe_triton_confi
 logger = logging.getLogger(__name__)
 
 DEVICE_NAME = "NVIDIA H100 80GB HBM3"
-TRITON_VERSION = "3.8.0"
+TRITON_VERSION = "3.9.0"
 # note (Wenyao Gao): (E, N, dtype, block_n, block_k) as sglang's get_moe_configs
 # receives them.
 EXPERT_SHAPE = (256, 512, "fp8_w8a8", 128, 128)
@@ -45,9 +45,10 @@ def tuned_tile(block_size_m: int, group_size_m: int) -> dict[str, int]:
 
 
 # note (Wenyao Gao): tuned with sglang's fused_moe_triton tuning script on one H100
-# 80GB HBM3 under Triton 3.8.0; keys are token counts M. Decode runs one token per
-# running request (up to 64 at concurrency 64); a prefill runs every prompt token of
-# its batch (about 200 at concurrency 16, 500 to 1,000 at concurrency 64).
+# 80GB HBM3 under Triton 3.8.0 and searched again at 16, 64, 256 and 1024 under 3.9.0,
+# where these tiles stay within 1% of the best; keys are token counts M. Decode runs
+# one token per running request (up to 64 at concurrency 64); a prefill runs every
+# prompt token of its batch (about 200 at concurrency 16, 500 to 1,000 at concurrency 64).
 TUNED_CONFIGS: dict[int, dict[str, int]] = {
     8: tuned_tile(16, 64),
     16: tuned_tile(16, 64),
@@ -82,6 +83,7 @@ def get_moe_configs(
     block_k: int | None = 0,
     per_channel_quant: bool = False,
     down_moe: bool = False,
+    reuse_up_config: bool = True,
 ) -> dict[int, dict[str, int]] | None:
     """sglang's get_moe_configs, returning CONFIGS for the Drama 3 expert shape. A
     down_moe lookup of that shape still reads sglang's files first; without a
@@ -102,6 +104,7 @@ def get_moe_configs(
             block_k,
             per_channel_quant=per_channel_quant,
             down_moe=down_moe,
+            reuse_up_config=reuse_up_config,
         )
 
 

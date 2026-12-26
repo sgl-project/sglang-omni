@@ -16,14 +16,12 @@ from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     prepare_mm_inputs,
 )
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-)
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.model_loader.auto_loader import WeightsMapper
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
-from sglang.srt.models.utils import WeightsMapper
+from sglang.srt.multimodal.modality import Modality
 
 from sglang_omni.models.nemotron_transcribe.checkpoint_contract import (
     classify_checkpoint_name,
@@ -93,6 +91,12 @@ class NemotronTranscribeForConditionalGeneration(nn.Module):
 
     def set_embed_and_head(self, embed: torch.Tensor, head: torch.Tensor) -> None:
         self.language_model.set_embed_and_head(embed, head)
+
+    def precompile_kernels_after_loading(self) -> None:
+        self.language_model.precompile_kernels_after_loading()
+
+    def prepare_before_cuda_graph_capture(self, model_runner: ModelRunner) -> None:
+        self.language_model.prepare_before_cuda_graph_capture(model_runner)
 
     def pad_input_ids(
         self, input_ids: list[int], mm_inputs: MultimodalInputs

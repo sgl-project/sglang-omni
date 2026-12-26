@@ -9,14 +9,12 @@ import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers import scheduler as upstream_scheduler
-from sglang.srt.managers.schedule_batch import (
-    FINISH_LENGTH,
-    Req,
-    ReqKvInfo,
-    ScheduleBatch,
-)
-from sglang.srt.managers.schedule_policy import SchedulePolicy
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler_components.dp_attn import SchedulerDPAttnAdapter
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.new_token_ratio_tracker import (
     NewTokenRatioTracker,
 )
@@ -36,6 +34,7 @@ from sglang.srt.model_executor.model_runner_components.ngram_embedding_manager i
 )
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -64,7 +63,6 @@ SHORT_HISTORY_IDS = list(range(1, PAGE_SIZE - 3))
 @pytest.fixture
 def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     parallel = SimpleNamespace(pp_max_micro_batch_size=64)
-    monkeypatch.setattr(omni_scheduler, "get_parallel", lambda: parallel)
     monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: parallel)
     monkeypatch.setattr(omni_scheduler, "_emit_event", lambda **kwargs: None)
     with get_context().override_server_args(page_size=PAGE_SIZE):
@@ -89,7 +87,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         )
         request_pool = ReqToTokenPool(
             size=4,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )
@@ -108,13 +106,18 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.page_size = PAGE_SIZE
         session_scheduler.req_to_token_pool = request_pool
         session_scheduler.token_to_kv_pool_allocator = allocator
+        session_scheduler.sampling_params_pool = SamplingParamsPool(
+            num_rows=request_pool.req_to_token.shape[0],
+            vocab_size=VOCAB_SIZE,
+            device="cpu",
+        )
         session_scheduler.tree_cache = tree_cache
         session_scheduler.session_controller = SessionController(tree_cache)
-        session_scheduler.policy = SchedulePolicy(
+        session_scheduler.schedule_planner = SchedulePlanner(
             "fcfs", tree_cache, False, False, False
         )
         session_scheduler.max_running_requests = 4
-        session_scheduler.max_req_len = CONTEXT_LENGTH - 1
+        session_scheduler.max_req_len = CONTEXT_LENGTH
         session_scheduler.max_prefill_tokens = CONTEXT_LENGTH
         session_scheduler.chunked_prefill_size = None
         session_scheduler.model_config = DenseModelConfig(
@@ -197,7 +200,6 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             tree_cache=tree_cache,
             offload_tags=set(),
             model_config=session_scheduler.model_config,
-            enable_overlap=False,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             get_require_mlp_sync=lambda: False,
         )
@@ -232,6 +234,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             beam_coordinator=session_scheduler.beam_coordinator,
             hisparse_coordinator=None,
             uocr_runtime=None,
+            sampling_params_pool=SimpleNamespace(release=lambda req: None),
             send_abort_output=lambda abort_request, request: None,
             stream_output=lambda *arguments, **options: None,
         )
@@ -242,7 +245,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             _get_num_pending_tokens=lambda chunk_deduct: 0
         )
         session_scheduler.previous_pending_decode = None
-        session_scheduler.result_queue = deque()
+        session_scheduler.inflight_steps = InflightSteps()
         session_scheduler.session_bridge = ARSessionBridge(
             session_scheduler, ARSessionAdapter()
         )

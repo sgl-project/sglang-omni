@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
@@ -152,18 +152,20 @@ def test_dflash_draft_keeps_its_own_architecture(
     write_dflash_checkpoint(draft)
     draft_copies: list[Path] = []
     draft_configs: list[dict[str, JsonValue]] = []
+    requested_overrides: list[dict[str, JsonValue]] = []
 
     class InfrastructureReached(Exception):
         pass
 
     def server_args(
         model_path: str, context_length: int | None, **overrides: JsonValue
-    ) -> dict[str, JsonValue]:
+    ) -> MagicMock:
         # note (wilsonzheng0327): SGLang refuses DFLASH on a CPU device, so record what the stage asks for.
+        requested_overrides.append(overrides)
         draft_copy = Path(str(overrides["speculative_draft_model_path"]))
         draft_copies.append(draft_copy)
         draft_configs.append(json.loads((draft_copy / "config.json").read_text()))
-        return overrides
+        return MagicMock()
 
     infrastructure = Mock(side_effect=InfrastructureReached)
     monkeypatch.setattr(stages, "build_sglang_server_args", server_args)
@@ -187,7 +189,7 @@ def test_dflash_draft_keeps_its_own_architecture(
         stages.create_thinker_executor(
             **resolve_stage_factory_args(pipeline.stage_named("thinker"), pipeline)
         )
-    server_overrides = infrastructure.call_args.args[0]
+    [server_overrides] = requested_overrides
     assert "json_model_override_args" not in server_overrides
     assert server_overrides["speculative_algorithm"] == "DFLASH"
     assert server_overrides["disable_overlap_schedule"] is True
@@ -222,7 +224,7 @@ def test_dflash_admission_refuses_a_seed_the_verify_would_ignore(
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages,
         "create_sglang_infrastructure",
@@ -315,7 +317,7 @@ def test_speculative_thinker_applies_repetition_penalty_in_verify_on_cuda(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
     monkeypatch.setattr(stages.current_platform, "is_cuda", lambda: is_cuda)
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages,
         "create_sglang_infrastructure",
@@ -381,7 +383,7 @@ def test_overlapped_draft_reaches_the_scheduler_with_its_synchronous_threshold(
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     infrastructure = Mock(
         return_value=(
             Mock(gpu_id=0),

@@ -19,7 +19,7 @@ from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload im
     is_offload_placeholder,
 )
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_components import (
-    RESIDENCY_LIFETIME_FORWARD,
+    RESIDENCY_LIFETIME_STAGE,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages.base import PipelineStage
@@ -63,7 +63,7 @@ def estimate_additional_layer_weight_bytes(
 
     # note (Wes): The current group and the next prefetched group can overlap.
     max_live_layers = 2 * offload_manager.prefetch_size
-    if offload_manager.residency_lifetime == RESIDENCY_LIFETIME_FORWARD:
+    if offload_manager.residency_lifetime == RESIDENCY_LIFETIME_STAGE:
         max_live_layers += offload_manager.resident_layers
     else:
         pass

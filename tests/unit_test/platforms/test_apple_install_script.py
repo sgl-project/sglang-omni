@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 INSTALLER = Path(__file__).resolve().parents[3] / "install.sh"
-RELEASE = "v1.0.0"
+RELEASE = "v1.0.1"
 
 
 def git(repo: Path, *args: str, check: bool = True):

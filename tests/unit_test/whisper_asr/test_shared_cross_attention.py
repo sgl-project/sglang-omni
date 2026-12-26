@@ -28,12 +28,12 @@ import sglang_omni.model_runner.base as model_runner_base
 import sglang_omni.models.whisper_asr.shared_cross_attention_descriptors as descriptors_module
 import sglang_omni.platforms as omni_platforms
 from sglang_omni.config.runtime import resolve_stage_factory_args
-from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.whisper_asr.config import (
     WhisperASRFactoryArgs,
     WhisperASRPipelineConfig,
 )
 from sglang_omni.models.whisper_asr.engine_builder import WhisperASREngineBuilder
+from sglang_omni.models.whisper_asr.model_runner import WhisperModelRunner
 from sglang_omni.models.whisper_asr.sglang_model import (
     WhisperForConditionalGeneration,
     WhisperModel,
@@ -94,6 +94,7 @@ class UnsupportedBackend:
 class FakeGenerationConfig:
     no_timestamps_token_id: int
     lang_to_id: dict[str, int]
+    suppress_tokens: list[int]
 
 
 @dataclass
@@ -161,7 +162,7 @@ class FakeFlashInferBackend(FlashInferAttnBackend):
         self.dispatch_reason = dispatch_reason
         self.decode_uses_dequant_workspace = decode_uses_dequant_workspace
         self.runner_ids = FakeRunnerIds(reads_are_translated=reads_are_translated)
-        self.max_context_len = 1500
+        self.max_kv_len = 1500
         self.use_ragged = False
         self.kv_indptr: list[torch.Tensor] = [
             torch.zeros((17,), dtype=torch.int32),
@@ -857,7 +858,7 @@ def test_setup_model_installs_or_falls_back_and_sizes_max_groups(
             enable_shared_beam_cross_attention=enable_shared,
         )
         builder.generation_config = FakeGenerationConfig(
-            no_timestamps_token_id=10, lang_to_id={"en": 2}
+            no_timestamps_token_id=10, lang_to_id={"en": 2}, suppress_tokens=[7]
         )
         server_args = FakeDecodeServerArgs(
             enable_torch_compile=enable_torch_compile,
@@ -947,7 +948,7 @@ def test_setup_model_installs_or_falls_back_and_sizes_max_groups(
                 FakeModelWorker(model_runner=fallback_runner), DummyOutputProcessor()
             )
         )
-        is ModelRunner
+        is WhisperModelRunner
     )
 
     default_builder, _, default_runner, _ = run_setup(enable_shared=False)
@@ -958,7 +959,7 @@ def test_setup_model_installs_or_falls_back_and_sizes_max_groups(
                 FakeModelWorker(model_runner=default_runner), DummyOutputProcessor()
             )
         )
-        is ModelRunner
+        is WhisperModelRunner
     )
 
 
@@ -1207,6 +1208,7 @@ def test_cross_attention_layer_routing_and_runner_exception_cleanup(
             model_runner=runner_backend, forward_handler=raise_during_forward
         ),
         DummyOutputProcessor(),
+        suppress_index=torch.tensor([7]),
         shared_cross_attention=controller,
     )
     schedule_batch = make_schedule_batch(

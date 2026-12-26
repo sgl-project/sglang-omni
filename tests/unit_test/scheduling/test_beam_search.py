@@ -12,10 +12,9 @@ from sglang.srt.beam_search import batch_tail
 from sglang.srt.beam_search.beam_group import BeamResult
 from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
-from sglang.srt.managers import schedule_policy
-from sglang.srt.managers import scheduler as upstream_scheduler
-from sglang.srt.managers.schedule_batch import ReqKvInfo
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import ReqKvInfo
+from sglang.srt.managers.scheduler_components import prefill_admission
+from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (
@@ -856,6 +855,9 @@ def test_beam_logits_capture_matches_sglang_and_survives_sampling(
                 SimpleNamespace(beam_group=None),
                 SimpleNamespace(beam_group=groups[1]),
             ],
+            forward_mode=SimpleNamespace(
+                is_extend=lambda: not is_decode, is_mixed=lambda: False
+            ),
         )
         forward_batch = SimpleNamespace(
             positions=torch.arange(num_rows),
@@ -916,9 +918,8 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     )
     group.prompt_len = 4
     group.all_rows = torch.tensor([0, 5, 6])
-    group.leader = SimpleNamespace(
-        kv=SimpleNamespace(kv_committed_len=7), output_ids=[]
-    )
+    leader = RunningRequest(kv=SimpleNamespace(kv_committed_len=7), output_ids=[])
+    group.leader = leader
     expected: list[list[int]] = []
     for tick, parent_rows in enumerate(([0, 0, 1], [2, 2, 2])):
         coordinator._apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
@@ -928,7 +929,7 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
         expected.append(
             collect_orphan_slots(remap.old_mapping, remap.new_mapping).tolist()
         )
-        group.leader.kv.kv_committed_len += 1
+        leader.kv.kv_committed_len += 1
 
     coordinator._reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
         group, 0
@@ -941,12 +942,12 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     assert group.slots_freed == sum(len(slots) for slots in expected)
 
 
-def make_leader() -> SimpleNamespace:
+def make_leader() -> RunningRequest:
     sampling_params = SamplingParams(
         max_new_tokens=20, temperature=0.0, stop_token_ids=[EOS_TOKEN_ID]
     )
     sampling_params.normalize(tokenizer=None)
-    return SimpleNamespace(
+    return RunningRequest(
         sampling_params=sampling_params,
         origin_input_ids=list(range(10)),
         session_id=None,
@@ -1110,18 +1111,12 @@ def admission_candidate(beam_width: int | None) -> SimpleNamespace:
     ],
 )
 def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
-    monkeypatch: pytest.MonkeyPatch,
     single_gpu_runtime: None,
     free_rows: int,
     running_widths: list[int],
     candidate_widths: list[int | None],
     admitted: int,
 ) -> None:
-    monkeypatch.setattr(
-        upstream_scheduler,
-        "get_parallel",
-        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
-    )
     coordinator = make_coordinator()
     coordinator.attach_group(
         make_leader(),
@@ -1134,6 +1129,7 @@ def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
         enable_plain_fallback=False,
         session_bridge=None,
         beam_coordinator=coordinator,
+        get_admission_cap=lambda: 64,
         running_batch=running_batch,
         req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows),
     )
@@ -1185,11 +1181,11 @@ def test_priority_preemption_skips_beam_leaders(
 ) -> None:
     """Priority preemption that releases a running beam leader leaves its member rows held and requeues a group that cannot be rebuilt."""
     monkeypatch.setattr(
-        schedule_policy,
+        prefill_admission,
         "get_schedule",
         lambda: SimpleNamespace(schedule_low_priority_values_first=False),
     )
-    released_indices: list[int] = []
+    retracted_requests: list[RunningRequest] = []
     # The newest request is preempted first, so the leader would be the first pick.
     leader = running_request(
         beam_group=SimpleNamespace(
@@ -1198,23 +1194,21 @@ def test_priority_preemption_skips_beam_leaders(
         wait_queue_entry_time=2.0,
     )
     greedy = running_request(beam_group=None, wait_queue_entry_time=1.0)
-    request_retirer = SimpleNamespace()
 
-    def release_req(index: int, remaining: int, retirer: SimpleNamespace) -> None:
-        assert retirer is request_retirer
-        released_indices.append(index)
+    def retract(
+        request: RunningRequest, *, evict_for_req_count: int, offload_kv: bool
+    ) -> bool:
+        retracted_requests.append(request)
+        return True
 
     def filter_batch(keep_indices: list[int]) -> None:
         running_batch.reqs = [running_batch.reqs[index] for index in keep_indices]
 
-    running_batch = SimpleNamespace(
-        reqs=[leader, greedy], release_req=release_req, filter_batch=filter_batch
-    )
+    running_batch = SimpleNamespace(reqs=[leader, greedy], filter_batch=filter_batch)
     adder = object.__new__(PrefillAdder)
     adder.chunked_req_waits = False
     adder.preempt_list = []
     adder.running_batch = running_batch
-    adder.request_retirer = request_retirer
     adder.token_to_kv_pool_allocator = SimpleNamespace(
         request_slot_reserve=lambda **kwargs: 0
     )
@@ -1230,9 +1224,9 @@ def test_priority_preemption_skips_beam_leaders(
         kv=SimpleNamespace(holds_kv=False, req_pool_idx=None),
     )
 
-    assert adder.preempt_to_schedule(urgent)
+    assert adder.preempt_to_schedule(urgent, SimpleNamespace(retract=retract))
 
-    assert released_indices == [1]
+    assert retracted_requests == [greedy]
     assert running_batch.reqs == [leader]
     assert adder.preempt_list == [greedy]
 

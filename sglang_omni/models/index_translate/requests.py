@@ -2,13 +2,15 @@
 """Build native Index-Translate prompts and SGLang prefill requests."""
 
 import time
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import MultimodalInputs, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalInputs
 from sglang.srt.multimodal.mrope_rope_index import get_rope_index
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import AutoConfig, AutoImageProcessor, WhisperFeatureExtractor
@@ -310,7 +312,7 @@ class TranslationProcessor:
         request.req = req_type(
             rid=request.stage_payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling,
             vocab_size=len(self.tokenizer),
         )

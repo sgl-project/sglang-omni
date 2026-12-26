@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, field
 from typing import TypedDict
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.zonos3.components.codec import (
@@ -170,7 +171,7 @@ class Zonos3RequestBuilder:
         sglang_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=[CONTINUE_TOKEN_ID] * prompt_row_count,
+            origin_input_ids=array("q", [CONTINUE_TOKEN_ID]) * prompt_row_count,
             sampling_params=sampling_params,
             vocab_size=FRAME_TOKEN_VOCAB_SIZE,
             eos_token_ids={STOP_TOKEN_ID},

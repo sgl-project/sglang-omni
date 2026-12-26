@@ -6,18 +6,16 @@ from __future__ import annotations
 import math
 import numbers
 import time
+from array import array
 from dataclasses import dataclass
 from functools import partial
 from threading import Lock
 from typing import Callable, Literal
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
@@ -120,13 +118,12 @@ def resolve_language(value: object) -> str:
     return _LANGUAGE_ALIASES.get(language, language)
 
 
-def build_logit_bias(generation_config: GenerationConfig) -> dict[str, float] | None:
-    suppress_tokens = generation_config.suppress_tokens
-    if not suppress_tokens:
-        return None
-    else:
-        pass
-    return {str(int(token_id)): -1.0e9 for token_id in suppress_tokens if token_id >= 0}
+def suppressed_token_ids(generation_config: GenerationConfig) -> list[int]:
+    return [
+        int(token_id)
+        for token_id in generation_config.suppress_tokens or []
+        if token_id >= 0
+    ]
 
 
 def build_prefix_tokens(
@@ -243,12 +240,13 @@ def make_whisper_scheduler_adapters(
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload | DeferredResult],
 ]:
-    logit_bias = build_logit_bias(generation_config)
-    suppress_token_ids = [
-        int(token_id)
-        for token_id in generation_config.suppress_tokens or []
-        if token_id >= 0
-    ]
+    suppress_token_ids = suppressed_token_ids(generation_config)
+    # note (ratish): the model runner masks these for the whole batch; only a draft reads them from the request.
+    logit_bias = (
+        {str(token_id): -1.0e9 for token_id in suppress_token_ids}
+        if speculative_num_steps and suppress_token_ids
+        else None
+    )
     begin_suppress_token_ids = [
         int(token_id) for token_id in generation_config.begin_suppress_tokens or []
     ]
@@ -499,7 +497,7 @@ def make_whisper_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

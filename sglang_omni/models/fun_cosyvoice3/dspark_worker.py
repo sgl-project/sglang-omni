@@ -9,9 +9,10 @@ this worker feeds every verify row's history to dspark_sampling.exact_accept.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 
+import msgspec
 import torch
 from sglang.kernels.ops.speculative.dspark.dspark_accept import FinalizeAcceptLens
 from sglang.kernels.ops.speculative.dspark.dspark_verify_window import BuildOutTokens
@@ -25,6 +26,8 @@ from sglang.srt.model_executor.pool_configurator import MemoryPoolConfig
 from sglang.srt.models.dspark import BaseDSparkMarkovHead
 from sglang.srt.runtime_context import get_exec, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
+from sglang.srt.sampling.verify_accept import BlockAccept
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
@@ -32,10 +35,7 @@ from sglang.srt.speculative.dspark_components.dspark_draft import (
     DraftBlockResult,
     DraftNoise,
 )
-from sglang.srt.speculative.dspark_components.dspark_verify import (
-    AcceptOuts,
-    TargetVerifyExecutor,
-)
+from sglang.srt.speculative.dspark_components.dspark_verify import TargetVerifyExecutor
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
 from sglang.srt.speculative.ragged_verify import (
     RaggedVerifyMode,
@@ -172,7 +172,8 @@ def build_step_sampling_state(
     ).to(device)
     top_ks = sampling_info.top_ks.view(-1)
     top_ps = sampling_info.top_ps.view(-1).float()
-    if not (sampling_info.need_top_p_sampling or sampling_info.need_top_k_sampling):
+    facts = sampling_info.facts
+    if not (facts.need_top_p or facts.need_top_k):
         # The stage samples the full softmax when no request filters tokens.
         top_ps = torch.full_like(top_ps, float("inf"))
     else:
@@ -192,12 +193,12 @@ def build_step_sampling_state(
         top_ps=top_ps,
         # note (YifanLi3): the two top-k paths can round and break ties differently, and
         # a seeded draw must not depend on its neighbors' top_k, so a seeded batch keeps
-        # the full sort. max_top_k stays an upper bound after filter_batch.
+        # the full sort.
         is_top_k_bounded=(
             not is_seeded
-            and sampling_info.sampling_seed is None
-            and sampling_info.max_top_k is not None
-            and sampling_info.max_top_k <= TOP_K_BOUND
+            and sampling_info.sampling_seeds is None
+            and facts.max_top_k is not None
+            and facts.max_top_k <= TOP_K_BOUND
         ),
     )
 
@@ -222,7 +223,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
         prefix_lens: torch.Tensor,
         draft_tokens: torch.Tensor,
         simulate_bonus_sampling_info: None = None,
-    ) -> AcceptOuts:
+    ) -> BlockAccept:
         state = self.step_state
         assert not folded_accept and layout is None and target_logits is not None
         assert state is not None, "a verify step needs its sampling state"
@@ -269,13 +270,13 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
             verify_num_draft_tokens=self.verify_num_draft_tokens,
             gamma=self.gamma,
         )
-        return AcceptOuts(
-            correct_len=accepted_count,
-            bonus=next_tokens,
+        return BlockAccept(
+            num_correct_drafts=accepted_count,
+            bonus_tokens=next_tokens,
             cap_trim_lens=finalized.cap_trim_lens,
-            commit_lens=finalized.commit_lens,
+            accept_lens=finalized.commit_lens,
             new_seq_lens=finalized.new_seq_lens,
-            out_tokens=out_tokens,
+            tokens=out_tokens,
         )
 
 
@@ -388,9 +389,6 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             tp_sync=self._tp_sync,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
         assert (
-            self._sampling_accept_graph is None
-        )  # noqa: leading-underscore  # the inherited graph must not bypass exact verification
-        assert (
             self._verify_epilogue is None
         )  # noqa: leading-underscore  # an inherited epilogue would read draft tokens from its own buffer
         self._verify_executor = (
@@ -411,11 +409,13 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
         memory_pool_config: MemoryPoolConfig | None = None,
         req_to_token_pool: ReqToTokenPool | None = None,
         token_to_kv_pool_allocator: BaseTokenToKVPoolAllocator | None = None,
+        sampling_params_pool: SamplingParamsPool | None = None,
     ) -> None:
         super().alloc_memory_pool(
             memory_pool_config=memory_pool_config,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            sampling_params_pool=sampling_params_pool,
         )
         # note (wilsonzheng0327): the draft loads before the target sizes its pool, so
         # the per-slot histories are built once the slots exist.
@@ -509,13 +509,13 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             device=self.device,
             draft_noise=self._proposer.noise,  # noqa: leading-underscore  # inherited proposer
             tp_sync=self._tp_sync,  # noqa: leading-underscore  # inherited synchronization context
+            sampling_params_table=self.draft_model_runner.sampling_params_pool.table,
         )
 
     def forward_batch_generation(
         self,
         batch: ScheduleBatch,
         on_publish: None = None,
-        grammar_barrier: None = None,
         *,
         pp_proxy_tensors: PPProxyTensors | None = None,
     ) -> GenerationBatchResult:
@@ -525,16 +525,16 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             or batch.forward_mode.is_idle()
         )
         if is_decode:
-            sampling_info = batch.sampling_info
-            # Forward isolation hands over a copy without the penalizer, whose
-            # step-start penalties would be wrong for every verify row after the first.
-            assert sampling_info.penalizer_orchestrator is None
+            # note (ratish): exact_accept applies the repetition penalty and the minimum length, so the inherited verify must leave its logits unpenalized.
+            facts = msgspec.structs.replace(batch.sampling_info.facts, penalties=False)
+            sampling_info = replace(batch.sampling_info, penalties=None, facts=facts)
+            batch.sampling_info = sampling_info
             # The stage's request builder sets none of these, and the exact verify has no
             # term for them.
             assert not (
-                sampling_info.need_min_p_sampling
-                or sampling_info.logit_bias is not None
-                or sampling_info.has_custom_logit_processor
+                facts.need_min_p
+                or facts.logit_bias
+                or facts.custom_logit_processor
                 or batch.return_logprob
             )
             state = build_step_sampling_state(
@@ -556,6 +556,5 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
         return super().forward_batch_generation(
             batch,
             on_publish,
-            grammar_barrier,
             pp_proxy_tensors=pp_proxy_tensors,
         )

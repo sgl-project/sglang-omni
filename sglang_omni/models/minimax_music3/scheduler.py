@@ -9,12 +9,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import (
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
+from sglang.srt.managers.scheduler_components.prefill_admission import (
     AddReqResult,
-    CacheAgnosticPolicy,
     PrefillAdder,
-    SchedulePolicy,
 )
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
 from sglang.srt.runtime_context import get_schedule
@@ -83,51 +83,45 @@ class MiniMaxMusic3PrefillAdder(PrefillAdder):
             return super().add_one_req(req, has_chunked_req, truncation_align_size)
 
 
-class MiniMaxMusic3SchedulePolicy(SchedulePolicy):
+class MiniMaxMusic3SchedulePlanner(SchedulePlanner):
     """Keep the order of primary rows chosen by the configured policy."""
 
-    def __init__(self, scheduler: MiniMaxMusic3Scheduler) -> None:
-        original_policy = scheduler.policy
-        super().__init__(
-            scheduler.schedule_policy,
-            original_policy.tree_cache,
-            original_policy.enable_hierarchical_cache,
-            original_policy.enable_priority_scheduling,
-            original_policy.schedule_low_priority_values_first,
-        )
-        self.scheduler: MiniMaxMusic3Scheduler = scheduler
+    scheduler: MiniMaxMusic3Scheduler
 
     def calc_priority(
         self,
         waiting: Iterable[Req],
-        running_batch: ScheduleBatch | None = None,
+        running_reqs: list[Req] | None = None,
         processed_tokens: int = 0,
         bootstrap_queue: Iterable[Req] = (),
     ) -> list[Req]:
         ordered = super().calc_priority(
-            waiting, running_batch, processed_tokens, bootstrap_queue
+            waiting, running_reqs, processed_tokens, bootstrap_queue
         )
         policy_can_reorder = (
-            self.policy != CacheAgnosticPolicy.FCFS or self.enable_priority_scheduling
+            self.scheduler.schedule_policy != "fcfs"
+            or self.scheduler.enable_priority_scheduling
         )
         if policy_can_reorder:
             rows = order_cfg_rows(ordered)
         else:
             rows = ordered
         selection = PREFILL_SELECTION.get(None)
-        if running_batch is not None and selection is not None:
-            self.scheduler.select_prefill_rows(rows, running_batch, selection)
+        if running_reqs is not None and selection is not None:
+            self.scheduler.select_prefill_rows(rows, running_reqs, selection)
         else:
             pass
         return rows
 
 
 class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
+    schedule_planner_class = MiniMaxMusic3SchedulePlanner
+
     def __init__(
         self, **kwargs: Unpack[OmniSchedulerArguments[MiniMaxMusic3SGLangRequestData]]
     ) -> None:
         super().__init__(**kwargs)
-        self.policy = MiniMaxMusic3SchedulePolicy(self)
+        self.schedule_planner.scheduler = self
         self.enable_priority_preemption = False
 
     def built_request_rows(
@@ -209,10 +203,10 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
     def select_prefill_rows(
         self,
         rows: list[Req],
-        running_batch: ScheduleBatch,
+        running_reqs: list[Req],
         selection: PrefillSelection,
     ) -> None:
-        admitted_rows = self.pair_admission_limit(rows, running_batch)
+        admitted_rows = self.pair_admission_limit(rows, running_reqs)
         coordinator = get_coordinator()
         if coordinator.enabled and admitted_rows:
             request_id = rows[0].rid
@@ -296,14 +290,12 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
             ),
         )
 
-    def pair_admission_limit(
-        self, queue: list[Req], running_batch: ScheduleBatch
-    ) -> int:
+    def pair_admission_limit(self, queue: list[Req], running_reqs: list[Req]) -> int:
         """Limit prefill to whole CFG pairs.
 
         Reserve running rows because retraction cannot replay Music3 audio feedback.
         """
-        allocatable = int(self.get_num_allocatable_reqs(len(running_batch.reqs)))
+        allocatable = int(self.get_num_allocatable_reqs(len(running_reqs)))
         limit = min(len(queue), max(0, allocatable))
         prefill_max_requests = get_schedule().prefill_max_requests
         if prefill_max_requests is not None:
@@ -316,7 +308,7 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
         memory_budget = self.token_to_kv_pool_allocator.create_prefill_budget(
             self.tree_cache
         )
-        for request in running_batch.reqs:
+        for request in running_reqs:
             if request.finished():
                 continue
             else:

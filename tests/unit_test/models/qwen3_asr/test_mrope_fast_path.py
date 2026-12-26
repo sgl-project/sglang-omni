@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalInputs
+from sglang.srt.managers.req_types import MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from sglang_omni.models.qwen3_asr import mrope_fast_path
@@ -46,7 +46,10 @@ def run(fn, mode, seq_lens, mm_inputs, **batch_fields):
     fb.seq_lens_cpu = torch.tensor(seq_lens, dtype=torch.int64)
     fb.seq_lens = torch.tensor(seq_lens, dtype=torch.int64)
     fb.mrope_positions = None
-    fn(fb, RUNNER, SimpleNamespace(multimodal_inputs=mm_inputs, **batch_fields))
+    batch = SimpleNamespace(
+        multimodal_inputs=mm_inputs, dllm_config=None, **batch_fields
+    )
+    fn(fb, RUNNER, batch)
     return fb.mrope_positions
 
 

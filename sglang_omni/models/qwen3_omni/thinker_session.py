@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from queue import Queue
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalInputs
+from sglang.srt.managers.req_types import MultimodalInputs
 from transformers import PreTrainedTokenizerBase
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeThinkerConfig,

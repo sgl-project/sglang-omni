@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -121,7 +122,7 @@ def build_sglang_talker_request(
     request_id: str | None = None,
 ) -> SGLangARRequestData:
     """Build a codec request carrying speech-condition embeddings."""
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -171,7 +172,7 @@ def build_sglang_talker_request(
         rid=request_id or "talker-req-0",
         origin_input_text="",
         # note (MayDomine): prefill embeds replace these position-tracking ids.
-        origin_input_ids=[int(codec_eos_id)] * prompt_len,
+        origin_input_ids=array("q", [int(codec_eos_id)]) * prompt_len,
         sampling_params=sampling_params,
         eos_token_ids={int(codec_eos_id)},
         vocab_size=codec_vocab_size,

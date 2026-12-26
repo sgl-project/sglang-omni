@@ -24,7 +24,7 @@ from typing import Protocol
 
 import sglang
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.allocator.mamba import MambaSlotAllocator
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.models.qwen3_5 import Qwen3_5ForConditionalGeneration

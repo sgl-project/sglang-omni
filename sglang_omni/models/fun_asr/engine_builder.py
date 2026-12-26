@@ -14,7 +14,7 @@ from sglang.srt.arg_groups.model_override_base import (
     resolved_view,
 )
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.mem_cache.allocation_sizing import get_decode_ahead
 from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
@@ -329,11 +329,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.speculative_worker_class is None:
             pass
-        elif get_decode_reserve() != self.speculative_reserve_tokens:
+        elif get_decode_ahead() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"{self.model_name} sized its context for a "
                 f"{self.speculative_reserve_tokens}-token speculative reserve, but "
-                f"the scheduler reserves {get_decode_reserve()}"
+                f"the scheduler reserves {get_decode_ahead()}"
             )
         else:
             pass

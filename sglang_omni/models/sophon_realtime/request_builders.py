@@ -12,17 +12,15 @@ import io
 import json
 import re
 import time
+from array import array
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 from PIL import Image
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.multimodal.mrope_rope_index import get_rope_index
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
@@ -496,7 +494,7 @@ class SophonThinkerRequestBuilder:
         scheduler_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling,
             vocab_size=len(self.tokenizer),
             # A conversation shares its prefix with the next turn's; each clip's pad ids already tell clips apart.

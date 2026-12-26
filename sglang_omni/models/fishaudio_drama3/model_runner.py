@@ -19,12 +19,12 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.model_executor.runner.eager_runner import EagerRunner
+from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
+    PrefillCudaGraphRunner,
+)
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.model_runner.request_id_prefill_cuda_graph_runner import (
-    RequestIdPrefillCudaGraphRunner,
-)
 from sglang_omni.models.fishaudio_drama3 import frame_kernels
 from sglang_omni.models.fishaudio_drama3.decode_state import (
     extend_frame_history,
@@ -95,9 +95,7 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
             or isinstance(decode_graph_runner, DecodeCudaGraphRunner)
         ) or not (
             prefill_graph_runner is None
-            or isinstance(
-                prefill_graph_runner, (EagerRunner, RequestIdPrefillCudaGraphRunner)
-            )
+            or isinstance(prefill_graph_runner, (EagerRunner, PrefillCudaGraphRunner))
         ):
             raise RuntimeError(
                 "Drama 3 replays full decode CUDA graphs and runs its prefill eager "

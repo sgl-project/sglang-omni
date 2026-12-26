@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,7 +134,10 @@ def test_a_declared_prefill_ladder_is_served_without_an_added_bucket(
     ("server_args_overrides", "platform"),
     [
         ({"attention_backend": "triton"}, {}),
-        ({}, {"is_sm100": True, "is_hopper_with_cuda_12_3": False}),
+        (
+            {"json_model_override_args": json.dumps({"head_dim": 64})},
+            {"is_sm100": True, "is_hopper_with_cuda_12_3": False},
+        ),
     ],
     ids=["operator_triton", "sm100_default"],
 )

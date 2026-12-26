@@ -73,7 +73,7 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
                 strict=True,
             )
         )
-        updater = self.indices_updater_prefill
+        updater = self.dllm_graph_indices_updater_prefill
         updater.call_begin_forward(
             updater.prefill_wrappers_ragged[0],
             self.prefill_cuda_graph_metadata[bs][0],

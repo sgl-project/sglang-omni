@@ -202,7 +202,6 @@ def test_sglangs_moe_kernel_lookup_serves_the_tuned_tile_for_the_fp8_experts(
     monkeypatch.setattr(
         fused_moe_triton_config, "get_device_name", lambda: moe_configs.DEVICE_NAME
     )
-    monkeypatch.setattr(moe_configs.triton, "__version__", moe_configs.TRITON_VERSION)
     monkeypatch.setattr(
         fused_moe_triton_config,
         "get_exec",

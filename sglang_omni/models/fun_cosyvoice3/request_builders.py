@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import time
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import unquote, urlparse
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
@@ -974,7 +975,7 @@ def build_sglang_cosyvoice3_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=prepared.input_ids_list,
+        origin_input_ids=array("q", prepared.input_ids_list),
         sampling_params=sampling_params,
         vocab_size=TOTAL_VOCAB_SIZE,
     )

@@ -86,7 +86,6 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
-from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeQwenTokenizer,
@@ -3030,8 +3029,8 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = contexts["talker_ar"] - 1
-    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_req_len = contexts["talker_ar"]
+    scheduler.max_req_input_len = scheduler.max_req_len - 3
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
@@ -3040,6 +3039,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
     scheduler.request_builder = lambda payload: talker
 
@@ -3049,7 +3049,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     assert scheduler.outbox.empty()
     assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids)
     )
 
 
@@ -3391,27 +3391,20 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
         "algorithm",
         "eagle_topk",
         "platform",
-        "sampling_head",
         "penalty_owner",
-        "applies_min_p",
-        "masks_min_p",
     ),
     [
-        ("DFLASH", 1, "cuda", None, "verify_logits", True, False),
-        ("DFLASH", 1, "cuda", "selector", "verify_logits", False, False),
-        ("DFLASH", 1, "cuda", "lilicorr", "verify_logits", False, False),
-        ("EAGLE3", 1, "cuda", None, "verify_logits", False, True),
-        ("EAGLE3", 4, "cuda", None, None, False, True),
-        ("DFLASH", 1, "xpu", None, "verify_logits", False, False),
-        ("EAGLE3", 1, "xpu", None, None, False, False),
-        ("EAGLE3", 1, "npu", None, None, False, False),
-        ("DFLASH", 1, "npu", None, None, False, False),
-        (None, None, "cuda", None, None, False, False),
+        ("DFLASH", 1, "cuda", "verify_logits"),
+        ("EAGLE3", 1, "cuda", "verify_logits"),
+        ("EAGLE3", 4, "cuda", None),
+        ("DFLASH", 1, "xpu", "verify_logits"),
+        ("EAGLE3", 1, "xpu", None),
+        ("EAGLE3", 1, "npu", None),
+        ("DFLASH", 1, "npu", None),
+        (None, None, "cuda", None),
     ],
     ids=[
         "dflash",
-        "dflash-selector",
-        "dflash-lilicorr",
         "eagle3-chain",
         "eagle3-tree",
         "dflash-xpu",
@@ -3421,22 +3414,14 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
         "no-draft",
     ],
 )
-def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_min_p_on_cuda(
+def test_a_linear_block_thinker_applies_repetition_penalty_in_verify(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
     eagle_topk: int | None,
     platform: str,
-    sampling_head: str | None,
     penalty_owner: str | None,
-    applies_min_p: bool,
-    masks_min_p: bool,
 ) -> None:
-    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not.
-
-    Only the Omni DFlash worker filters a sampled verify by min_p, and it leaves a
-    selector or LiLiCorr draft's sampled candidates to SGLang's verify. EAGLE3 masks
-    min_p on CUDA.
-    """
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not."""
     server_args = SimpleNamespace(
         disable_cuda_graph=True,
         speculative_algorithm=algorithm,
@@ -3445,12 +3430,7 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
     model_config = SimpleNamespace(
         model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
     )
-    worker = SimpleNamespace(
-        speculative_worker=SimpleNamespace(
-            selector=object() if sampling_head == "selector" else None,
-            lilicorr=object() if sampling_head == "lilicorr" else None,
-        )
-    )
+    worker = SimpleNamespace(speculative_worker=SimpleNamespace())
     create_infrastructure = Mock(return_value=(worker, None, None, None, model_config))
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
@@ -3468,8 +3448,6 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(
             speculative_repetition_penalty_owner=None,
-            speculative_verify_applies_min_p=False,
-            speculative_verify_masks_min_p=False,
             prompt_hidden_store=None,
         ),
     )
@@ -3496,9 +3474,3 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
         server_args, enable_async_decode=False
     )
     assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
-    assert scheduler.model_runner.speculative_verify_applies_min_p is applies_min_p
-    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p
-    assert (
-        create_infrastructure.call_args.kwargs["speculative_worker_class"]
-        is MinPDFlashWorker
-    ) is (algorithm == "DFLASH" and platform == "cuda")

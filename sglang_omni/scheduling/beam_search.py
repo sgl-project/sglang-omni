@@ -25,7 +25,8 @@ from sglang.srt.beam_search.logits_capture import BeamLogitsCapture
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import schedule_batch as schedule_batch_module
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -609,7 +610,7 @@ class OmniBeamCoordinator(BeamCoordinator):
         requested = req.sampling_params.max_new_tokens
         return min(
             requested if requested is not None else self.max_req_len,
-            self.max_req_len - len(req.origin_input_ids) - 1 - MEMBER_LENGTH_MARGIN,
+            self.max_req_len - len(req.origin_input_ids) - 2 - MEMBER_LENGTH_MARGIN,
         )
 
     def attach_group(self, req: Req, settings: BeamSearchSettings) -> None:
@@ -738,8 +739,13 @@ class OmniBeamCoordinator(BeamCoordinator):
         )
         if is_final:
             # A one-token budget spawns no members; the relay slot still needs a token.
+            rows = async_h2d(
+                [req.kv.req_pool_idx],
+                dtype=torch.int64,
+                device=self.req_to_token_pool.device,
+            )
             self._stash_next_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                [req.kv.req_pool_idx], next_token_ids[:1]
+                rows, next_token_ids[:1]
             )
         else:
             self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper

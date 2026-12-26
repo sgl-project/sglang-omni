@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from array import array
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
@@ -60,7 +61,7 @@ def make_ming_tts_scheduler_adapters(
     """Build StagePayload <-> SGLang request adapters for Ming-Omni-TTS."""
 
     def request_builder(payload: StagePayload) -> MingTTSSGLangRequestData:
-        from sglang.srt.managers.schedule_batch import Req
+        from sglang.srt.managers.req import Req
         from sglang.srt.sampling.sampling_params import SamplingParams
 
         state = load_ming_tts_state(payload)
@@ -82,7 +83,7 @@ def make_ming_tts_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids_list,
+            origin_input_ids=array("q", input_ids_list),
             sampling_params=sampling_params,
             eos_token_ids={int(tokenizer.special.end_of_audio)},
             vocab_size=vocab_size,

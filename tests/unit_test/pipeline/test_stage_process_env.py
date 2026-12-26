@@ -1133,6 +1133,54 @@ def test_stage_process_waits_for_recorder_before_normal_exit(
     assert calls == ["stages_stopped", "deactivate", "wait", "exit"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "keeps_kernel"), [(cuda_platform, True), (rocm_platform, False)]
+)
+def test_a_cuda_worker_builds_its_stages_with_the_plain_rms_norm_kernel(
+    monkeypatch: pytest.MonkeyPatch, platform: CUDAOmniPlatform, keeps_kernel: bool
+) -> None:
+    """torch replaces the kernel with a compiled one that rounds differently and stalls the first request."""
+    python_native = torch.backends.python_native
+    disabled_operations: list[bool] = []
+
+    def run_process(
+        process_spec: StageWorkerProcessSpec,
+        ready_event: object,
+        log: logging.Logger,
+        startup_error_channel: object | None = None,
+    ) -> None:
+        del process_spec, ready_event, log, startup_error_channel
+        disabled_operations.extend(
+            python_native.is_operation_disabled(operation)
+            for operation in ("_fused_rms_norm", "_fused_rms_norm_backward")
+        )
+
+    monkeypatch.setattr(stage_workers, "current_platform", platform)
+    monkeypatch.setattr(stage_workers, "kill_itself_when_parent_died", lambda: None)
+    monkeypatch.setattr(stage_workers.multiprocessing, "parent_process", lambda: None)
+    monkeypatch.setattr(stage_workers, "configure_dependency_loggers", lambda: None)
+    monkeypatch.setattr(
+        stage_workers, "prepare_accelerator_environment", lambda *_: None
+    )
+    monkeypatch.setattr(stage_workers, "apply_gpu_compat_env_defaults", lambda: None)
+    monkeypatch.setattr(
+        stage_workers, "prepare_weight_share_process_compat", lambda: None
+    )
+    monkeypatch.setattr(stage_workers, "run_process", run_process)
+    monkeypatch.setattr(stage_workers, "exit_without_teardown", lambda exit_code: None)
+    process_spec = StageWorkerProcessSpec(
+        process_name="worker",
+        stage_specs=[StageLaunchConfig(stage_name="worker")],
+    )
+
+    try:
+        stage_workers.stage_process_main(process_spec, None)
+    finally:
+        python_native.enable_operations("_fused_rms_norm", "_fused_rms_norm_backward")
+
+    assert disabled_operations == [keeps_kernel, keeps_kernel]
+
+
 # note (Richard Wang): run_process stands in for a stage that stopped or was
 # interrupted. The object in the script's globals reports interpreter teardown.
 STAGE_PROCESS_THAT_STOPS = """

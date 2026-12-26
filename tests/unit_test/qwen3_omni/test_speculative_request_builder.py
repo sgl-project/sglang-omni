@@ -48,18 +48,15 @@ def extend_mrope_positions(
     request: request_builders.QwenThinkerRequest, token_count: int
 ) -> torch.Tensor:
     """The M-RoPE positions SGLang's extend builds for the request's first token_count tokens."""
-    forward_batch = SimpleNamespace(seq_lens_cpu=torch.tensor([token_count]))
-    ForwardBatch._compute_mrope_positions_extend(  # noqa: leading-underscore  # upstream name
-        forward_batch,
-        SimpleNamespace(device="cpu"),
+    return ForwardBatch.extend_mrope_positions_cpu(
         SimpleNamespace(
             multimodal_inputs=[request.multimodal_inputs],
             extend_lens=[token_count],
             prefix_lens=[0],
             reqs=[request],
         ),
+        torch.tensor([token_count]),
     )
-    return forward_batch.mrope_positions
 
 
 def test_verify_positions_of_a_mixed_batch_stay_integer(monkeypatch) -> None:

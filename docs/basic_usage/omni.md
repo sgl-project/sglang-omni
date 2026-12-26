@@ -392,5 +392,5 @@ Limiting `video_max_frames` or the pixel budget keeps video latency predictable.
 - The HTTP status stays 200 once streaming has started, so clients must check for an error event, including after partial output.
 - A request whose prompt, or prompt plus `max_tokens`, exceeds the model's context length is rejected. Shorten the input or lower `max_tokens`.
 - `"modalities": ["text", "audio"]` on a text-only server returns no audio and raises no error.
-- Speculative decoding drafts restrict sampling. Requests that use penalties, `min_p`, or logprobs may be rejected; the model page lists the exact rules.
+- Speculative decoding drafts restrict sampling. Requests that use penalties or logprobs may be rejected; the model page lists the exact rules.
 - Model-specific caps still apply, such as video frame-rate rules, context limits, and which outputs a pipeline can stream.

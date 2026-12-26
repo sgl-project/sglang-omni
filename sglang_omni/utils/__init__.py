@@ -62,7 +62,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "get_layer_id": ("sglang_omni.utils.misc", "get_layer_id"),
     "add_prefix": ("sglang_omni.utils.misc", "add_prefix"),
     "set_random_seed": ("sglang_omni.utils.misc", "set_random_seed"),
-    "broadcast_pyobj": ("sglang_omni.utils.misc", "broadcast_pyobj"),
 }
 
 __all__ = list(_EXPORTS)

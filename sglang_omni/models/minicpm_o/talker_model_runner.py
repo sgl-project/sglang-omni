@@ -10,11 +10,13 @@ from typing import TYPE_CHECKING
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.runtime_context import get_exec
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 
 from sglang_omni.model_runner.base import (
     ModelRunner,
     current_sglang_sampling_backend,
+    install_row_seeds,
     rank_shared_unseeded_sampling_seed,
 )
 from sglang_omni.model_runner.prefill_inputs import (
@@ -128,15 +130,15 @@ class TalkerSlotState:
         self.min_new_tokens[rows] = min_new_tokens.to(device)
         self.penalties[rows] = penalties.to(device)
         self.boundary_eos[rows] = boundary_eos.to(device)
-        # note (ratish): with rows_with_seed set the batch builder filled the seeds from raw user seeds and per-process fillers; the talker's own are masked and equal across ranks.
+        # note (ratish): the batch's own seeds are 0 on every unseeded row and unmasked user seeds; the talker's are masked and depend on the request alone.
         if (
-            sampling_info.sampling_seed is None
-            or sampling_info.rows_with_seed is not None
+            sampling_info.sampling_seeds is None
+            or not get_exec().deterministic.enable_deterministic_inference
         ):
             self.seeds[rows] = seeds.to(device)
         else:
             # note (0xtoward): deterministic inference has already seeded every row.
-            self.seeds[rows] = sampling_info.sampling_seed[:count]
+            self.seeds[rows] = sampling_info.sampling_seeds[:count]
         self.temperatures[rows] = sampling_info.temperatures[:count].view(count, 1)
         self.top_ps[rows] = sampling_info.top_ps[:count].to(torch.float32)
         raw_top_ks = sampling_info.top_ks[:count].to(torch.int32)
@@ -152,24 +154,18 @@ class TalkerSlotState:
         self, rows: torch.Tensor, *, is_unfiltered: bool = False
     ) -> SamplingBatchInfo:
         return SamplingBatchInfo(
+            vocab_size=self.vocab,
+            device=self.seeds.device.type,
             temperatures=self.temperatures[rows],
             top_ps=self.top_ps[rows],
             top_ks=self.top_ks[rows],
             min_ps=self.min_ps[rows],
-            is_all_greedy=False,
-            is_any_greedy=False,
-            need_top_p_sampling=not is_unfiltered,
-            need_top_k_sampling=not is_unfiltered,
-            need_min_p_sampling=False,
-            vocab_size=self.vocab,
-            grammars=[],
-            penalizer_orchestrator=None,
-            has_custom_logit_processor=False,
-            custom_params=None,
-            custom_logit_processor=None,
-            sampling_seed=self.seeds[rows],
-            device=self.seeds.device.type,
-            logit_bias=None,
+            sampling_seeds=self.seeds[rows],
+            facts=SamplingFacts(
+                need_top_p=not is_unfiltered,
+                need_top_k=not is_unfiltered,
+                seeded=True,
+            ),
         )
 
     def apply(self, logits: torch.Tensor, rows: torch.Tensor) -> None:
@@ -464,7 +460,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             )
         elif self.samples_in_graph(len(requests), sampling_info):
             is_unfiltered = not (
-                sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling
+                sampling_info.facts.need_top_k or sampling_info.facts.need_top_p
             )
             return self.sample_graphs.sample(
                 logits,
@@ -479,7 +475,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             sched_req.data.req.sampling_params.sampling_seed is not None
             for sched_req in requests
         ):
-            sampling_info.sampling_seed = self.slot_state.seeds[rows]
+            install_row_seeds(sampling_info, self.slot_state.seeds[rows])
         else:
             pass
         next_token_ids = self.tp_worker.model_runner.sample(
@@ -491,6 +487,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
     def apply_speculative_verify_logits(
         self,
         logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
         requests: list[SchedulerRequest],
         rows_per_request: int,
     ) -> None:
@@ -520,11 +517,11 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
         return (
             self.sample_graphs is not None
             and self.sample_graphs.fits(batch_size)
-            and not sampling_info.is_all_greedy
+            and not sampling_info.facts.all_greedy
             and not (
-                sampling_info.need_min_p_sampling
+                sampling_info.facts.need_min_p
                 or sampling_info.grammars
-                or sampling_info.has_custom_logit_processor
+                or sampling_info.facts.custom_logit_processor
                 or sampling_info.logit_bias is not None
             )
         )

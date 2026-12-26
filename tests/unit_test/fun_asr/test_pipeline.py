@@ -412,12 +412,12 @@ def test_a_full_length_request_fits_the_engine_context_under_a_draft(
     draft_config = json.loads((draft_dir / "config.json").read_text())
     assert draft_config["architectures"] == [DRAFT_ARCHITECTURE]
     assert overrides["speculative_draft_model_revision"] is None
-    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: 16)
-    # The scheduler sets max_req_len to one token below the model context.
+    monkeypatch.setattr(omni_scheduler, "get_decode_ahead", lambda: 16)
+    # The scheduler sets max_req_len to the model context.
     scheduler = SimpleNamespace(
         draft_worker=object(),
         enable_plain_fallback=False,
-        max_req_len=builder.context_length - 1,
+        max_req_len=builder.context_length,
     )
     full_length_request = SimpleNamespace(
         origin_input_ids=[0] * 86, sampling_params=SimpleNamespace(max_new_tokens=200)
@@ -456,9 +456,9 @@ def test_the_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_ahead", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 24)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_ahead", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 

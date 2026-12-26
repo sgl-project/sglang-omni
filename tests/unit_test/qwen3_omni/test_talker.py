@@ -13,7 +13,11 @@ from unittest.mock import Mock
 import pytest
 import sglang.srt.managers.schedule_batch as schedule_batch_module
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
+from sglang.srt.managers.decode_rows import DecodeRows
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -25,9 +29,10 @@ from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode
 from torch import nn
@@ -1114,6 +1119,7 @@ def test_process_input_requests_builds_at_the_one_chunk_start() -> None:
                 omni_data=None,
                 origin_input_ids=origin_input_ids,
                 origin_input_ids_unpadded=origin_input_ids,
+                _plain_cache_salt=lambda: None,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
                 owner_list=None,
@@ -1188,7 +1194,7 @@ def row_readiness_scheduler(
         size=64, dtype=torch.float16, device="cpu", kvcache=kv_pool, need_sort=False
     )
     scheduler.req_to_token_pool = ReqToTokenPool(
-        size=4, max_context_len=64, device="cpu", enable_memory_saver=False
+        size=4, row_width=64, device="cpu", enable_memory_saver=False
     )
     scheduler.tree_cache = RadixCache(
         CacheInitParams(
@@ -1198,7 +1204,9 @@ def row_readiness_scheduler(
             page_size=1,
         )
     )
-    scheduler.model_config = SimpleNamespace(vocab_size=64, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=64, token_id_vocab_size=64, is_encoder_decoder=False
+    )
     scheduler.enable_overlap = False
     scheduler.spec_algorithm = SpeculativeAlgorithm.NONE
     scheduler.model_runner = SimpleNamespace(
@@ -1221,6 +1229,7 @@ def row_readiness_scheduler(
         beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
         hisparse_coordinator=None,
         uocr_runtime=None,
+        sampling_params_pool=SimpleNamespace(release=lambda req: None),
         send_abort_output=lambda abort_req, req: None,
         stream_output=lambda reqs, return_logprob: None,
     )
@@ -1242,7 +1251,7 @@ def row_readiness_scheduler(
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.cur_batch = None
     scheduler.last_batch = None
 
@@ -1298,7 +1307,6 @@ def running_talker_batch(scheduler: QwenTalkerScheduler) -> ScheduleBatch:
         token_to_kv_pool_allocator=scheduler.token_to_kv_pool_allocator,
         tree_cache=scheduler.tree_cache,
         model_config=scheduler.model_config,
-        enable_overlap=False,
         spec_algorithm=SpeculativeAlgorithm.NONE,
     )
     pool_indices = [request.kv.req_pool_idx for request in requests]
@@ -1312,7 +1320,7 @@ def running_talker_batch(scheduler: QwenTalkerScheduler) -> ScheduleBatch:
     batch.input_ids = torch.tensor(
         [request.output_ids[-1] for request in requests], dtype=torch.int64
     )
-    batch.sampling_info = SamplingBatchInfo.from_schedule_batch(batch, 64)
+    batch.sampling_info = SamplingBatchInfo(vocab_size=64, device="cpu")
     scheduler.running_batch = batch
     return batch
 
@@ -1352,7 +1360,14 @@ def test_row_without_text_is_excluded_and_rejoins_with_its_kv(
     assert torch.equal(
         scheduler.req_to_token_pool.req_to_token[waiting_slot, :4], waiting_kv
     )
-    assert batch.sampling_info.temperatures.shape[0] == 3
+    sampling_params_pool = SamplingParamsPool(
+        num_rows=scheduler.req_to_token_pool.req_to_token.shape[0],
+        vocab_size=64,
+        device="cpu",
+    )
+    sampling_params_pool.admit(batch.reqs)
+    decode_rows = DecodeRows.build(batch, sampling_params_pool)
+    assert decode_rows.sampling_rows.temperatures.shape[0] == 3
     assert scheduler.excluded_batch is None
     assert scheduler.excluded_row_steps == 1
 
@@ -1867,6 +1882,7 @@ def test_process_input_requests_partial_build_state_machine() -> None:
                 omni_data=None,
                 origin_input_ids=origin_input_ids,
                 origin_input_ids_unpadded=origin_input_ids,
+                _plain_cache_salt=lambda: None,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
                 owner_list=None,

@@ -109,7 +109,7 @@ docker run -d --name tts-bench \
     -v $WORK:/work \
     -v $HOME/.cache:/root/.cache \
     --entrypoint sleep \
-    zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef \
+    zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576 \
     infinity
 docker exec -it tts-bench bash
 ```

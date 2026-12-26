@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt import platforms as srt_platforms
 from sglang.srt.distributed.parallel_state import (
     destroy_distributed_environment,
     destroy_model_parallel,
@@ -17,7 +17,10 @@ from sglang.srt.distributed.parallel_state import (
     initialize_model_parallel,
     model_parallel_is_initialized,
 )
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.layers.quantization.fp8 import Fp8Config
+from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.runtime_context import get_context, get_parallel
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 from transformers.models.whisper.configuration_whisper import WhisperConfig
@@ -54,6 +57,11 @@ SAMPLE_RATE = 16000
 WINDOW_SAMPLES = 30 * SAMPLE_RATE
 MEL_BINS = 80
 WINDOW_FRAMES = 3000
+
+needs_cpu_platform = pytest.mark.skipif(
+    not srt_platforms.current_platform.is_cpu(),
+    reason="SGLang picks its CPU layer kernels from its own platform at import time",
+)
 
 
 def make_builder() -> MossTranscribeDiarizeEngineBuilder:
@@ -261,10 +269,22 @@ def cpu_audio_model() -> Iterator[MossTranscribeDiarizeForConditionalGeneration]
         published.restore()
 
 
-@pytest.mark.skipif(
-    os.environ.get("SGLANG_USE_CPU_ENGINE") != "1",
-    reason="SGLang picks its CPU layer kernels from SGLANG_USE_CPU_ENGINE at import time",
-)
+@needs_cpu_platform
+def test_a_quantized_model_leaves_an_ignored_audio_encoder_unquantized(
+    cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
+) -> None:
+    """An ignore entry names the encoder as the checkpoint does, and must keep each of its layers out of FP8."""
+    model = MossTranscribeDiarizeForConditionalGeneration(
+        cpu_audio_model.config,
+        Fp8Config(ignored_layers=["model.whisper_encoder", "model.language_model"]),
+    )
+
+    for layer in model.whisper_encoder.layers:
+        for linear in (layer.self_attn.qkv_proj, layer.fc1, layer.fc2):
+            assert isinstance(linear.quant_method, UnquantizedLinearMethod)
+
+
+@needs_cpu_platform
 def test_cpu_audio_path_emits_one_adapted_row_per_audio_token(
     cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
 ) -> None:

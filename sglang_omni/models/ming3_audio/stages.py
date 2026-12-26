@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import base64
 import json
+from array import array
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
 from pydantic import JsonValue
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
@@ -37,6 +38,9 @@ from sglang_omni.modules.ming_audio.thinker import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
+from sglang_omni.scheduling.generation_batch_policy import (
+    refuse_breakable_prefill_cuda_graph,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -269,6 +273,7 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
+        refuse_breakable_prefill_cuda_graph(server_args, "Ming 3 audio")
         worker, tree_cache, request_pool, token_pool, model_config = (
             create_sglang_infrastructure(
                 server_args,
@@ -307,7 +312,7 @@ def create_thinker_executor(
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=state["input_ids"].tolist(),
+            origin_input_ids=array("q", state["input_ids"].tolist()),
             sampling_params=sampling,
             vocab_size=model_config.vocab_size,
             eos_token_ids={tokenizer.eos_token_id},

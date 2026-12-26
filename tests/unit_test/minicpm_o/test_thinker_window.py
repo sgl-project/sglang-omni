@@ -10,7 +10,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import ReqKvInfo
+from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
@@ -254,7 +254,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         pass
     kv_cache = make_kv_cache(dtype, device)
     request_rows = ReqToTokenPool(
-        size=1, max_context_len=128, device=device, enable_memory_saver=False
+        size=1, row_width=128, device=device, enable_memory_saver=False
     )
     generator = torch.Generator().manual_seed(0)
     slots = torch.randperm(255, generator=generator)[:104] + 1

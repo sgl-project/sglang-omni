@@ -21,9 +21,6 @@ from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig
 
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.model_runner.request_id_prefill_cuda_graph_runner import (
-    RequestIdPrefillCudaGraphRunner,
-)
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.models.fishaudio_drama3 import CAPABILITIES
 from sglang_omni.models.fishaudio_drama3.config import (
@@ -366,7 +363,6 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
                 f"{MAX_FUSED_ROWS} rows"
             )
         sglang_runner.extra_prefill_graph_attention_layers = list(model.tower_attention)
-        sglang_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
         self.sglang_runner = sglang_runner
         if resolved_view(server_args).disable_cuda_graph:
             logger.info(

@@ -18,6 +18,7 @@ from sglang.srt.mem_cache.common import checkpoint_kv_cache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
+from sglang.srt.runtime_context import get_context
 from sglang.test.tree_slots import tree_slots_of
 from transformers import PreTrainedTokenizerBase
 
@@ -473,7 +474,8 @@ def test_speech_prefill_advances_by_chunk_in_its_own_cache_namespace() -> None:
     )
     first.kv.req_pool_idx = 0
     first.extend_end = 2
-    checkpoint_kv_cache(first, tree_cache)
+    with get_context().override_server_args():
+        checkpoint_kv_cache(first, tree_cache)
     assert first.prefix_len == 2
 
 

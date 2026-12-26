@@ -6,10 +6,24 @@ import os
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypedDict
 
+from sglang.srt.configs.model_execution import (
+    ModelRole,
+    model_role_scope,
+    resolve_model_execution_configs,
+    roles_with_models,
+)
+from sglang.srt.runtime_context import get_spec, install_model_execution_configs
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+
+from sglang_omni.model_runner.sglang_model_runner import (
+    SGLModelRunner,
+    register_omni_model,
+)
 from sglang_omni.model_runner.weight_checker import WeightCheckResult
 from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import (
@@ -20,6 +34,13 @@ from sglang_omni.quantization import (
 )
 from sglang_omni.utils.misc import model_config_has_moe
 from sglang_omni.vendor.sglang.server_args import override_server_args
+
+if current_platform.is_cuda():
+    from sglang_omni.vendor.sglang.custom_all_reduce import (
+        copy_inputs_of_expandable_segments,
+    )
+else:
+    pass
 
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
@@ -128,6 +149,10 @@ class ModelWorker:
         else:
             pass
         current_platform.prepare_engine_runtime(bootstrap)
+        if current_platform.is_cuda():
+            copy_inputs_of_expandable_segments()
+        else:
+            pass
         bootstrap.init_parallel_runtime(
             server_args=self.server_args,
             device=get_device().device,
@@ -137,6 +162,8 @@ class ModelWorker:
         initialize_model_worker_backend_globals(
             self.model_config, effective_quantization
         )
+        register_omni_model()
+        self.init_model_execution_configs()
         self.init_model_runner()
         self.init_dllm_algorithm()
         self.prefill_cuda_graph_usage = PrefillCudaGraphUsage()
@@ -218,6 +245,7 @@ class ModelWorker:
             model_config.num_hidden_layers = int(cfg.decoder_layers)
             model_config.num_attention_layers = int(cfg.decoder_layers) * 2
             model_config.vocab_size = int(cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
             model_config.head_dim = int(cfg.d_model) // int(cfg.decoder_attention_heads)
             model_config.v_head_dim = model_config.head_dim
             return
@@ -255,6 +283,7 @@ class ModelWorker:
             )
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(cfg["num_audio_tokens"])
+            model_config.token_id_vocab_size = model_config.vocab_size
             return
         else:
             pass
@@ -282,11 +311,13 @@ class ModelWorker:
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(text_cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
         elif arch == "Qwen3OmniTalker":
             # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
             # the repetition-penalty orchestrator from model_config.vocab_size (the
             # thinker text vocab), which mismatches the talker's codec-vocab logits.
             model_config.vocab_size = int(text_cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
         else:
             pass
 
@@ -311,33 +342,7 @@ class ModelWorker:
         return (
             self.model_runner.req_to_token_pool,
             self.model_runner.token_to_kv_pool_allocator,
-        )
-
-    def get_worker_info(self):
-        max_total_num_tokens = self.model_runner.max_total_num_tokens
-        effective_max_total_num_tokens = (
-            self.model_runner.effective_max_total_num_tokens
-        )
-        max_req_len = min(
-            self.model_config.context_len - 1,
-            effective_max_total_num_tokens - 1,
-        )
-        max_req_input_len = max_req_len - 1
-        req_pool = self.model_runner.req_to_token_pool
-        kv_pool = self.model_runner.token_to_kv_pool_allocator
-        max_running_requests = self.model_runner.max_running_requests
-        return (
-            max_total_num_tokens,
-            self.server_args.max_prefill_tokens,
-            max_running_requests,
-            self.server_args.max_queued_requests,
-            max_req_len,
-            max_req_input_len,
-            self.random_seed,
-            self.device,
-            req_pool.size,
-            req_pool.max_context_len,
-            kv_pool.size,
+            self.model_runner.sampling_params_pool,
         )
 
     def get_tp_group(self):
@@ -356,9 +361,27 @@ class ModelWorker:
     def get_pad_input_ids_func(self):
         return getattr(self.model_runner.model, "pad_input_ids", None)
 
-    def init_model_runner(self):
-        from .sglang_model_runner import SGLModelRunner
+    def init_model_execution_configs(self) -> None:
+        """Install how the served model and its draft execute, and select the served model's entry for this process."""
+        from sglang.srt.configs.model_config import ModelConfig
 
+        spec = get_spec()
+        spec_algorithm = SpeculativeAlgorithm.from_string(spec.speculative_algorithm)
+        model_configs = {ModelRole.TARGET: self.model_config}
+        if ModelRole.DRAFT in roles_with_models(spec_algorithm):
+            model_configs[ModelRole.DRAFT] = ModelConfig.from_server_args(
+                self.server_args,
+                model_path=spec.speculative_draft_model_path,
+                model_revision=spec.speculative_draft_model_revision,
+                is_draft_model=True,
+            )
+        else:
+            pass
+        install_model_execution_configs(resolve_model_execution_configs(model_configs))
+        self.served_model_scope = ExitStack()
+        self.served_model_scope.enter_context(model_role_scope(ModelRole.TARGET))
+
+    def init_model_runner(self):
         self.model_runner = SGLModelRunner(
             model_config=self.model_config,
             server_args=self.server_args,

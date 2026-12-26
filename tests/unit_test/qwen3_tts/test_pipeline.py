@@ -34,6 +34,7 @@ from sglang.srt.arg_groups.model_override_base import (
     resolved_view,
 )
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 from sglang.srt.model_executor.cuda_graph_config import (
     Backend,
@@ -42,6 +43,7 @@ from sglang.srt.model_executor.cuda_graph_config import (
 )
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.runtime_context import get_context, override_platform
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni import platforms
@@ -9399,7 +9401,7 @@ def test_qwen3_tts_ar_scheduler_abort_cleans_prepared_state() -> None:
 
         scheduler = object.__new__(OmniScheduler)
         scheduler.enable_overlap = False
-        scheduler.result_queue = deque()
+        scheduler.inflight_steps = InflightSteps()
         scheduler.abort_callback = (
             qwen3_request_builders.cleanup_prepared_qwen3_tts_request
         )
@@ -9567,8 +9569,8 @@ def test_qwen3_tts_sampling_installs_semantic_seeds_for_a_seeded_batch(
 
     def sample(logits_output, forward_batch):
         del logits_output
-        sampling_seed = forward_batch.sampling_info.sampling_seed
-        sample_calls.append(None if sampling_seed is None else sampling_seed.tolist())
+        sampling_seeds = forward_batch.sampling_info.sampling_seeds
+        sample_calls.append(None if sampling_seeds is None else sampling_seeds.tolist())
         return torch.tensor([2, 3], dtype=torch.long)
 
     runner = Qwen3TTSModelRunner.__new__(Qwen3TTSModelRunner)
@@ -9579,10 +9581,9 @@ def test_qwen3_tts_sampling_installs_semantic_seeds_for_a_seeded_batch(
     runner.tp_worker = SimpleNamespace(model_runner=SimpleNamespace(sample=sample))
     forward_batch = SimpleNamespace(
         sampling_info=SimpleNamespace(
-            sampling_seed=preset_seeds,
-            need_min_p_sampling=False,
-            need_top_p_sampling=False,
-            need_top_k_sampling=True,
+            sampling_seeds=preset_seeds,
+            penalties=None,
+            facts=SamplingFacts(need_top_k=True),
         )
     )
     logits_output = SimpleNamespace(next_token_logits=torch.zeros((2, 4)))
@@ -11184,7 +11185,7 @@ def test_qwen3_tts_request_builder_consumes_prepared_payload(
     assert torch.equal(data.prompt_input_embeds, prepared.prompt_input_embeds)
     assert data.prefill_input_embeds is data.prompt_input_embeds
     assert data.ref_code is None and data.ref_code_len == 0
-    assert data.req.origin_input_ids == [11, 12, 13, 14, 15]
+    assert list(data.req.origin_input_ids) == [11, 12, 13, 14, 15]
     assert data.max_new_tokens == 8
     assert data.req.sampling_params.top_k == 7
     assert torch.equal(data.pending_text_queue.rows, prepared.trailing_text_hidden)

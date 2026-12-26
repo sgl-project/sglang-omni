@@ -22,7 +22,6 @@ from transformers import WhisperConfig
 import sglang_omni.models.whisper_asr.config as whisper_asr_config
 import sglang_omni.models.whisper_asr.stages as whisper_asr_stages
 import sglang_omni.scheduling.bootstrap as bootstrap
-import sglang_omni.scheduling.engine_factory as engine_factory
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
 import sglang_omni.utils.cuda_graph_batch_validator as cuda_graph_batch_validator
@@ -564,7 +563,9 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
     )
     fake_generation_config = SimpleNamespace(
         from_pretrained=lambda *args, **kwargs: SimpleNamespace(
-            no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+            no_timestamps_token_id=50364,
+            lang_to_id={"<|en|>": 50259},
+            suppress_tokens=None,
         )
     )
     monkeypatch.setitem(
@@ -589,8 +590,8 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         lambda **kwargs: (object(), object()),
     )
     monkeypatch.setattr(
-        engine_factory,
-        "ModelRunner",
+        whisper_asr_builder,
+        "WhisperModelRunner",
         lambda *args, **kwargs: object(),
     )
     monkeypatch.setattr(

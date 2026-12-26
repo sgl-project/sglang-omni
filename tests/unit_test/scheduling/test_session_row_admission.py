@@ -6,8 +6,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.managers import scheduler as upstream_scheduler
-from sglang.srt.managers.schedule_batch import Req, ReqKvInfo, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -20,7 +24,6 @@ from sglang.srt.session.streaming_session import SessionSlot
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
@@ -51,6 +54,8 @@ class KVAllocator:
 class AdmissionScheduler:
     enable_plain_fallback = False
     get_num_allocatable_reqs = OmniScheduler.get_num_allocatable_reqs
+    get_admission_cap = upstream_scheduler.Scheduler.get_admission_cap
+    get_max_running_requests = upstream_scheduler.Scheduler.get_max_running_requests
 
     def __init__(
         self,
@@ -62,7 +67,7 @@ class AdmissionScheduler:
         self.continuation_aware_admission = continuation_aware_admission
         self.req_to_token_pool = ReqToTokenPool(
             size=request_rows,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )
@@ -155,11 +160,13 @@ class AdmissionScheduler:
 
 
 @pytest.fixture(autouse=True)
-def per_batch_limit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    parallel = SimpleNamespace(pp_max_micro_batch_size=64)
-    monkeypatch.setattr(omni_scheduler, "get_parallel", lambda: parallel)
-    monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: parallel)
-    return parallel
+def admission_limits(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    limits = SimpleNamespace(
+        pp_max_micro_batch_size=64, attn_dp_size=1, max_running_requests_cap=None
+    )
+    monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: limits)
+    monkeypatch.setattr(upstream_scheduler, "get_schedule", lambda: limits)
+    return limits
 
 
 @pytest.mark.parametrize("continuation_aware_admission", [True, False])
@@ -248,10 +255,13 @@ def test_first_units_and_plain_requests_are_limited_by_free_rows() -> None:
     assert scheduler.free_rows() == 0
 
 
-def test_session_units_stay_within_the_per_batch_limit(
-    per_batch_limit: SimpleNamespace,
+@pytest.mark.parametrize(
+    "limit_name", ["pp_max_micro_batch_size", "max_running_requests_cap"]
+)
+def test_session_units_stay_within_the_admission_cap(
+    admission_limits: SimpleNamespace, limit_name: str
 ) -> None:
-    per_batch_limit.pp_max_micro_batch_size = 6
+    setattr(admission_limits, limit_name, 6)
     scheduler = AdmissionScheduler(request_rows=9)
     for index in range(8):
         scheduler.open_session(f"session-{index}", holds_row=True)

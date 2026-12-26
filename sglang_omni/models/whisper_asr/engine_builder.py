@@ -15,7 +15,6 @@ from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils import is_flashinfer_available
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
-from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.model_runner.whisper_prefill_cuda_graph_runner import (
@@ -27,9 +26,11 @@ from sglang_omni.models.whisper_asr.encoder_service import (
     WhisperPreLMEncoderService,
     build_cache_namespace,
 )
+from sglang_omni.models.whisper_asr.model_runner import WhisperModelRunner
 from sglang_omni.models.whisper_asr.request_builders import (
     MAX_PREV_CONTEXT_TOKENS,
     WhisperASRRequestData,
+    suppressed_token_ids,
 )
 from sglang_omni.models.whisper_asr.shared_cross_attention import (
     WhisperSharedCrossAttentionController,
@@ -437,15 +438,24 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         self,
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
-    ) -> ModelRunner[WhisperASRRequestData]:
+    ) -> WhisperModelRunner:
+        model = model_worker.model_runner.model
+        suppress_index = torch.tensor(
+            suppressed_token_ids(self.generation_config),
+            dtype=torch.int64,
+            device=model.model.decoder.embed_tokens.weight.device,
+        )
         if self.shared_cross_attention is not None:
             return WhisperSharedCrossAttentionModelRunner(
                 model_worker,
                 output_proc,
+                suppress_index=suppress_index,
                 shared_cross_attention=self.shared_cross_attention,
             )
         else:
-            return super().make_model_runner(model_worker, output_proc)
+            return WhisperModelRunner(
+                model_worker, output_proc, suppress_index=suppress_index
+            )
 
     def setup_model_resources(
         self,

@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
@@ -31,16 +31,18 @@ import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
-from sglang.srt.managers.schedule_batch import (
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import (
     FINISH_LENGTH,
-    NextBatchPlan,
-    Req,
-    ReqKvInfo,
-    ScheduleBatch,
+    MM_PAD_SHIFT_VALUE,
+    MultimodalDataItem,
+    MultimodalInputs,
 )
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
-from sglang.srt.managers.scheduler_components.batch_result_processor import (
-    SchedulerBatchResultProcessor,
+from sglang.srt.managers.scheduler_components.inflight_steps import (
+    InflightStep,
+    InflightSteps,
 )
 from sglang.srt.managers.scheduler_components.metrics_reporter import (
     SchedulerMetricsReporter,
@@ -66,9 +68,12 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
 from sglang.srt.runtime_context import get_context, get_parallel
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
@@ -78,7 +83,6 @@ from sglang_omni.admission import (
     QueueFullError,
     SessionCapacityExhaustedError,
 )
-from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
@@ -107,6 +111,9 @@ from sglang_omni.scheduling.omni_scheduler import (
 )
 from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
+    OmniBatchResultProcessor,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -118,9 +125,9 @@ from sglang_omni.scheduling.types import (
     RequestOutput,
     SchedulerOutput,
     SchedulerRequest,
-    speculative_presence_penalty_of,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.vendor.sglang.batch_result_processor import release_then_stream
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
 from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_engine
 from tests.unit_test.pipeline.helpers import run_scheduler
@@ -164,7 +171,7 @@ def req_to_token_pool() -> SimpleNamespace:
 
 def cpu_pools() -> tuple[ReqToTokenPool, TokenToKVPoolAllocator, UnifiedRadixCache]:
     request_pool = ReqToTokenPool(
-        size=2, max_context_len=128, device="cpu", enable_memory_saver=False
+        size=2, row_width=128, device="cpu", enable_memory_saver=False
     )
     allocator = TokenToKVPoolAllocator(128, torch.float32, "cpu", None, False)
     tree_cache = UnifiedRadixCache(
@@ -181,7 +188,7 @@ def cpu_pools() -> tuple[ReqToTokenPool, TokenToKVPoolAllocator, UnifiedRadixCac
 
 def init_sync_request_build_state(scheduler: OmniScheduler) -> None:
     scheduler.enable_overlap = False
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.request_admission_lock = threading.RLock()
     scheduler.request_build_executor = None
     scheduler.request_build_max_pending = 0
@@ -217,6 +224,7 @@ def init_request_limit_state(scheduler: OmniScheduler) -> None:
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
 
 
@@ -403,6 +411,7 @@ def make_abortable_req(request_id: str, **attributes):
         "kv": ReqKvInfo(),
         "inflight_steps": 0,
         "prefill_weight_versions": None,
+        "_plain_cache_salt": lambda: None,
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
@@ -436,6 +445,13 @@ def bind_step_launch(scheduler: OmniScheduler) -> None:
     scheduler.invariant_checker = SimpleNamespace(run=lambda phase, batch=None: None)
 
 
+def skip_sampling_launch_state(scheduler: OmniScheduler) -> None:
+    """Let a scheduler double launch batches that hold no sampling rows."""
+    scheduler._set_sampling_launch_state = (
+        lambda batch: None
+    )  # noqa: leading-underscore  # upstream name
+
+
 def launchable_batch(**fields) -> SimpleNamespace:
     """A batch double that takes a step launch's in-flight count."""
     batch = SimpleNamespace(**fields)
@@ -467,6 +483,7 @@ def bind_request_retirer(
         or SimpleNamespace(retire_group=lambda req: None),
         hisparse_coordinator=None,
         uocr_runtime=None,
+        sampling_params_pool=SimpleNamespace(release=lambda req: None),
         send_abort_output=send_abort_output,
         stream_output=lambda reqs, return_logprob: None,
     )
@@ -557,6 +574,7 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
+    scheduler.max_running_requests = 1
     scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.early_request_builds = False
@@ -624,6 +642,7 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     metrics_reporter = object.__new__(SchedulerMetricsReporter)
     metrics_reporter.scheduler = scheduler
     metrics_reporter.current_scheduler_metrics_enabled = True
+    metrics_reporter.scheduler_status_logger = None
     metrics_reporter.metrics_collector = metrics_collector
     metrics_reporter.last_gen_throughput = previous_tokens_per_second
     metrics_reporter.stats = SchedulerStats(
@@ -908,6 +927,7 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
     scheduler.prefill_end_done = set()
 
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     batch = launchable_batch(
         forward_mode=ForwardMode.DECODE,
         reqs=[
@@ -1189,13 +1209,9 @@ def retract_scheduler(
     def record_retract(
         *,
         reqs: list[SimpleNamespace],
-        tree_cache: Mock,
         request_retirer: RequestRetirer,
-        offload_kv: bool,
     ) -> list[SimpleNamespace]:
-        assert tree_cache is scheduler.tree_cache
         assert request_retirer is scheduler.request_retirer
-        assert not offload_kv
         released_batches.append(list(reqs))
         return []
 
@@ -1206,7 +1222,7 @@ def retract_scheduler(
     bind_request_retirer(scheduler)
     scheduler.hisparse_coordinator = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = RunningBatchStub(
         reqs=running_requests,
         req_to_token_pool=scheduler.req_to_token_pool,
@@ -1441,7 +1457,7 @@ def test_kv_capacity_error_names_its_stage_and_stays_a_bad_request(
     scheduler.draft_worker = None
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.max_total_num_tokens = 4096
-    scheduler.max_req_len = 4095
+    scheduler.max_req_len = 4096
     scheduler.page_size = 1
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=None)
@@ -1729,7 +1745,9 @@ def test_stage_request_build_payloads(
     assert stage_ids(scheduler.backlogged_request_build_payloads) == leftover_backlog
 
 
-def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
+def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = True
@@ -1782,10 +1800,14 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
         def check_decode_mem(self) -> bool:
             return False
 
-        def retract_decode(self, request_retirer: RequestRetirer):
-            self.reqs = []
-            return [], 0.5, [req]
+    def abort_last_request(
+        *, batch: ExhaustedBatch, request_retirer: RequestRetirer
+    ) -> tuple[list[Req], float, list[SimpleNamespace]]:
+        assert request_retirer is scheduler.request_retirer
+        batch.reqs = []
+        return [], 0.5, [req]
 
+    monkeypatch.setattr(sglang_scheduler_module, "retract_decode", abort_last_request)
     batch = ExhaustedBatch()
     result = omni_scheduler_module._Upstream.update_running_batch(
         scheduler, batch
@@ -1848,6 +1870,7 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     scheduler._sched_idled = True  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
 
     def batch(extend_num_tokens: int | None, forward_mode: ForwardMode):
         return launchable_batch(
@@ -1884,6 +1907,65 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.reqs[0].inflight_steps == 1
 
 
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize("lookahead", [False, True])
+def test_a_readmitted_request_launches_with_its_whole_output_penalized_once(
+    monkeypatch: pytest.MonkeyPatch, lookahead: bool
+) -> None:
+    """A retracted request keeps its output, which its next launch must penalize once, neither twice nor from an empty history."""
+    applied_penalties: list[list[float]] = []
+
+    def apply_penalties(sched_output: SchedulerOutput) -> SimpleNamespace:
+        logits = torch.zeros(1, 8)
+        sched_output.batch_data.sampling_info.penalties.apply(logits)
+        applied_penalties.append(logits[0].tolist())
+        return SimpleNamespace(
+            can_run_cuda_graph=False,
+            next_token_ids=torch.tensor([1], dtype=torch.int32),
+            host_token_ids=None,
+        )
+
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_overlap = True
+    scheduler.model_runner = SimpleNamespace(
+        execute=apply_penalties, execute_launch=apply_penalties
+    )
+    scheduler.sampling_params_pool = SamplingParamsPool(4, 8, "cpu")
+    bind_step_launch(scheduler)
+
+    request = Req(
+        rid="retracted",
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(frequency_penalty=0.5, max_new_tokens=8),
+    )
+    request.omni_data = SGLangARRequestData(req=request)
+    request.kv.req_pool_idx = 2
+    scheduler.sampling_params_pool.admit([request])
+    request.output_ids.extend([3, 3, 5])
+    request.kv.req_pool_idx = 1
+    scheduler.sampling_params_pool.admit([request])
+
+    batch = launchable_batch(
+        reqs=[request],
+        forward_mode=ForwardMode.DECODE if lookahead else ForwardMode.EXTEND,
+        req_pool_indices=torch.tensor([1]),
+        req_pool_indices_cpu=torch.tensor([1]),
+        num_prefill_rows=lambda: 0 if lookahead else 1,
+        decode_rows=None,
+        sampling_info=SamplingBatchInfo(vocab_size=8, device="cpu"),
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=None if lookahead else 5,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+    )
+    launch = scheduler.run_batch_launch if lookahead else scheduler.run_batch
+    launch(batch)
+    launch(batch)
+
+    assert applied_penalties == [[0.0, 0.0, 0.0, -1.0, 0.0, -0.5, 0.0, 0.0]] * 2
+
+
 def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
     """A lookahead step that fails at its launch or at its resolve leaves its requests counted with a step in flight."""
 
@@ -1902,6 +1984,7 @@ def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
     scheduler._sched_idled = True  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     request = SimpleNamespace(
         rid="r",
         omni_data=SimpleNamespace(),
@@ -1982,7 +2065,7 @@ def test_immediate_finish_keeps_async_snapshot_aligned_until_resolve() -> None:
     live_batch = SimpleNamespace(reqs=list(reqs))
     snapshot = SimpleNamespace(reqs=list(reqs))
     scheduler = object.__new__(OmniScheduler)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = live_batch
     scheduler.cur_batch = live_batch
     scheduler.last_batch = None
@@ -2003,7 +2086,9 @@ def test_immediate_finish_keeps_async_snapshot_aligned_until_resolve() -> None:
     scheduler.run_batch_resolve = resolve
     scheduler.process_batch_result = process
 
-    matches = scheduler.mark_request_finished_immediately("req-0")
+    matches = scheduler.mark_request_finished_immediately(
+        "req-0", include_finished=False
+    )
 
     assert matches == [reqs[0]]
     assert live_batch.reqs == reqs
@@ -2386,6 +2471,7 @@ def test_stream_builder_failure_preserves_other_requests(
 
     scheduler.stream_output_builder = build_stream
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     requests = [
         make_abortable_req(request_id, omni_data=SGLangARRequestData(), output_ids=[7])
         for request_id in ("bad", "good")
@@ -2958,10 +3044,10 @@ def assert_refusal_is_a_caller_error(refusal: str) -> None:
 def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
-    scheduler.max_req_len = 100
+    scheduler.max_req_len = 101
     scheduler.model_config = SimpleNamespace(context_len=200)
     scheduler.token_to_kv_pool_allocator = Mock()
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
 
     def request(max_new_tokens: int) -> SimpleNamespace:
         return SimpleNamespace(
@@ -3017,10 +3103,10 @@ def test_kv_capacity_rejection_names_the_setting_that_sets_the_limit(
     monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace() if has_draft else None
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler.model_config = SimpleNamespace(context_len=context_len)
     scheduler.max_total_num_tokens = pool_tokens
-    scheduler.max_req_len = min(context_len, pool_tokens) - 1
+    scheduler.max_req_len = min(context_len, pool_tokens)
     scheduler.page_size = 1
     scheduler.token_to_kv_pool_allocator = Mock()
     monkeypatch.setattr(
@@ -3046,7 +3132,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
 ) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = None
-    scheduler.max_req_len = 3404
+    scheduler.max_req_len = 3405
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=1)
     scheduler.token_to_kv_pool_allocator = object.__new__(PureSWATokenToKVPoolAllocator)
@@ -3085,7 +3171,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
         assert "kv_capacity=3404" in kv_error
 
     scheduler.draft_worker = SimpleNamespace()
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     speculative_error = scheduler.request_kv_capacity_error(
         request(3405, streaming=True), session_capacity_checked=True
     )
@@ -3097,18 +3183,20 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
 def test_unset_max_tokens_is_accepted_for_every_admitted_prompt_length() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_config = SimpleNamespace(context_len=64)
-    scheduler.max_req_len = scheduler.model_config.context_len - 1
-    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_req_len = scheduler.model_config.context_len
+    scheduler.max_req_input_len = scheduler.max_req_len - 3
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 1024
     init_sync_request_build_state(scheduler)
     init_request_limit_state(scheduler)
 
-    for input_tokens in range(1, scheduler.max_req_input_len):
+    for input_tokens in range(1, scheduler.max_req_input_len + 1):
         req = SimpleNamespace(
             rid=f"req-{input_tokens}",
             origin_input_ids=[0] * input_tokens,
+            multimodal_inputs=None,
+            bidir_prefix_len=-1,
             sampling_params=SimpleNamespace(max_new_tokens=None, min_new_tokens=0),
         )
         req_data = SimpleNamespace(req=req, max_new_tokens=None)
@@ -3147,7 +3235,6 @@ class FoldedAcceptDraftWorker:
         )
 
 
-@pytest.mark.usefixtures("published_config")
 def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
     """A batch that adopted a view of the worker's verify buffer saw its lengths move when the next verify replayed."""
     sequence_lengths = [5, 9, 3]
@@ -3170,9 +3257,6 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         speculative_verify_takes_logits_hooks=False,
         after_speculative_step=lambda *args, **kwargs: None,
         record_speculative_output=lambda *args, **kwargs: None,
-        speculative_penalized_rows=lambda requests: [],
-        speculative_verify_masks_min_p=False,
-        speculative_masks_min_p_of=lambda requests: False,
         speculative_repetition_penalty_owner=None,
     )
     batch = ScheduleBatch(
@@ -3185,8 +3269,9 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         seq_lens_sum=sum(sequence_lengths),
     )
 
-    scheduler.run_speculative_batch(batch)
-    draft_worker.forward_batch_generation(batch)
+    with get_context().override_server_args(disable_overlap_schedule=True):
+        scheduler.run_speculative_batch(batch)
+        draft_worker.forward_batch_generation(batch)
 
     assert batch.seq_lens.tolist() == committed_sequence_lengths, "seq_lens moved"
     assert batch.seq_lens_cpu.tolist() == committed_sequence_lengths, "host copy moved"
@@ -3204,8 +3289,7 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         ({}, False, False, None, None),
         ({}, True, False, None, "logprobs"),
         ({}, False, True, None, "return_hidden_states"),
-        ({"min_p": 0.05}, False, False, None, "min_p"),
-        ({"min_p": 0.05, "top_k": 1}, False, False, None, None),
+        ({"min_p": 0.05}, False, False, None, None),
         ({"frequency_penalty": 0.5}, False, False, None, "frequency_penalty"),
         (
             {"frequency_penalty": 0.5},
@@ -3241,8 +3325,6 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=repetition_penalty_owner,
         speculative_ignores_request_seed=True,
-        speculative_verify_applies_min_p=False,
-        speculative_verify_masks_min_p=False,
     )
     sampling_params = {
         "min_p": 0.0,
@@ -3334,8 +3416,6 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=None,
         speculative_ignores_request_seed=False,
-        speculative_verify_applies_min_p=False,
-        speculative_verify_masks_min_p=False,
     )
     request = SimpleNamespace(
         sampling_params=SimpleNamespace(
@@ -3371,86 +3451,6 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
 
 
 @pytest.mark.parametrize(
-    ("applies_min_p", "masks_min_p", "top_p", "return_logprob", "is_admitted"),
-    [
-        (True, False, 0.9, False, True),
-        (False, True, 1.0, False, True),
-        (False, True, 0.9, False, False),
-        (False, True, 1.0, True, False),
-        (False, False, 1.0, False, False),
-    ],
-    ids=["filters", "masks", "masks-under-top-p", "masks-with-logprobs", "neither"],
-)
-def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
-    monkeypatch: pytest.MonkeyPatch,
-    applies_min_p: bool,
-    masks_min_p: bool,
-    top_p: float,
-    return_logprob: bool,
-    is_admitted: bool,
-) -> None:
-    """A logit mask matches plain min_p only without top_p, and it would renormalize the logprobs read from the same logits."""
-    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.draft_worker = SimpleNamespace()
-    scheduler.draft_algorithm = SpeculativeAlgorithm.EAGLE3
-    scheduler.model_runner = SimpleNamespace(
-        speculative_repetition_penalty_owner=None,
-        speculative_ignores_request_seed=False,
-        speculative_verify_applies_min_p=applies_min_p,
-        speculative_verify_masks_min_p=masks_min_p,
-    )
-    request = SimpleNamespace(
-        rid="request",
-        sampling_params=SimpleNamespace(
-            min_p=0.05,
-            top_p=top_p,
-            frequency_penalty=0.0,
-            presence_penalty=0.0,
-            repetition_penalty=1.0,
-            sampling_seed=None,
-            top_k=-1,
-            max_new_tokens=2,
-        ),
-        return_hidden_states=False,
-    )
-    request_data = SimpleNamespace(return_logprob=return_logprob)
-
-    error = scheduler.speculative_request_error(request, request_data)
-    assert (error is None) is is_admitted, error
-    if not is_admitted:
-        assert "min_p" in error
-    else:
-        pass
-
-
-@pytest.mark.parametrize(("min_p", "is_published"), [(0.1, True), (0.0, False)])
-def test_a_verify_that_masks_min_p_gets_its_requests(
-    min_p: float, is_published: bool
-) -> None:
-    """The mask reads each row's min_p from the requests, and a stale list would mask the wrong rows."""
-    runner = object.__new__(ModelRunner)
-    runner.speculative_verify_takes_logits_hooks = False
-    runner.speculative_repetition_penalty_owner = None
-    runner.speculative_verify_masks_min_p = True
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.model_runner = runner
-    target_worker = SimpleNamespace(verify_requests=["an earlier step's request"])
-    scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)
-    request = SimpleNamespace(
-        rid="request",
-        omni_data=SimpleNamespace(),
-        sampling_params=SimpleNamespace(min_p=min_p, top_k=-1, repetition_penalty=1.0),
-    )
-
-    scheduler.publish_verify_requests(SimpleNamespace(reqs=[request]))
-
-    assert [
-        verify_request.request_id for verify_request in target_worker.verify_requests
-    ] == (["request"] if is_published else [])
-
-
-@pytest.mark.parametrize(
     ("draft_algorithm", "is_refused"),
     [
         (SpeculativeAlgorithm.DFLASH, False),
@@ -3470,7 +3470,6 @@ def test_speculative_admission_takes_logprobs_only_from_drafts_whose_verify_scor
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=None,
         speculative_ignores_request_seed=False,
-        speculative_verify_applies_min_p=False,
     )
     request = SimpleNamespace(
         rid="request",
@@ -3566,7 +3565,7 @@ def test_plain_fallback_admission_preserves_sampling_contract(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     monkeypatch.setattr(
         omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
     )
@@ -3604,29 +3603,25 @@ def test_plain_fallback_admission_preserves_sampling_contract(
         "draft_algorithm",
         "verify_mode",
         "expected_path",
-        "expected_presence_penalty",
-        "expected_speculative_presence_penalty",
     ),
     [
-        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec", 0.0, 0.5),
-        (None, SpeculativeAlgorithm.DFLASH, "static", "plain", 0.5, 0.0),
-        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain", 0.5, 0.0),
+        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec"),
+        (None, SpeculativeAlgorithm.DFLASH, "static", "plain"),
+        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain"),
     ],
 )
-def test_spec_admission_takes_presence_penalty_over_from_sglang(
+def test_spec_admission_leaves_presence_penalty_to_the_sampling_stages(
     monkeypatch: pytest.MonkeyPatch,
     repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
     draft_algorithm: SpeculativeAlgorithm,
     verify_mode: str,
     expected_path: Literal["plain", "spec"],
-    expected_presence_penalty: float,
-    expected_speculative_presence_penalty: float,
 ) -> None:
-    """A request the verify rows penalize hides presence_penalty from SGLang's penalizers, and one that falls back to plain keeps it, so neither path penalizes the same token twice or not at all."""
+    """The stages read presence_penalty off the request, so a path that took it away would sample without it."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = draft_algorithm
     scheduler.model_runner = SimpleNamespace(
@@ -3648,20 +3643,37 @@ def test_spec_admission_takes_presence_penalty_over_from_sglang(
         assert scheduler.select_decode_path(request, request_data) is None
 
     assert request_data.decode_path == expected_path
-    assert request.sampling_params.presence_penalty == expected_presence_penalty
-    assert (
-        speculative_presence_penalty_of(request)
-        == expected_speculative_presence_penalty
-    )
-    # SGLang's additive table still carries min_new_tokens for the whole batch.
+    assert request.sampling_params.presence_penalty == 0.5
     assert request.sampling_params.min_new_tokens == 4
 
-    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
+
+@pytest.mark.parametrize("enable_plain_fallback", [False, True])
+def test_requests_with_and_without_media_share_one_cache_namespace(
+    monkeypatch: pytest.MonkeyPatch, enable_plain_fallback: bool
+) -> None:
+    """Under separate namespaces a request with media reuses no text prefix of a request without."""
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_plain_fallback = enable_plain_fallback
+    text_request, media_request = (
+        Req(
+            rid=request_id,
+            origin_input_text="",
+            origin_input_ids=[1, 2, last_token_id],
+            sampling_params=SamplingParams(max_new_tokens=8),
+        )
+        for request_id, last_token_id in (("text", 3), ("media", MM_PAD_SHIFT_VALUE))
+    )
+    item = MultimodalDataItem(modality=Modality.AUDIO)
+    item.set_identity(bytes(32))
+    media_request.multimodal_inputs = MultimodalInputs(mm_items=[item])
+    media_request.bind_multimodal_cache_namespace()
+    assert media_request.cache_salt != text_request.cache_salt
+
+    for request in (text_request, media_request):
+        request_data = SGLangARRequestData(req=request)
         assert scheduler.select_decode_path(request, request_data) is None
-    assert (
-        speculative_presence_penalty_of(request)
-        == expected_speculative_presence_penalty
-    ), "a second pass read the zeroed field and dropped the penalty"
+
+    assert media_request.cache_salt == text_request.cache_salt
 
 
 @pytest.mark.parametrize(
@@ -3677,13 +3689,13 @@ def test_plain_fallback_accepts_requests_without_room_for_draft_reserve(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.draft_worker = SimpleNamespace()
-    scheduler.max_req_len = 100
+    scheduler.max_req_len = 101
     scheduler.model_config = SimpleNamespace(context_len=200)
     scheduler.token_to_kv_pool_allocator = Mock()
     monkeypatch.setattr(
         scheduler, "speculative_request_error", lambda request, request_data: None
     )
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
         lambda: SimpleNamespace(mem_fraction_static=0.76, max_total_tokens=None),
@@ -3739,7 +3751,7 @@ def plain_fallback_scheduler() -> tuple[OmniScheduler[SGLangARRequestData], Req,
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.decode_batch_states = {
         "spec": omni_scheduler_module.DecodeBatchState(
             running_batch=scheduler.running_batch,
@@ -3897,10 +3909,9 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     active_batch.check_decode_mem = Mock(
         side_effect=[False, last_row_fits, last_row_fits]
     )
-    active_batch.release_req = Mock(return_value=True)
-    active_batch._get_decode_retraction_order = Mock(
-        return_value=[0, 1]
-    )  # noqa: leading-underscore  # native retraction order
+    monkeypatch.setattr(
+        omni_scheduler_module, "decode_retraction_order", lambda reqs: [0, 1]
+    )
     scheduler.new_token_ratio_tracker = Mock()
     scheduler.metrics_reporter = SimpleNamespace(
         num_retracted_reqs=0, enable_metrics=True, metrics_collector=Mock()
@@ -3909,6 +3920,7 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = Mock()
     bind_request_retirer(scheduler)
+    scheduler.request_retirer.retract = Mock(return_value=True)
     scheduler.hisparse_coordinator = None
     release_parked_requests = Mock(return_value=[])
     monkeypatch.setattr(omni_scheduler_module, "retract_all", release_parked_requests)
@@ -3924,8 +3936,8 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
 
     assert scheduler.update_running_batch(active_batch) is active_batch
 
-    active_batch.release_req.assert_called_once_with(
-        1, 1, scheduler.request_retirer, offload_kv=False
+    scheduler.request_retirer.retract.assert_called_once_with(
+        retracted_request, evict_for_req_count=1, offload_kv=False
     )
     native_update.assert_called_once_with(scheduler, active_batch)
     assert active_batch.reqs == [request]
@@ -4625,6 +4637,62 @@ def test_stream_output_atomically_claims_request_data_against_abort() -> None:
     assert scheduler.outbox.get_nowait().type == "result"
 
 
+def test_an_abort_before_the_release_leaves_a_finished_request_to_its_result_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel between a request's finish and its release must not free its KV, which the scheduler thread is about to release."""
+    releases: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        request_retirer_module,
+        "release_kv_cache",
+        lambda req, _cache, *, checkpoint: releases.append(
+            (req.rid, threading.get_ident())
+        ),
+    )
+    scheduler = construct_omni_scheduler(monkeypatch)
+    bind_request_retirer(scheduler)
+    sent, cancelled = (
+        make_abortable_req(
+            request_id,
+            omni_data=SimpleNamespace(
+                prefill_input_embeds=None, decode_input_embeds=None
+            ),
+            finished_reason=FINISH_LENGTH(length=1),
+            finished_len=1,
+            output_ids=[7],
+            kv=ReqKvInfo(req_pool_idx=row),
+        )
+        for row, request_id in enumerate(("sent", "cancelled"))
+    )
+    batch = SimpleNamespace(reqs=[sent, cancelled], batch_is_full=True)
+    scheduler.running_batch = batch
+    scheduler.cur_batch = batch
+    scheduler.last_batch = None
+
+    def cancel_the_other_request() -> None:
+        abort_thread = threading.Thread(target=scheduler.abort, args=(cancelled.rid,))
+        abort_thread.start()
+        abort_thread.join(timeout=1)
+        assert not abort_thread.is_alive()
+
+    scheduler.result_adapter = lambda _data: {"ok": True}
+    release_then_stream(
+        stream=lambda: scheduler.stream_output(batch.reqs),
+        reqs=batch.reqs,
+        release_ops=[
+            partial(scheduler.release_request_kv_cache, sent),
+            cancel_the_other_request,
+            partial(scheduler.release_request_kv_cache, cancelled),
+        ],
+    )
+
+    scheduler_thread_id = threading.get_ident()
+    assert releases == [
+        ("sent", scheduler_thread_id),
+        ("cancelled", scheduler_thread_id),
+    ]
+
+
 def test_abort_after_terminal_close_runs_its_own_cleanup() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.inbox = Queue()
@@ -5298,7 +5366,7 @@ def test_pending_stream_requests_are_bounded(monkeypatch, caplog) -> None:
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", 3)
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 2)
     scheduler = object.__new__(OmniScheduler)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
@@ -5422,6 +5490,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
         rid="req-delayed",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
@@ -5487,6 +5556,7 @@ def built_request(request_id: str) -> SimpleNamespace:
         rid=request_id,
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
@@ -5954,6 +6024,9 @@ def construct_omni_scheduler(
         enable_prefill_weight_versions=False,
         prefill_decode_interval=prefill_decode_interval,
         prefill_decode_interval_min_bs=0,
+        shortest_prefill_aging_factor=0.0,
+        uniboost_gamma=10.0,
+        enable_uniboost_gamma_ada=False,
     )
 
     class StrictParallelContext:
@@ -6026,6 +6099,7 @@ def construct_omni_scheduler(
             full_max_total_num_tokens=0,
             swa_max_total_num_tokens=128,
             sliding_window_size=8,
+            sampling_params_pool=None,
         ),
         random_seed=0,
         device=torch.device("cpu"),
@@ -6063,7 +6137,8 @@ def test_omni_scheduler_initializes_window_memory(
 ) -> None:
     scheduler = construct_omni_scheduler(monkeypatch, is_hybrid_swa=is_hybrid_swa)
     assert scheduler.is_hybrid_swa is is_hybrid_swa
-    assert scheduler.max_req_len == 63
+    assert scheduler.max_req_len == 64
+    assert scheduler.max_req_input_len == 61
     if is_hybrid_swa:
         assert scheduler.full_tokens_per_layer == 0
         assert scheduler.swa_tokens_per_layer == 128
@@ -6088,6 +6163,49 @@ def construct_omni_scheduler_with_a_draft_on(
     return construct_omni_scheduler(
         monkeypatch, speculative_worker=object(), enable_async_decode=True
     )
+
+
+def test_an_overlapped_verify_gets_the_output_its_queued_results_still_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a barrier on the target worker a timestamp processor reads a history one round short."""
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.sglang_execution.SGLangExecutionBridge",
+        lambda **kwargs: kwargs,
+    )
+    request = Req("processed", "", [1, 2], SamplingParams(max_new_tokens=8))
+    request.custom_logit_processor = "processor"
+    target_worker = SimpleNamespace(attach_runner=lambda model_runner: None)
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_overlap = True
+    scheduler.draft_worker = object()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
+    scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)
+    move([request], scheduler.running_reqs)
+    scheduler.batch_result_processor = SimpleNamespace(
+        resolve_output_ids=lambda result, batch: [[5, 6]]
+    )
+    scheduler.inflight_steps.push(
+        InflightStep(
+            SimpleNamespace(
+                reqs=[request],
+                forward_mode=ForwardMode.DECODE,
+                is_prefill_only=False,
+                has_grammar=False,
+            ),
+            None,
+        )
+    )
+
+    scheduler.bind_model_runner(
+        SimpleNamespace(
+            blocking_completion=False,
+            supports_speculative_async_decode=True,
+            bind_execution_bridge=lambda bridge: None,
+        )
+    )
+
+    assert target_worker.sampling_barrier() == {request: [5, 6]}
 
 
 def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
@@ -6128,7 +6246,7 @@ def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
     assert scheduler.min_free_slots_delayer is None
     assert scheduler.max_queued_requests == 7
     assert scheduler.max_running_requests == 1
-    assert scheduler.max_req_len == 63
+    assert scheduler.max_req_len == 64
     assert runtime_context.parallel.pp_max_micro_batch_size == 1
     assert runtime_context.override_calls == [
         (
@@ -6173,6 +6291,7 @@ def test_first_prefill_result_counts_its_tokens_and_busy_time(monkeypatch) -> No
 
     assert scheduler.total_prefill_uncached_tokens == 5
     assert scheduler.total_prefill_busy_us > 0
+    assert scheduler.total_prefill_steps == 1
 
 
 def test_request_build_pending_limit_does_not_cap_unconfigured_backlog(
@@ -6302,6 +6421,7 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
             effective_max_total_num_tokens=64,
             max_running_requests=1,
             is_hybrid_swa=False,
+            sampling_params_pool=None,
         ),
         random_seed=0,
         device=torch.device("cpu"),
@@ -6334,6 +6454,9 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         enable_prefill_weight_versions=False,
         prefill_decode_interval=0,
         prefill_decode_interval_min_bs=0,
+        shortest_prefill_aging_factor=0.0,
+        uniboost_gamma=10.0,
+        enable_uniboost_gamma_ada=False,
     )
     monkeypatch.setattr(
         "sglang.srt.managers.scheduler_components.new_token_ratio_tracker.get_schedule",
@@ -6403,7 +6526,8 @@ def spec_overlap_scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     scheduler.pause_state = PauseState()
     scheduler.require_mlp_sync = False
     scheduler.last_batch = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
+    scheduler.is_mixed_chunk = False
     scheduler.process_admin_requests = lambda: None
     scheduler.recv_requests = lambda: []
     scheduler.take_deferred_request_payloads = lambda: []
@@ -6441,6 +6565,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -6474,7 +6599,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
     else:
         expected = first + second + ["consume 0", "consume 1"]
     assert events == expected
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert shared_reader.shared_read_done_event is None
 
 
@@ -6527,6 +6652,7 @@ def test_spec_overlap_runs_decode_batches_below_the_minimum_synchronously(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -6573,7 +6699,7 @@ def test_spec_overlap_runs_decode_batches_below_the_minimum_synchronously(
     scheduler.resolve_pending_async()
 
     assert " ".join(events) == expected
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
 
 
 @pytest.mark.parametrize(
@@ -6607,6 +6733,7 @@ def test_spec_overlap_sets_the_prefill_drain_apart_from_the_decode_minimum(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -6637,7 +6764,7 @@ def test_spec_overlap_sets_the_prefill_drain_apart_from_the_decode_minimum(
     scheduler.event_loop_spec_overlap()
 
     assert " ".join(events) == expected_events
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
 
 
 @pytest.fixture
@@ -6651,9 +6778,8 @@ def spec_prefill_scheduler(
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = MagicMock()
     scheduler.output_streamer = Mock()
-    scheduler.batch_result_processor = SchedulerBatchResultProcessor(
+    scheduler.batch_result_processor = OmniBatchResultProcessor(
         is_generation=True,
-        disaggregation_mode=DisaggregationMode.NULL,
         model_config=SimpleNamespace(
             think_end_ids=None, self_opened_think_start_ids=None
         ),
@@ -6728,7 +6854,6 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             extend_lens=[1] * len(requests),
             prefix_lens=[0] * len(requests) if index == 0 else [index],
-            enable_overlap=True,
             device="cpu",
             chunked_req=request if index < chunk_count - 1 else None,
         )
@@ -6765,7 +6890,7 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     scheduler.run_batch = launch
     scheduler.event_loop_spec_overlap()
     scheduler.resolve_pending_async()
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert list(request.output_ids) == [7]
     assert list(complete_request.output_ids) == [7]
     assert request.omni_model_inputs is None
@@ -6773,6 +6898,55 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     assert (
         request._omni_mm_positions is None
     )  # noqa: leading-underscore  # model positions
+
+
+@pytest.mark.parametrize("forward_mode", [ForwardMode.EXTEND, ForwardMode.DECODE])
+def test_a_step_releases_a_finished_request_before_it_sends(
+    spec_prefill_scheduler: OmniScheduler, forward_mode: ForwardMode
+) -> None:
+    """A send wakes the stage thread, and a release after it would wait for the interpreter lock while the card is idle."""
+    events: list[tuple[str, list[str]]] = []
+    processor = replace(
+        spec_prefill_scheduler.batch_result_processor,
+        request_retirer=SimpleNamespace(
+            release=lambda request, checkpoint: events.append(
+                ("release", [request.rid])
+            )
+        ),
+        output_streamer=SimpleNamespace(
+            stream_output=lambda requests, return_logprob, skip_req=None: (
+                events.append(("send", [request.rid for request in requests]))
+            )
+        ),
+        metrics_reporter=SimpleNamespace(
+            num_generated_tokens=0,
+            forward_ct_decode=0,
+            report_decode_stats=lambda *args, **kwargs: None,
+        ),
+    )
+    finishing = multimodal_prefill_request("finishing", [1])
+    finishing.sampling_params.max_new_tokens = 1
+    running = multimodal_prefill_request("running", [1])
+    batch = ScheduleBatch(
+        reqs=[finishing, running],
+        forward_mode=forward_mode,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+    )
+    process_batch_result = (
+        processor.process_batch_result_prefill
+        if forward_mode == ForwardMode.EXTEND
+        else processor.process_batch_result_decode
+    )
+
+    process_batch_result(
+        batch, GenerationBatchResult(next_token_ids=torch.tensor([7, 7]))
+    )
+
+    assert finishing.finished() and not running.finished()
+    assert events == [
+        ("release", ["finishing"]),
+        ("send", ["finishing", "running"]),
+    ]
 
 
 def test_legacy_overlap_loop_refuses_direct_calls() -> None:
@@ -6794,8 +6968,10 @@ def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         chunked_req=request,
     )
-    scheduler.result_queue.append(
-        (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
+    scheduler.inflight_steps.push(
+        InflightStep(
+            batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7]))
+        )
     )
     batch.reqs.clear()
     scheduler.running_batch = batch
@@ -6808,7 +6984,7 @@ def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
     assert request.to_finish.to_json()["type"] == "abort"
     scheduler.resolve_pending_async()
 
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert not request.output_ids
     assert request.to_finish.to_json()["type"] == "abort"
     scheduler.token_to_kv_pool_allocator.free.assert_not_called()
@@ -6827,13 +7003,15 @@ def test_spec_overlap_pause_consumes_a_middle_chunk_before_resuming(
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         chunked_req=request,
     )
-    scheduler.result_queue.append(
-        (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
+    scheduler.inflight_steps.push(
+        InflightStep(
+            batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7]))
+        )
     )
 
     assert scheduler.admin_pause_generation({"mode": "in_place"})["success"]
     assert scheduler.pause_state.paused
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert not request.output_ids
     assert request.omni_model_inputs is not None
 
@@ -6887,23 +7065,16 @@ def test_spec_prefill_completion_precedes_host_result_processing(
 
 @pytest.mark.parametrize("is_prefill", [False, True])
 @pytest.mark.parametrize(
-    ("takes_logits_hooks", "repetition_penalty_owner", "penalized_rows", "verify_ids"),
-    [
-        (False, None, [], []),
-        (True, None, [], ["req-overlap"]),
-        (False, "verify_logits", [0], ["req-overlap"]),
-        (False, "verify_logits", [], []),
-    ],
+    ("takes_logits_hooks", "verify_ids"),
+    [(False, []), (True, ["req-overlap"])],
 )
 def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_stream(
     monkeypatch: pytest.MonkeyPatch,
     is_prefill: bool,
     takes_logits_hooks: bool,
-    repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
-    penalized_rows: list[int],
     verify_ids: list[str],
 ) -> None:
-    """Overlap speculative batches bind verify requests before forward, never leave an earlier step's list for a runner that penalizes verify rows, and capture hidden rows before the copy stream waits."""
+    """Overlap speculative batches bind verify requests before forward, never leave an earlier step's list for the verify, and capture hidden rows before the copy stream waits."""
     events: list[tuple[str, tuple[str, ...]]] = []
     active_streams: list[str] = []
 
@@ -6922,11 +7093,7 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         lambda self, batch, future_indices, batch_result: None,
     )
     target_worker = SimpleNamespace(
-        verify_requests=(
-            None
-            if repetition_penalty_owner is None
-            else [SchedulerRequest(request_id="earlier-step")]
-        )
+        verify_requests=[SchedulerRequest(request_id="earlier-step")]
     )
     request = multimodal_prefill_request("req-overlap", [1, 2])
     request.omni_data = (
@@ -6938,7 +7105,6 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         req_pool_indices=torch.tensor([3]),
         input_ids=torch.tensor([5]),
-        enable_overlap=True,
         device="cpu",
     )
     draft_result = SimpleNamespace(
@@ -7008,11 +7174,6 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
     )
     scheduler.model_runner = SimpleNamespace(
         speculative_verify_takes_logits_hooks=takes_logits_hooks,
-        speculative_repetition_penalty_owner=repetition_penalty_owner,
-        speculative_penalized_rows=lambda requests: penalized_rows,
-        speculative_verify_masks_min_p=False,
-        speculative_masks_min_p_of=lambda requests: False,
-        restore_output_penalty_history=lambda step_batch: None,
         after_speculative_step=after_speculative_step,
         record_speculative_output=record_speculative_output,
     )
@@ -7221,8 +7382,8 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7234,6 +7395,9 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
         rid="req-ok",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
@@ -7264,8 +7428,8 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 23
-    scheduler.max_req_input_len = 22
+    scheduler.max_req_len = 24
+    scheduler.max_req_input_len = 21
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 4
     scheduler.max_total_num_tokens = 24
@@ -7281,6 +7445,9 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
         rid="req-near-capacity",
         origin_input_ids=[1] * 9,
         origin_input_ids_unpadded=[1] * 9,
+        _plain_cache_salt=lambda: None,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
@@ -7298,7 +7465,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
 
     input_tokens = len(req.origin_input_ids)
     paged_input_tokens = 12
-    assert input_tokens + requested_max_new_tokens - 1 == scheduler.max_req_len
+    assert input_tokens + requested_max_new_tokens == scheduler.max_req_len
     assert (
         paged_input_tokens + requested_max_new_tokens + scheduler.page_size
         >= scheduler.max_total_num_tokens
@@ -7324,8 +7491,8 @@ def test_omni_scheduler_rejects_custom_request_over_context() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7344,6 +7511,8 @@ def test_omni_scheduler_rejects_custom_request_over_context() -> None:
         rid="req-long",
         origin_input_ids=[1, 2, 3, 4, 5],
         origin_input_ids_unpadded=[1, 2, 3, 4, 5],
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=10, min_new_tokens=0),
         output_ids=[],
     )
@@ -7378,6 +7547,7 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
             max_total_tokens=None,
             chunked_prefill_size=None,
             disable_overlap_schedule=False,
+            launches_before_result=True,
         ),
     )
     scheduler = object.__new__(OmniScheduler)
@@ -7397,8 +7567,8 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7411,6 +7581,8 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
         rid="req-long",
         origin_input_ids=[1, 2, 3, 4, 5],
         origin_input_ids_unpadded=[1, 2, 3, 4, 5],
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=10, min_new_tokens=0),
         output_ids=[],
     )
@@ -7430,6 +7602,7 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
         rid="req-kv",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=5, min_new_tokens=0),
         output_ids=[],
     )
@@ -7456,8 +7629,8 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7468,6 +7641,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
         rid="req-original",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,

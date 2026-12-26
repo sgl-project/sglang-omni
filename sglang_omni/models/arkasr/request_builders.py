@@ -12,17 +12,15 @@ from __future__ import annotations
 
 import logging
 import time
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 
@@ -127,7 +125,7 @@ def make_arkasr_scheduler_adapters(
     # adversarial / OOD audio can leak markers like <tool_call> or
     # <|audio|> into transcripts (skip_special_tokens only strips the few
     # "special" ones, not the non-special added tokens). We suppress at sampling
-    # (hard-negative logit_bias) and strip on decode as belt-and-suspenders.
+    # (the model runner's mask) and strip on decode as belt-and-suspenders.
     _suppressed_ids = build_suppressed_token_ids(tokenizer)
 
     def _build_prompt_ids(num_audio_tokens: int) -> list[int]:
@@ -206,18 +204,13 @@ def make_arkasr_scheduler_adapters(
             temperature=temperature,
             top_p=1.0,
             stop_token_ids=[eos_token_id],
-            logit_bias=(
-                {str(tid): -100.0 for tid in _suppressed_ids}
-                if _suppressed_ids
-                else None
-            ),
         )
         sampling_params.normalize(tokenizer=None)
 
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,
@@ -249,7 +242,7 @@ def make_arkasr_scheduler_adapters(
         payload = data.stage_payload
         output_ids = list(data.output_ids or [])
         # belt-and-suspenders: drop any suppressed marker tokens that slipped
-        # through before decoding (logit_bias suppresses them at sampling, but a
+        # through before decoding (the runner masks them at sampling, but a
         # non-greedy request could still surface one).
         if _suppressed_ids:
             _drop = set(_suppressed_ids)

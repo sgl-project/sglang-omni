@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Incremental speech conditions over the shared SGLang talker and native KV."""
 
+from array import array
 from dataclasses import dataclass, field
 from typing import Literal
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.minicpm_o.components.sglang_talker import (
@@ -234,10 +235,13 @@ class TalkerAdapter(ARSessionAdapter):
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=[
-                *carried_token_ids,
-                *[self.model.codec_eos_id] * condition_rows,
-            ],
+            origin_input_ids=array(
+                "q",
+                [
+                    *carried_token_ids,
+                    *[self.model.codec_eos_id] * condition_rows,
+                ],
+            ),
             sampling_params=sampling_params,
             eos_token_ids={self.model.codec_eos_id},
             vocab_size=self.model.num_audio_tokens,

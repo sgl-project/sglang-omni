@@ -17,12 +17,9 @@ import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import (
-    FINISH_ABORT,
-    FINISH_LENGTH,
-    Req,
-    ReqKvInfo,
-)
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_ABORT, FINISH_LENGTH
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -646,6 +643,8 @@ def test_context_exhaustion_releases_append_unit() -> None:
         rid=request_id,
         origin_input_ids=[1] * 8191,
         origin_input_ids_unpadded=[1] * 8191,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=1),
     )
     unit = SessionUnit(
@@ -677,7 +676,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.mark_running_request_aborted.return_value = False
     scheduler.mark_request_finished_immediately.return_value = []
     scheduler.init_req_max_new_tokens = Mock()
-    scheduler.max_req_input_len = 8190
+    scheduler.max_req_input_len = 8189
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.active_session_unit = MethodType(
         OmniScheduler.active_session_unit, scheduler
@@ -717,7 +716,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
 def speculative_admission_scheduler(
     enable_plain_fallback: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
-    """An AR scheduler with a DFlash draft and an 8191-token request limit."""
+    """An AR scheduler with a DFlash draft and an 8192-token request limit."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = None
@@ -746,7 +745,7 @@ def speculative_admission_scheduler(
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.request_finished_callback = None
     scheduler.abort_callback = None
     scheduler.prompt_cache_epoch = 0
@@ -756,8 +755,8 @@ def speculative_admission_scheduler(
     scheduler.sliding_window_size = None
     scheduler.chunked_prefill_size = None
     scheduler.max_new_tokens_limit = None
-    scheduler.max_req_len = 8191
-    scheduler.max_req_input_len = 8190
+    scheduler.max_req_len = 8192
+    scheduler.max_req_input_len = 8189
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 16384
     scheduler.model_config = SimpleNamespace(context_len=8192, vocab_size=128)
@@ -779,6 +778,7 @@ def speculative_admission_scheduler(
         evictable_size=lambda: 0,
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
     scheduler.session_controller = Mock()
     scheduler.session_bridge = None
@@ -800,7 +800,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     expected_new_tokens: int | None,
 ) -> None:
     """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     request_id = "append-spec"
     identity = SessionIdentity("session-spec")
     sampling_params = SamplingParams(
@@ -849,7 +849,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         assert output.type == "error"
         assert isinstance(output.data, ContextExhaustedError)
         assert str(output.data).startswith("context_exhausted:")
-        assert "limit 8174" in str(output.data)
+        assert "limit 8173" in str(output.data)
         assert not bridge.units_by_request_id
         assert bridge.sessions[identity.id].unit is None
         scheduler.session_controller.get.return_value.abort_req.assert_called_once()
@@ -872,7 +872,7 @@ def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
     expected_new_tokens: int | None,
 ) -> None:
     """A request outside a session gets a budget that leaves the draft reserve, unless plain fallback takes it."""
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler = speculative_admission_scheduler(enable_plain_fallback)
     request = Req(
         rid="spec-request",
@@ -1054,30 +1054,28 @@ def test_a_session_history_at_its_capacity_fills_the_request_row_exactly() -> No
     bridge.create_session_request(payload, SGLangARRequestData(req=request))
     history_capacity = adapter.plan_history_cut.call_args.args[3]
 
-    size_check = SimpleNamespace(
-        draft_worker=None,
-        max_req_len=100,
-        max_total_num_tokens=1024,
-        page_size=1,
-        token_to_kv_pool_allocator=None,
-        model_config=SimpleNamespace(context_len=128),
-    )
+    size_check = speculative_admission_scheduler()
+    size_check.draft_worker = None
+    size_check.max_req_len = 100
+    size_check.max_req_input_len = 97
+    errors = []
+    granted_token_counts = []
     with get_context().override_server_args():
-        errors = [
-            OmniScheduler.request_kv_capacity_error(
-                size_check,
-                Req(
-                    "joined",
-                    "",
-                    [0] * (history_length + 1),
-                    SamplingParams(max_new_tokens=4),
-                    vocab_size=100,
-                ),
+        for history_length in (history_capacity, history_capacity + 1):
+            joined_request = Req(
+                "joined",
+                "",
+                [0] * (history_length + 1),
+                SamplingParams(max_new_tokens=4),
+                vocab_size=100,
             )
-            for history_length in (history_capacity, history_capacity + 1)
-        ]
+            errors.append(size_check.request_kv_capacity_error(joined_request))
+            joined_data = SGLangARRequestData(req=joined_request)
+            assert size_check.prepare_request_limits(joined_data) is None
+            granted_token_counts.append(joined_data.max_new_tokens)
     assert errors[0] is None
     assert errors[1] is not None
+    assert granted_token_counts == [4, 3]
 
 
 def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
