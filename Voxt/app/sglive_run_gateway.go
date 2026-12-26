@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,7 +38,7 @@ var (
 // gatewayInApp looks for SGLive once: views ask at each build. Tests replace it.
 var gatewayInApp = sync.OnceValues(func() (sglive.Gateway, bool) {
 	resources, err := mygo.App.Path(mygo.PathResources)
-	if err != nil || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	if err != nil || !slices.Contains([]string{"darwin/arm64", "windows/amd64"}, runtime.GOOS+"/"+runtime.GOARCH) {
 		return sglive.Gateway{}, false
 	}
 	return sglive.FindGateway(resources)
@@ -91,6 +92,9 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	}
 	a.sgliveHolds.follow(process)
 	defer a.sgliveHolds.follow(nil)
+	if sgliveFollowsWhenReady {
+		a.followSGLiveAgain()
+	}
 	defer context.AfterFunc(ctx, process.Stop)()
 	a.post(func() { a.sgliveOpened(start, process) })
 	if err := process.Wait(); err != nil && !errors.Is(err, sglive.ErrClosed) {
@@ -156,12 +160,21 @@ func sglivePermissionName(permission string) (name, short string) {
 	return name, i18n.T("SGLive needs the permission “%s”.", name)
 }
 
+// sglivePermissions are those that the system asks the user for. Windows asks for
+// none of the others. Tests replace it.
+var sglivePermissions = func() []string {
+	if runtime.GOOS == "windows" {
+		return []string{proto.PermissionMicrophone}
+	}
+	return []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring}
+}()
+
 // askForSGLive gets the permissions that are missing, one after the other: macOS
 // shows one question at a time, and for most of them the user has to go to
 // System Settings. With Accessibility, Voxt can have Input Monitoring too, so
 // that one is last.
 func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gateway) error {
-	for _, name := range []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring} {
+	for _, name := range sglivePermissions {
 		if has, err := a.sgliveHas(ctx, gateway, name); err != nil {
 			return err
 		} else if has {
@@ -226,6 +239,11 @@ func (a *app) sgliveHas(ctx context.Context, gateway sglive.Gateway, name string
 		proto.PermissionAccessibility: got.Accessibility, proto.PermissionScreenRecording: got.ScreenRecording, proto.PermissionInputMonitoring: got.InputMonitoring,
 	}[name], nil
 }
+
+// sgliveFollowsWhenReady has the helper follow the gateway again once it is ready.
+// On Windows that puts Voxt's hooks before the gateway's, which it sets while it
+// starts. Tests replace it.
+var sgliveFollowsWhenReady = runtime.GOOS == "windows"
 
 // sgliveFollow has the helper follow what the running gateway holds down.
 type sgliveFollow struct {

@@ -196,8 +196,8 @@ func (r *Run) scrub(text string) string {
 func (r *Run) Stop() {
 	r.closeInput()
 	if !r.exits(stopWait) {
-		_ = r.cmd.Process.Signal(syscall.SIGTERM)
-		if !r.exits(termWait) {
+		// An error says that it is gone, or that this is Windows, which has no SIGTERM.
+		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil || !r.exits(termWait) {
 			_ = r.cmd.Process.Kill() // an error says that it is gone
 		}
 	}
