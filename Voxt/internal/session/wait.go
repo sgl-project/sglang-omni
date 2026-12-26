@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Wait is what a session waits for before its recording works in full
 // (Snapshot.Waiting).
@@ -64,4 +67,22 @@ func (r *run) waitTimer(started time.Time) <-chan time.Time {
 		return nil
 	}
 	return time.After(left)
+}
+
+// openBound bounds the wait for a stream still opening at Stop: the
+// recognition limit (actx), or a local model's own start bound when longer
+// (asr.Caps.Start), after which the limit counts from when it is ready.
+func (r *run) openBound(actx context.Context) (octx context.Context, ready func() context.Context, stop func()) {
+	start := r.svc.ASR.Caps().Start
+	if start <= r.asrLimit {
+		return actx, func() context.Context { return actx }, func() {}
+	}
+	octx, ocancel := context.WithTimeout(r.ctx, start)
+	rcancel := context.CancelFunc(func() {})
+	ready = func() context.Context {
+		var rctx context.Context
+		rctx, rcancel = context.WithTimeout(r.ctx, r.asrLimit)
+		return rctx
+	}
+	return octx, ready, func() { ocancel(); rcancel() }
 }

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -14,14 +14,14 @@ from gateway.executor.requests import (
     executor_headers,
     request_key,
     screen_upload,
+    sse_lines,
     sse_payload,
 )
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
-# Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
-# down whenever the screen has changed again.
-PREFILL_AT_S = 0.125
+# When the early frames of a settle are taken. Many pages have finished in the first one; the second one takes its place if the page went on changing.
+PREFILL_AT_S = (0.0, 0.125)
 LOADS_TIMEOUT_S = 0.2
 # Note (Jiaxin Deng): a request between two chunks of its prefill is in none of the request counts, only in the tokens.
 LOAD_COUNTS = (
@@ -30,6 +30,20 @@ LOAD_COUNTS = (
     "num_unreceived_reqs",
     "num_total_tokens",
 )
+
+
+def carries_text(line: str) -> bool:
+    payload = sse_payload(line)
+    if not payload.startswith("{"):
+        return False
+    else:
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            return False
+    return not data.get("error") and any(
+        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+    )
 
 
 def finished(lines: list[str]) -> bool:
@@ -51,6 +65,54 @@ def finished(lines: list[str]) -> bool:
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 
 
+class DraftReply:
+    """The reply to an early request, which a step can read while the model is still writing it."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.is_sent = False
+        self.is_ended = False
+        self.error: httpx.HTTPError | None = None
+        self.writing: asyncio.Task[None] | None = None
+        self.has_text = asyncio.Event()
+        self.has_news = asyncio.Event()
+
+    def add(self, line: str) -> None:
+        self.lines.append(line)
+        self.has_news.set()
+        if not self.has_text.is_set() and carries_text(line):
+            self.has_text.set()
+        else:
+            pass
+
+    def end(self) -> None:
+        self.is_ended = True
+        self.has_news.set()
+        self.has_text.set()
+
+    async def read(self) -> AsyncIterator[str]:
+        """Its lines as they come. Closing this early ends the request, as it does for a step's own."""
+        count = 0
+        try:
+            while count < len(self.lines) or not self.is_ended:
+                if count < len(self.lines):
+                    count += 1
+                    yield self.lines[count - 1]
+                else:
+                    self.has_news.clear()
+                    await self.has_news.wait()
+            if self.error is not None:
+                raise self.error
+            else:
+                pass
+        finally:
+            if self.is_ended or self.writing is None:
+                pass
+            else:
+                self.writing.cancel()
+                await asyncio.wait([self.writing])
+
+
 @dataclass
 class FramePrefill:
     """Sends a screenshot ahead of the step that will read it, when the server has nothing else to do."""
@@ -64,15 +126,23 @@ class FramePrefill:
         default_factory=lambda: collections.deque(maxlen=4)
     )
     sent: int = 0
-    replies: dict[bytes, list[str]] = field(default_factory=dict)
+    replies: dict[bytes, DraftReply] = field(default_factory=dict)
     # Whether the request may write its whole reply, for a step that turns out to send the same one.
     drafts = True
 
     def warm(self, body: dict) -> None:
+        """Sends a request early, in place of the one before it, whose screen has changed since."""
         key = request_key(body)
         if key in self.inflight or key in self.warmed:
             return
-        self.inflight[key] = asyncio.create_task(self.send(key, body))
+        else:
+            # The server would count the request that this one replaces as load.
+            is_replacing = any(reply.is_sent for reply in self.replies.values())
+            self.close()
+        reply = self.replies[key] = DraftReply()
+        reply.writing = self.inflight[key] = asyncio.create_task(
+            self.send(key, body, reply, is_replacing)
+        )
 
     async def busy(self) -> bool:
         """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
@@ -87,13 +157,16 @@ class FramePrefill:
         except (ValueError, KeyError, TypeError, AttributeError):
             return False
 
-    async def send(self, key: bytes, body: dict) -> None:
-        lines = []
+    async def send(
+        self, key: bytes, body: dict, draft: DraftReply, is_replacing: bool
+    ) -> None:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
-            if await self.busy():
+            if not is_replacing and await self.busy():
                 return
-            self.sent += 1
+            else:
+                draft.is_sent = True
+                self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
@@ -105,37 +178,47 @@ class FramePrefill:
                 ) as reply,
             ):
                 reply.raise_for_status()
-                async for raw in reply.aiter_lines():
-                    lines.append(raw)
+                async for raw in sse_lines(reply):
+                    draft.add(raw)
             self.warmed.append(key)
-            # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.
-            if self.drafts and finished(lines):
-                self.replies[key] = lines
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as error:
+            draft.error = error
         finally:
+            draft.end()
+            # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.
+            if self.replies.get(key) is draft and not (
+                self.drafts and finished(draft.lines)
+            ):
+                self.replies.pop(key)
+            else:
+                pass
             if self.inflight.get(key) is asyncio.current_task():
-                del self.inflight[key]
+                self.inflight.pop(key)
+            else:
+                pass
 
     async def claim(self, body: dict) -> bool:
-        """Called before a step sends body: waits for its own prefill and cancels the rest, which nobody will read."""
+        """Called before a step sends body: waits for the first text of its own draft and cancels the rest, which nobody will read."""
         key = request_key(body)
         own = self.inflight.pop(key, None)
-        for task in self.inflight.values():
-            task.cancel()
-        self.inflight.clear()
-        if own:
-            try:
-                await asyncio.shield(own)
-            except asyncio.CancelledError:
-                own.cancel()
-                raise
-        return key in self.warmed
+        draft = self.replies.get(key)
+        self.close()
+        if own is None or draft is None:
+            return key in self.warmed
+        else:
+            self.inflight[key] = own
+        await draft.has_text.wait()
+        return key in self.warmed or key in self.replies
 
-    def take(self, body: dict) -> list[str]:
-        """The finished reply to exactly this request, or nothing; the others are dropped."""
+    def take(self, body: dict) -> DraftReply | None:
+        """The reply to exactly this request, which may still be coming, or None; the others are dropped."""
         replies, self.replies = self.replies, {}
-        return replies.get(request_key(body), [])
+        reply = replies.get(request_key(body))
+        if reply is None:
+            self.close()
+        else:
+            pass
+        return reply
 
     def close(self) -> None:
         for task in self.inflight.values():

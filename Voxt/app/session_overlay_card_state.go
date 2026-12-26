@@ -31,41 +31,58 @@ type sessionCardViewState struct {
 	Title string `json:"title"`
 	// Sessions is the card's session row (overlay_session_row.go, #4005);
 	// none with sessions off. Empty: the session has no card yet.
-	Sessions       []sessionChipViewState `json:"sessions,omitempty"`
-	Empty          bool                   `json:"empty,omitempty"`
-	Message        string                 `json:"message,omitempty"`
-	Why            string                 `json:"why,omitempty"`
-	TargetName     string                 `json:"target_name,omitempty"`
-	Language       string                 `json:"language,omitempty"`
-	LanguageLabel  string                 `json:"language_label,omitempty"`
-	Thinking       sessionThinkingValue   `json:"thinking"`
-	ThinkingLabel  string                 `json:"thinking_label,omitempty"`
-	FollowTooltip  string                 `json:"follow_tooltip,omitempty"`
-	InsertTooltip  string                 `json:"insert_tooltip,omitempty"`
-	CopyTooltip    string                 `json:"copy_tooltip,omitempty"`
-	Attachment     string                 `json:"attachment,omitempty"`
-	ThumbnailCount int                    `json:"thumbnail_count,omitempty"`
-	InputCount     int                    `json:"input_count,omitempty"`
-	Inputs         []sessionCardInput     `json:"inputs,omitempty"`
-	ProblemCode    string                 `json:"problem_code,omitempty"`
-	SizeStep       int                    `json:"size_step"`
-	Frame          settings.CardFrame     `json:"frame,omitzero"` // the size the user dragged it to
-	Levels         [session.Bars]float64  `json:"levels"`
-	Blocks         []sessionCardBlock     `json:"blocks"`
-	Live           [2]sessionCardBlock    `json:"live"`
-	LiveCount      int                    `json:"live_count"`
-	Busy           bool                   `json:"busy"`
-	Recording      bool                   `json:"recording"`
-	Writing        bool                   `json:"writing"`
-	Conversation   bool                   `json:"conversation"`
-	Failed         bool                   `json:"failed"`
-	Copied         bool                   `json:"copied"`
-	Heard          bool                   `json:"heard"`
-	CanInsert      bool                   `json:"can_insert"`
-	CanCopy        bool                   `json:"can_copy"`
-	CanFollowUp    bool                   `json:"can_follow_up"`
-	CanStop        bool                   `json:"can_stop"`
-	CanStopAnswer  bool                   `json:"can_stop_answer"`
+	Sessions          []sessionChipViewState `json:"sessions,omitempty"`
+	Empty             bool                   `json:"empty,omitempty"`
+	Message           string                 `json:"message,omitempty"`
+	NoticeAction      string                 `json:"notice_action,omitempty"`
+	NoticeActionLabel string                 `json:"notice_action_label,omitempty"`
+	Why               string                 `json:"why,omitempty"`
+	TargetName        string                 `json:"target_name,omitempty"`
+	Language          string                 `json:"language,omitempty"`
+	LanguageLabel     string                 `json:"language_label,omitempty"`
+	Thinking          sessionThinkingValue   `json:"thinking"`
+	ThinkingLabel     string                 `json:"thinking_label,omitempty"`
+	FollowTooltip     string                 `json:"follow_tooltip,omitempty"`
+	Replace           bool                   `json:"replace,omitempty"` // Insert replaces the selection: its label says so
+	// ReadOnly: the selection takes no text (a page, a PDF); Copy is the
+	// card's only way out, and Return copies.
+	ReadOnly    bool   `json:"read_only,omitempty"`
+	CopyTooltip string `json:"copy_tooltip,omitempty"`
+	// MainKey is the key cap after the main button (Insert, Replace, Copy
+	// over a read-only selection: the card's r), CloseKey the one before
+	// Close (the cancel shortcut, while nothing streams); "" for none.
+	MainKey        string             `json:"main_key,omitempty"`
+	CloseKey       string             `json:"close_key,omitempty"`
+	Attachment     string             `json:"attachment,omitempty"`
+	ThumbnailCount int                `json:"thumbnail_count,omitempty"`
+	InputCount     int                `json:"input_count,omitempty"`
+	Inputs         []sessionCardInput `json:"inputs,omitempty"`
+	ProblemCode    string             `json:"problem_code,omitempty"`
+	SizeStep       int                `json:"size_step"`
+	// Long: the result opens as a sheet of paper (longResult), over it what
+	// it was translated from: SourceLine names it, SourceOpen shows Source.
+	Long          bool                  `json:"long,omitempty"`
+	Source        string                `json:"source,omitempty"`
+	SourceLine    string                `json:"source_line,omitempty"`
+	SourceLines   int                   `json:"source_lines,omitempty"`
+	SourceOpen    bool                  `json:"source_open,omitempty"`
+	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged it to
+	Levels        [session.Bars]float64 `json:"levels"`
+	Blocks        []sessionCardBlock    `json:"blocks"`
+	Live          [2]sessionCardBlock   `json:"live"`
+	LiveCount     int                   `json:"live_count"`
+	Busy          bool                  `json:"busy"`
+	Recording     bool                  `json:"recording"`
+	Writing       bool                  `json:"writing"`
+	Conversation  bool                  `json:"conversation"`
+	Failed        bool                  `json:"failed"`
+	Copied        bool                  `json:"copied"`
+	Heard         bool                  `json:"heard"`
+	CanInsert     bool                  `json:"can_insert"`
+	CanCopy       bool                  `json:"can_copy"`
+	CanFollowUp   bool                  `json:"can_follow_up"`
+	CanStop       bool                  `json:"can_stop"`
+	CanStopAnswer bool                  `json:"can_stop_answer"`
 	// CanUseTranscript: Transcribe's clean-up or Translate's speech can go in as recognised instead (#3821).
 	CanUseTranscript bool `json:"can_use_transcript,omitempty"`
 	CanRetry         bool `json:"can_retry"`
@@ -113,6 +130,8 @@ type sessionCardBlock struct {
 	// Images: the pictures a user side sent, as indices into the card's
 	// input previews (the Rewrite card draws them over the bubble).
 	Images []int `json:"images,omitempty"`
+	// Long is the card's, for its answers.
+	Long bool `json:"-"`
 }
 
 // sessionCardProjectionInput contains the domain inputs used by the pure card builder.
@@ -131,6 +150,7 @@ type sessionCardProjectionInput struct {
 	Tasks             bool // DeepSeek Harness is there for a task
 	CopyKey           bool
 	InsertKey         bool
+	CancelKey         string // the cancel shortcut's name, "" when it is not bound
 	ThinkingProvider  settings.Provider
 	Generation        settings.Generation
 	SizeStep          int
@@ -178,7 +198,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 			state.Live, state.LiveCount = buildSessionCardLiveTail(input, true)
 		} else if input.Empty {
 			// A session without a card: the session row and what to do next.
-			hint := translator.T("Nothing here yet. Start a Rewrite, Translate or Transcribe and it runs in this session.")
+			hint := translator.T("Nothing here yet. Start an Ask, Translate or Transcribe and it runs in this session.")
 			if !input.KeepsHistory {
 				hint += " " + translator.T("History is off, so sessions end when Voxt quits.")
 			}
@@ -203,6 +223,8 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		Busy: input.Own, Conversation: card.conversation || follow || input.Chat, Failed: card.problem != nil,
 		Copied: card.copied, CanCopy: card.text != "",
 		CanInsert:   card.problem == nil && card.text != "" && !input.Own,
+		Replace:     card.replace,
+		ReadOnly:    card.readOnly,
 		CanLanguage: card.kind == store.KindTranslate && card.problem == nil && !snapshot.State.Live(),
 		CanFollowUp: input.CanFollowUp, CanStop: follow && snapshot.State == session.Recording,
 		CanStopAnswer: follow && snapshot.CanStop(), CanRetry: card.problem != nil && !snapshot.State.Live(),
@@ -237,21 +259,22 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 	thinkingLevels := thinkLevels(input.ThinkingProvider)
 	state.ShowThinking = card.problem == nil && !card.conversation && !follow && len(card.turns) <= 1 && len(thinkingLevels) > 1
 	state.CanThink = state.ShowThinking && !snapshot.State.Live()
+	if !snapshot.State.Live() {
+		state.CloseKey = input.CancelKey
+	}
 	if state.ShowThinking {
 		state.ThinkingLabel = thinkButtonTextFor(translator, think, input.Generation)
 	}
 	if !state.Failed {
-		target := cmpOr(state.TargetName, translator.T("the app"))
-		state.InsertTooltip = translator.T("Insert into %s", target)
 		state.CopyTooltip = translator.T("Copy")
-		if input.InsertKey {
-			state.InsertTooltip = translator.T("Insert into %s (R)", target)
-		}
 		if input.CopyKey {
-			state.CopyTooltip = translator.T("Copy (C)")
+			state.CopyTooltip = withKeys(state.CopyTooltip, "C")
 		}
-		if state.Why != "" {
-			state.InsertTooltip = state.Why
+		if input.InsertKey {
+			state.MainKey = "↵"
+		}
+		if card.readOnly && input.CopyKey {
+			state.MainKey = "C"
 		}
 	}
 	if state.Failed && !state.Conversation {
@@ -295,7 +318,7 @@ func sessionCardTitleFor(translator *i18n.Translator, kind store.Kind, title str
 	case store.KindTranslate:
 		return translator.T("Translation")
 	case store.KindRewrite:
-		return translator.T("Rewrite") // the input card's title: one card from the shortcut to the answer
+		return translator.X("voice feature", "Ask") // the input card's title: one card from the shortcut to the answer
 	}
 	return translator.T("Transcription")
 }
@@ -330,12 +353,14 @@ func sessionCardWritingBlock(text string, kind store.Kind) sessionCardBlock {
 		Markdown: kind == store.KindRewrite && text != ""}
 }
 
-func sessionCardAnswerBlock(key, title, text string, live bool) sessionCardBlock {
+// sessionCardAnswerBlock is an answer: its text alone (the title the model
+// gives it names it in History and the session row).
+func sessionCardAnswerBlock(key, text string, live bool) sessionCardBlock {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		text = "…"
 	}
-	return sessionCardBlock{Key: key, Kind: sessionCardBubble, Title: strings.TrimSpace(title), Text: text, Live: live, Selectable: !live, Markdown: true}
+	return sessionCardBlock{Key: key, Kind: sessionCardBubble, Text: text, Live: live, Selectable: !live, Markdown: true}
 }
 
 func sessionCardTurnKey(turn int, side string) string {
@@ -364,10 +389,7 @@ func quoteText(selection string, open bool) (string, bool) {
 }
 
 func continueTipFor(translator *i18n.Translator, keys string) string {
-	if keys == "" {
-		return translator.T("Follow up by voice. Text you select first goes with it.")
-	}
-	return translator.T("Follow up by voice (%s). Text you select first goes with it.", keys)
+	return withKeys(translator.T("Ask about this"), keys)
 }
 
 func updateSessionCardLiveState(translator *i18n.Translator, card *sessionCardViewState, input sessionCardProjectionInput) {
@@ -479,23 +501,31 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		input.LivePreviews = a.boxLivePreviews(input)
 		return input
 	}
-	if a.box.open && a.box.shown && a.answer.kind == store.KindRewrite {
-		// The Rewrite card is a chat from its first answer on: the
-		// instruction above the answer, as every later turn shows.
+	if a.box.shown && a.boxAnswered() {
+		// The Rewrite card is a chat from its first answer on (a
+		// translation it follows up too): the instruction above the
+		// answer, as every later turn shows.
 		input.Chat = true
 		input.LivePreviews = a.boxLivePreviews(input)
 	}
 	input.Reveal, _ = a.revealedAnswer()
-	input.FollowKeys = a.featureKeys(hotkey.Rewrite)
+	input.FollowKeys = a.featureTipKeys(hotkey.Rewrite)
 	input.CanFollowUp = a.canFollowUp()
 	input.Tasks = a.prefs.Features.TasksOn && a.tasks.found
-	for _, binding := range hotkey.CardBindings(1, a.hotkeyPlan().Cancel) {
+	if a.hotkeyPlan().Cancel != nil {
+		input.CancelKey = chordLabel(a.prefs.Features.Cancel.Keys)
+	}
+	for _, binding := range hotkey.ResultBindings(1, a.hotkeyPlan().Cancel, hotkey.CardCopy, hotkey.CardInsert, hotkey.CardRewrite) {
 		action, _, _ := hotkey.CardAction(binding.ID)
 		switch action {
 		case hotkey.CardCopy:
 			input.CopyKey = true
 		case hotkey.CardInsert:
 			input.InsertKey = true
+		case hotkey.CardRewrite:
+			if !input.Chat {
+				input.FollowKeys = "R" // the card's own, while the pointer is on it
+			}
 		}
 	}
 	input.ThinkingProvider, _ = a.llmService(a.answer.llmID)
@@ -525,8 +555,10 @@ func (a *app) refreshSessionCardProjection(projection *sessionOverlayProjection,
 	projection.cardLiveKey = liveKey
 	snapshot := a.cardSnapshot()
 	projection.card.Heard = !snapshot.HeardAt.IsZero()
+	a.syncLongResult(&projection.card, input)
 	copySessionLevels(&projection.card.Levels, snapshot.Levels)
 	next.Card = &projection.card
+
 }
 
 func cmpOr(first, second string) string {
@@ -543,6 +575,15 @@ func (a *app) writingAnswer() bool {
 	}
 	snapshot := a.pillSession()
 	return !a.answer.open && snapshot.State == session.Composing && snapshot.Card && !snapshot.Try && strings.TrimSpace(snapshot.Draft) != ""
+}
+
+// featureTipKeys is feature's shortcut as tooltips write it, "" with none.
+func (a *app) featureTipKeys(feature string) string {
+	hotkeys := hotkey.HotkeysOf(a.prefs.Features, feature)
+	if len(hotkeys) == 0 {
+		return ""
+	}
+	return tipKeys(hotkeys[0].Keys)
 }
 
 func (a *app) featureKeys(feature string) string {

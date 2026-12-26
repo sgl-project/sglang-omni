@@ -8,6 +8,14 @@ from typing import Callable
 
 import numpy as np
 import torch
+from torchaudio.compliance import kaldi
+from transformers import WhisperFeatureExtractor
+
+from sglang_omni.models.fun_cosyvoice3.reference_encoders import (
+    ReferenceResult,
+    TorchReferenceEncoder,
+)
+from sglang_omni.platforms import current_platform
 
 # note (ratish): the longest reference the speech tokenizer takes, 30 s at its 16 kHz.
 MAX_REFERENCE_SECONDS = 30
@@ -52,6 +60,14 @@ class SpeechTokenizerV3:
         device: str = "cpu",
         intra_op_threads: int = 8,
     ):
+        self.device = device
+        if device.startswith("cuda") and current_platform.is_cuda():
+            self.encoder = TorchReferenceEncoder(
+                model_path, torch.device(device), "speech"
+            )
+            return
+        else:
+            self.encoder = None
         import onnxruntime
 
         option = onnxruntime.SessionOptions()
@@ -73,13 +89,16 @@ class SpeechTokenizerV3:
         self.session = onnxruntime.InferenceSession(
             model_path, sess_options=option, providers=providers
         )
-        self.device = device
+        self.feature_extractor = WhisperFeatureExtractor(feature_size=128)
 
     def extract_speech_token(
         self, audio: np.ndarray, sample_rate: int = 16000
     ) -> torch.Tensor:
-        import whisper
+        return self.enqueue_speech_token(audio, sample_rate).wait()
 
+    def enqueue_speech_token(
+        self, audio: np.ndarray, sample_rate: int = 16000
+    ) -> ReferenceResult:
         if sample_rate != 16000:
             raise ValueError(
                 f"Speech tokenizer expects 16kHz audio, got {sample_rate}Hz"
@@ -100,16 +119,30 @@ class SpeechTokenizerV3:
         else:
             pass
 
-        feat = whisper.log_mel_spectrogram(torch.from_numpy(audio), n_mels=128)
-        feat_len = feat.shape[2]
+        if self.encoder is not None:
+            return self.encoder(torch.from_numpy(audio))
+        else:
+            pass
+
+        feat = self.feature_extractor(
+            audio[0],
+            sampling_rate=sample_rate,
+            padding=False,
+            truncation=False,
+            return_tensors="np",
+        )["input_features"]
         result = self.session.run(
             None,
             {
-                self.session.get_inputs()[0].name: feat.detach().cpu().numpy(),
-                self.session.get_inputs()[1].name: np.array([feat_len], dtype=np.int32),
+                self.session.get_inputs()[0].name: feat,
+                self.session.get_inputs()[1].name: np.array(
+                    [feat.shape[2]], dtype=np.int32
+                ),
             },
         )[0]
-        return torch.tensor([result.flatten().tolist()], dtype=torch.int32)
+        return ReferenceResult(
+            torch.tensor([result.flatten().tolist()], dtype=torch.int32)
+        )
 
 
 class SpeakerEncoder:
@@ -119,6 +152,14 @@ class SpeakerEncoder:
         device: str = "cpu",
         intra_op_threads: int = 8,
     ):
+        self.device = device
+        if device.startswith("cuda") and current_platform.is_cuda():
+            self.encoder = TorchReferenceEncoder(
+                model_path, torch.device(device), "speaker"
+            )
+            return
+        else:
+            self.encoder = None
         import onnxruntime
 
         option = onnxruntime.SessionOptions()
@@ -133,29 +174,43 @@ class SpeakerEncoder:
             sess_options=option,
             providers=["CPUExecutionProvider"],
         )
-        self.device = device
 
     def extract_embedding(
         self, audio: np.ndarray, sample_rate: int = 16000
     ) -> torch.Tensor:
-        import torchaudio.compliance.kaldi as kaldi
+        return self.enqueue_embedding(audio, sample_rate).wait()
 
-        if audio.ndim == 1:
+    def enqueue_embedding(
+        self, audio: np.ndarray, sample_rate: int = 16000
+    ) -> ReferenceResult:
+        # note (XXXXRT): CAM++ needs two observations after stride two, so Kaldi needs a 25 ms window and two 10 ms hops.
+        if audio.shape[-1] * 1000 < 45 * sample_rate:
+            raise ValueError("Fun-CosyVoice3 reference audio must be at least 45 ms")
+        elif audio.ndim == 1:
             audio = audio.reshape(1, -1)
         else:
             pass
 
         speech = torch.from_numpy(audio)
+        if self.encoder is not None:
+            if sample_rate != 16000:
+                raise ValueError(
+                    f"Speaker encoder expects 16kHz audio, got {sample_rate}Hz"
+                )
+            else:
+                return self.encoder(speech)
+        else:
+            pass
+
         feat = kaldi.fbank(
             speech, num_mel_bins=80, dither=0, sample_frequency=sample_rate
         )
         feat = feat - feat.mean(dim=0, keepdim=True)
-
         embedding = self.session.run(
             None,
             {self.session.get_inputs()[0].name: feat.unsqueeze(dim=0).cpu().numpy()},
         )[0]
-        return torch.tensor([embedding.flatten().tolist()])
+        return ReferenceResult(torch.tensor([embedding.flatten().tolist()]))
 
 
 def run_cosyvoice3_mel_spectrogram(waveform: torch.Tensor) -> torch.Tensor:

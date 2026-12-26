@@ -13,6 +13,7 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	keyActions
 	// The draft.
 	reviewNewTask()
 	editTaskDraft(to string)
@@ -94,12 +95,13 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	columnPageHeader(c, i18n.T("Tasks"), nil)
+	topBar(c, i18n.T("Tasks"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), nil)
 	if state.Ticking {
 		c.After(time.Second) // the times of the tasks at work, the download's bar
 	}
-	ui.Scroll(c.Key("tasks-scroll")).Grow(1).MinHeight(0).Children(func() {
+	pageScroll(c, "tasks-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(t, sp4)).Children(func() {
+			keyNotice(c, state.KeyNotice, actions)
 			ui.Column(c.Key("tasks-top")).Gap(px(t, sp2)).Children(func() {
 				if !state.InPanel && state.NewDraft && linkButton(c.Key("review-new"), i18n.T("Review new task")).Disabled(state.Sending).Clicked() {
 					actions.reviewNewTask()
@@ -107,11 +109,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 				if !state.InPanel && state.To == "" { // else it is in that task's card
 					card(c.Key("task-composer")).Children(func() {
 						taskDraftField(c, &state.taskDraftViewState, i18n.T("What should it do?"), actions, local, func() {
-							if state.NoKeys {
-								if linkButton(c.Key("task-choose-keys"), i18n.T("Choose a shortcut to speak tasks from any app.")).Clicked() {
-									actions.navigate(tasksSettingsPath)
-								}
-							} else {
+							if !state.NoKeys {
 								caption(c, state.Hint)
 							}
 						})
@@ -202,9 +200,9 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 				ui.Text(c, task.displayTitle()).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 				line := task.Line
 				if task.Running {
-					line = task.Status + " · " + task.Time
+					line = i18n.T("%s, %s", task.Status, task.Time)
 				}
-				ui.Text(c, line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+				ui.Text(c, line).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
 				caption(c, task.Clock).SingleLine().Shrink(0)
 			})
 		})

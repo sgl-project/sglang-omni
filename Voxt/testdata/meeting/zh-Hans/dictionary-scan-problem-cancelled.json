@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "已取消。",
+      "warning": "已取消",
       "error_code": "llm.cancelled",
       "can_start": false,
       "stop_disabled": false

@@ -74,7 +74,7 @@ func TestOllamaModelMenuListsServer(t *testing.T) {
 	}
 	d.model = "qwen3:8b"
 	click(t, tt, "Test connection")
-	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connected, replied in") {
 		t.Errorf("with qwen3:8b: %v %q", d.test.res.Err, firstTexts(tt))
 	}
 
@@ -144,7 +144,7 @@ func TestSavedOllamaSetupMenuIsTheServersModels(t *testing.T) {
 		t.Errorf("model %q", d.model)
 	}
 	click(t, tt, "Test connection")
-	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connected, replied in") {
 		t.Errorf("test connection: %v %q", d.test.res.Err, firstTexts(tt))
 	}
 }

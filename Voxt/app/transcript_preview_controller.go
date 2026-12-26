@@ -155,7 +155,7 @@ func cssColor(c uiColor) string { return fmt.Sprintf("#%02x%02x%02x%02x", c.R, c
 
 // transcriptResult shows a result (history, Try) in the main window's
 // preview and says whether it did; the view draws the plain text if not.
-// Part of historyActions and tryCardActions.
+// Part of historyActions and onboardingActions.
 // A transcription's preview sits on its card's transcript face.
 func (a *app) transcriptResult(c *uiContext, key, source string, transcript, streaming bool) bool {
 	t := c.Theme()

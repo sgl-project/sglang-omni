@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -41,9 +40,10 @@
       "title": "晚到说明",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "Insert into Slack (R)",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this R",
+      "copy_tooltip": "Copy C",
+      "main_key": "↵",
+      "close_key": "Esc",
       "size_step": 0,
       "levels": [
         0,
@@ -76,7 +76,6 @@
           "key": "turn-0-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "晚到通知",
           "text": "大家好，我这边路上有点堵，大概会晚到十分钟，会议请先开始，不用等我。",
           "selectable": true,
           "markdown": true
@@ -93,7 +92,6 @@
           "key": "turn-1-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "晚到说明",
           "text": "各位好：因交通拥堵，我预计将晚到约十分钟。会议请按时开始，无需等候，抱歉给大家带来不便。",
           "selectable": true,
           "markdown": true
@@ -136,10 +134,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

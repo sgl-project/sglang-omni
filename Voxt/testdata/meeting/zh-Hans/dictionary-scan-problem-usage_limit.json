@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "ChatGPT 套餐的额度暂时用完了。",
+      "warning": "ChatGPT 套餐的额度暂时用完了",
       "error_code": "llm.usage_limit",
       "can_start": false,
       "stop_disabled": false

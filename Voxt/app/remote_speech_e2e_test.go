@@ -155,11 +155,11 @@ func TestRemoteSpeechFlashDialog(t *testing.T) {
 	})
 	a.navigate(modelsPath)
 	a.openProviderDialog(local.ASR, "doubao")
-	if !has(tt, "Remote speech recognition · the recording, once you stop") || has(tt, "Remote speech recognition · realtime, while you speak") {
+	if !has(tt, "Online speech recognition once you stop") || has(tt, "Online speech recognition while you speak") {
 		t.Fatalf("the flash recognition's dialog: %q", firstTexts(tt))
 	}
 	a.provDlg.model = doubao.ModelV2
-	if !has(tt, "Remote speech recognition · realtime, while you speak") {
+	if !has(tt, "Online speech recognition while you speak") {
 		t.Errorf("the streaming model's dialog: %q", firstTexts(tt))
 	}
 }
@@ -250,10 +250,11 @@ func TestRemoteSpeechPage(t *testing.T) {
 	keys := &memKeys{m: map[string]string{}}
 	useKeys(t, keys)
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
 	a.navigate(modelsPath)
-	frames(tt)
-	if !has(tt, "Online services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
-		t.Fatal("no speech services in Settings → Speech models, or a Set up group with none set up")
+	clickControl(t, tt, "Online speech services")
+	if !has(tt, "Online speech services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
+		t.Fatal("no speech services in Settings › AI and speech, or a Set up group with none set up")
 	}
 	// A service that takes no key from a server on this Mac says so.
 	keyless := platformText("Optional for a server on this Mac. Saved in this Mac's Keychain.")
@@ -286,26 +287,26 @@ func TestRemoteSpeechPage(t *testing.T) {
 	if strings.Contains(string(raw), "token-0123") {
 		t.Fatal("the key is in the settings")
 	}
-	if !hasExact(tt, "Set up") || !has(tt, "Used by Transcribe · Translate · Rewrite") {
+	if !has(tt, "Used by Transcribe, Translate, Ask") {
 		t.Errorf("the card does not say where Doubao is used: %q", tt.Texts())
 	}
 	if before != "both" || a.problemCode[problemModels] != "llm" {
 		t.Errorf("the sidebar's card: %q, then %q", before, a.problemCode[problemModels])
 	}
 	m, ok := a.featureModel(local.ASR, hotkey.Transcribe)
-	if !ok || m.ID != "doubao" || m.Name != "Doubao (Volcengine) · volc.seedasr.sauc.duration" {
+	if !ok || m.ID != "doubao" || m.Name != "Doubao (Volcengine)" {
 		t.Fatalf("Transcribe's speech model %+v %v", m, ok)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.ASR = "doubao" })
-	a.navigate("/transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
-	if !has(tt, "Doubao (Volcengine) · volc.seedasr.sauc.duration") {
+	if !has(tt, "Doubao (Volcengine)") {
 		t.Error("Transcribe's speech menu does not show the remote service")
 	}
 	a.navigate(modelsPath)
 	frames(tt)
 	scrollToText(tt, "Doubao (Volcengine)")
-	click(t, tt, "Doubao (Volcengine)")
+	clickControl(t, tt, "Doubao (Volcengine)") // the row, not the menus that show its name
 	frames(tt)
 	click(t, tt, "Remove Doubao (Volcengine)")
 	frames(tt)
@@ -331,4 +332,54 @@ func speechShots(a *app, tt *ui.Tester, save func(string)) {
 	a.updateSettings(func(s *settings.Settings) { providers.RemoveSpeech(s, "doubao") })
 	delete(a.keyMasks, "asr.doubao")
 	delete(a.provTests, "asr.doubao")
+}
+
+func TestMuseSpeechSetup(t *testing.T) {
+	keys := &memKeys{m: map[string]string{}}
+	useKeys(t, keys)
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate(modelsPath)
+	clickControl(t, tt, "Online speech services")
+	click(t, tt, "Meta Muse Voice")
+	frames(tt)
+	d := &a.provDlg
+	if d.model != "muse-voice-transcribe-1.0" || d.kind != local.ASR || hasExact(tt, "Recognition prompt") ||
+		!has(tt, "Online speech recognition while you speak") {
+		t.Fatalf("Muse setup: %q, %q", d.model, tt.Texts())
+	}
+	d.key = "mock-muse-key"
+	d.endpoint = asrtest.WSServer(t, "/v1/asr/realtime", func(c *asrtest.Conn) {
+		_, handshake := c.Read()
+		if !strings.Contains(string(handshake), "Bearer mock-muse-key") {
+			t.Error("missing handshake credential")
+		}
+		c.WriteText(`{"sessionId":"check"}`)
+		sent := 0
+		for {
+			_, frame, ok := c.TryRead()
+			if !ok {
+				t.Error("connection test abandoned")
+				return
+			}
+			if string(frame) == `{"type":"endStream"}` {
+				break
+			}
+			sent += len(frame)
+		}
+		if sent != asr.BytesPerSecond {
+			t.Errorf("test sent %d bytes of audio", sent)
+		}
+		c.WriteText(`{"type":"transcript","transcript":"","final":true,"audioProcessedMs":1000}`)
+	})
+	click(t, tt, "Test connection")
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connected, replied in") {
+		t.Fatalf("test connection: %v, %q", d.test.res.Err, firstTexts(tt))
+	}
+	click(t, tt, "Save")
+	frames(tt)
+	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
+	if !ok || model.ID != "muse" || !model.Stream || keys.m["asr.muse"] != "mock-muse-key" || len(a.installed(local.LLM)) != 0 {
+		t.Fatalf("Transcribe's speech model: %+v, ready %v", model, ok)
+	}
 }

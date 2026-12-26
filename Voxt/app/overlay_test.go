@@ -142,7 +142,7 @@ func TestAnswerCardButtons(t *testing.T) {
 	}
 	card := func(id string) {
 		snap(a, session.Snapshot{ID: id, State: session.Recording})
-		snap(a, session.Snapshot{ID: id, State: session.Done, Result: "Answer " + id, Card: true, Delivery: deliver.ReasonNotEditable})
+		snap(a, session.Snapshot{ID: id, State: session.Done, Result: "Answer " + id, Card: true, Delivery: deliver.ReasonCard})
 	}
 	card("c1")
 	tt := cardTester(t, a)
@@ -150,19 +150,16 @@ func TestAnswerCardButtons(t *testing.T) {
 	if !tt.HasText("Answer c1") || tt.HasText("No text field is focused. Click where the text should go and insert, or copy it.") {
 		t.Errorf("card texts %q", firstTexts(tt))
 	}
-	if a.answer.why != "No text field is focused. Click where the text should go and insert, or copy it." {
-		t.Errorf("why %q", a.answer.why)
-	}
 	if err := tt.Click("Copy"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if !a.answer.open || !a.answer.copied || tt.Clipboard() != "Answer c1" || !has(tt, "Copied") || len(a.toasts) != 0 {
+	if a.answer.open || tt.Clipboard() != "Answer c1" || a.ov.mode != ovNotice || !has(tt, "Copied") || len(a.toasts) != 0 {
 		t.Errorf("copy: %+v %q %v", a.answer, tt.Clipboard(), a.toasts)
 	}
-	ft.advance(copyMark)
-	if a.answer.copied || !a.answer.open || !has(tt, "Copy") {
-		t.Errorf("the mark stays: %+v", a.answer)
+	ft.advance(okTime)
+	if a.notice != nil {
+		t.Errorf("Copied stays: %+v", a.notice)
 	}
 	card("c2")
 	frames(tt)
@@ -231,7 +228,9 @@ func TestSessionProblemTexts(t *testing.T) {
 		{session.Problem{Code: session.ProblemNoASR}, "No speech model is installed.", actionModels},
 		{session.Problem{Code: session.ProblemMicrophone, Err: errors.New("x")}, "Voxt does not have microphone access.", actionPermissions},
 		{session.Problem{Code: session.ProblemHelper}, "The helper stopped. Try again in a moment.", actionHelper},
-		{session.Problem{Code: session.ProblemNoSpeech}, "Nothing was heard.", actionNone},
+		{session.Problem{Code: session.ProblemNoSpeech}, "Didn’t hear anything", actionNone},
+		{session.Problem{Code: session.ProblemMicMuted}, "Your microphone is muted", actionSound},
+		{session.Problem{Code: session.ProblemNoWords}, "Nothing came through", actionNone},
 		{session.Problem{Code: session.ProblemTooShort}, "", actionNone},
 		{session.Problem{Code: session.ProblemInternal, Err: errors.New("boom")}, "Something went wrong: boom", actionNone},
 	} {
@@ -264,7 +263,7 @@ func TestClockAndTail(t *testing.T) {
 			t.Errorf("liveWidth(%d, %v) = %d, want %d", c.row, c.text, got, c.want)
 		}
 	}
-	if layout.PillW != 148 || layout.PillH != 48 || layout.LiveH != 76 || layout.LiveMaxW != 300 || math.Abs(layout.WaveW-88.7) > 1e-3 {
+	if layout.PillW != 112 || layout.PillH != 48 || layout.LiveH != 76 || layout.LiveMaxW != 288 || math.Abs(layout.WaveW-88.7) > 1e-3 {
 		t.Errorf("Voxt's sizes: pill %d×%d, live %d high, at most %d wide, the bars %v wide", layout.PillW, layout.PillH, layout.LiveH, layout.LiveMaxW, layout.WaveW)
 	}
 	if layout.RowWidth(0) != layout.RowW || layout.RowWidth(200) != layout.RowW+layout.Gap+layout.SceneMaxW || layout.RowWidth(40.2) != layout.RowW+layout.Gap+41 {
@@ -326,6 +325,12 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-card-unconfirmed", session.Snapshot{State: session.Done, Card: true, Delivery: deliver.ReasonUnconfirmed, Target: proto.App{PID: 77, Name: "Arc"},
 			Result: "详情中的左右滑动不够流畅，会卡住。"}, nil, nil},
 		{"overlay-recording", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()}, nil, nil},
+		// A selection under the recording.
+		{"overlay-recording-quote", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(),
+			Selected: true, Over: "The quarterly report is due on Friday, and the numbers still need a check."}, nil, nil},
+		{"overlay-recording-quote-short", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(),
+			Selected: true, Over: "Hello"}, nil, nil},
+		{"overlay-recording-quote-unread", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(), Selected: true}, nil, nil},
 		{"overlay-recording-time", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.ShowTime = true }, nil},
 		// The limits of Settings → Audio near (#3840).
@@ -356,7 +361,7 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}, nil, nil},
 		{"overlay-recognizing", session.Snapshot{State: session.Recognizing}, nil, nil},
 		{"overlay-composing", session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil},
-		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
+		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSlowAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
 		{"overlay-composing-think", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: "zhipu"},
 			Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"},
 			func() { a.prefs.Providers.LLM = []settings.Provider{{ID: "zhipu"}} }, nil}, // the thinking level (#3940)
@@ -376,32 +381,32 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			Draft: "goroutine 是一种轻量级"}, nil, nil},
 		{"overlay-rewrite-writing", session.Snapshot{Kind: store.KindRewrite, State: session.Composing, Card: true, Raw: "write a short note saying I will be late",
 			Draft: "Sorry, I'm running about ten minutes late"}, nil, nil},
-		{"overlay-translate-card-streaming", session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-streaming", session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Card: true, Delivery: deliver.ReasonCard,
 			Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Draft: "goroutine 是由 Go 运行时管理的"}, nil, nil},
-		{"overlay-translate-card", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, nil, nil},
 		{"overlay-translate-card-cut-off", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的", Problem: &session.Problem{Code: session.ProblemTruncated, Degraded: true}}, nil, nil},
-		{"overlay-translate-card-en", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-en", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "我们把发布推迟到周四，先把引导页和历史页做完。", TargetLanguage: "en",
 			Result: "We are moving the release to Thursday, to finish the onboarding and the history page first."}, nil, nil},
-		{"overlay-translate-card-long", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-long", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "Go's concurrency…", TargetLanguage: "zh-Hans", Result: longTr}, nil, nil},
-		{"overlay-translate-card-redo", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-redo", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, nil, func(id string) {
 			a.answer.redo, a.answer.redoLang = id+"-ja", "ja"
 			snap(a, session.Snapshot{ID: id + "-ja", Kind: store.KindTranslate, State: session.Composing, Card: true, TargetLanguage: "ja"})
 		}},
-		{"overlay-translate-card-menu", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-menu", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, nil, nil},
-		{"overlay-translate-card-copied", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-copied", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, nil, func(string) { a.answer.copied = true }},
-		{"overlay-translate-card-insert-failed", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable,
+		{"overlay-translate-card-insert-failed", session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 			Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans",
 			Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, nil, func(string) {
 			a.answer.msg = uitext.DeliveryText(deliver.Result{Reason: deliver.ReasonNotFront}, proto.App{Name: "Arc"})
@@ -549,7 +554,7 @@ func TestOverlaySceneLabel(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.prefs.Overlay.LiveLines = false // the small pill (Lines: TestLiveLinesFromStart)
 	snap(a, session.Snapshot{ID: "s1", State: session.Recording, Target: proto.App{Name: "Slack"}, Scene: sceneMatch("Team chat", appctx.SourceApp, "")})
-	if want := recordingPillFaceW(a.sess, false); a.ov.w != want || a.ov.h != layout.PillH {
+	if want := recordingPillFaceW(a.sess); a.ov.w != want || a.ov.h != layout.PillH {
 		t.Errorf("size %dx%d, want %dx%d", a.ov.w, a.ov.h, want, layout.PillH)
 	}
 	if uitext.SceneShort(a.sess) != "Team chat" {
@@ -585,7 +590,7 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 
 // ovGone is how soon the overlay must be off the screen once nothing is
 // left to show (the fade's two steps, and room).
-const ovGone = 150 * time.Millisecond
+const ovGone = layout.CardFold + 10*time.Millisecond
 
 // TestOverlayGoesAway: whatever ends what the overlay shows (an insert,
 // Escape, a notice's time, the answer card's Close), it leaves the screen
@@ -624,7 +629,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	// A notice, after its time.
 	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
 	snap(a, session.Snapshot{ID: "s3", State: session.Done, Problem: &session.Problem{Code: session.ProblemNoSpeech}})
-	if a.ov.mode != ovNotice || a.notice == nil || a.notice.text != "Nothing was heard." || !a.notice.warn {
+	if a.ov.mode != ovNotice || a.notice == nil || a.notice.text != "Didn’t hear anything" || !a.notice.quiet {
 		t.Fatalf("no speech: %s %+v", a.ov.mode, a.notice)
 	}
 	ft.advance(noSpeechTime - time.Millisecond)
@@ -693,11 +698,13 @@ func TestOverlayInk(t *testing.T) {
 		{"pill-translate", rec(store.KindTranslate, ""), false, ink.Want{H: 48, Row: true}, 0},
 		{"pill-rewrite", rec(store.KindRewrite, ""), false, ink.Want{H: 48, Row: true}, 0},
 		{"pill-time", rec(store.KindTranscribe, ""), true, ink.Want{H: 48, Row: true}, 0},
-		{"live-short", rec(store.KindTranscribe, short), false, ink.Want{H: 76, Row: true, Text: true}, 0},
-		{"live-short-zh", rec(store.KindTranscribe, shortZh), false, ink.Want{H: 76, Row: true, Text: true}, 0},
-		{"live-long", rec(store.KindTranscribe, long), false, ink.Want{W: 300, H: 76, Row: true, Text: true, Scrolled: true}, 300},
-		{"live-long-zh", rec(store.KindTranscribe, longZh), false, ink.Want{W: 300, H: 76, Row: true, Text: true, Scrolled: true}, 300},
-		{"working", session.Snapshot{State: session.Recognizing}, false, ink.Want{W: 148, H: 48, Row: true}, 148},
+		{"live-short", rec(store.KindTranscribe, short), false, ink.Want{H: layout.LiveH, Row: true, Text: true}, 0},
+		{"live-short-zh", rec(store.KindTranscribe, shortZh), false, ink.Want{H: layout.LiveH, Row: true, Text: true}, 0},
+		{"live-long", rec(store.KindTranscribe, long), false, ink.Want{W: layout.LiveMaxW, H: layout.LiveH, Row: true, Text: true, Scrolled: true}, layout.LiveMaxW},
+		{"live-long-zh", rec(store.KindTranscribe, longZh), false, ink.Want{W: layout.LiveMaxW, H: layout.LiveH, Row: true, Text: true, Scrolled: true}, layout.LiveMaxW},
+		// Working: the capsule holds only the glowing word (spec 4.2), no
+		// row of strokes: its size only.
+		{"working", session.Snapshot{State: session.Recognizing}, false, ink.Want{H: layout.WorkH}, 0},
 		// A notice's icon is coloured, not ink (as in the Mac's check,
 		// overlayInkWant): its row's first stroke would be the text, whose
 		// ink's middle is its glyphs' (Core Text's caps sit on the row's

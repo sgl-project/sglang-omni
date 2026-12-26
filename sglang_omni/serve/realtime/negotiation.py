@@ -42,6 +42,12 @@ def admission_fields(
         admission_config.pop("instructions", None)
     else:
         pass
+    # Node options change the way instructions do: through the graph's configure.
+    admission_config.get("sglang", {}).pop("nodes", None)
+    if not admission_config.get("sglang", True):
+        admission_config.pop("sglang", None)
+    else:
+        pass
     if capabilities.supports_sampling_updates:
         extension = admission_config.get("sglang", {})
         extension.pop("sampling", None)
@@ -213,6 +219,17 @@ class SessionNegotiation:
                 "not_applicable",
                 f"unsupported sampling parameters: {', '.join(sorted(unsupported_sampling))}",
                 "session.sglang.sampling",
+            )
+        else:
+            pass
+        unsupported_engine = set(extension.get("engine", {})) - set(
+            self.capabilities.engine_options
+        )
+        if unsupported_engine:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported engine options: {', '.join(sorted(unsupported_engine))}",
+                "session.sglang.engine",
             )
         else:
             pass

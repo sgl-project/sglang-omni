@@ -15,12 +15,12 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 	a.navigate("/settings/general")
 	frames(tt)
 	for _, c := range []struct{ locale, query, want string }{
-		{"en", "Dock", "Show in the Dock"},
-		{"en", "clipboard", "Also copy the result to the clipboard"},
-		{"zh-Hans", "Dock", "在程序坞中显示"},
-		{"zh-Hans", "dock", "在程序坞中显示"},
-		{"zh-Hans", "程序坞", "在程序坞中显示"},
-		{"zh-Hans", "菜单栏", "在菜单栏显示"},
+		{"en", "Dock", "Show Voxt in"},
+		{"en", "Setup", "Setup guide"},
+		{"zh-Hans", "Dock", "Voxt 显示在"},
+		{"zh-Hans", "dock", "Voxt 显示在"},
+		{"zh-Hans", "程序坞", "Voxt 显示在"},
+		{"zh-Hans", "菜单栏", "Voxt 显示在"},
 	} {
 		i18n.SetLocale(c.locale)
 		a.settingsForm.search = c.query
@@ -29,18 +29,19 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		}
 	}
 	a.settingsForm.search = "Dock"
-	if has(tt, "在菜单栏显示") {
+	if has(tt, "登录时打开") {
 		t.Errorf(`zh-Hans "Dock" shows rows that do not match: %q`, tt.Texts())
 	}
 	// A section with nothing that matches says so, and shows nothing else.
 	i18n.SetLocale("en")
-	a.navigate("/settings/storage")
-	if !has(tt, "Nothing in this section matches your search.") || has(tt, "Used by Voxt") {
-		t.Errorf(`storage "Dock": %q`, tt.Texts())
+	a.navigate("/settings/languages")
+	if !has(tt, "Nothing in this section matches your search.") || has(tt, "Voxt’s language") {
+		t.Errorf(`languages "Dock": %q`, tt.Texts())
 	}
 	// The section's name shows it whole.
+	a.navigate("/settings/storage")
 	a.settingsForm.search = "storage"
-	if !has(tt, "Used by Voxt") {
+	if !has(tt, "Space used") {
 		t.Errorf(`storage "storage": %q`, tt.Texts())
 	}
 }

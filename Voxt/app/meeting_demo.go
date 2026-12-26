@@ -25,10 +25,12 @@ type meetingDemoHost struct {
 	selected              int
 	calls                 []string
 	pageUI                meetingsLocalUI
+	lab                   labLocalUI
+	labTest               llmDebugState
 	overlayUI             meetingOverlayLocalUI
+	overlayCollapsed      bool
 	askUI                 meetingAskDemoUI // meeting_ask_demo.go
 	historyUI             historyLocalUI
-	insightsClosed        bool // Home's Looking back, folded in the demo
 	historySettingsUI     historySettingsLocalUI
 	historyAccessUI       historyAccessLocalUI
 	updatesUI             updatesLocalUI
@@ -39,7 +41,6 @@ type meetingDemoHost struct {
 	dictionaryUI          dictionaryLocalUI
 	notesUI               notesLocalUI
 	snipUI                snippetsLocalUI
-	remoteWaitUI          llmWaitLocalUI
 	remoteDialogUI        providerDialogLocalUI
 	remoteDebugUI         llmDebugUI
 	modelsUI              modelsLocalUI
@@ -52,14 +53,13 @@ type meetingDemoHost struct {
 	sessionLayout         sessionOverlayLayout
 	sessionMemory         sessionOverlayLayoutMemory
 	sessionMeasurements   map[ovSized]ovMeasured
+	voiceDemoUI           voicePrimitivesDemoUI // voice_primitives_demo.go
 	settingsOpen          bool
 	settingsRouter        *settingsDemoRouter
 	settingsForm          settingsForm
 	settingsStorageUI     settingsStorageLocalUI
 	settingsMeetingUI     meetingSettingsUI
 	settingsDialogUI      settingsDialogLocalUI
-	keyRow                keyRow
-	recorderActive        bool
 	shellDemoState        // shell_demo_host.go
 }
 
@@ -139,25 +139,21 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	if fixture.state.Page != nil {
 		host.pageUI.query = fixture.state.Page.Query
 		host.pageUI.page = fixture.state.Page.Page
-		if detail := fixture.state.Page.Detail; detail != nil && detail.Context != "" {
-			host.pageUI.detail = &meetingDetailLocalUI{contextOpen: true} // the fixture shows the field
-		}
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
 	host.askUI = meetingAskDemoUI{}
 	if ask := fixture.state.Ask; ask != nil {
-		host.askUI = meetingAskDemoUI{compact: ask.Compact, menu: ask.MenuOpen}
+		host.askUI = meetingAskDemoUI{menu: ask.MenuOpen}
 	}
 	if fixture.state.Overlay != nil {
-		host.overlayUI.collapsed = fixture.state.Overlay.Collapsed
+		host.overlayCollapsed = fixture.state.Overlay.Collapsed
 	}
-	host.insightsClosed = fixture.state.Home != nil && fixture.state.Home.InsightsClosed
 	host.historyUI = historyLocalUI{}
 	if fixture.state.History != nil {
-		host.historyUI.tab = len(store.Kinds)
+		host.historyUI.tab = 0
 		for index, kind := range store.Kinds {
 			if string(kind) == fixture.state.History.Kind {
-				host.historyUI.tab = index
+				host.historyUI.tab = index + 1
 			}
 		}
 		host.historyUI.query = fixture.state.History.Query
@@ -165,7 +161,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	host.historySettingsUI = historySettingsLocalUI{}
 	if state := fixture.state.HistorySettings; state != nil {
 		host.historySettingsUI = historySettingsLocalUI{
-			open: state.Open, cleanOn: state.CleanOn, daysSel: state.DaysSelection, countSel: state.CountSelection,
+			open:      state.Open,
 			exportSel: state.RecordingScope, pruneAsk: state.PruneAsk, delAudioAsk: state.DeleteAudioAsk,
 			textScope: state.TextScope, textFormat: state.TextFormat,
 		}
@@ -174,7 +170,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	host.historyAccessUI = historyAccessLocalUI{}
 	if state := fixture.state.HistoryAccess; state != nil {
 		host.historyAccessUI = historyAccessLocalUI{
-			historyAccess: state.On, historySelection: state.Selection, ask: state.Ask, listOpen: state.ListOpen,
+			historyAccess: state.On, ask: state.Ask,
 		}
 	}
 	host.resetSessionFixture(fixture.state)
@@ -189,7 +185,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	host.appEnhancementUI = appEnhancementLocalUI{}
 	if state := fixture.state.AppEnhancement; state != nil {
 		host.appEnhancementUI.sel = state.Selected
-		host.appEnhancementUI.appsOpen = state.Apps != nil
+		host.appEnhancementUI.appsOpen, host.appEnhancementUI.editing = state.Apps != nil, state.Editor != nil
 		host.appEnhancementUI.browsersOpen = state.Browsers != nil
 		host.appEnhancementUI.delAsk = state.Delete != nil
 		if state.Apps != nil {
@@ -224,14 +220,6 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	host.notesUI = notesLocalUI{}
 	if state := fixture.state.Notes; state != nil {
 		host.notesUI.editID, host.notesUI.draft, host.notesUI.saving = state.Edit.ID, state.Edit.Draft, state.Edit.Saving
-		shortcut := state.Shortcut
-		host.notesUI.keys = keyRow{
-			sel: shortcut.Selection, custom: shortcut.Custom, typing: shortcut.Typing, edited: shortcut.Edited,
-			text: shortcut.Text, recFocused: shortcut.Custom, recordDenied: shortcut.RecordDenied, unknown: shortcut.Unknown,
-		}
-		if host.notesUI.keys.sel == "" {
-			host.notesUI.keys.sel = shortcut.CurrentText
-		}
 	}
 	host.snipUI = snippetsLocalUI{}
 	if state, local := fixture.state.Snippets, fixture.state.SnippetsUI; state != nil && local != nil {
@@ -242,10 +230,8 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		}
 		host.snipUI.importOpen, host.snipUI.importExample, host.snipUI.importErr = local.ImportOpen, local.ImportExample, local.ImportError
 	}
-	host.remoteWaitUI = llmWaitLocalUI{}
 	host.remoteDialogUI = providerDialogLocalUI{}
 	if state := fixture.state.Remote; state != nil {
-		host.remoteWaitUI = llmWaitLocalUI{llmWaitSel: state.Wait.Selected, llmWaitFor: state.Wait.Token}
 		if state.Dialog != nil {
 			host.remoteDialogUI = remoteDialogLocalState(*state.Dialog)
 		}
@@ -259,17 +245,11 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	}
 	host.modelsUI = modelsLocalUI{}
 	if state := fixture.state.Models; state != nil {
-		host.modelsUI.modelAdvanced = state.Advanced.Open
 		host.modelsUI.modelKeepSel = state.Advanced.Selection
 		host.modelsUI.modelKeepFor = state.Advanced.Value + "\x00" + state.Advanced.Locale
-		host.modelsUI.modelHiddenOpen = state.HiddenOpen
 		host.modelsUI.netOpen = state.Network.Open
-		host.modelsUI.netForm = networkForm{
-			proxyMode: state.Network.ProxyMode, proxyErr: state.Network.ProxyError,
-			source: state.Network.Source, sourceURL: state.Network.SourceURL,
-		}
+		host.modelsUI.netForm = networkForm{proxyErr: state.Network.ProxyError}
 		host.modelsUI.netWas = host.modelsUI.netForm
-		host.modelsUI.speechContext = speechContextState{text: state.SpeechContext, seen: state.SpeechContext}
 		if state.Delete.Plain != nil {
 			host.modelsUI.modelAsk = state.Delete.Plain.ID
 		}
@@ -284,43 +264,11 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		}
 	}
 	host.resetShellDemo(fixture)
-	host.keyRow = keyRow{}
-	host.recorderActive = false
-	if state := fixture.state.KeyRecorder; state != nil {
-		host.keyRow = keyRow{
-			custom: state.Custom, typing: state.Typing, text: state.RawKeys, edited: state.Edited,
-			unknown: state.Unknown, recordDenied: state.RecordDenied, recFocused: state.Focused,
-		}
-	}
 	host.resetSettingsDemo(fixture)
 }
 
-func (host *meetingDemoHost) featureViewState(fixture *featureViewState) featureViewState {
-	state := *fixture
-	state.Try.Block = host.feature.block
-	state.Shortcuts.Rows = slices.Clone(state.Shortcuts.Rows)
-	for index := range state.Shortcuts.Rows {
-		if index < len(host.feature.local.rows) {
-			state.Shortcuts.Rows[index].Custom = buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), host.feature.local.rows[index])
-		}
-	}
-	if state.Shortcuts.Paste != nil {
-		row := *state.Shortcuts.Paste
-		row.Custom = buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), host.feature.local.paste)
-		state.Shortcuts.Paste = &row
-	}
-	if state.Shortcuts.Cancel != nil {
-		row := *state.Shortcuts.Cancel
-		row.Custom = buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), host.feature.local.cancel)
-		state.Shortcuts.Cancel = &row
-	}
-	state.Prompt.Rules.Matches = findFolded(host.feature.local.prompt, host.feature.local.find)
-	return state
-}
-
-func (host *meetingDemoHost) faceStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
-	mode, height := meetingOverlayFace(model)
-	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook), dark: host.overlayLook.Dark}
+func (host *meetingDemoHost) faceStyle() meetingOverlayFaceStyle {
+	return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(host.overlayLook.Opacity), dark: host.overlayLook.Dark}
 }
 
 func (host *meetingDemoHost) record(format string, arguments ...any) {
@@ -329,9 +277,8 @@ func (host *meetingDemoHost) record(format string, arguments ...any) {
 	fmt.Printf("meeting demo action: %s\n", call)
 }
 
-func (host *meetingDemoHost) startMeeting()  { host.record("startMeeting") }
-func (host *meetingDemoHost) meetingFinish() { host.record("meetingFinish") }
-func (host *meetingDemoHost) loadMeetings()  { host.record("loadMeetings") }
+func (host *meetingDemoHost) startMeeting() { host.record("startMeeting") }
+func (host *meetingDemoHost) loadMeetings() { host.record("loadMeetings") }
 func (host *meetingDemoHost) searchMeetings(query string) {
 	host.pageUI.query, host.pageUI.page = query, 0
 	host.record("searchMeetings %q", query)
@@ -341,9 +288,9 @@ func (host *meetingDemoHost) showMeetingsPage(page int) {
 	host.record("showMeetingsPage %d", page)
 }
 func (host *meetingDemoHost) openMeetingDetail(id string) { host.record("openMeetingDetail %s", id) }
-func (host *meetingDemoHost) closeMeetingDetail()         { host.record("closeMeetingDetail") }
 func (host *meetingDemoHost) deleteMeeting(id string)     { host.record("deleteMeeting %s", id) }
 func (host *meetingDemoHost) meetingReprocess(id string)  { host.record("meetingReprocess %s", id) }
+func (host *meetingDemoHost) continueMeeting(id string)   { host.record("continueMeeting %s", id) }
 func (host *meetingDemoHost) meetingReprocessSpeech(id string) {
 	host.record("meetingReprocessSpeech %s", id)
 }
@@ -382,8 +329,6 @@ func (host *meetingDemoHost) saveMeetingExport(id string, format meetingExportFo
 	host.record("saveMeetingExport %s %s", id, format)
 }
 func (host *meetingDemoHost) meetingPauseResume() { host.record("meetingPauseResume") }
-func (host *meetingDemoHost) meetingSave()        { host.record("meetingSave") }
-func (host *meetingDemoHost) meetingDiscard()     { host.record("meetingDiscard") }
 func (host *meetingDemoHost) meetingSetModeID(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetModeID %s", id)
@@ -392,18 +337,6 @@ func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetTargetID %s", code)
 }
-func (host *meetingDemoHost) copyLiveMeetingTranscript() {
-	host.overlayUI.menu = meetingMenuNone
-	host.record("copyLiveMeetingTranscript")
-}
-func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
-	host.record("resizeMeetingCard %d", edges)
-}
-
-func (host *meetingDemoHost) endMeetingCardResize() {
-	host.record("endMeetingCardResize")
-}
-func (host *meetingDemoHost) hoverMeetingCaptions() {}
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
 		menu = meetingMenuNone
@@ -411,15 +344,11 @@ func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	host.overlayUI.menu = menu
 	host.record("toggleMeetingMenu %d", menu)
 }
-func (host *meetingDemoHost) setMeetingOverlayCollapsed(collapsed bool) {
-	host.overlayUI.collapsed = collapsed
-	host.record("setMeetingOverlayCollapsed %t", collapsed)
-}
+func (host *meetingDemoHost) meetingCardPointer(over bool) { host.overlayUI.over = over }
 
-func (host *meetingDemoHost) requestMeetingDiscard() {
-	host.overlayUI.menu = meetingMenuNone
-	host.overlayUI.abandon = true
-	host.record("requestMeetingDiscard")
+func (host *meetingDemoHost) setMeetingOverlayCollapsed(collapsed bool) {
+	host.overlayCollapsed = collapsed
+	host.record("setMeetingOverlayCollapsed %t", collapsed)
 }
 
 func (host *meetingDemoHost) loadHistory() { host.record("loadHistory") }
@@ -475,16 +404,10 @@ func (host *meetingDemoHost) exportHistoryRecordings(shown bool) {
 func (host *meetingDemoHost) exportShownHistoryText(shown bool, format historyTextFormat) {
 	host.record("exportShownHistoryText %t %s", shown, format)
 }
-func (host *meetingDemoHost) setHistoryCleanup(on bool) {
-	host.historySettingsUI.cleanOn = on
-	host.record("setHistoryCleanup %t", on)
+func (host *meetingDemoHost) exportHistory(format historyTextFormat, recordings bool) {
+	host.record("exportHistory %s %t", format, recordings)
 }
-func (host *meetingDemoHost) setHistoryCleanupDays(keepDays int) {
-	host.record("setHistoryCleanupDays %d", keepDays)
-}
-func (host *meetingDemoHost) setHistoryCleanupCount(keepCount int) {
-	host.record("setHistoryCleanupCount %d", keepCount)
-}
+func (host *meetingDemoHost) setHistoryKeep(days int) { host.record("setHistoryKeep %d", days) }
 func (host *meetingDemoHost) savePendingHistoryCleanup() {
 	host.record("savePendingHistoryCleanup")
 }
@@ -496,15 +419,6 @@ func (host *meetingDemoHost) setHistoryAccess(on bool) {
 	host.historyAccessUI.historyAccess = on
 	host.record("setHistoryAccess %t", on)
 }
-func (host *meetingDemoHost) setHistorySelection(on bool) {
-	host.historyAccessUI.historySelection = on
-	host.record("setHistorySelection %t", on)
-}
-func (host *meetingDemoHost) copyHistoryAccessCommand() {
-	host.record("copyHistoryAccessCommand")
-}
-func (host *meetingDemoHost) openHistoryAccessDocs() { host.record("openHistoryAccessDocs") }
-
 func (host *meetingDemoHost) checkForUpdates() { host.record("checkForUpdates") }
 func (host *meetingDemoHost) setAutoCheck(on bool) {
 	host.updatesUI.autoCheck = on
@@ -527,18 +441,21 @@ func (host *meetingDemoHost) downloadRelease(address string) {
 	host.record("downloadRelease %q", address)
 }
 
-func (host *meetingDemoHost) openHomeGuide()   { host.record("openHomeGuide") }
-func (host *meetingDemoHost) addHomeShortcut() { host.record("addHomeShortcut") }
+func (host *meetingDemoHost) startHomeStep(id string) { host.record("startHomeStep %s", id) }
+func (host *meetingDemoHost) setHistoryFilter(hideFailed, onlyRecordings bool) {
+	host.record("setHistoryFilter %t %t", hideFailed, onlyRecordings)
+}
+func (host *meetingDemoHost) addWordFromHistory()    { host.record("addWordFromHistory") }
+func (host *meetingDemoHost) hideHomeNext(id string) { host.record("hideHomeNext %s", id) }
+func (host *meetingDemoHost) addHomeShortcut()       { host.record("addHomeShortcut") }
 func (host *meetingDemoHost) fixHomeReadiness(fix string) {
 	host.record("fixHomeReadiness %s", fix)
 }
 
-func (host *meetingDemoHost) activityBack()      { host.record("activityBack") }
-func (host *meetingDemoHost) openShare()         { host.record("openShare") }
 func (host *meetingDemoHost) openInsightsShare() { host.record("openInsightsShare") }
-func (host *meetingDemoHost) setInsightsClosed(closed bool) {
-	host.insightsClosed = closed
-	host.record("setInsightsClosed %t", closed)
+func (host *meetingDemoHost) listInsightsShare() { host.record("listInsightsShare") }
+func (host *meetingDemoHost) pickInsightsShare(card int) {
+	host.record("pickInsightsShare %d", card)
 }
 func (host *meetingDemoHost) closeInsightsShare()   { host.record("closeInsightsShare") }
 func (host *meetingDemoHost) shuffleInsightsShare() { host.record("shuffleInsightsShare") }
@@ -553,7 +470,6 @@ func (host *meetingDemoHost) turnInsightsShare(by int) {
 func (host *meetingDemoHost) showInsightsShare(card int) {
 	host.record("showInsightsShare %d", card)
 }
-func (host *meetingDemoHost) activityForward() { host.record("activityForward") }
 
 func (host *meetingDemoHost) openOnboarding()  { host.record("openOnboarding") }
 func (host *meetingDemoHost) closeOnboarding() { host.record("closeOnboarding") }

@@ -72,7 +72,8 @@ dependencies = [
     "openai-harmony==0.0.4",
     # /v1/realtime — server-side VAD
     "silero-vad==6.2.1",  # 6.2.2 requires torchaudio<2.10, downgrading the NPU stack
-    "onnxruntime>=1.17",
+    # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
+    "onnxruntime>=1.29.0",
 
     # --- Multimodal preprocessing (needed by Qwen3-Omni/ASR/TTS) ------------
     "qwen-vl-utils==0.0.11",

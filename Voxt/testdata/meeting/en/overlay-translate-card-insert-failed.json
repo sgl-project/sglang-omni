@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -40,14 +39,14 @@
       "kind": "translate",
       "title": "Translation",
       "message": "Arc is no longer the frontmost app.",
-      "why": "The selection in Arc cannot be edited. Copy the result, or click where it should go and insert.",
       "target_name": "Arc",
       "language": "zh-Hans",
       "language_label": "Simplified Chinese",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "The selection in Arc cannot be edited. Copy the result, or click where it should go and insert.",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this R",
+      "copy_tooltip": "Copy C",
+      "main_key": "↵",
+      "close_key": "Esc",
       "size_step": 0,
       "levels": [
         0,
@@ -113,10 +112,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     },

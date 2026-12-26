@@ -184,10 +184,10 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 		if kind == store.KindTranslate {
 			detail = translator.T("No language model is set up. Set one up to translate.")
 		} else if kind == store.KindRewrite {
-			detail = translator.T("No language model is set up. Set one up to rewrite.")
+			detail = translator.T("No AI service is set up. Ask needs one.")
 		}
 		state.LanguageGuide = &onboardingNoticeViewState{
-			Text: detail, More: translator.T("Set one up in Settings → Language models, then come back and try again. You can also skip this step."),
+			Text: detail, More: translator.T("Set one up in Settings › AI and speech, then come back and try again. You can also skip this step."),
 			Action: actionLanguage, ActionLabel: translator.T("Set up a language model"),
 		}
 	} else if kind != store.KindTranslate && input.SpeechWait != nil {
@@ -242,7 +242,7 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 		case card.Failed && problem != nil && problem.Text != "":
 			card.Failure = problem
 		case card.Failed:
-			card.FailureText = translator.T("Nothing was heard.")
+			card.FailureText = translator.T("Didn’t hear anything")
 		default:
 			if problem != nil && problem.Text != "" {
 				card.Warning = problem

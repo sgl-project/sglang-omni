@@ -181,15 +181,14 @@ func TestSessionSlotAnswerFinishesInItsSlot(t *testing.T) {
 	}
 }
 
-// TestSessionSlotSwitchRestoresParkedCard: a slot parks both the open
-// card and the card waiting under it (#4013); switching back restores
-// both, and the waiting one still resurfaces.
+// TestSessionSlotSwitchRestoresParkedCard: a slot parks its open card;
+// switching back restores it. Slack's card, closed by the Rewrite in
+// another app, does not come back (#5577: one card at a time).
 func TestSessionSlotSwitchRestoresParkedCard(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	// A Rewrite in another app takes the card's place; it waits under.
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
+	if !a.answer.open || a.answer.text != "two" || a.under.open {
 		t.Fatalf("before switch: answer=%q under=%q", a.answer.text, a.under.text)
 	}
 	a.newSession()
@@ -197,12 +196,13 @@ func TestSessionSlotSwitchRestoresParkedCard(t *testing.T) {
 		t.Fatalf("switched away: answer=%q under=%q", a.answer.text, a.under.text)
 	}
 	tap(a, "session-1", textEditApp)
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
+	if !a.answer.open || a.answer.text != "two" || a.under.open {
 		t.Fatalf("restored: answer=%q under=%q", a.answer.text, a.under.text)
 	}
-	// Closing the card still brings the waiting one back.
 	a.closeAnswer()
-	slackCardBack(t, a, "after close")
+	if a.answer.open {
+		t.Fatalf("after close: %q came back", a.answer.text)
+	}
 }
 
 // TestSessionSlotSwitchWhileRecordingIgnored: a slot switch waits for an
@@ -217,7 +217,9 @@ func TestSessionSlotSwitchWhileRecordingIgnored(t *testing.T) {
 	}
 	tap(a, "transcribe/0", textEditApp)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	slackCardBack(t, a, "after the transcription")
+	if a.slot != 0 || len(a.slots) != 1 {
+		t.Fatalf("after the transcription: slot=%d sessions=%d", a.slot, len(a.slots))
+	}
 }
 
 // TestSessionSlotSwitchWhileInsertingIgnored: an insert's paste must
@@ -233,18 +235,15 @@ func TestSessionSlotSwitchWhileInsertingIgnored(t *testing.T) {
 	}
 }
 
-// TestSessionSlotsDefaultUnchanged: with sessions off, setAside and
-// resurface behave as before (#4013), the card has no session row and
-// is as high as it was.
+// TestSessionSlotsDefaultUnchanged: with sessions off, the card has no
+// session row and is as high as it was.
 func TestSessionSlotsDefaultUnchanged(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
-		t.Fatalf("set aside: answer=%q under=%q", a.answer.text, a.under.text)
+	if !a.answer.open || a.answer.text != "two" {
+		t.Fatalf("the new card: %q", a.answer.text)
 	}
-	a.closeAnswer()
-	slackCardBack(t, a, "resurfaced")
 	if v := a.cachedCard(); len(v.Sessions) != 0 || a.boxViewState().Sessions != nil {
 		t.Fatalf("session row without sessions: %+v", v.Sessions)
 	}
@@ -679,11 +678,11 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
 	second := a.slot
 	self := proto.App{Name: "VoxtNew", BundleID: selfBundleID}
-	startSaying(a, tr, "transcribe/0", self, "shorter")
+	startSaying(a, tr, "rewrite/0", self, "shorter")
 	if a.followUp != a.answer.id {
 		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
 	}
-	tap(a, "transcribe/0", self)
+	tap(a, "rewrite/0", self)
 	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	turns := len(a.answer.turns)
 	a.newSession()
