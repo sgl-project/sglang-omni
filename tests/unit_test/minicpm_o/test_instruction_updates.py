@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -29,6 +30,7 @@ from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.session_adapters import (
     APPLY_FROM_MS,
     DEFAULT_INSTRUCTIONS,
+    UPDATE_ID,
     ThinkerAdapter,
     build_realtime_deployment,
 )
@@ -62,6 +64,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.serve.realtime.control import Failure, Updated
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
+from sglang_omni.serve.realtime.output import InstructionUpdateRejected
 from sglang_omni.serve.realtime.projection import project_control
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
@@ -457,6 +460,7 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
         "type": CONFIGURE,
         "instructions": "Be brief.",
         APPLY_FROM_MS: float(UNIT_MS),
+        UPDATE_ID: 1,
     }
 
     # Cleared-buffer boundary at 500 ms is preserved verbatim without rounding up to 1000 ms.
@@ -469,6 +473,7 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
         "type": CONFIGURE,
         "instructions": "Be concise.",
         APPLY_FROM_MS: UNIT_MS / 2,
+        UPDATE_ID: 2,
     }
 
     # Empty instructions reset back to DEFAULT_INSTRUCTIONS.
@@ -481,6 +486,7 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
         "type": CONFIGURE,
         "instructions": DEFAULT_INSTRUCTIONS,
         APPLY_FROM_MS: float(2 * UNIT_MS),
+        UPDATE_ID: 3,
     }
 
     await adapter.close()
@@ -911,6 +917,7 @@ async def test_session_runtime_accepts_hot_instruction_update_for_minicpm() -> N
         "type": CONFIGURE,
         "instructions": "Speak Japanese.",
         APPLY_FROM_MS: UNIT_MS,
+        UPDATE_ID: 1,
     }
 
 
@@ -1031,6 +1038,7 @@ async def test_session_runtime_instruction_update_after_clear_targets_buffered_u
         "type": CONFIGURE,
         "instructions": "Speak Chinese.",
         APPLY_FROM_MS: 500.0,
+        UPDATE_ID: 1,
     }
     assert len(client.appended) == 1
     assert client.appended[0].t_start_ms == 500.0
@@ -1935,6 +1943,274 @@ async def test_late_rejection_on_subsequent_image_unit_propagates_and_restores_c
     assert thinker.states[SESSION].committed_instructions == "Speak French."
     assert runtime.config["instructions"] == "Speak French."
     assert runtime.adapter.current_instructions == "Speak French."
+
+    await runtime.close("client_close")
+    await collector
+
+
+@pytest.mark.asyncio
+async def test_older_late_rejection_does_not_roll_back_newer_identical_instruction_update() -> (
+    None
+):
+    window = MiniCPMODuplexWindow(
+        sliding_window_mode="basic",
+        basic_window_high_tokens=8150,
+        basic_window_low_tokens=8100,
+    )
+    scheduler = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    thinker = make_thinker_adapter(window=window)
+    bridge = ARSessionBridge(scheduler, thinker)
+    bridge_req = open_request("Prompt A", max_new_tokens_per_unit=1)
+    thinker.open(SESSION, bridge_req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    tokenizer = thinker.tokenizer
+    old_prompt_ids = encode_system_prompt(tokenizer, "Prompt A")
+    audio_len = 4
+    image_tokens = 64
+    plan0 = unit0_plan(tokenizer, "Prompt A", ref_len=3, audio_len=audio_len)
+    plan1_with_image = later_unit_plan(
+        tokenizer, audio_len=audio_len, image_tokens=image_tokens, fill=6.0
+    )
+    plan2_audio = later_unit_plan(tokenizer, audio_len=audio_len, fill=7.0)
+    plan3_audio = later_unit_plan(tokenizer, audio_len=audio_len, fill=8.0)
+    plans_by_seq: dict[int, PerceptionStepPlan] = {
+        0: plan0,
+        1: plan1_with_image,
+        2: plan2_audio,
+        3: plan3_audio,
+    }
+    units_run: list[SessionUnit] = []
+    unit1_started = asyncio.Event()
+    release_unit1 = asyncio.Event()
+
+    class GatedLoopClient(FakeSessionClient):
+        def __init__(self) -> None:
+            super().__init__(auto_done=False)
+            self.identity = SESSION
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            del ready_timestamp_ns, ready_run_id
+            seq = await super().append_session(session_identity, chunk)
+            if seq == 1:
+                unit1_started.set()
+                await release_unit1.wait()
+            else:
+                pass
+            unit, request_data = run_bridge_unit(
+                bridge,
+                thinker,
+                seq,
+                plans_by_seq[seq],
+                [LISTEN_ID],
+                bridge_req,
+            )
+            units_run.append(unit)
+            emit_thinker_result_as_voice(
+                self, session_identity, seq, request_data.stage_payload.data
+            )
+            return seq
+
+        async def control_session(
+            self,
+            session_identity: SessionIdentity,
+            event: TimedChunk,
+            *,
+            stages: list[str] | None = None,
+            should_preempt: bool = False,
+            is_ordered: bool = True,
+        ) -> None:
+            del is_ordered
+            await super().control_session(
+                session_identity, event, stages=stages, should_preempt=should_preempt
+            )
+            payload = StagePayload(f"ctrl-{len(self.controlled)}", bridge_req, None)
+            op = SessionOperation(
+                operation="control",
+                session_identity=session_identity,
+                stages=(THINKER_STAGE,),
+                chunk=event,
+                should_preempt=should_preempt,
+            )
+            [reply] = bridge.apply_operation(payload, op)
+            if isinstance(reply.data, dict) and reply.data.get("controlled") is False:
+                raise SessionControlRejectedError(
+                    str(reply.data.get("error") or "session control rejected")
+                )
+            else:
+                pass
+
+    client = GatedLoopClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    updated_events: list[Updated] = []
+    failure_events: list[Failure] = []
+
+    async def collect() -> None:
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Updated):
+                updated_events.append(envelope.event)
+            elif isinstance(envelope.event, Failure):
+                failure_events.append(envelope.event)
+            else:
+                pass
+
+    collector = asyncio.create_task(collect())
+    runtime.start()
+    await runtime.update({**SESSION_CONFIG, "instructions": "Prompt A"}, "ev-open")
+    one_unit_pcm = b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE)
+    await runtime.append(one_unit_pcm, sequence=0, t_start_ms=0.0, event_id="ev-a0")
+    for _ in range(50):
+        if len(units_run) >= 1:
+            break
+        await asyncio.sleep(0.01)
+
+    native_session = scheduler.session_controller.get(SESSION.id)
+    [last_req] = native_session.turns.values()
+    non_prompt_history_len = (
+        native_session.committed_origin_len
+        + len(last_req.output_ids)
+        - len(old_prompt_ids)
+    )
+    unit1_with_image_len = 1 + len(plan1_with_image["token_ids"])
+    wrapper_len = len(encode_system_prompt(tokenizer, ""))
+    # B hits 8190 > 8189 on image-bearing unit 1, but fits audio-only unit 3 after sliding-window trimming.
+    prompt_b = "b" * (
+        8190 - non_prompt_history_len - unit1_with_image_len - wrapper_len
+    )
+    prompt_c = "Prompt C"
+
+    # Queue B at 1s (update_id=1), start unit 1 and hold it before emitting its rejection.
+    await runtime.update({"instructions": prompt_b}, "ev-b-1")
+    await runtime.append(one_unit_pcm, sequence=1, t_start_ms=1000.0, event_id="ev-a1")
+    await asyncio.wait_for(unit1_started.wait(), timeout=2.0)
+
+    # While unit 1 is still in flight, queue C at 2s (update_id=2) and B again at 3s (update_id=3).
+    await runtime.update({"instructions": prompt_c}, "ev-c-2")
+    await runtime.append(one_unit_pcm, sequence=2, t_start_ms=2000.0, event_id="ev-a2")
+    await runtime.update({"instructions": prompt_b}, "ev-b-3")
+    await runtime.append(one_unit_pcm, sequence=3, t_start_ms=3000.0, event_id="ev-a3")
+    assert [c[0].payload[UPDATE_ID] for c in client.controlled] == [1, 2, 3]
+
+    # Release unit 1: update_id=1 late-rejects, unit 2 applies C, unit 3 applies B (update_id=3).
+    release_unit1.set()
+    for _ in range(100):
+        if len(units_run) >= 4 and len(failure_events) >= 1:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(units_run) == 4
+    assert len(failure_events) == 1
+    assert failure_events[0].is_fatal is False
+    # Older rejection (update_id=1) must NOT roll back the newer B (update_id=3).
+    assert thinker.states[SESSION].committed_instructions == prompt_b
+    assert runtime.config["instructions"] == prompt_b
+    assert runtime.adapter is not None
+    assert runtime.adapter.current_instructions == prompt_b
+    assert runtime.adapter.latest_instruction_update_id == 3
+
+    # Sending Prompt A now must emit a new CONFIGURE control (update_id=4).
+    await runtime.update({"instructions": "Prompt A"}, "ev-a-4")
+    assert len(client.controlled) == 4
+    assert client.controlled[3][0].payload[UPDATE_ID] == 4
+    assert client.controlled[3][0].payload["instructions"] == "Prompt A"
+
+    await runtime.close("client_close")
+    await collector
+
+
+@pytest.mark.asyncio
+async def test_rejection_during_concurrent_non_instruction_update_does_not_resurrect_rejected_prompt() -> (
+    None
+):
+    client = FakeSessionClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    updated_events: list[Updated] = []
+    failure_events: list[Failure] = []
+
+    async def collect() -> None:
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Updated):
+                updated_events.append(envelope.event)
+            elif isinstance(envelope.event, Failure):
+                failure_events.append(envelope.event)
+            else:
+                pass
+
+    collector = asyncio.create_task(collect())
+    runtime.start()
+    await runtime.update({**SESSION_CONFIG, "instructions": "Prompt A"}, "ev-open")
+    await runtime.update({"instructions": "Prompt B"}, "ev-b")
+    assert len(client.controlled) == 1
+    assert client.controlled[0][0].payload[UPDATE_ID] == 1
+
+    negotiate_entered = threading.Event()
+    release_negotiate = threading.Event()
+    original_negotiate = runtime.negotiation.negotiate
+
+    def gated_negotiate(current, state, patch):
+        result = original_negotiate(current, state, patch)
+        negotiate_entered.set()
+        assert release_negotiate.wait(timeout=5.0)
+        return result
+
+    runtime.negotiation.negotiate = gated_negotiate  # type: ignore[method-assign]
+
+    # Start an output_modalities-only update that snapshots config with instructions="Prompt B".
+    modality_task = asyncio.create_task(
+        runtime.update({"output_modalities": ["text"]}, "ev-modalities")
+    )
+    for _ in range(50):
+        if negotiate_entered.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert negotiate_entered.is_set()
+
+    # While negotiate() is suspended in the worker thread, the late rejection for update_id=1 arrives.
+    await runtime.emit(
+        InstructionUpdateRejected(
+            message="instructions require 8190 input tokens, exceeding maximum allowed input length (8189 tokens)",
+            instructions="Prompt A",
+            rejected_update_id=1,
+        )
+    )
+    release_negotiate.set()
+    await modality_task
+    await asyncio.sleep(0)
+
+    # The concurrent update must NOT re-submit rejected Prompt B and must preserve restored Prompt A.
+    assert len(client.controlled) == 1
+    assert len(failure_events) == 1
+    assert runtime.config["instructions"] == "Prompt A"
+    assert runtime.config["output_modalities"] == ["text"]
+    assert runtime.adapter is not None
+    assert runtime.adapter.current_instructions == "Prompt A"
+    assert updated_events[-1].client_event_id == "ev-modalities"
+    assert updated_events[-1].config is not None
+    assert updated_events[-1].config["instructions"] == "Prompt A"
+    assert updated_events[-1].config["output_modalities"] == ["text"]
 
     await runtime.close("client_close")
     await collector

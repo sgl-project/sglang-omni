@@ -107,7 +107,7 @@ class InstructionUpdateRejected:
 
     message: str
     instructions: str
-    rejected_instructions: str
+    rejected_update_id: int
 
 
 @dataclass(frozen=True)

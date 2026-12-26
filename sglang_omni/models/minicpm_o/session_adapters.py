@@ -109,6 +109,7 @@ DELEGATE_FUNCTION_NAME = "delegate"
 MAX_CALL_OUTPUT_CHARS = 3000
 DEFAULT_INSTRUCTIONS = "Streaming Omni Conversation."
 APPLY_FROM_MS = "apply_from_ms"
+UPDATE_ID = "update_id"
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
@@ -389,6 +390,13 @@ class ThinkerAdapter(ARSessionAdapter):
                     if isinstance(raw_apply_from, (int, float))
                     else 0.0
                 )
+                raw_update_id = event.payload.get(UPDATE_ID, 0)
+                update_id = (
+                    raw_update_id
+                    if isinstance(raw_update_id, int)
+                    and not isinstance(raw_update_id, bool)
+                    else 0
+                )
                 state.draft_token_ids = []
                 state.pending_prompt_updates = [
                     queued
@@ -400,6 +408,7 @@ class ThinkerAdapter(ARSessionAdapter):
                         apply_from_ms=apply_from_ms,
                         prompt_ids=tuple(prompt_ids),
                         instructions=effective_instructions,
+                        update_id=update_id,
                     )
                 )
             else:
@@ -508,6 +517,7 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         state = self.states[session_identity]
         state.pending_replacement_instructions = None
+        state.pending_replacement_update_id = 0
         kept_token_count = state.kept_token_count
         state.kept_token_count = None
         if kept_token_count is not None:
@@ -526,6 +536,7 @@ class ThinkerAdapter(ARSessionAdapter):
                     new_token_ids=pending_update.prompt_ids,
                 )
                 state.pending_replacement_instructions = pending_update.instructions
+                state.pending_replacement_update_id = pending_update.update_id
             else:
                 pass
         else:
@@ -568,6 +579,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.pending_replacement_instructions = None
         else:
             pass
+        state.pending_replacement_update_id = 0
         state.unit_starts = [start + delta for start in state.unit_starts]
         for reply_unit in state.reply_units:
             reply_unit.kept_token_count += delta
@@ -582,8 +594,9 @@ class ThinkerAdapter(ARSessionAdapter):
     ) -> None:
         del replacement
         state = self.states[session_identity]
-        rejected_instructions = state.pending_replacement_instructions
+        rejected_update_id = state.pending_replacement_update_id
         state.pending_replacement_instructions = None
+        state.pending_replacement_update_id = 0
         unit_tokens = len(request_data.req.origin_input_ids)
         max_allowed_tokens = history_capacity + unit_tokens
         if self.window.sliding_window_mode == "off":
@@ -606,7 +619,7 @@ class ThinkerAdapter(ARSessionAdapter):
         request_data.instruction_update_rejection = {
             "reason": reason,
             "instructions": state.committed_instructions,
-            "rejected_instructions": rejected_instructions or "",
+            "update_id": rejected_update_id,
         }
 
     def finish_input(
@@ -700,7 +713,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.backend_token_ids = []
         else:
             backend_token_ids = []
-        instruction_update_rejection: dict[str, str] | None = None
+        instruction_update_rejection: dict[str, str | int] | None = None
         if state.is_prefix_pending and state.pending_prompt_updates:
             pending_update = self.take_pending_prompt(state, chunk.t_start_ms)
         else:
@@ -733,7 +746,7 @@ class ThinkerAdapter(ARSessionAdapter):
                 instruction_update_rejection = {
                     "reason": reason,
                     "instructions": state.committed_instructions,
-                    "rejected_instructions": pending_update.instructions,
+                    "update_id": pending_update.update_id,
                 }
                 plan_token_ids = plan["token_ids"]
                 plan_spans_at_zero = plan_embedding_spans(plan, 0)
@@ -1313,11 +1326,18 @@ class OutputConverter:
             pass
         rejection = value.get("instruction_update_rejection")
         if not is_partial and isinstance(rejection, dict):
+            raw_update_id = rejection.get("update_id", 0)
+            rejected_update_id = (
+                raw_update_id
+                if isinstance(raw_update_id, int)
+                and not isinstance(raw_update_id, bool)
+                else 0
+            )
             events.append(
                 InstructionUpdateRejected(
                     message=str(rejection["reason"]),
                     instructions=str(rejection["instructions"]),
-                    rejected_instructions=str(rejection["rejected_instructions"]),
+                    rejected_update_id=rejected_update_id,
                 )
             )
         else:
@@ -1330,11 +1350,15 @@ class RealtimeAdapter(CoordinatorAdapter):
 
     output_converter: OutputConverter
     current_instructions: str = DEFAULT_INSTRUCTIONS
+    instruction_update_serial: int = 0
+    latest_instruction_update_id: int = 0
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
     ) -> None:
         self.current_instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
+        self.instruction_update_serial = 0
+        self.latest_instruction_update_id = 0
         await super().open(session_id, config, emit)
 
     async def update_at_input(
@@ -1345,6 +1369,8 @@ class RealtimeAdapter(CoordinatorAdapter):
         instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
         if instructions != self.current_instructions:
             apply_from_ms = samples_to_ms(accepted_samples, SAMPLE_RATE)
+            update_id = self.instruction_update_serial + 1
+            self.instruction_update_serial = update_id
             try:
                 await self.client.control_session(
                     self.session_identity,
@@ -1357,6 +1383,7 @@ class RealtimeAdapter(CoordinatorAdapter):
                             "type": CONFIGURE,
                             "instructions": instructions,
                             APPLY_FROM_MS: apply_from_ms,
+                            UPDATE_ID: update_id,
                         },
                         format=SESSION_CONTROL,
                     ),
@@ -1367,15 +1394,20 @@ class RealtimeAdapter(CoordinatorAdapter):
                     "invalid_request", str(exc), "session.instructions"
                 ) from exc
             self.current_instructions = instructions
+            self.latest_instruction_update_id = update_id
         else:
             pass
 
     def restore_instructions(
-        self, instructions: str, *, rejected_instructions: str
+        self, instructions: str, *, rejected_update_id: int
     ) -> bool:
-        """Restore tracked instructions if a late-rejected update is still the active one."""
-        if self.current_instructions == rejected_instructions:
+        """Restore tracked instructions only when the rejected update ID matches the latest update."""
+        if (
+            rejected_update_id > 0
+            and self.latest_instruction_update_id == rejected_update_id
+        ):
             self.current_instructions = instructions
+            self.latest_instruction_update_id = 0
             return True
         else:
             return False

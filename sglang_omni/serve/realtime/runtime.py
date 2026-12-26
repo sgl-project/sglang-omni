@@ -138,6 +138,7 @@ class SessionRuntime:
         self.state: SessionState = "CREATED"
         self.config: SessionConfiguration = {}
         self.granted: GrantedCapabilities = {}
+        self.instruction_rejection_epoch = 0
         self.next_append_sequence = 0
         self.accepted_samples = 0
         self.consumed_samples = 0
@@ -273,6 +274,17 @@ class SessionRuntime:
             self.output_buffer.emit(event, producing_unit, modalities)
             self.mark_activity()
 
+    def reconcile_restored_instructions(
+        self, candidate: SessionConfiguration
+    ) -> SessionConfiguration:
+        """Carry restored instructions from self.config onto a candidate negotiated before a late rejection."""
+        if "instructions" in self.config:
+            return {**candidate, "instructions": self.config["instructions"]}
+        else:
+            return {
+                key: value for key, value in candidate.items() if key != "instructions"
+            }
+
     def handle_instruction_update_rejected(
         self, event: InstructionUpdateRejected
     ) -> None:
@@ -287,8 +299,9 @@ class SessionRuntime:
         )
         if self.adapter is not None and self.adapter.restore_instructions(
             event.instructions,
-            rejected_instructions=event.rejected_instructions,
+            rejected_update_id=event.rejected_update_id,
         ):
+            self.instruction_rejection_epoch += 1
             self.config = {**self.config, "instructions": event.instructions}
             self.notify(
                 Updated(
@@ -336,6 +349,10 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "session is closing")
             else:
                 pass
+            patch_sets_instructions = (
+                isinstance(patch, dict) and "instructions" in patch
+            )
+            rejection_epoch_before = self.instruction_rejection_epoch
             # note (ratish): The check decodes an avatar picture of up to 50 megapixels, which on the event loop would hold every Session of the server.
             candidate, granted = await asyncio.to_thread(
                 self.negotiation.negotiate, self.config, self.state, patch
@@ -373,10 +390,25 @@ class SessionRuntime:
                 self.mark_activity()
                 self.pump_task = asyncio.create_task(self.pump())
             else:
+                if (
+                    not patch_sets_instructions
+                    and self.instruction_rejection_epoch != rejection_epoch_before
+                ):
+                    candidate = self.reconcile_restored_instructions(candidate)
+                else:
+                    pass
                 assert self.adapter is not None
+                rejection_epoch_before_apply = self.instruction_rejection_epoch
                 await self.adapter.update_at_input(
                     candidate, self.next_update_unit_start_sample()
                 )
+                if (
+                    not patch_sets_instructions
+                    and self.instruction_rejection_epoch != rejection_epoch_before_apply
+                ):
+                    candidate = self.reconcile_restored_instructions(candidate)
+                else:
+                    pass
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             self.notify(

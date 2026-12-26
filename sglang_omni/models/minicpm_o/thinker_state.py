@@ -24,6 +24,7 @@ class PendingPromptUpdate:
     apply_from_ms: float
     prompt_ids: tuple[int, ...]
     instructions: str
+    update_id: int = 0
 
 
 @dataclass(kw_only=True)
@@ -77,8 +78,9 @@ class MiniCPMOThinkerSessionState:
     committed_instructions: str = ""
     # Queued instruction updates waiting for their audio boundary.
     pending_prompt_updates: list[PendingPromptUpdate] = field(default_factory=list)
-    # Instructions of the prefix replacement currently staged for the in-flight unit.
+    # Instructions and update ID of the prefix replacement currently staged for the in-flight unit.
     pending_replacement_instructions: str | None = None
+    pending_replacement_update_id: int = 0
     # Token count of one standard audio-only unit (<unit> plus audio placeholders), learned on unit 0.
     unit_audio_token_count: int = 0
     # Scheduler input-length limits observed via control validation when attached to an ARSessionBridge.
@@ -159,4 +161,4 @@ class DuplexUnitRequestData(SGLangARRequestData):
     draft_token_ids: list[int] = field(default_factory=list)
     accepted_draft_count: int = 0
     # Deferred instruction rejection payload emitted on this unit's result when a staged replacement cannot fit.
-    instruction_update_rejection: dict[str, str] | None = None
+    instruction_update_rejection: dict[str, str | int] | None = None
