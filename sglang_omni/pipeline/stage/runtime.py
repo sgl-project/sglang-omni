@@ -591,10 +591,9 @@ class Stage:
                     pass
                 if isinstance(msg, TPWorkMessage):
                     await self.execute(msg.data)
-                    continue
                 else:
-                    pass
-                await self.handle_message(msg)
+                    await self.handle_message(msg)
+                del msg
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -2346,6 +2345,8 @@ class Stage:
                     else:
                         pass
                     break
+            # note (shichangs): The next blocking read could otherwise retain a full batch of routed tensors.
+            del out, stream_run
 
     async def route_stream_run(self, messages: list[OutgoingMessage]) -> None:
         """Route targeted stream messages in order, one dispatch per same-process run and one packed batch per remote target."""
@@ -2409,8 +2410,6 @@ class Stage:
                     pass
                 self.record_completed_request_id(out.request_id, generation)
                 self.clear_request_state(out.request_id, expected_generation=generation)
-            elif out.type == "stream":
-                continue
             elif out.type == "admitted":
                 self.completed_requests.pop(out.request_id, None)
                 self.active_requests.add(out.request_id)
@@ -2424,6 +2423,7 @@ class Stage:
                 )
             else:
                 pass
+            del out
 
     def launch_kv_transfer(self, transfer: KVPageTransfer) -> None:
         started = False
