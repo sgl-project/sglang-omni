@@ -308,17 +308,18 @@ export function compactReads(request) {
       if (text.length >= 512) reads.push({ index, text, kind: 'command output' });
       continue;
     }
-    if (call.name !== 'read' && call.name !== 'voxt_browser') continue;
+    const app = call.name === 'voxt_computer';
+    if (!app && call.name !== 'read' && call.name !== 'voxt_browser') continue;
     let args;
     try { args = JSON.parse(call.arguments); } catch { continue; }
     const browser = call.name === 'voxt_browser';
-    if (browser && args?.action !== 'read') continue;
-    const target = browser ? args.url : args?.file_path;
+    if ((app || browser) && args?.action !== 'read') continue;
+    const target = app ? args.app : browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
     const text = message.content[0].text;
-    if (text.length >= 512) reads.push({ index, browser, target, text });
+    if (text.length >= 512) reads.push({ index, app, browser, target, text });
   }
-  let projected, pages = 0, files = 0;
+  let projected, apps = 0, pages = 0, files = 0;
   function replace(index, replacement) {
     const original = messages[index];
     const block = Object.freeze({ ...original.content[0], text: replacement });
@@ -330,7 +331,7 @@ export function compactReads(request) {
   let remaining = 48 * 1024;
   const seen = new Map();
   for (let i = reads.length - 1; i >= 0; i--) {
-    const { index, browser, target, text, kind } = reads[i];
+    const { index, app, browser, target, text, kind } = reads[i];
     if (index < current) {
       const size = Buffer.byteLength(text);
       if (size > remaining) {
@@ -341,11 +342,11 @@ export function compactReads(request) {
       remaining -= size;
     }
     if (kind) continue;
-    const key = JSON.stringify([browser, target, text]);
+    const key = JSON.stringify([app, browser, target, text]);
     const later = seen.get(key);
     if (later === undefined) seen.set(key, index);
     // File reads must not age out the current page's live controls.
-    if ((browser ? ++pages : ++files) <= 2) continue;
+    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) continue;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
@@ -417,6 +418,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     llm.forAdapter = (...args) => compactReads(history.project(project(...args)));
   });
   let endBrowser;
+  const turn = {};
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.
   let mode = 'normal', release;
@@ -424,12 +426,12 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     release?.();
     release = undefined;
     if (mode === 'normal') return;
-    const allow = [mode === 'browser' ? 'voxt_browser' : 'read'];
+    const allow = [turn.app ? 'voxt_computer' : mode === 'browser' ? 'voxt_browser' : 'read'];
     release = agent.ctx.tools.restrict({ allow });
   }
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels, turn);
     } catch {
       console.error('Optional computer tool unavailable');
     }
@@ -506,10 +508,12 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   const answer = async ({ method, sessionId, text }) => {
     if (method === 'toolset') {
       const request = JSON.parse(text);
-      if (!['browser', 'read', 'normal'].includes(request.mode)) return { ok: false };
+      if (!['browser', 'read', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request.mode === 'normal' ? request : null);
       resetUsage();
       mode = request.mode;
+      turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
+      turn.stopped = false;
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
       return { ok: true };

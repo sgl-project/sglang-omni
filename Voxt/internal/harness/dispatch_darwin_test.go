@@ -333,3 +333,89 @@ func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args map[s
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
+
+// Inspect the SDK registry and deny before any real app can be contacted.
+func TestSignedHarnessBrowserRoute(t *testing.T) {
+	if os.Getenv("VOXTNEW_TEST_SIGNED_HARNESS") != "1" {
+		t.Skip("requires the signed desktop runtime")
+	}
+	bin, err := FindRuntime("/Applications")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "/tmp")
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		t.Setenv(key, "")
+	}
+	work, sdk := filepath.Join(home, "work"), filepath.Join(home, "sdk")
+	for _, dir := range []string{work, sdk} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(calls.Add(1))
+		var req struct {
+			Tools []struct{ Function struct{ Name string } }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		want := "voxt_computer"
+		if n == 7 {
+			want = "voxt_browser"
+		}
+		if len(req.Tools) != 1 || req.Tools[0].Function.Name != want {
+			t.Errorf("request %d: tools %+v", n, req.Tools)
+		}
+		if n <= 6 && n%3 != 0 {
+			app := "com.apple.Safari"
+			if n > 3 {
+				app = "org.mozilla.firefox"
+			}
+			streamDispatchFixture(w, n, want, map[string]string{"app": app, "action": "read", "description": "Check inbox"}, 110)
+		} else {
+			streamDispatchFixture(w, n, "", nil, 110)
+		}
+	}))
+	defer server.Close()
+	s := New(Config{Dir: work, Home: sdk, Approve: true, Bare: true, Computer: true, Command: []string{bin}, Verify: VerifyDesktop, BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"}})
+	defer s.Close()
+	deadline := time.After(75 * time.Second)
+	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail"} {
+		say(t, s, words)
+		denied := false
+		for {
+			now := s.Snapshot()
+			if now.State == Asking && len(now.Asks) > 0 {
+				if denied || i == 2 || now.Asks[0].Step.Tool != "voxt_computer" {
+					t.Fatalf("unexpected approval on turn %d", i)
+				}
+				if err := s.Allow(now.Asks[0].ID, false); err != nil {
+					t.Fatal(err)
+				}
+				denied = true
+			} else if rested(now) {
+				if now.State != Waiting || now.Result != "done" || denied != (i < 2) {
+					t.Fatalf("turn %d: %s %s denied=%v calls=%d steps=%+v", i, now.State, now.Reason, denied, calls.Load(), now.Steps)
+				}
+				break
+			}
+			select {
+			case <-s.Changes():
+			case <-deadline:
+				t.Fatalf("timed out after %d calls", calls.Load())
+			}
+		}
+	}
+	if calls.Load() != 7 {
+		t.Fatal(calls.Load())
+	}
+}

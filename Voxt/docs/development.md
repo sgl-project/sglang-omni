@@ -68,7 +68,7 @@ scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, ev
 
 The store's tests use MyGo's SQLite plugin, which downloads its library once (checked against its SHA-256) or uses `MYGO_SQLITE_LIBRARY`. On Linux the overlay's pixel checks of Chinese text need a CJK font (Ubuntu: `fonts-noto-cjk`).
 
-Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch`
+Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `TestSignedHarnessBrowserRoute`
 with the pinned, signed DeepSeek Harness installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
@@ -80,7 +80,17 @@ Mock Chrome cookies and cache entries must stay private without
 an approval prompt. It needs no model account, browser or API key.
 
 ```sh
-VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarnessDispatch$' ./internal/harness
+VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarness(Dispatch|BrowserRoute)$' ./internal/harness
+```
+
+The route test checks the tool list on three consecutive turns and denies
+Mac app access before it can reach a browser. To exercise a signed-in
+fixture account on a Mac with Chrome installed, run the following before
+releasing browser changes. The test uses a loopback server, temporary
+profiles and a mock keychain.
+
+```sh
+HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs
 ```
 
 ## Environment variables

@@ -180,11 +180,15 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 		var cfg harness.Config
 		var err error
 		var missingFolder bool
+		var browserProblem string
+		if rests && !item.sglive {
+			browserProblem = harness.BrowserProblem(words, computer, extension)
+		}
 		if bound {
 			st, statErr := os.Stat(item.dir)
 			missingFolder = statErr != nil || !st.IsDir()
 		}
-		if missingFolder {
+		if missingFolder || browserProblem != "" {
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
@@ -263,6 +267,8 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 						msg += " " + i18n.T("To use the default folder, choose “Make it a new task”.")
 					}
 					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
+				} else if browserProblem != "" {
+					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Warn: true, Progress: -1}
 				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
@@ -477,4 +483,19 @@ func taskContext(selection taskSelection) string {
 		note += fmt.Sprintf("; only its first %d characters, the rest was cut off", taskSelectionRunes)
 	}
 	return "Text selected " + where + " (" + note + "):\n" + selection.Text
+}
+
+func taskBrowserHint(problem string) string {
+	var msg string
+	switch problem {
+	case "disabled":
+		return i18n.T("Turn on “Control Mac apps and browsers” in Task settings, then resend.")
+	case "isolated":
+		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Task settings.")
+	case "missing":
+		msg = i18n.T("Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.")
+	case "readonly":
+		msg = i18n.T("The Chrome extension can only read one new tab at an HTTPS URL without query parameters. Turn off extension mode for isolated browsing and approved actions.")
+	}
+	return msg + " " + i18n.T("Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.")
 }

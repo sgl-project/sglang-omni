@@ -32,7 +32,8 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
     await assert.rejects(tool.execute({ ...open, description: 'Try again' }, exec), /new user request/);
-    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /Open the task browser first/);
+    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /new user request/);
+    await assert.rejects(tool.execute({ ...open, url: open.url + '?retry=1' }, exec), /new user request/);
     assert.equal(decisions.length, 1);
     end();
     await assert.rejects(tool.execute(open, exec), /declined/);

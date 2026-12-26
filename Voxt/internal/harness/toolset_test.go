@@ -9,6 +9,17 @@ func TestTaskToolset(t *testing.T) {
 		want     string
 	}{
 		{"帮我看看Gmail里有多少封未读邮件", true, "browser"},
+		{"用 Safari 看看 Gmail 里有多少封未读邮件", true, "safari"},
+		{"请用 Firefox 打开 Outlook 收件箱", true, "firefox"},
+		{"Please use Safari to check Gmail", true, "safari"},
+		{"用 Chrome 打开我的订单", true, "browser"},
+		{"Open my orders in Chrome", true, "browser"},
+		{"Check Gmail in Safari", true, "safari"},
+		{"Read Outlook using Firefox.", true, "firefox"},
+		{"Open https://example.org/Safari", true, "browser"},
+		{"In Firefox, read Outlook", true, "firefox"},
+		{"Check Gmail for messages about Safari", true, "browser"},
+		{"Use Safari to check Gmail", false, "normal"},
 		{"Check my Outlook inbox", true, "browser"},
 		{"Open https://example.org/ and summarize", true, "browser"},
 		{"帮我打开 https://example.org/", true, "browser"},

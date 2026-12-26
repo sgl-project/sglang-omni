@@ -331,7 +331,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser();
     let lifetime = new AbortController();
     let loginBlocked = false;
-    const refusedPages = new Set();
+    let declined = false;
     let browser, closing, lastRead,
         busy = false;
     const dispose = () => {
@@ -343,7 +343,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     const close = () => {
         loginBlocked = false;
         turn.extensionStopped = false;
-        refusedPages.clear();
+        declined = false;
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
         return dispose();
@@ -371,6 +371,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
             async execute(args, exec) {
                 if (!exec.agent || exec.agent.session.header.parentSession || !exec.callId || busy)
                     throw Error('Browser requires one foreground task action at a time');
+                if (turn.app || declined) throw Error('Browser action unavailable. Wait for a new user request.');
                 if (extension && !['open', 'read'].includes(args.action)) throw Error('Chrome extension is read-only.');
                 if (loginBlocked) throw Error('Mailbox sign-in stopped. Wait for a new user request.');
                 const url = new URL(args.url);
@@ -385,8 +386,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     throw Error('Read the page first and identify a labeled control');
                 if (args.action === 'fill' && !args.value?.trim()) throw Error('Missing field text');
                 if (!extension && !browser && args.action !== 'open') throw Error('Open the task browser first');
-                const pageKey = !extension && (args.action === 'open' || args.action === 'read') && args.action + ' ' + url.href;
-                if (pageKey && refusedPages.has(pageKey)) throw Error('Browser action declined. Wait for a new user request.');
                 const signal = AbortSignal.any([exec.signal, lifetime.signal]);
                 const check = () => signal.throwIfAborted();
                 const start = async (visible) => {
@@ -432,7 +431,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         }
                         check();
                         if (decision !== 'allowed-once') {
-                            if (pageKey) refusedPages.add(pageKey);
+                            declined = true;
                             throw Error('Browser action declined. Stop here.');
                         }
                     };

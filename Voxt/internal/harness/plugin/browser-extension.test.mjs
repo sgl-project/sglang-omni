@@ -112,7 +112,7 @@ test('Chrome extension asks only for possible actions and stops retrying refusal
         assert.throws(() => readApp(app), /new user request/);
     assert.doesNotThrow(() => readApp('com.apple.mail'));
     await end();
-    assert.doesNotThrow(() => readApp('org.mozilla.firefox'));
+    assert.throws(() => readApp('org.mozilla.firefox'), /explicitly requested/);
     await assert.rejects(invoke('open'), /blocked/);
     await assert.rejects(invoke('open'), /new user request/);
     assert.equal(asks, 2);

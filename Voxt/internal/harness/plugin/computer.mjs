@@ -56,8 +56,11 @@ async function act(target, path, expectedPath, action, id, value) {
 export function program({ app, action, element, value }, lastRead, turn) {
     if (typeof app !== 'string' || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(app))
         throw Error('Use a macOS bundle ID');
-    if (turn?.extensionStopped && /^(?:com\.apple\.safari(?:technologypreview)?|org\.mozilla\.(?:firefox|nightly|aurora))(?:\.|$)/i.test(app))
+    const browser = /^(?:com\.apple\.safari(?:technologypreview)?|org\.mozilla\.(?:firefox|nightly|aurora))(?:\.|$)/i.test(app);
+    if (turn?.extensionStopped && browser)
         throw Error('Chrome task stopped. Wait for a new user request before using another browser.');
+    if (turn && (turn.app || browser) && (turn.stopped || turn.app !== app))
+        throw Error('Use only the browser explicitly requested for this turn. Wait for a new user request.');
     // A bundle ID cannot distinguish a personal browser from the task profile.
     if (/^(?:com\.google\.chrome|com\.microsoft\.edgemac|com\.brave\.browser|company\.thebrowser\.browser|org\.chromium\.chromium|com\.vivaldi\.vivaldi|com\.operasoftware\.opera(?:gx)?)(?:\.|$)/i.test(app)) throw Error('Use voxt_browser for Chrome (isolated or extension mode)');
     const begin = 'const target = await cua.getApp(' + JSON.stringify(app) + '); ';
@@ -72,7 +75,7 @@ export function program({ app, action, element, value }, lastRead, turn) {
     return begin + 'inspect(await (' + act.toString() + ')(target,' + controlPath.toString() + ',' + args.join(',') + '))';
 }
 
-export async function connect(ctx, command, browserLabels) {
+export async function connect(ctx, command, browserLabels, turn = {}) {
     const load = (name) =>
         import(
             pathToFileURL(
@@ -81,7 +84,6 @@ export async function connect(ctx, command, browserLabels) {
         );
     const { defineTool } = await load('tools');
     const { scopeTarget } = await load('scope');
-    const turn = {};
     let endBrowser;
     try {
         endBrowser = (await import('./browser.mjs')).registerBrowser(ctx, defineTool, scopeTarget, undefined, browserLabels, turn);
@@ -142,10 +144,12 @@ export async function connect(ctx, command, browserLabels) {
                     const previous = lastRead;
                     lastRead = undefined;
                     const code = program(args, previous, turn);
+                    if (turn.app) turn.stopped = true;
                     if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
                     client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, exec.signal);
+                        if (turn.app) turn.stopped = false;
                         if (args.action === 'read') lastRead = { app: args.app, tree: result };
                         return result;
                     } catch (error) {
@@ -209,6 +213,9 @@ export function start([host, ...args], timeout = 90000) {
                         'Allow computer use to launch if needed, read, capture, and control ',
                     ) &&
                     (await ask?.approve?.('voxt-session:' + m.params.message));
+                // A helper can acknowledge a decline with a successful RPC.
+                // Never treat that acknowledgement as an app read or permission.
+                if (ask && !ok) ask.declined = true;
                 if (!closed && ask === pending)
                     send({
                         id: m.id,
@@ -219,7 +226,8 @@ export function start([host, ...args], timeout = 90000) {
             } else if (pending && m.id === pending.id) {
                 const call = pending;
                 pending = undefined;
-                if (m.error) call.reject(Error('Computer Use request failed'));
+                if (call.declined) call.reject(Error('App access declined. Stop here.'));
+                else if (m.error) call.reject(Error('Computer Use request failed'));
                 else call.resolve(m.result);
             }
         } catch {

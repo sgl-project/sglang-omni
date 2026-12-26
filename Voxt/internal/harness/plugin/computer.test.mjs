@@ -69,7 +69,7 @@ test('forward only explicit app consent, never a persistent grant', async (t) =>
     const client = start([path]);
     t.after(() => client.close());
     for (const allow of [false, true]) {
-        const result = await client.run(
+        const pending = client.run(
             'test',
             'Test',
             async (question) => {
@@ -78,7 +78,8 @@ test('forward only explicit app consent, never a persistent grant', async (t) =>
             },
             new AbortController().signal,
         );
-        assert.equal(result, allow ? 'Allow for this session' : 'decline');
+        if (allow) assert.equal(await pending, 'Allow for this session');
+        else await assert.rejects(pending, /access declined/);
     }
 });
 
@@ -133,4 +134,16 @@ test('refuse a replacement field that reuses the same ID while acquiring focus',
         setValue: () => writes++,
     }), /Control changed/);
     assert.equal(writes, 0);
+});
+
+test('a named browser turn cannot target another app or continue after a refusal', () => {
+    for (const app of ['com.apple.Safari', 'org.mozilla.firefox']) {
+        const read = (target, turn) => program({ app: target, action: 'read' }, undefined, turn);
+        assert.throws(() => read(app, {}), /explicitly requested/);
+        assert.match(read(app, { app }), /getAccessibilityTree/);
+        for (const other of ['com.apple.Safari', 'org.mozilla.firefox', 'com.apple.mail', 'com.google.Chrome']) {
+            if (other !== app) assert.throws(() => read(other, { app }), /explicitly requested/);
+        }
+        assert.throws(() => read(app, { app, stopped: true }), /new user request/);
+    }
 });

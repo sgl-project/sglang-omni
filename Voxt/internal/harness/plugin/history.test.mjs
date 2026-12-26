@@ -142,3 +142,19 @@ test('bound old command output and plain replies without changing tool calls or 
     if (i !== 2 && i !== 3) assert.equal(projected[i], msg);
   });
 });
+
+test('app reads share the follow-up budget and only identical trees of the same app collapse', () => {
+  const tree = (id, app, text = doc) => read(id, text, { app, action: 'read' }, 'voxt_computer');
+  const messages = [
+    ...tree('a', 'com.apple.Safari'), ...tree('b', 'org.mozilla.firefox'),
+    ...tree('c', 'com.apple.Safari'), ...tree('d', 'com.apple.Safari', doc + 'changed'),
+  ];
+  const result = compactReads({ messages, sessionId: 'root' });
+  assert.match(result.messages[1].content[0].text, /Identical read omitted/);
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
+  const followup = { role: 'user', source: { kind: 'user' }, content: [] };
+  const large = tree('large', 'com.apple.Safari', doc.repeat(40));
+  const next = compactReads({ messages: [...large, followup, ...messages], sessionId: 'root' });
+  assert.match(next.messages[1].content[0].text, /Earlier read omitted/);
+  assert.equal(next.messages.at(-1), messages.at(-1));
+});

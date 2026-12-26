@@ -1,0 +1,42 @@
+package harness
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestBrowserBridgePreflight(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp")
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("HOME"), "Library/Application Support/Voxt/ChromeBridge")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bridge.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, tc := range []struct {
+		mode        os.FileMode
+		words, want string
+	}{
+		{0666, "Check Gmail", "missing"},
+		{0600, "Check Gmail", ""},
+		{0600, "Open https://example.org/archive", ""},
+		{0600, "Open https://example.org/ and fill the form", "readonly"},
+		{0600, "用我的 Chrome 归档 Gmail 邮件", "readonly"},
+		{0600, "Check the Gmail API", ""},
+		{0600, "Read the signed-in page", ""},
+	} {
+		if err := os.Chmod(path, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := BrowserProblem(tc.words, true, true); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.words, got, tc.want)
+		}
+	}
+}
