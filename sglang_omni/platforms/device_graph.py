@@ -10,6 +10,7 @@ choice belongs on the platform rather than in a per-model branch.
 from __future__ import annotations
 
 import gc
+import logging
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from typing import Literal, Protocol, TypedDict
@@ -29,6 +30,8 @@ try:
 except ImportError:
     # note (cocoa): NPU stacks on PyTorch 2.10 do not expose XPU graph types.
     XpuGraphPoolHandle = tuple[int, int]
+
+logger = logging.getLogger(__name__)
 
 
 class CudaCaptureKwargs(TypedDict, total=False):
@@ -218,6 +221,57 @@ class NpuDeviceGraphBackend:
                 yield graph
         finally:
             torch.npu.set_option({"ALLOW_INTERNAL_FORMAT": previous_internal_format})
+
+
+def validate_npu_stream_limit_support() -> None:
+    """Require the stream limit APIs when a vector core limit is requested."""
+    npu_module = getattr(torch, "npu", None)
+    missing_api_names = [
+        api_name
+        for api_name in ("get_stream_limit", "set_stream_limit", "reset_stream_limit")
+        if not callable(getattr(npu_module, api_name, None))
+    ]
+    if missing_api_names:
+        raise ValueError(
+            "NPU graph vector core limit requires torch-npu with "
+            f"{', '.join(missing_api_names)} support. Upgrade the matching CANN and torch-npu stack."
+        )
+    else:
+        pass
+
+
+@contextmanager
+def npu_graph_capture_stream(
+    device: torch.device, vector_cores: int | None
+) -> Iterator[torch.Stream | None]:
+    """Apply an optional vector core limit to a private capture stream."""
+    if device.type != "npu" or vector_cores is None:
+        yield None
+        return
+    else:
+        pass
+    validate_npu_stream_limit_support()
+    stream = torch.npu.Stream(device=device)
+    available_vector_cores = torch.npu.get_stream_limit(stream)["vector_core_num"]
+    if not 1 <= vector_cores <= available_vector_cores:
+        raise ValueError(
+            f"NPU graph vector core limit must be in [1, {available_vector_cores}]"
+        )
+    else:
+        pass
+    try:
+        torch.npu.set_stream_limit(stream, vector_num=vector_cores)
+        actual_limits = torch.npu.get_stream_limit(stream)
+        if actual_limits["vector_core_num"] != vector_cores:
+            raise RuntimeError(
+                f"NPU graph vector core limit did not take effect: {actual_limits}"
+            )
+        else:
+            pass
+        logger.info(f"Ascend graph capture stream limits: {actual_limits}")
+        yield stream
+    finally:
+        torch.npu.reset_stream_limit(stream)
 
 
 class XpuDeviceGraphBackend:
@@ -424,4 +478,6 @@ __all__ = [
     "XpuDeviceGraphBackend",
     "batch_capture",
     "freeze_gc_for_capture",
+    "npu_graph_capture_stream",
+    "validate_npu_stream_limit_support",
 ]
