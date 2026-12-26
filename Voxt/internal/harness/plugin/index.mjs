@@ -210,6 +210,67 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
+// Project only the final model input. The SDK freezes the request used for
+// replay. Never edit its messages, tools, call IDs or persisted transcript.
+export function compactReads(request) {
+  if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
+  const { messages } = request;
+  const calls = new Map(), reads = [];
+  for (const [index, message] of messages.entries()) {
+    if (!Array.isArray(message?.content)) continue;
+    if (message.role === 'assistant') {
+      calls.clear();
+      for (const block of message.content) {
+        if (block?.type === 'tool-call' && block.id) calls.set(block.id, calls.has(block.id) ? null : block);
+      }
+      continue;
+    }
+    if (message.role !== 'tool') continue;
+    const call = calls.get(message.toolCallId);
+    calls.delete(message.toolCallId);
+    if (!call || message.isError !== false || message.content.length !== 1 ||
+        message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
+    if (call.name !== 'read' && call.name !== 'voxt_browser') continue;
+    let args;
+    try { args = JSON.parse(call.arguments); } catch { continue; }
+    const browser = call.name === 'voxt_browser';
+    if (browser && args?.action !== 'read') continue;
+    const target = browser ? args.url : args?.file_path;
+    if (!target || typeof target !== 'string') continue;
+    const text = message.content[0].text;
+    if (text.length >= 512) reads.push({ index, browser, target, text });
+  }
+  let projected, pages = 0, files = 0;
+  const seen = new Map();
+  for (let i = reads.length - 1; i >= 0; i--) {
+    const { index, browser, target, text } = reads[i];
+    const key = JSON.stringify([browser, target, text]);
+    const later = seen.get(key);
+    if (later === undefined) seen.set(key, index);
+    // File reads must not age out the current page's live controls.
+    if ((browser ? ++pages : ++files) <= 2) continue;
+    let replacement;
+    if (later !== undefined) {
+      replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
+    } else if (browser) {
+      // Stale element identifiers cannot be used to click. Retain the page
+      // text, media state and labels, including labels absent from body text.
+      let page;
+      try { page = JSON.parse(text); } catch { continue; }
+      if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
+          !page.controls.every(c => typeof c?.label === 'string')) continue;
+      const { controls, ...rest } = page;
+      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
+    }
+    if (!replacement || replacement.length >= text.length) continue;
+    const original = messages[index];
+    const block = Object.freeze({ ...original.content[0], text: replacement });
+    projected ??= messages.slice();
+    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+  }
+  return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+}
+
 // A tool can run before the SDK delivers assistant/message to Go. Close
 // dispatch synchronously, then let Session handle cancellation and the UI.
 // Keep thresholds aligned with internal/harness/usage.go.
@@ -254,6 +315,12 @@ export function guardUsage(ctx) {
 
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
+  ctx.inject(['llm'], scope => {
+    const llm = scope.llm;
+    if (typeof llm.forAdapter !== 'function') return;
+    const project = llm.forAdapter.bind(llm);
+    llm.forAdapter = (...args) => compactReads(project(...args));
+  });
   let endBrowser;
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +76,12 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			const marker = "synthetic-doc-b74089"
+			marker := "synthetic-doc-b74089"
+			if tc.tokens == 0 {
+				// Use a real, repeated text result to catch SDK adapter changes
+				// that silently bypass the model input projection.
+				marker = strings.Repeat("Hello synthetic test. ", 45)
+			}
 			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -97,6 +103,17 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					}
 					if tc.shell && !bytes.Contains(body, []byte("Operation not permitted")) {
 						t.Error("expected sandbox denial")
+					}
+				}
+				if tc.tokens == 0 && n == tc.calls {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					copies := bytes.Count(body, []byte(marker))
+					t.Logf("request %d: %d bytes, %d copies of document", n, len(body), copies)
+					if copies != 2 || bytes.Count(body, []byte("Identical read omitted")) != n-3 {
+						t.Error("expected only the last two matching reads in full")
 					}
 				}
 				tool := "write"
