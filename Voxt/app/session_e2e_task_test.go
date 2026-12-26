@@ -402,3 +402,36 @@ func TestSwitchedTaskOpensMissingDraftWithoutFocus(t *testing.T) {
 		t.Fatalf("open %v, draft %v, keyed %v, text %q", a.panel.open, a.panel.draft, a.panel.keyed, a.tasksUI.draft)
 	}
 }
+
+func TestFocusedTaskShortcutsAppendSpeech(t *testing.T) {
+	for _, binding := range []string{hotkey.Task, "transcribe/0"} {
+		t.Run(binding, func(t *testing.T) {
+			a, tt, runs := newVoiceTaskCard(t, helpertest.Opt("selection", "unrelated text"))
+			a.prefs.Features.StrictShortcuts = true
+			item := a.tasks.items[0]
+			a.panelShowTask(item.id)
+			self := proto.App{BundleID: selfBundleID}
+			for _, want := range []string{"More detail.", "More detail.\nMore detail."} {
+				prev := a.sess.ID
+				tap(a, binding, self)
+				a.pump("focused recording", func() bool { return a.sess.ID != prev && a.sess.State == session.Recording })
+				if !a.taskVoiceOnCard() || a.tasks.heardFor != item.id {
+					t.Fatal("recording bypassed the selected task")
+				}
+				a.speak()
+				tap(a, binding, self)
+				a.pump("recognized follow-up", func() bool { return a.sess.State.Ended() })
+				frames(tt)
+				if a.tasks.to != item.id || a.tasksUI.draft != want || a.tasks.selection.Text != "" || len((*runs)[0].said) != 1 {
+					t.Fatalf("draft=%q selection=%q sent=%d", a.tasksUI.draft, a.tasks.selection.Text, len((*runs)[0].said))
+				}
+			}
+			tt.Key(0, ui.KeyEnter)
+			frames(tt)
+			a.pump("confirmed follow-up", func() bool { return !a.tasks.sending })
+			if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.field != "original" || item.target != panelNotes {
+				t.Fatalf("lost conversation or insertion target: %q %+v", item.field, item.target)
+			}
+		})
+	}
+}

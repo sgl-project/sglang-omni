@@ -66,8 +66,10 @@ func (a *app) keepLateSpeech(to string, said taskSpeech) bool {
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	// During a send, keep adding to the parked draft instead of opening a second copy.
-	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
-	if a.tasks.to == "" && (draft == "" || canFollowSend) {
+	canFollowSend := draft != "" && draft == a.tasks.sendingDraft && item.waitingDraft == nil
+	// An empty editor can still belong to the tab selected since recording.
+	switched := a.taskInFront() && a.panel.current != "" && a.panel.current != to
+	if a.tasks.to == "" && (draft == "" && !switched || canFollowSend) {
 		if item.waitingDraft != nil {
 			a.showTaskDraft(*item.waitingDraft)
 			a.tasks.to, item.waitingDraft = to, nil
