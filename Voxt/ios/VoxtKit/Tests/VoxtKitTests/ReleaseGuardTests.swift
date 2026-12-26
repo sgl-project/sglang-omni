@@ -124,6 +124,15 @@ struct ReleaseGuardTests {
         #expect(Self.why(input, answer) == nil)
     }
 
+    @Test func aCorrectionAfterRepeatedFillersKeepsTheNextClause() {
+        let correction = String(repeating: "嗯", count: 30) + "周四开会"
+        let start = ContinuousClock.now
+        let clauses = Correction.afterCue("周三，不对，" + correction + "，下午见")
+        #expect(ContinuousClock.now - start < .seconds(1))
+        #expect(clauses.map(\.0) == [correction])
+        #expect(clauses.map(\.1) == ["下午见"])
+    }
+
     /// The glossary reaches the guard through the system prompt: a misheard term it fixes is kept.
     @Test func aGlossaryTermTheAnswerRestoresIsKept() {
         let a = LocalAnswer(text: "<output>提一个 PR。</output>", finishReason: "stop")
