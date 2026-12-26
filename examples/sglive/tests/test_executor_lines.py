@@ -2357,6 +2357,37 @@ def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
     )
 
 
+@pytest.mark.parametrize("wanted", [6, 16])
+def test_scrolling_until_the_page_changes_is_not_stuck(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    """Three scrolls without effect ended a task that waited for a guest to knock."""
+    html = """<h1 id=guest></h1>
+    <script>setTimeout(() => guest.textContent = "Grace is waiting", 2000)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Grace is here"
+        assert any("NO EFFECT" in text for text in texts)
+        assert await page.locator("#guest").inner_text() == "Grace is waiting"
+
+    replies = ["scroll 1"] * wanted + ["done Grace is here"]
+    run_script(monkeypatch, replies, check, html, reply_s=2.5 / wanted)
+
+
+def test_scrolling_on_a_page_that_stays_the_same_is_stuck_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert 3 < len(runner.metrics) < 30
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Stuck: 'scroll 1' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr("gateway.executor.executor.SCROLL_WAIT_S", 1.5)
+    replies = ["scroll 1"] * 30
+    run_script(monkeypatch, replies, check, "<p>Hi", reply_s=0.25, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")

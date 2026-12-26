@@ -46,6 +46,7 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
+    SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
     ScreenSample,
@@ -299,6 +300,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
+        idle_scrolls_since: float | None = None
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -670,12 +672,27 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     for index in screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                 ]
                 recent_screen_actions = repeats[-3:]
+                last_line, last_note = (
+                    history_parts(repeats[-1]) if repeats else ("", "")
+                )
+                if not (
+                    last_line.startswith("scroll ")
+                    and last_note.startswith("NO EFFECT:")
+                ):
+                    idle_scrolls_since = None
+                elif idle_scrolls_since is None:
+                    idle_scrolls_since = monotonic()
+                else:
+                    pass
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
                         history_parts(line)[1].startswith(
-                            ("SMALL CHANGE:", "NO EFFECT:")
+                            # A scroll without effect is ended by its time below: the tenth may show what it waited for.
+                            ("SMALL CHANGE:",)
+                            if last_line.startswith("scroll ")
+                            else ("SMALL CHANGE:", "NO EFFECT:")
                         )
                         for line in repeats
                     )
@@ -700,6 +717,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 if (
+                    idle_scrolls_since is not None
+                    and monotonic() - idle_scrolls_since < SCROLL_WAIT_S
+                ):
+                    # It may be waiting for the page, and a scroll that does nothing presses nothing.
+                    pass
+                elif (
                     waited_out
                     or only_small
                     or (
