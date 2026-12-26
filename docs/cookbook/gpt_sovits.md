@@ -237,7 +237,7 @@ For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float
 
 On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. V2 Pro and ProPlus replay CUDA graphs for batches of one to eight sentences, up to the vocoder batch size, at 128, 192, 256, 320, 384, 448 or 544 latent frames at 50 Hz. Each row writes zeros past its own length, and the two Triton convolutions skip tiles that hold only padding. Other V2 models replay single sentences at the same frame counts. V5 replays single sentences at 384, 640 or 896 mel frames at 100 Hz. Each replay copies only the requested output length. Clips under 32 frames, longer clips and larger batches use the ordinary length buckets.
 
-With the CuTe DSL kernels, V2 Pro and ProPlus run the waveform generator on them at the same frame counts, for batches of up to 16 sentences. A batch uses the next larger graph, and its unused rows end at once. Longer sentences and very short stream tails run the same kernels without a graph.
+With the CuTe DSL kernels, V2 Pro and ProPlus also run the text encoder, inverse flow and waveform generator on them at the same frame counts, for batches of up to 16 sentences. A batch uses the next larger graph, and its unused rows end at once. Longer sentences and very short stream tails run the same waveform kernels without a graph.
 
 The first start on a machine compiles the CuTe DSL kernels. Later starts load them from `gpt_sovits_cute` under `SGLANG_CACHE_DIR`. Each GPU architecture has its own files. Keep that directory on persistent storage when servers run in containers.
 
@@ -250,7 +250,7 @@ The kernels come in four variants:
 | 10.x | B200 | Multiplies within a warp, overlapping launches |
 | 12.x | RTX 50 series | Multiplies within a warp, sums partly in FP16, overlapping launches |
 
-At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
+At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step and the attention of the V2 Pro content encoder into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
 
 The 8.x variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, and the 12.x variant on an RTX 5090 and 5060 Ti. The 10.x variant was only tested on an H200 that ran its kernels without `wgmma`, so its speed on a B200 is not known yet.
 
