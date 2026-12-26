@@ -263,7 +263,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
-    # The action that a new request cut off while it was being done.
+    # The action that is being done; it stays here if a new request cuts it off.
     cut_off_action: dict | None = field(default=None, init=False)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
@@ -1626,6 +1626,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.may_act.count_step()
                         else:
                             pass
+                        self.cut_off_action = action
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -1790,9 +1791,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
-                        except asyncio.CancelledError:
-                            self.cut_off_action = action
-                            raise
+                        self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
                             terminal_result_count = len(results)
                         if status == "succeeded" and (
