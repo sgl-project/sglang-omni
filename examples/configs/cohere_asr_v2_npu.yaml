@@ -5,11 +5,10 @@ stages:
   asr:
     factory:
       dtype: bfloat16
-      # Serialize requests and keep mixed prefill/decode off on NPU until the
-      # SGLang encoder-decoder paged KV allocation and NPU varlen extend fixes
-      # are available. The engine builder also enforces these on NPU as a
-      # safety guard; once the fixes land, change these to 64/true and remove
-      # the guard.
+      # Conservative NPU defaults: serialize requests and keep mixed
+      # prefill/decode off until the upstream SGLang fixes for encoder-decoder
+      # paged KV allocation and NPU varlen extend KV range (sgl-project/sglang#61428)
+      # are available in the NPU runtime. Once they are, set these to 64/true.
       max_running_requests: 1
       mixed_prefill_decode: false
     engine:

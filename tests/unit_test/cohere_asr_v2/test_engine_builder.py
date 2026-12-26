@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from sglang_omni.models.cohere_asr_v2 import engine_builder as eb
 
 
@@ -19,21 +17,16 @@ def make_builder(*, mixed_prefill_decode: bool) -> eb.CohereAsrV2EngineBuilder:
     )
 
 
-def test_npu_disables_mixed_prefill_decode(monkeypatch) -> None:
+def test_npu_keeps_configured_batch_settings_and_disables_decode_graph(
+    monkeypatch,
+) -> None:
     monkeypatch.setattr(eb.current_platform, "is_npu", lambda: True)
     builder = make_builder(mixed_prefill_decode=True)
-    assert builder.mixed_prefill_decode is False
-
-
-def test_npu_serializes_requests_and_disables_decode_graph(monkeypatch, caplog) -> None:
-    monkeypatch.setattr(eb.current_platform, "is_npu", lambda: True)
-    builder = make_builder(mixed_prefill_decode=False)
     overrides: dict[str, object] = {"max_running_requests": 64}
-    with caplog.at_level(logging.WARNING):
-        builder.adjust_overrides(overrides)
-    assert overrides["max_running_requests"] == 1
+    builder.adjust_overrides(overrides)
+    assert builder.mixed_prefill_decode is True
+    assert overrides["max_running_requests"] == 64
     assert overrides["disable_decode_cuda_graph"] is True
-    assert "max_running_requests is forced to 1" in caplog.text
 
 
 def test_cuda_keeps_configured_batch_settings(monkeypatch) -> None:

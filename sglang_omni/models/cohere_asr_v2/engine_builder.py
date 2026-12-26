@@ -203,19 +203,6 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             self.encoder_graph_mel_frontend = False
         else:
             self.encoder_graph_mel_frontend = encoder_graph_mel_frontend
-        if mixed_prefill_decode and current_platform.is_npu():
-            # note: NPU mixed prefill/decode needs the SGLang encoder-decoder paged
-            # KV allocation and NPU varlen extend KV range fixes. Keep it off until
-            # those fixes are available; then this guard can be removed and the
-            # configured max_running_requests=64 and mixed_prefill_decode=True used.
-            logger.info(
-                f"{self.model_name} keeps prefills in their own batches until the "
-                "SGLang encoder-decoder paged KV allocation and NPU varlen extend "
-                "fixes are available"
-            )
-            mixed_prefill_decode = False
-        else:
-            pass
         self.mixed_prefill_decode = mixed_prefill_decode
         self.skip_prefill_batch_log = skip_prefill_batch_log
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
@@ -279,20 +266,6 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             # cross-attention path, so the decoder decodes eagerly; prefill and
             # encoder graphs keep running.
             overrides.setdefault("disable_decode_cuda_graph", True)
-            # Batched decoding on NPU needs the SGLang encoder-decoder paged KV
-            # allocation and NPU varlen extend KV range fixes. Until they are
-            # available, serialize requests; then this override can be removed and
-            # the configured max_running_requests=64 used with mixed prefill/decode.
-            if int(overrides.get("max_running_requests") or 0) != 1:
-                logger.warning(
-                    "%s serializes requests on this platform until the SGLang "
-                    "encoder-decoder paged KV allocation and NPU varlen extend "
-                    "fixes are available; max_running_requests is forced to 1.",
-                    self.model_name,
-                )
-            else:
-                pass
-            overrides["max_running_requests"] = 1
         else:
             pass
         if int(overrides.get("chunked_prefill_size") or 0) > 0:
