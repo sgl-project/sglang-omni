@@ -191,7 +191,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         overrides["page_size"] = page_size
         self.kv_pool_page_size = page_size
         pages_per_request = -(-self.context_length // page_size)
-        # Two extra pages cover the admission page and reserve for each request.
+        # note (anupa): two extra pages cover the admission page and reserve for each request.
         tokens_per_request = (pages_per_request + 2) * page_size
         overrides["max_total_tokens"] = (
             overrides["max_running_requests"] * tokens_per_request
@@ -519,14 +519,12 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                     is_encoder_compiled=self.captures_compiled_encoder(),
                     max_batch_size=self.pre_lm_max_batch_size,
                 )
-                capture_mode = (
-                    "compiled layers, captured at startup"
-                    if self.captures_compiled_encoder()
-                    else "uncompiled layers, captured on the first request of each bucket"
-                )
-                logger.info(
-                    f"Fun-ASR encoder CUDA graphs enabled: {capture_mode}, max_batch={self.pre_lm_max_batch_size}"
-                )
+                if not self.captures_compiled_encoder():
+                    logger.info(
+                        f"Fun-ASR encoder CUDA graphs enabled: uncompiled layers, captured on the first request of each bucket, max_batch={self.pre_lm_max_batch_size}"
+                    )
+                else:
+                    pass
         elif self.enable_encoder_torch_compile:
             from sglang_omni.models.fun_asr.stages import compile_fun_asr_audio_encoder
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -339,7 +339,9 @@ def test_apple_profile_skips_cuda_resources_and_uses_greedy_requests(monkeypatch
 
 
 @pytest.fixture
-def set_gpu_capability(monkeypatch: pytest.MonkeyPatch):
+def set_gpu_capability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[int, int], None]]:
     """Answer the hardware probes below the SM predicates, so the predicates themselves run."""
 
     def set_capability(major: int, minor: int) -> None:
@@ -397,7 +399,9 @@ def test_startup_compiles_the_encoder_by_default_only_on_sm120(
     monkeypatch.setattr(fun_asr_builder, "current_platform", platform)
     builder.context_length = 100
 
-    def free_memory(device: str, *args: object, free_gb: float, **kwargs: object):
+    def free_memory(
+        device: str, *args: object, free_gb: float, **kwargs: object
+    ) -> float:
         assert platform.is_cuda(), "a CUDA memory probe fails on other platforms"
         return free_gb
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 from collections.abc import Callable
 from types import SimpleNamespace
 
@@ -54,7 +55,12 @@ class EagerTower(nn.Module):
         self.param = nn.Parameter(torch.zeros(1))
         self.calls: list[tuple] = []
 
-    def forward(self, xs, mask):
+    def forward(
+        self,
+        xs: torch.Tensor,
+        mask: torch.Tensor | None,
+        layers: list[nn.Module] | None = None,
+    ) -> torch.Tensor:
         self.calls.append((xs.shape, None if mask is None else mask.shape))
         return xs
 
@@ -354,7 +360,42 @@ def test_precapture_empties_the_allocator_cache_before_the_first_memory_check(
     monkeypatch.setattr(encoder_cuda_graph, "get_available_gpu_memory", free_memory)
     runner.precapture(560)
 
+    assert runner.compiled_layers is not None
     assert set(runner.graphs) == {(1, 64), (2, 64), (4, 64)}
+
+
+@pytest.mark.parametrize(
+    "is_pool_started,expected_log",
+    [
+        (True, ["start", "shutdown", "empty_cache"]),
+        (False, ["empty_cache"]),
+    ],
+)
+def test_the_compile_ends_only_an_autotuning_process_that_it_started(
+    monkeypatch: pytest.MonkeyPatch, is_pool_started: bool, expected_log: list[str]
+) -> None:
+    """A warm start does not autotune, but the cleanup started a process only to end it."""
+    log: list[str] = []
+
+    @functools.cache
+    def start_pool() -> SimpleNamespace:
+        log.append("start")
+        return SimpleNamespace(shutdown=lambda: log.append("shutdown"))
+
+    def compile_layers(audio_tower: nn.Module) -> list[nn.Module]:
+        if is_pool_started:
+            start_pool()
+        else:
+            pass
+        return []
+
+    monkeypatch.setattr(encoder_cuda_graph, "get_tuning_process_pool", start_pool)
+    monkeypatch.setattr(encoder_cuda_graph, "compile_encoder_layers", compile_layers)
+    runner = runner_on(FakeDeviceModule(log), monkeypatch, is_encoder_compiled=True)
+    runner.compile_buckets({(1, 64): torch.zeros(1, 64, 560)})
+
+    assert log == expected_log
+    assert start_pool.cache_info().currsize == 0
 
 
 def small_encoder(*, num_blocks: int, tp_blocks: int) -> FunAsrNanoAudioEncoder:
@@ -394,7 +435,7 @@ def test_compiled_graphs_cover_every_bucket_and_match_eager(
     features = torch.randn(3, 64, 16, device="cuda", dtype=torch.bfloat16)
     lengths_of_calls = [[64, 40, 7], [5, 64, 33]]
 
-    # The reference runs before precapture, because the compile packs the q/k/v weights in place.
+    # note (emre570): the reference runs before precapture, because the compile packs the q/k/v weights in place.
     expected_outputs = []
     with torch.inference_mode():
         for lengths in lengths_of_calls:

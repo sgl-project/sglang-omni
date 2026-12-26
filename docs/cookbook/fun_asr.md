@@ -61,7 +61,9 @@ sgl-omni serve \
 
 ### Encoder Compilation on SM120
 
-On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run through `torch.compile` inside the encoder CUDA graphs, with or without the DFlash draft. The server compiles and captures every batch and length bucket before the first request. This adds about 2 minutes to the first start on an RTX 5080, and about 7 s to later starts, which reuse the disk cache. Other GPUs capture uncompiled graphs with the first requests.
+On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run through `torch.compile` inside the encoder CUDA graphs, with or without the DFlash draft. The server compiles and captures the batch and length buckets before the first request, as far as the free memory allows. Each capture starts only with at least 3 GB free, and a bucket without a graph runs eager. With less than 3 GB free after the engine loads, the server skips the compile and the whole encoder runs eager. The compile adds about 2 minutes to the first start on an RTX 5080, and about 7 s to later starts, which reuse the disk cache. Other GPUs capture uncompiled graphs with the first requests.
+
+With less than 14 GB free at launch, the server also makes the KV pool smaller to leave room for the graphs: `max_running_requests` requests at the full context length. A smaller pool keeps fewer cached prefixes, which can reduce prefix reuse. The pool stays small even if the server then skips the compile. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself.
 
 With encoder graphs in use, the encoder no longer waits 10 ms to fill a batch. This also holds on GPUs without the compile. To go back to the uncompiled encoder and the earlier wait, pass both flags, since the first one does not change the wait:
 
@@ -180,7 +182,7 @@ sgl-omni serve \
 - **Accuracy.** The decoder verifies every proposed token. On SeedTTS, corpus WER is 1.86% in both modes for EN, and 1.44% without the draft against 1.42% with it for ZH.
 - **Sampling.** `temperature` and `repetition_penalty` work. Verify applies the penalty exactly to every token it checks, so realtime transcription, which sets it once a session carries a transcript prefix, also serves with the draft.
 - **Latency.** Fun-ASR holds a ready prefill until 16 requests are ready or 24 ms have passed. With the draft it stops holding while decode runs, since each decode round is a whole verify round; `--asr.factory.prefill_coalesce_after_builds_during_decode true` keeps the hold. Streamed first text p95 on one H200 is within 2 ms of no draft at concurrency 1, 35–39% lower at 4, and 4–7% higher at 16 on SeedTTS EN and ZH.
-- **Compilation.** Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1. Without a draft it stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.
+- **Compilation.** The draft turns off Torch compile for the decoder only. The audio encoder still compiles on SM120, see [Encoder Compilation on SM120](#encoder-compilation-on-sm120). On SGLang 0.5.23 the compiled decoder makes the draft half as fast as no draft at concurrency 1. Without a draft the decoder compile stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.
 - **Cost.** The draft's KV takes about 15% of the pool, and async decode is off.
 - **Acceptance.** Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns none.
 

@@ -248,8 +248,12 @@ class FunASREncoderCudaGraphRunner:
             self.compiled_layers = None
         finally:
             # note (emre570): the autotuning process holds more than 2 GB, and its trial buffers stay in the allocator cache. The memory check before each capture counts neither as free.
-            get_tuning_process_pool().shutdown()
-            get_tuning_process_pool.cache_clear()
+            if get_tuning_process_pool.cache_info().currsize > 0:
+                get_tuning_process_pool().shutdown()
+                get_tuning_process_pool.cache_clear()
+            else:
+                # note (emre570): a warm start reads the compiled kernels from disk, and a call here would start the process.
+                pass
             self.device_module.empty_cache()
 
     @torch.no_grad()
