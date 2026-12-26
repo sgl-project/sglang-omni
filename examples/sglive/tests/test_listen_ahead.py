@@ -560,6 +560,28 @@ def test_draft_never_performs_a_risky_action(target: str, line: str) -> None:
     run(check, lambda text: state["line"])
 
 
+def test_maxlength_only_enters_a_partial_code_once() -> None:
+    """A failed draft is retried, so it must not fill a prefix before the real action."""
+
+    async def check(session: Session) -> None:
+        await session.page.focus("#name")
+        await session.page.locator("#name").evaluate(
+            """field => {
+                field.maxLength = 1;
+                window.changes = [];
+                field.oninput = () => changes.push(field.value);
+            }"""
+        )
+        await session.draft("type Ada")
+        await session.say_final("type Ada")
+        assert await session.page.evaluate("changes") == ["A"]
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert session.of("action")[0]["status"] == "failed"
+        assert "1 of 3" in session.of("action")[0]["message"]
+
+    run(check, lambda text: "type Ada")
+
+
 def test_maxlength_also_blocks_a_drafted_replacement() -> None:
     async def check(session: Session) -> None:
         await session.page.fill("#name", "Li")
