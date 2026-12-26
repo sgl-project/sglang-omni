@@ -80,12 +80,29 @@ class Front:
             finally:
                 REQUEST_ID.reset(token)
 
+    async def front_inject(self, text: str, *, role: str = "system") -> bool:
+        cleaned = text.strip()[:3000]
+        if not self.front or not self.front_supports_inject or not cleaned:
+            return False
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": cleaned}],
+                },
+            }
+        )
+        return self.front is not None
+
     def reset_front(self) -> None:
         self.front = None
         self.hooks.on_front_lost()
         self.front_delegate_ready = False
         self.delegate_call_id = None
         self.front_seq = 0
+        self.front_supports_inject = False
         self.mic_ms = 0.0
 
     def start_front(self) -> None:
@@ -205,6 +222,15 @@ class Front:
                         if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
+                            granted = (
+                                event.get("session", {})
+                                .get("sglang", {})
+                                .get("granted")
+                                or {}
+                            )
+                            self.front_supports_inject = bool(
+                                granted.get("supports_text_injection")
+                            )
                             await self.broadcast(
                                 {
                                     "type": "front_ready",

@@ -168,6 +168,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancelled_response_ids: dict[str, None] = {}
         self.cancel_pending = False
         self.front_seq = 0
+        self.front_supports_inject = False
         self.front_delegate_ready = False
         self.delegate_call_id: str | None = None
         self.delegate_received_at: float | None = None
@@ -512,14 +513,16 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else EventKind.RESULT
             )
             self.memory.record(kind, event["answer"][:200])
-            if self.delegate_call_id is not None:
-                await self.report_delegate_output(
-                    self.delegate_call_id, event.get("answer") or "Done."
-                )
             if self.waiting and event.get("status", "completed") == "completed":
                 event = {**event, "answer": self.with_offer(event.get("answer") or "")}
             else:
                 pass
+            if self.delegate_call_id is not None:
+                await self.report_delegate_output(
+                    self.delegate_call_id, event.get("answer") or "Done."
+                )
+            elif event.get("answer"):
+                await self.front_inject(f"Task result: {event['answer']}")
         await self.hooks.on_executor_event(event)
         if event["type"] != "frame":
             await self.broadcast(event)
@@ -567,6 +570,16 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
+        # Mute and cancel any active front response before the first await so the old reply stops immediately
+        # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
+        cancel_front = False
+        if front is not None and self.hooks.cancel_on_stop:
+            if self.front_response_id is None:
+                self.cancel_pending = reason != "superseded"
+            else:
+                self.remember_cancelled_response(self.front_response_id)
+                self.cancel_pending = False
+            cancel_front = True
         # A spoken stop is itself the pending request.
         interrupted = [
             task
@@ -580,6 +593,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
+        if cancel_front and self.front is front:
+            await self.front_send({"type": "response.cancel"})
         if self.tts is not None:
             await self.tts.cancel(
                 reason,
@@ -607,20 +622,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
-        if (
-            self.executor is executor
-            and front is not None
-            and self.front is front
-            and self.hooks.cancel_on_stop
-        ):
-            if self.front_response_id is None:
-                self.cancel_pending = reason != "superseded"
-            else:
-                self.remember_cancelled_response(self.front_response_id)
-                self.cancel_pending = False
-            await self.front_send({"type": "response.cancel"})
-        else:
-            pass
         if cancelled_call_id is not None and front is not None and self.front is front:
             outcome = (
                 "Task superseded by a new request."

@@ -553,6 +553,7 @@ class Routing:
             self.executor.may_act.clear()
         else:
             self.executor.may_act.set()
+        await self.front_inject(f"Current task: {text}")
 
     async def handle_utterance(
         self,
