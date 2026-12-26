@@ -628,12 +628,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout trusted hint script
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts/check_stale_branch_hint.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Check whether failed tests changed on base branch

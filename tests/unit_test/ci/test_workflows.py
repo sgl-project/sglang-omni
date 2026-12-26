@@ -500,20 +500,28 @@ def find_secbot_non_pr_regressions(
                 base_results[dep] = "success"
 
             if (filename, job_name) in PR_ONLY_FAILURE_HINT_JOBS:
+                test_deps = [dep for dep in non_gate_deps if dep != "preflight"]
+                failed_results = (
+                    {**base_results, test_deps[0]: "failure"}
+                    if test_deps
+                    else dict(base_results)
+                )
                 for event in non_pr_events:
                     if (
                         evaluate_condition(
                             condition,
-                            ConditionContext(event, base_results, False, False, False),
+                            ConditionContext(event, failed_results, False, True, False),
                         )
                         is not False
                     ):
                         issues.append(f"{job_name} must skip on non-PR event {event}")
+                    else:
+                        pass
                 if (
                     evaluate_condition(
                         condition,
                         ConditionContext(
-                            "pull_request_target", base_results, False, True, True
+                            "pull_request_target", failed_results, False, True, True
                         ),
                     )
                     is not False
@@ -521,7 +529,35 @@ def find_secbot_non_pr_regressions(
                     issues.append(
                         f"{job_name} runs while cancelled on pull_request_target"
                     )
+                else:
+                    pass
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", failed_results, False, True, False
+                        ),
+                    )
+                    is False
+                ):
+                    issues.append(f"{job_name} skips on failed pull_request_target run")
+                else:
+                    pass
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", base_results, True, False, False
+                        ),
+                    )
+                    is not False
+                ):
+                    issues.append(f"{job_name} runs on green pull_request_target run")
+                else:
+                    pass
                 continue
+            else:
+                pass
 
             for event in non_pr_events:
                 value = evaluate_condition(
