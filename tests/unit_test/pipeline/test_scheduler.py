@@ -853,8 +853,14 @@ def test_tp_deferred_streams_resume_in_a_rank_independent_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Identical stream completions could produce different row orders across TP ranks."""
+
+    class ReverseRequestIds(set[str]):
+        def __iter__(self) -> Iterator[str]:
+            return iter(sorted(super().__iter__(), reverse=True))
+
     install_tp_broadcast(monkeypatch)
     ranks = [tp_rank_scheduler(rank, 2, "waiting") for rank in range(2)]
+    ranks[0].dirty_deferred_request_ids = ReverseRequestIds()
     request_ids = [f"stream-{index}" for index in range(8)]
     for scheduler in ranks:
         for request_id in request_ids:
