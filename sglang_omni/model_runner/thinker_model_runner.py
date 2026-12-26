@@ -181,6 +181,23 @@ class ThinkerModelRunner(ModelRunner):
             return
         elif schedule_batch is not None:
             self.post_prefill(result, forward_batch, schedule_batch, requests)
+            # note (wenchen76): a draft streams a request's prefill token after the
+            # scheduler releases a finished request's KV, so its prompt slots are saved now.
+            for request, prefix_length, extend_length in zip(
+                schedule_batch.reqs,
+                schedule_batch.prefix_lens,
+                schedule_batch.extend_lens,
+            ):
+                if isinstance(request, PromptHiddenRequest) and (
+                    prefix_length + extend_length >= len(request.origin_input_ids)
+                ):
+                    request.prompt_hidden_slot_ids = (
+                        self.prompt_hidden_store.prompt_slot_ids(
+                            request.kv.req_pool_idx, request.prompt_hidden_positions
+                        )
+                    )
+                else:
+                    pass
         else:
             pass
         logits_output.hidden_states = self.outer_model.select_captured_hidden_states(
