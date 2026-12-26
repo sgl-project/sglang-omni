@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 THINK_LEVEL = "[think-level: 1]"
 UNFINISHED = " …"
 CLAUSE_END = re.compile(r"[，。！？；!?;\n]|[,.](?=\s)")
-SENTENCE_END = re.compile(r"[.!?。！？]\W*$")
+SENTENCE_END = re.compile(r"(?<!\W)[^\w.!?。！？]*[.!?。！？]\W*$")
 HAN = re.compile(r"[\u4e00-\u9fff]")
 CJK = re.compile(r"[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 CONCLUSION = re.compile(r"answer is|答案是", re.I)

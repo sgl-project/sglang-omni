@@ -33,9 +33,9 @@ CLAUSE_SPLIT_PATTERN = re.compile(
 REPEATED_SPACES_PATTERN = re.compile(" {2,}")
 WORD_CHARACTER_PATTERN = re.compile(r"\w")
 SENTENCE_END = re.compile(r"""(?:[。？！!?]+|\.+(?=[\s"'”’)]|$))["'”’」』）)]*|$""")
-ABBREVIATION = re.compile(
-    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z]|(?:[a-z]\.)+[a-z])\.$", re.I | re.ASCII
-)
+# note (0xtoward): Dotted initials such as U.S.A. end with a single-letter boundary match, so checking the trailing window suffices in O(1).
+ABBREVIATION = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z])\.$", re.I | re.ASCII)
+ABBREVIATION_LOOKBACK_CHARACTERS = 6
 QUOTED_TEXT = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
 SOFT_BREAK = re.compile(r"[;；]|(?<!\d)[,，]|[,，](?!\d)")
 SPOKEN_TOKEN = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\w")
@@ -122,7 +122,9 @@ def split_sentences(text: str) -> list[str]:
         start = 0
         for match in SENTENCE_END.finditer(line):
             part = line[start : match.end()]
-            if match.group() == "." and ABBREVIATION.search(part):
+            if match.group() == "." and ABBREVIATION.search(
+                part[-ABBREVIATION_LOOKBACK_CHARACTERS:]
+            ):
                 continue
             elif any(left < match.end() < right for left, right in quotes):
                 continue

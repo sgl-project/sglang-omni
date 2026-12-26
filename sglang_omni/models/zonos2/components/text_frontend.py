@@ -131,7 +131,7 @@ _VERBALIZER_FAR_PREFIX = {"zh": "zh", "ja": "jp"}
 # digit-by-digit. Space the punctuation off before normalization; it is
 # re-attached afterwards.
 _DIGIT_PUNCT_RE = re.compile(r"(\d)([.!?,;:])(?=\s|$)")
-_SPACE_PUNCT_RE = re.compile(r" +([.!?,;:])(?=\s|$)")
+_SPACE_PUNCT_RE = re.compile(r"(?<! ) +([.!?,;:])(?=\s|$)")
 
 # Moses-based punct_post_process re-attaches punctuation well for these
 # languages. For the European languages it also glues currency symbols to the

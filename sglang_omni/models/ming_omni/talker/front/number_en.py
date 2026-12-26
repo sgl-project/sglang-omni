@@ -9,11 +9,11 @@ except ImportError:
     _inflect = None
     _HAS_INFLECT = False
 
-_comma_number_re = re.compile(r"([0-9][0-9,]+[0-9])")
-_percent_number_re = re.compile(r"(-?[0-9.,]*[0-9]+)%")
-_pounds_re = re.compile(r"\u00a3(-?[0-9,]*[0-9]+(?:\.[0-9]+)?)")
-_dollars_re = re.compile(r"\$(-?[0-9.,]*[0-9]+(?:\.[0-9]+)?)")
-_fraction_re = re.compile(r"([0-9]+)\/([0-9]+)")
+_comma_number_re = re.compile(r"(?<![0-9])([0-9][0-9,]+[0-9])")
+_percent_number_re = re.compile(r"(-[0-9.,]*[0-9]|(?<![0-9.,])[0-9.,]*[0-9])%")
+_pounds_re = re.compile(r"\u00a3(-?[0-9,]*[0-9](?:\.[0-9]+)?)")
+_dollars_re = re.compile(r"\$(-?[0-9.,]*[0-9](?:\.[0-9]+)?)")
+_fraction_re = re.compile(r"(?<![0-9])([0-9]+)\/([0-9]+)")
 _ordinal_re = re.compile(r"\b[0-9]+(st|nd|rd|th)\b")
 _number_re = re.compile(r"\b-?[0-9]+(?:\.[0-9]+)?\b")
 _unit_re = re.compile(

@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -1219,6 +1220,38 @@ def test_the_reader_finds_the_text_whatever_the_pieces(arguments: str, text: str
             assert reader.text.startswith(seen)
             seen = reader.text
         assert reader.text == text
+
+
+def test_the_reader_handles_spaced_scalar_keys_before_text_in_linear_time() -> None:
+    reader = SpokenTextReader()
+    spaced_prefix = (
+        '{"a":1'
+        + " " * 12
+        + ',"b":1'
+        + " " * 12
+        + ',"c":1'
+        + " " * 12
+        + ',"d":1'
+        + " " * 12
+        + ',"e":1'
+        + " " * 12
+        + ',"f":1'
+        + " " * 12
+        + ',"other":1'
+    )
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    closed = reader.feed(spaced_prefix)
+    elapsed_seconds = time.perf_counter() - start_seconds
+    finished = reader.feed(',"text":"Hi."}')
+
+    assert closed is False
+    assert finished is True
+    assert reader.text == "Hi."
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"SpokenTextReader.feed took {elapsed_seconds:.3f}s on {len(spaced_prefix)} chars"
 
 
 @pytest.mark.asyncio

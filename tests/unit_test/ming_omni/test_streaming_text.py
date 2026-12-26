@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from sglang_omni.models.ming_omni.components.streaming_text import (
     SegmenterConfig,
     SegmenterState,
     text_to_uint8_tensor,
     uint8_tensor_to_text,
 )
+from sglang_omni.models.ming_omni.talker.front.number_en import normalize_numbers
 
 
 def token_count(text: str) -> int:
@@ -69,3 +74,38 @@ def test_segmenter_caps_max_tokens_and_retains_overflow():
 
     assert [segment.text for segment in out] == ["one two three"]
     assert [segment.text for segment in tail] == ["four five"]
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_text"),
+    [
+        ("1-2%", "one minus two percent"),
+        ("-50%", "minus fifty percent"),
+        ("50%", "fifty percent"),
+        ("$1,234.50", "one thousand, two hundred thirty-four point five zero dollars"),
+        ("£3", "three pounds"),
+        ("3/4", "three fourth"),
+    ],
+)
+def test_normalize_numbers_preserves_signed_percentages_and_currency(
+    raw_text: str, expected_text: str
+) -> None:
+    normalized = normalize_numbers(raw_text)
+
+    assert normalized == expected_text
+
+
+def test_normalize_numbers_handles_long_comma_runs_in_linear_time() -> None:
+    comma_count = 20000
+    raw_text = "1" + "," * comma_count + "a"
+    expected_text = "one " + "," * comma_count + "a"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    normalized = normalize_numbers(raw_text)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert normalized == expected_text
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"normalize_numbers took {elapsed_seconds:.3f}s on {len(raw_text)} chars"

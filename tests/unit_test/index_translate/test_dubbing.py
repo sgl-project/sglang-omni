@@ -2,6 +2,7 @@
 """Index-Echo alignment checks with the optional dubbing frontend installed."""
 
 import re
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -328,3 +329,20 @@ def test_vocoder_reserves_the_longest_dubbing_speech(
     result = processor.result(dubbing.DubbingRequest(stage_payload=payload))
     speech_tokens = result.request.params["max_new_tokens"]
     assert speech_tokens == settings["generated_tokens_per_row"]
+
+
+def test_chinese_projection_normalize_handles_long_comma_runs_in_linear_time() -> None:
+    bridge = object.__new__(projection.SpeechProjection)
+    bridge.number_reader = Mock()
+    raw_text = "中" + "," * 20000 + "a"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    normalized = bridge.normalize(raw_text, "zh")
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert bridge.normalize("你好，，", "zh") == "你好。"
+    assert normalized == raw_text
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"SpeechProjection.normalize took {elapsed_seconds:.3f}s on {len(raw_text)} chars"

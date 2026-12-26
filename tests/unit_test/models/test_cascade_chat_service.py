@@ -4,6 +4,7 @@
 import json
 import random
 import runpy
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from sglang.srt.function_call.function_call_parser import FunctionCallParser
 from sglang.srt.function_call.qwen3_coder_detector import Qwen3CoderDetector
 
 from sglang_omni.models.streaming_cascade.chat_service import (
+    StreamingInklingOutputParser,
     StreamingQwen3CoderDetector,
     main,
 )
@@ -251,3 +253,26 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
     assert [
         (names[index], json.loads(arguments[index])) for index in sorted(names)
     ] == calls
+
+
+def test_inkling_release_arguments_trims_trailing_whitespace_in_linear_time() -> None:
+    parser = StreamingInklingOutputParser.__new__(StreamingInklingOutputParser)
+    parser.arguments_start = 0
+    parser.sent_length = 0
+    parser._num_tool_calls = 0  # noqa: leading-underscore
+    space_count = 1500
+    payload = '{"text": "' + " " * space_count + "a } "
+    parser.payload_text = lambda *, final: payload
+    delta = SimpleNamespace(tool_calls=[])
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    parser.release_arguments(delta)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert [piece.arguments for piece in delta.tool_calls] == [
+        '{"text": "' + " " * space_count + "a"
+    ]
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"release_arguments took {elapsed_seconds:.3f}s on {len(payload)} chars"

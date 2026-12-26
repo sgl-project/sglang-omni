@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import re
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ from sglang_omni.models.index_translate.config import (
     IndexTranslatePipelineConfig,
     TranslationOptions,
 )
+from sglang_omni.models.index_translate.cues import parse_cues
 from sglang_omni.models.index_translate.frontend import (
     IndexFrontend,
     load_dubbing_audio,
@@ -1857,3 +1859,22 @@ def test_packed_encoder_keeps_full_clip_boundaries(
         other = model.encode_clips([clips[0], clips[1], torch.zeros_like(clips[2])])
         torch.testing.assert_close(result[0], other[0])
         torch.testing.assert_close(result[1], other[1])
+
+
+def test_parse_cues_and_translated_lines_handle_leading_blank_lines_in_linear_time() -> (
+    None
+):
+    timed_output = "\n\n  [00:00.00-00:01.00]\nSource line\nTarget line\n"
+    long_blank_prefix = "\n" * 30000 + "x"
+    max_elapsed_seconds = 0.5
+
+    translated = TranslationResult.translated_lines(timed_output)
+    start_seconds = time.perf_counter()
+    cues = parse_cues(long_blank_prefix)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert translated == "Target line"
+    assert cues == []
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"parse_cues took {elapsed_seconds:.3f}s on {len(long_blank_prefix)} chars"

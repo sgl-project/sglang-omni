@@ -315,7 +315,7 @@ class TranslationResult:
     def translated_lines(text: str) -> str:
         if "[" not in text:
             sections = [text]
-        elif TIMESTAMP.match(text):
+        elif TIMESTAMP.match(text.lstrip()):
             # note (Codex): A missing translation must not turn the next cue's source into a target.
             stride = TIMESTAMP.groups + 1
             sections = TIMESTAMP.split(text)[stride::stride]

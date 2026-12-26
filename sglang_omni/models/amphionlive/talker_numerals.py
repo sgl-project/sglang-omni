@@ -19,15 +19,10 @@ NUMBER_PATTERN = re.compile(
     r"(?:(?P<time>:\d{2})|(?P<ord>st|nd|rd|th)\b|(?P<pct>\s?%)|(?P<deg>\s?\u00b0\s?[CF])\b)?"
 )
 RANGE_PATTERN = re.compile(r"\s?[-\u2013~]\s?(?=[$\u20ac\u00a3\u00a5]?\d)")
-GROWING_TAIL_PATTERN = re.compile(
-    r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.:]*(?:\s?[-\u2013~]\s?[$\u20ac\u00a3\u00a5]?[\d,.:]*)?"
-    r"(?:\s?\u00b0\s?[CF]?|(?<=\d)[a-zA-Z]+)?|[$\u20ac\u00a3\u00a5])$"
-)
-SCALE_TAIL_PATTERN = re.compile(
-    r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.]*\s?[-\u2013~]\s?)?"
-    r"[$\u20ac\u00a3\u00a5]?\d[\d,.]* ([a-z]{0,9})$"
-)
+CURRENCY_SYMBOLS = "$\u20ac\u00a3\u00a5"
+RANGE_SEPARATORS = "-\u2013~"
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")
+MAX_SCALE_PREFIX_LENGTH = 9
 
 MAX_ENGLISH_CARDINAL_DIGITS = 15
 MIN_SPOKEN_YEAR = 1100
@@ -263,6 +258,191 @@ def spoken_number_words(text: str, *, source_start: int = 0) -> tuple[str, list[
     return "".join(output_characters), source_ends
 
 
+def growing_tail_start(text: str, end: int) -> int | None:
+    """Earliest start offset of a trailing growing number, range, degree, or currency span."""
+    if end == 0:
+        return None
+    else:
+        pass
+    cursor = end
+    has_trailing_letters = False
+    if cursor > 0 and text[cursor - 1].isascii() and text[cursor - 1].isalpha():
+        letter_end = cursor
+        while cursor > 0 and text[cursor - 1].isascii() and text[cursor - 1].isalpha():
+            cursor -= 1
+        if letter_end - cursor == 1 and text[cursor] in "CF":
+            degree_cursor = cursor
+            if degree_cursor > 0 and text[degree_cursor - 1].isspace():
+                degree_cursor -= 1
+            else:
+                pass
+            if degree_cursor > 0 and text[degree_cursor - 1] == "\u00b0":
+                degree_cursor -= 1
+                if degree_cursor > 0 and text[degree_cursor - 1].isspace():
+                    degree_cursor -= 1
+                else:
+                    pass
+                cursor = degree_cursor
+            else:
+                has_trailing_letters = True
+        else:
+            has_trailing_letters = True
+    elif cursor > 0 and text[cursor - 1] == "\u00b0":
+        cursor -= 1
+        if cursor > 0 and text[cursor - 1].isspace():
+            cursor -= 1
+        else:
+            pass
+    elif cursor >= 2 and text[cursor - 1].isspace() and text[cursor - 2] == "\u00b0":
+        cursor -= 2
+        if cursor > 0 and text[cursor - 1].isspace():
+            cursor -= 1
+        else:
+            pass
+    else:
+        pass
+
+    if has_trailing_letters and not (cursor > 0 and text[cursor - 1].isdigit()):
+        return None
+    else:
+        pass
+
+    right_run_end = cursor
+    while cursor > 0 and (text[cursor - 1].isdigit() or text[cursor - 1] in ",.:"):
+        cursor -= 1
+    best_start: int | None = None
+    first_right_digit = cursor
+    while first_right_digit < right_run_end and not text[first_right_digit].isdigit():
+        first_right_digit += 1
+    if first_right_digit < right_run_end:
+        best_start = (
+            first_right_digit - 1
+            if first_right_digit > 0 and text[first_right_digit - 1] in CURRENCY_SYMBOLS
+            else first_right_digit
+        )
+    else:
+        pass
+
+    range_cursor = cursor
+    if range_cursor > 0 and text[range_cursor - 1] in CURRENCY_SYMBOLS:
+        range_cursor -= 1
+    else:
+        pass
+    if range_cursor > 0 and text[range_cursor - 1].isspace():
+        range_cursor -= 1
+    else:
+        pass
+    if range_cursor > 0 and text[range_cursor - 1] in RANGE_SEPARATORS:
+        range_cursor -= 1
+        if range_cursor > 0 and text[range_cursor - 1].isspace():
+            range_cursor -= 1
+        else:
+            pass
+        left_run_end = range_cursor
+        while range_cursor > 0 and (
+            text[range_cursor - 1].isdigit() or text[range_cursor - 1] in ",.:"
+        ):
+            range_cursor -= 1
+        first_left_digit = range_cursor
+        while first_left_digit < left_run_end and not text[first_left_digit].isdigit():
+            first_left_digit += 1
+        if first_left_digit < left_run_end:
+            left_start = (
+                first_left_digit - 1
+                if first_left_digit > 0
+                and text[first_left_digit - 1] in CURRENCY_SYMBOLS
+                else first_left_digit
+            )
+            best_start = (
+                left_start if best_start is None else min(best_start, left_start)
+            )
+        else:
+            pass
+    else:
+        pass
+
+    if best_start is not None:
+        return best_start
+    elif text[end - 1] in CURRENCY_SYMBOLS:
+        return end - 1
+    else:
+        return None
+
+
+def scale_tail_match(text: str, end: int) -> tuple[int, str] | None:
+    """Start offset and partial scale word when text ends with a number plus partial scale suffix."""
+    word_start = end
+    while (
+        word_start > 0
+        and "a" <= text[word_start - 1] <= "z"
+        and end - word_start < MAX_SCALE_PREFIX_LENGTH
+    ):
+        word_start -= 1
+    if word_start == 0 or text[word_start - 1] != " ":
+        return None
+    else:
+        pass
+    scale_prefix = text[word_start:end]
+    number_cursor = word_start - 1
+    right_run_end = number_cursor
+    while number_cursor > 0 and (
+        text[number_cursor - 1].isdigit() or text[number_cursor - 1] in ",."
+    ):
+        number_cursor -= 1
+    first_right_digit = number_cursor
+    while first_right_digit < right_run_end and not text[first_right_digit].isdigit():
+        first_right_digit += 1
+    if first_right_digit >= right_run_end:
+        return None
+    else:
+        pass
+    best_start = (
+        first_right_digit - 1
+        if first_right_digit > 0 and text[first_right_digit - 1] in CURRENCY_SYMBOLS
+        else first_right_digit
+    )
+    candidate_boundaries = (
+        (first_right_digit - 1, first_right_digit)
+        if first_right_digit > 0 and text[first_right_digit - 1] in CURRENCY_SYMBOLS
+        else (first_right_digit,)
+    )
+    for boundary in candidate_boundaries:
+        range_cursor = boundary
+        if range_cursor > 0 and text[range_cursor - 1].isspace():
+            range_cursor -= 1
+        else:
+            pass
+        if range_cursor > 0 and text[range_cursor - 1] in RANGE_SEPARATORS:
+            range_cursor -= 1
+            if range_cursor > 0 and text[range_cursor - 1].isspace():
+                range_cursor -= 1
+            else:
+                pass
+            left_run_end = range_cursor
+            while range_cursor > 0 and (
+                text[range_cursor - 1].isdigit() or text[range_cursor - 1] in ",."
+            ):
+                range_cursor -= 1
+            first_left_digit = range_cursor
+            while (
+                first_left_digit < left_run_end and not text[first_left_digit].isdigit()
+            ):
+                first_left_digit += 1
+            if first_left_digit < left_run_end:
+                left_start = (
+                    first_left_digit - 1
+                    if first_left_digit > 0
+                    and text[first_left_digit - 1] in CURRENCY_SYMBOLS
+                    else first_left_digit
+                )
+                best_start = min(best_start, left_start)
+            else:
+                pass
+        else:
+            pass
+    return best_start, scale_prefix
+
+
 def stable_text_length(text: str, finished: bool = False) -> int:
     """Return the prefix length of streaming text safe to normalize without trailing-number ambiguity."""
     end = len(text)
@@ -272,15 +452,15 @@ def stable_text_length(text: str, finished: bool = False) -> int:
         return end
     else:
         pass
-    grow_match = GROWING_TAIL_PATTERN.search(text, 0, end)
-    if grow_match is not None:
-        return grow_match.start()
+    grow_start = growing_tail_start(text, end)
+    if grow_start is not None:
+        return grow_start
     else:
         pass
-    scale_match = SCALE_TAIL_PATTERN.search(text, 0, end)
+    scale_match = scale_tail_match(text, end)
     if scale_match is not None and any(
-        word.startswith(scale_match.group(1)) for word in SCALE_WORDS
+        word.startswith(scale_match[1]) for word in SCALE_WORDS
     ):
-        return scale_match.start()
+        return scale_match[0]
     else:
         return end

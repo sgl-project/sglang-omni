@@ -99,6 +99,36 @@ DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
+PROTOCOL_TOKEN_SUFFIXES = tuple((len(token), list(token)) for token in PROTOCOL_TOKENS)
+
+
+def strip_protocol_tokens(text: str) -> str:
+    """Strip nested protocol tokens in a single linear pass."""
+    if not any(token in text for token in PROTOCOL_TOKENS):
+        return text
+    else:
+        pass
+    output_characters: list[str] = []
+    for character in text:
+        output_characters.append(character)
+        if character == ">":
+            output_length = len(output_characters)
+            for token_length, token_characters in PROTOCOL_TOKEN_SUFFIXES:
+                if (
+                    output_length >= token_length
+                    and output_characters[output_length - token_length :]
+                    == token_characters
+                ):
+                    for _ in range(token_length):
+                        output_characters.pop()
+                    break
+                else:
+                    pass
+        else:
+            pass
+    return "".join(output_characters)
+
+
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
 
@@ -211,11 +241,7 @@ class ThinkerAdapter(ARSessionAdapter):
                 assert isinstance(response.response, str)
                 assert delegate_tokens is not None
                 # note (cuzmi): No text in a result's backend span reads as a special token, so a result can neither open a span nor switch the model between speaking and listening.
-                sanitized = response.response
-                # note (cuzmi): One pass would join a token spelled across another back together, so the tokens are stripped until none is left.
-                while any(token in sanitized for token in PROTOCOL_TOKENS):
-                    for token in PROTOCOL_TOKENS:
-                        sanitized = sanitized.replace(token, "")
+                sanitized = strip_protocol_tokens(response.response)
                 state.backend_token_ids += [
                     delegate_tokens.backend_start,
                     *self.tokenizer.encode(

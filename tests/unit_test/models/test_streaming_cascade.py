@@ -33,6 +33,8 @@ from sglang_omni.models.streaming_cascade.alignment import (
     progress as alignment_progress,
 )
 from sglang_omni.models.streaming_cascade.base import (
+    CLAUSE_END,
+    SENTENCE_END,
     ChatMessage,
     Replies,
     SpeakerSegment,
@@ -65,6 +67,7 @@ from sglang_omni.models.streaming_cascade.recognizers import (
     TURN_STATE_TOOL,
     OpenAITranscriptionRecognizer,
     UtteranceRecognizer,
+    ends_in_filler,
     probe_realtime_service,
 )
 from sglang_omni.models.streaming_cascade.running_transcript import (
@@ -78,7 +81,12 @@ from sglang_omni.models.streaming_cascade.session import (
 from sglang_omni.models.streaming_cascade.speaker_transcription import (
     parse_speaker_segments,
 )
-from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
+from sglang_omni.models.streaming_cascade.synthesizers import (
+    TABLE_PIPE,
+    OpenAISpeechSynthesizer,
+    strip_bare_urls,
+    strip_markdown_links,
+)
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.models.vad.session import boundary_chunk
 from sglang_omni.proto import StagePayload
@@ -5316,3 +5324,115 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
     finally:
         for session in sessions:
             dialog.close_session(session, dialog.open_sessions[session])
+
+
+def test_sentence_end_handles_long_unspaced_text_in_linear_time() -> None:
+    unspaced_text = "a" * 20000
+    max_words = 6
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    boundary = sentence_end(unspaced_text, max_words)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert boundary is None
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"sentence_end took {elapsed_seconds:.3f}s on {len(unspaced_text)} chars"
+
+
+@pytest.mark.parametrize(
+    ("transcript", "expected_filler"),
+    [
+        ("actually um...", True),
+        ("!" * 20000 + "a", False),
+        ("a" * 20000 + "1", False),
+    ],
+    ids=["latin_filler", "long_punctuation_run", "long_latin_run_before_digit"],
+)
+def test_ends_in_filler_handles_long_runs_in_linear_time(
+    transcript: str, expected_filler: bool
+) -> None:
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    result = ends_in_filler(transcript)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert result is expected_filler
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"ends_in_filler took {elapsed_seconds:.3f}s on {len(transcript)} chars"
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_text"),
+    [
+        ("Visit https://example.com/a/b?c=1#d.", "Visit example.com."),
+        ("See www.foo.bar, okay!", "See foo.bar, okay!"),
+        ("https://www.", "www."),
+        ("https://www.?中", "www.?中"),
+        ("https://a.com/" + "!" * 15000 + "@", "https://a.com/" + "!" * 15000 + "@"),
+    ],
+    ids=[
+        "https_with_trailing_period",
+        "bare_www_with_comma",
+        "scheme_with_only_www_host",
+        "lazy_query_before_non_ascii",
+        "long_punctuation_tail",
+    ],
+)
+def test_strip_bare_urls_preserves_hostnames_in_linear_time(
+    raw_text: str, expected_text: str
+) -> None:
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    cleaned = strip_bare_urls(raw_text)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert cleaned == expected_text
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"strip_bare_urls took {elapsed_seconds:.3f}s on {len(raw_text)} chars"
+
+
+def test_sentence_and_clause_end_handle_long_punctuation_runs_in_linear_time() -> None:
+    dots_text = "." * 20000 + "a"
+    commas_text = "," * 20000 + "a"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    sentence_match = SENTENCE_END.search(dots_text)
+    clause_match = CLAUSE_END.search(commas_text)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert SENTENCE_END.search('Hello."') is not None
+    assert CLAUSE_END.search("Hello,") is not None
+    assert sentence_match is None
+    assert clause_match is None
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"SENTENCE_END/CLAUSE_END took {elapsed_seconds:.3f}s on long punctuation runs"
+
+
+def test_markdown_links_and_table_pipes_handle_long_runs_in_linear_time() -> None:
+    unclosed_brackets = "[" * 20000 + "] "
+    unclosed_links = "[](" * 12000
+    long_spaces = " " * 25000 + "x"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    brackets_out = strip_markdown_links(unclosed_brackets)
+    links_out = strip_markdown_links(unclosed_links)
+    pipes_out = TABLE_PIPE.sub(", ", long_spaces)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert strip_markdown_links("[a[b](url) [c] [d](e)") == "a[b [c] d"
+    assert TABLE_PIPE.sub(", ", " | | ") == ", , "
+    assert brackets_out == unclosed_brackets
+    assert links_out == unclosed_links
+    assert pipes_out == long_spaces
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"strip_markdown_links/TABLE_PIPE took {elapsed_seconds:.3f}s on long runs"

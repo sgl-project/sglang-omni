@@ -45,11 +45,11 @@ else:
 SPEECH_SAMPLE_RATE_HZ = 24000
 PROBE_TIMEOUT_S = 10.0
 # Note (Junnan Li): A word ending in a period ends a sentence even after an abbreviation such as "Dr.", which then becomes its own short sentence.
-SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
+SENTENCE_END = re.compile(r"(?<![.!?;。！？；…])[.!?;。！？；…]+[\"')\]”’」』）]*$")
 # Note (Junnan Li): CJK text has no spaces between sentences, so a sentence also ends inside a word once its punctuation run is followed by more text.
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
-CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
+CLAUSE_END = re.compile(r"(?<![,:，、：—–])[,:，、：—–]+[\"')\]”’」』）]*$")
 # note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
 SCREEN_BLOCK = re.compile(
     r"<screen>.*?(?:</screen>|\Z)|</screen>", re.DOTALL | re.IGNORECASE
@@ -475,7 +475,7 @@ def first_sentence_end(text: str, is_complete: bool) -> int | None:
     word = next(
         (
             word
-            for word in re.finditer(r"\S+(?=\s)", text)
+            for word in re.finditer(r"(?<!\S)\S+(?=\s)", text)
             if SENTENCE_END.search(word.group())
         ),
         None,
@@ -508,7 +508,9 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
     cut can no longer end the sentence before half as many.
     """
     end = first_sentence_end(text, is_complete)
-    words = list(re.finditer(r"\S+" if end is not None else r"\S+(?=\s)", text[:end]))
+    words = list(
+        re.finditer(r"\S+" if end is not None else r"(?<!\S)\S+(?=\s)", text[:end])
+    )
     half = (max_words + 1) // 2
     if end is not None and len(words) <= max_words:
         return end

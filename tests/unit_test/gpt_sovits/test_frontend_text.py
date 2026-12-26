@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -382,3 +383,22 @@ def test_long_english_passages_keep_whole_words() -> None:
     assert " ".join(sentences) == document
     for sentence in sentences:
         assert len(TextFrontend.prepare_target_text(sentence, "en")) <= 510
+
+
+def test_split_sentences_handles_long_dotted_abbreviations_in_linear_time() -> None:
+    dotted_document = "a. " * 3300
+    repetitions = 3
+    max_elapsed_seconds = 0.5
+
+    abbreviation_sentences = split_sentences("U.S.A. is big. e.g. Dr. Lee arrived.")
+    start_seconds = time.perf_counter()
+    split_result: list[str] = []
+    for _ in range(repetitions):
+        split_result = split_sentences(dotted_document)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert abbreviation_sentences == ["U.S.A. is big.", "e.g. Dr. Lee arrived."]
+    assert " ".join(split_result) == dotted_document.strip()
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"split_sentences took {elapsed_seconds:.3f}s across {repetitions} dotted runs"
