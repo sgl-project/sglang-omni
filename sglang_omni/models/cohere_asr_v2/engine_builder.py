@@ -261,6 +261,13 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if current_platform.is_npu():
+            # The Ascend attention backend replays decode graphs without a
+            # cross-attention path, so the decoder decodes eagerly; prefill and
+            # encoder graphs keep running.
+            overrides.setdefault("disable_decode_cuda_graph", True)
+        else:
+            pass
         if int(overrides.get("chunked_prefill_size") or 0) > 0:
             raise ValueError(
                 f"{self.model_name} requires chunked_prefill_size=0 because each "

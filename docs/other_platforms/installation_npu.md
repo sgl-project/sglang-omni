@@ -299,6 +299,16 @@ To run the installation:
 bash scripts/npu/install_npu_torchcodec.sh A3
 ```
 
+### Cohere Transcribe 2 Nano
+
+The Cohere Transcribe 2 Nano ASR pipeline runs on one Ascend device with its NPU example:
+
+```bash
+sgl-omni serve --config examples/configs/cohere_asr_v2_npu.yaml --port 8000
+```
+
+The example sets the `ascend` attention backend, BF16, `max_running_requests: 1`, `mixed_prefill_decode: false`, and `disable_decode_cuda_graph: true`. The pipeline keeps the prefill graph and the per-shape encoder graphs, decodes eagerly because the Ascend decode graph has no cross-attention path, and uses conservative serialized defaults in the example config. Batched decoding and mixed prefill/decode stay off in the example until the upstream SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available (`sgl-project/sglang#61428`); once merged, change the example to `max_running_requests=64` and `mixed_prefill_decode=True`. See the [Cohere Transcribe 2 Nano cookbook](../cookbook/cohere_asr_v2.md#ascend-npu) for the measured transcript accuracy and latency.
+
 ### MiniCPM-o
 
 MiniCPM-o runs on Ascend 910 with its NPU pipeline configuration:
