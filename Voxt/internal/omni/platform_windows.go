@@ -1,7 +1,10 @@
 package omni
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 )
@@ -34,6 +37,32 @@ func shortPath(p string) string {
 		}
 		buf = make([]uint16, n)
 	}
+}
+
+// removeOldLibraries empties the folder of libraryFolder's folders once, before
+// this Voxt's first: one that crashed left its own there.
+var removeOldLibraries sync.Once
+
+// libraryFolder makes the temporary folder of one ExecuTorch server, which is
+// deleted once the server has exited ("" when it cannot be made). ExecuTorch
+// writes the libraries of a model's programs to the temporary folder and
+// deletes each after loading it, which Windows refuses: every start left up to
+// 250 MB in the user's.
+func libraryFolder() string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	root := filepath.Join(cache, "Voxt", "executorch-libraries")
+	removeOldLibraries.Do(func() { _ = os.RemoveAll(root) })
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return ""
+	}
+	dir, err := os.MkdirTemp(root, "")
+	if err != nil {
+		return ""
+	}
+	return dir
 }
 
 // createNoWindow is CREATE_NO_WINDOW: the process gets a console no

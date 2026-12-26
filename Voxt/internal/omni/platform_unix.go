@@ -25,6 +25,10 @@ func kindEnv(kind string) []string { return nil }
 // shortPath is p: the servers take paths in UTF-8.
 func shortPath(p string) string { return p }
 
+// libraryFolder is "" for the user's temporary folder: ExecuTorch deletes the
+// libraries that it writes there as soon as it has loaded them.
+func libraryFolder() string { return "" }
+
 // Runs reports whether this platform's runtime serves model id: every
 // model.
 func Runs(id string) bool { return true }

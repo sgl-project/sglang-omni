@@ -62,9 +62,12 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	args := []string{"--supervised", "--host", "127.0.0.1", "--port", "0",
 		"--model-directory", shortPath(dir), "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
-	bin := cfg.Binary
+	bin, libraries := cfg.Binary, ""
 	if b := exportedServer(cfg.Binary, spec, dir); b != "" {
 		bin, draft = b, "" // the programs include their draft
+		if exported(dir) {
+			libraries = libraryFolder()
+		}
 	} else if exported(dir) {
 		return nil, nil, fmt.Errorf("the speech runtime has no server for %s's exported programs", spec.ID)
 	} else if spec.Binary != "" {
@@ -89,6 +92,9 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	cmd := exec.Command(shortPath(bin), args...)
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), kindEnv(spec.Kind)...)
+	if libraries != "" {
+		cmd.Env = append(cmd.Env, "TMP="+shortPath(libraries))
+	}
 	cmd.Env = append(cmd.Env, cfg.Env...)
 	noWindow(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -139,6 +145,9 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	go func() {
 		pipes.Wait() // Wait closes the pipes: read them to the end first
 		p.exitErr = cmd.Wait()
+		if libraries != "" {
+			_ = os.RemoveAll(libraries)
+		}
 		close(p.exited)
 	}()
 	return p, ready, nil
