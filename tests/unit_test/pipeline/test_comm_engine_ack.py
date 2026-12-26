@@ -341,6 +341,63 @@ def test_comm_engine_releases_sender_op_after_data_ack(ack_success: bool) -> Non
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("should_ack_before_reuse", [False, True])
+def test_payload_ack_is_scoped_to_one_send(should_ack_before_reuse: bool) -> None:
+    """A delayed or duplicate ACK must not release the next payload on the same edge."""
+
+    async def run() -> None:
+        relay = AckedRelay()
+        control_plane = RecordingStageControlPlane()
+        engine = CommEngine(
+            CommRouter(
+                stage_name="producer",
+                gpu_id=None,
+                same_process_targets=set(),
+                gpu_stage_names=set(),
+                injected_relay=relay,
+            ),
+            task_done_callback=consume_task_exception,
+        )
+
+        async def send_payload(generation: int) -> DataAckMessage:
+            payload_reference = await engine.send_payload(
+                relay=relay,
+                control_plane=control_plane,
+                request_id="req-1",
+                payload=make_stage_payload(data={"x": torch.tensor([generation])}),
+                transport=TransportKind.SHM,
+                from_stage="producer",
+                to_stage="consumer",
+                target_endpoint="inproc://consumer",
+                generation=generation,
+            )
+            return DataAckMessage(
+                request_id="req-1",
+                from_stage="consumer",
+                to_stage="producer",
+                object_id=payload_reference.object_id,
+            )
+
+        first_ack = await send_payload(1)
+        if should_ack_before_reuse:
+            engine.ack_transfer(first_ack)
+            await wait_until(lambda: relay.ops[0].waited)
+        else:
+            pass
+        second_ack = await send_payload(2)
+        engine.ack_transfer(first_ack)
+        await wait_until(lambda: relay.ops[0].waited)
+        assert relay.ops[0].acked
+        assert not engine.pending[second_ack.object_id].ack.done()
+
+        engine.ack_transfer(second_ack)
+        await wait_until(lambda: relay.ops[1].waited)
+        assert relay.ops[1].acked
+        assert not engine.pending
+
+    asyncio.run(run())
+
+
 def test_comm_engine_stream_sends_with_reused_semantics_coexist() -> None:
     async def run() -> None:
         relay = AckedRelay()
