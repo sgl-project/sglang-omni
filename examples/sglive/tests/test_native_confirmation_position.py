@@ -646,6 +646,51 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
     session.run(scenario)
 
 
+def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The window is wider and higher than the capsule, with room for the button that ends the session."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
+        )
+        x, y = session.origin()
+        assert session.box.show.call_args.args[3] == (x, y, 220, 44)
+
+    session.run(scenario)
+
+
+def test_the_native_capsule_shows_no_old_reply_after_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def lines() -> list[str]:
+        return [
+            str(view.attributedTitle().string())
+            for view in session.content.subviews()[1].subviews()
+            if isinstance(view, bar_macos.StatusButton) and not view.isHidden()
+        ]
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "整理报告", "route": "look"})
+        session.event({"type": "done", "answer": "都整理好了。"})
+        assert lines() == ["整理报告", "✓ 已完成"]
+        session.event({"type": "speech_started"})
+        assert lines() == ["正在听取指令…"]
+        session.event({"type": "speech_stopped"})
+        assert lines() == ["整理报告", "✓ 已完成"]
+        step = session.content.subviews()[1].subviews()
+        step = [view for view in step if isinstance(view, bar_macos.StatusButton)][1]
+        assert step.layer().cornerRadius() == 0
+
+    session.run(scenario)
+
+
 def test_the_native_box_makes_room_for_a_confirmation_and_the_pointer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -676,9 +721,10 @@ def test_the_native_box_makes_room_for_a_confirmation_and_the_pointer(
 @pytest.mark.parametrize(
     "capsule, screen, origin",
     [
-        ((600, 12, 227, 51), (0, 0, 1440, 900), (543.5, 71)),
-        ((0, 840, 227, 51), (0, 0, 1440, 900), (0, 632)),
-        ((-300, 12, 227, 51), (-1920, 0, 1920, 1080), (-356.5, 71)),
+        ((600, 12, 220, 44), (0, 0, 1440, 900), (540, 64)),
+        ((600, 849, 220, 44), (0, 0, 1440, 900), (540, 641)),
+        ((0, 12, 220, 44), (0, 0, 1440, 900), (0, 64)),
+        ((-300, 12, 220, 44), (-1920, 0, 1920, 1080), (-360, 64)),
     ],
 )
 def test_the_box_is_next_to_the_capsule_and_on_the_screen(

@@ -116,3 +116,23 @@ def test_confirmation_panel_expands_with_base_capsule_anchor_and_restores_it(
     assert screen[1] <= origin[1] <= screen[1] + screen[3] - size[1]
     if anchor[1] != 1:
         assert origin == original[0]
+
+
+@pytest.mark.parametrize("first_character", [0, 300, None])
+def test_a_long_text_shows_whole_lines_only(
+    content: ConfirmationContent, first_character: int | None
+) -> None:
+    text = "把长任务拆成小步，每一步都能单独检查。" * 60
+    for height in range(180, 200, 3):
+        content.content = None
+        content.layout(text, 340, height, "任务", first_character=first_character)
+        manager = content.action_view.layoutManager()
+        container = content.action_view.textContainer()
+        shown = content.scroll_view.contentView().bounds()
+        top, bottom = shown.origin.y, shown.origin.y + shown.size.height
+        glyph = manager.glyphIndexForPoint_inTextContainer_((0, bottom - 1), container)
+        line = manager.boundingRectForGlyphRange_inTextContainer_((glyph, 1), container)
+        assert line.origin.y + line.size.height <= bottom + 1
+        glyph = manager.glyphIndexForPoint_inTextContainer_((0, top + 1), container)
+        line = manager.boundingRectForGlyphRange_inTextContainer_((glyph, 1), container)
+        assert line.origin.y >= top - 1

@@ -120,15 +120,6 @@ class ConfirmationContent:
         self.scroll_view.setHasVerticalScroller_(
             text_height_points > viewport_height_points
         )
-        self.scroll_view.setFrame_(
-            (
-                (PADDING_POINTS, PADDING_POINTS + footer_height_points),
-                (text_width_points, viewport_height_points),
-            )
-        )
-        self.action_view.setFrameSize_(
-            (text_width_points, max(text_height_points, viewport_height_points))
-        )
         last_offset = max(0, text_height_points - viewport_height_points)
         if first_character:
             # AppKit counts UTF-16 units, so an emoji is two.
@@ -141,6 +132,43 @@ class ConfirmationContent:
             offset = last_offset if was_at_end else shown.origin.y
         else:
             offset = 0
-        self.scroll_view.contentView().scrollToPoint_((0, min(offset, last_offset)))
+
+        def line_at(y: float) -> tuple[float, float]:
+            glyph = manager.glyphIndexForPoint_inTextContainer_((0, y), container)
+            line = manager.boundingRectForGlyphRange_inTextContainer_(
+                (glyph, 1), container
+            )
+            return line.origin.y, line.origin.y + line.size.height
+
+        # Only whole lines show, so what is left of the height stays empty under them.
+        room_points = viewport_height_points
+        if not last_offset:
+            offset = 0
+        elif offset >= last_offset:
+            line_top, line_bottom = line_at(last_offset)
+            offset = line_bottom if line_top < last_offset else last_offset
+            viewport_height_points = text_height_points - offset
+        else:
+            line_top, line_bottom = line_at(offset + viewport_height_points)
+            if line_bottom > offset + viewport_height_points and line_top > offset:
+                viewport_height_points = line_top - offset
+            else:
+                pass
+        self.scroll_view.setFrame_(
+            (
+                (
+                    PADDING_POINTS,
+                    PADDING_POINTS
+                    + footer_height_points
+                    + room_points
+                    - viewport_height_points,
+                ),
+                (text_width_points, viewport_height_points),
+            )
+        )
+        self.action_view.setFrameSize_(
+            (text_width_points, max(text_height_points, viewport_height_points))
+        )
+        self.scroll_view.contentView().scrollToPoint_((0, offset))
         self.scroll_view.reflectScrolledClipView_(self.scroll_view.contentView())
         return self.height_points

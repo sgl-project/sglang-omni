@@ -74,6 +74,8 @@ class BarView:
     task: str = ""
     box_task: str = ""
     rows: tuple[str, ...] = ()
+    # The status is the reply itself, which the box shows in full.
+    is_status_reply: bool = False
     interactive: bool = True
     connected: bool = False
     mic_active: bool = False
@@ -126,13 +128,11 @@ def reply_hint(view: BarView) -> str:
 
 def capsule_lines(view: BarView, status: str) -> tuple[str, str]:
     """The task and the step it is at, or the status alone while there is no task."""
-    if not view.task:
-        return status, ""
-    elif view.assistant_text and view.phase is Phase.IDLE and status.startswith("✓ "):
-        # The answer is in the box.
-        return view.task, "✓ 已完成" if view.chinese else "✓ Done"
+    if view.is_status_reply and status == view.status:
+        status = "✓ 已完成" if view.chinese else "✓ Done"
     else:
-        return view.task, status
+        pass
+    return (view.task, status) if view.task else (status, "")
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -375,11 +375,8 @@ class Bar:
             pass
         self.box_task = self.task
 
-    def forget_ended_task(self) -> None:
-        if self.phase in (Phase.IDLE, Phase.FAILED, Phase.STOPPED):
-            self.task = ""
-        else:
-            pass
+    def is_task_over(self) -> bool:
+        return self.phase in (Phase.IDLE, Phase.FAILED, Phase.STOPPED)
 
     def tell_asked(self, text: str) -> None:
         if self.asked_row:
@@ -472,7 +469,6 @@ class Bar:
             if not self.mic_active and not self.mic_pending:
                 self.is_hearing = False
         elif kind == "speech_started":
-            self.forget_ended_task()
             self.heard, self.is_hearing = "", True
         elif kind == "user_text":
             self.heard = event["text"]
@@ -503,7 +499,10 @@ class Bar:
                 and self.question_id is None
                 and (not self.is_looking or phase in ("observing", "verifying"))
             ):
-                self.forget_ended_task()
+                if self.is_task_over():
+                    self.task = ""
+                else:
+                    pass
                 self.phase, self.status = Phase.WORKING, label
         elif kind == "action_started":
             if self.is_asked_done:
@@ -691,9 +690,10 @@ class Bar:
             voice, phase = one_line(self.heard), Phase.DICTATING
         else:
             voice, phase = one_line(self.heard), self.phase
+        status = one_line(self.status)
         return BarView(
             voice=voice,
-            status=one_line(self.status),
+            status=status,
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
@@ -701,7 +701,10 @@ class Bar:
             assistant_kind=self.assistant_kind,
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
-            task=self.task,
+            # The user may be asking for something new, but noise asks for nothing and brings the name back.
+            task="" if self.is_hearing and self.is_task_over() else self.task,
+            is_status_reply=bool(self.assistant_text)
+            and status == one_line(f"✓ {self.assistant_text}"),
             box_task=self.box_task,
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,

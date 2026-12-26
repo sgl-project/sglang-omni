@@ -24,7 +24,7 @@ from gateway.bar.state import (
     box_content,
     capsule_lines,
 )
-from PIL import ImageFont
+from PIL import ImageDraw, ImageFont
 from test_windows_bar import HEIGHT, LINE, FakeWindows
 
 FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
@@ -53,6 +53,45 @@ def test_the_capsule_names_the_task_above_the_current_step() -> None:
     # The box has the whole answer, so the small line does not repeat it.
     view = bar.apply({"type": "done", "answer": "三份都好了。"})
     assert capsule_lines(view, view.status) == ("整理三份报告", "✓ 已完成")
+
+
+@pytest.mark.parametrize("ending", ["done", "stopped"])
+def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> None:
+    """The capsule used to change to the start of the old reply, cut to one line."""
+    end = {"type": ending, "answer": "三份都整理好了。\n第一份", "reason": "key"}
+    bar, before = follow(TASK, end)
+    hearing = bar.apply({"type": "speech_started"})
+    assert hearing.task == "" and "三份" not in capsule_lines(hearing, "正在监听")[0]
+    after = bar.apply({"type": "speech_stopped"})
+    expected = "✓ 已完成" if ending == "done" else "■ 任务已停止"
+    for view in (before, after):
+        assert capsule_lines(view, view.status) == ("整理三份报告", expected)
+
+
+def test_a_reply_without_a_task_is_in_the_box_only() -> None:
+    _, view = follow({"type": "done", "answer": "今天晴。"})
+    assert capsule_lines(view, view.status) == ("✓ 已完成", "")
+    assert box_content(view).text == "今天晴。"
+
+
+def test_the_windows_capsule_shows_no_old_reply_after_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bar, _ = follow(TASK, {"type": "done", "answer": "都整理好了。"})
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs) -> None:
+        drawn.append(text)
+        original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    for event in ("speech_started", "speech_stopped"):
+        drawn.clear()
+        view = replace(bar.apply({"type": event}), rows=(), assistant_text="")
+        draw_base(view, 1.0, FONTS, controls=True)
+        assert not [text for text in drawn if "都整理好了" in text], (event, drawn)
+    assert drawn[-2:] == ["整理三份报告", "√ 已完成"]
 
 
 @pytest.mark.parametrize(

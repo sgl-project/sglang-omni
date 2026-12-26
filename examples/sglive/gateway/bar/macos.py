@@ -593,6 +593,8 @@ def main() -> None:
         control_class=StatusButton,
     )
     step_button.setAlignment_(AppKit.NSTextAlignmentLeft)
+    # Rounding the corners of a button this low cuts into its first letter.
+    step_button.layer().setCornerRadius_(0)
     step_button.setHidden_(True)
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
@@ -1106,8 +1108,9 @@ def main() -> None:
                     (
                         frame.origin.x,
                         frame.origin.y,
-                        frame.size.width,
-                        frame.size.height,
+                        # Without the room the window keeps for the end button.
+                        frame.size.width - CLOSE_OVERHANG,
+                        BAR_HEIGHT,
                     ),
                     visible_frame(panel.screen() or AppKit.NSScreen.mainScreen()),
                 )
