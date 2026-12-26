@@ -62,7 +62,9 @@ PROFILES = (
     ),
     (
         r"(?i)\s*(.*/)?kimi-k3[^/]*$",
-        ModelProfile(pixel_coordinates=True, thinking_switch=False),
+        ModelProfile(
+            pixel_coordinates=True, custom_temperature=False, thinking_switch=False
+        ),
     ),
     (
         r"(?i)\s*(.*/)?gpt-6[^/]*$",

@@ -1,0 +1,1307 @@
+import SwiftUI
+import VoxtDesign
+import VoxtKit
+
+/// Selection result returned by `ActiveSpeechPickerSheet` so callers can either
+/// update the global default or perform a one-off contextual retry on a History item.
+public enum SpeechModelSelection: Equatable, Sendable {
+    case local(SpeechEngineKind)
+    case remote(accountID: String, modelID: String)
+}
+
+/// Selection result returned by `ActiveLanguagePickerSheet`.
+public enum LanguageModelSelection: Equatable, Sendable {
+    case off
+    case remote(accountID: String, modelID: String)
+}
+
+/// Layer 2: Per-account searchable model catalog curation screen (`Manage models`).
+/// Users enable 2–8 models out of a large provider catalog so Layer 3 stays calm and scannable.
+struct ProviderModelCatalogView: View {
+    @ObservedObject var model: AppModel
+    let accountID: String
+
+    @State private var search = ""
+    @State private var filter: CatalogFilter = .all
+    @State private var collapsedVendors: Set<String> = []
+    @State private var customModelDraft = ""
+    @State private var showingAddCustomModel = false
+    @Environment(\.voxtTheme) private var theme
+
+    private enum CatalogFilter: String, CaseIterable {
+        case all
+        case enabled
+        case speech
+        case language
+    }
+
+    private struct ModelEntry: Identifiable, Hashable {
+        let modelID: String
+        let supportsSpeech: Bool
+        let supportsLanguage: Bool
+        var id: String { modelID }
+
+        var vendorGroup: String {
+            if let slash = modelID.firstIndex(of: "/") {
+                return String(modelID[..<slash]).capitalized
+            }
+            return ""
+        }
+    }
+
+    private var account: ProviderAccount? {
+        model.configuredProviderAccounts.first(where: { $0.id == accountID })
+    }
+
+    private func entries(for account: ProviderAccount) -> [ModelEntry] {
+        var map: [String: (speech: Bool, language: Bool)] = [:]
+        var order: [String] = []
+        if account.supportsSpeech {
+            for m in model.suggestedSpeechModels(for: account) {
+                if map[m] == nil { order.append(m) }
+                let cur = map[m] ?? (false, false)
+                map[m] = (true, cur.language)
+            }
+        }
+        if account.supportsLanguage {
+            for m in model.suggestedLanguageModels(for: account) {
+                if map[m] == nil { order.append(m) }
+                let cur = map[m] ?? (false, false)
+                map[m] = (cur.speech, true)
+            }
+        }
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return order.compactMap { id in
+            guard let flags = map[id] else { return nil }
+            let enabled = model.isModelEnabled(id, on: account)
+            switch filter {
+            case .all: break
+            case .enabled: if !enabled { return nil }
+            case .speech: if !flags.speech { return nil }
+            case .language: if !flags.language { return nil }
+            }
+            if !q.isEmpty && !id.lowercased().contains(q) {
+                return nil
+            }
+            return ModelEntry(modelID: id, supportsSpeech: flags.speech, supportsLanguage: flags.language)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let account {
+                let items = entries(for: account)
+                let vendors = groupedVendors(for: items)
+                Form {
+                    Section {
+                        filterBar(for: account)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                            .listRowBackground(Color.clear)
+                    }
+
+                    if items.isEmpty {
+                        Section {
+                            Text(L("No matching models."))
+                                .voxtText(.callout)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    } else if vendors.count > 1 && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ForEach(vendors, id: \.name) { group in
+                            let isCollapsed = collapsedVendors.contains(group.name)
+                            Section {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        if isCollapsed {
+                                            collapsedVendors.remove(group.name)
+                                        } else {
+                                            collapsedVendors.insert(group.name)
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(verbatim: "\(group.name) (\(group.items.count))")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                        Spacer()
+                                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if !isCollapsed {
+                                    ForEach(group.items) { entry in
+                                        modelToggleRow(entry, account: account)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Section {
+                            ForEach(items) { entry in
+                                modelToggleRow(entry, account: account)
+                            }
+                        }
+                    }
+
+                    Section {
+                        if showingAddCustomModel {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $customModelDraft)
+                                    .plainInput()
+                                Button(L("Add")) {
+                                    let clean = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !clean.isEmpty else { return }
+                                    model.addCustomModelID(clean, to: account.id)
+                                    customModelDraft = ""
+                                    showingAddCustomModel = false
+                                    VoxtHaptics.success()
+                                }
+                                .buttonStyle(.voxt(.primary, size: .compact))
+                                .disabled(customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        } else {
+                            Button {
+                                showingAddCustomModel = true
+                            } label: {
+                                Label(L("Add custom model ID"), systemImage: "plus")
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+                    }
+                }
+                .voxtGroupedSurface()
+                .searchable(text: $search, prompt: Text(L("Search models…")))
+                .navigationTitle(L("Manage models"))
+                .inlineTitle()
+                .hideTabBarOnPush()
+            } else {
+                Text(L("Account not found."))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+    }
+
+    private func filterBar(for account: ProviderAccount) -> some View {
+        let enabledCount = model.enabledModelCount(for: account)
+        let choices: [CatalogFilter] = {
+            var arr: [CatalogFilter] = [.all, .enabled]
+            if account.supportsSpeech && account.supportsLanguage {
+                arr.append(.speech)
+                arr.append(.language)
+            }
+            return arr
+        }()
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: VoxtSpacing.sp2) {
+                ForEach(choices, id: \.self) { item in
+                    let active = filter == item
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { filter = item }
+                    } label: {
+                        Text(filterLabel(item, enabledCount: enabledCount))
+                            .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? theme.colors.onInk.color : theme.colors.textSecondary.color)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(active ? theme.colors.ink.color : theme.colors.control.color))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func filterLabel(_ item: CatalogFilter, enabledCount: Int) -> String {
+        switch item {
+        case .all: return L("All")
+        case .enabled: return "\(L("Enabled")) (\(enabledCount))"
+        case .speech: return L("Speech")
+        case .language: return L("Language")
+        }
+    }
+
+    private func modelToggleRow(_ entry: ModelEntry, account: ProviderAccount) -> some View {
+        Toggle(
+            isOn: Binding(
+                get: { model.isModelEnabled(entry.modelID, on: account) },
+                set: { model.setModelEnabled($0, modelID: entry.modelID, accountID: account.id) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: entry.modelID)
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                let capText: String = {
+                    switch (entry.supportsSpeech, entry.supportsLanguage) {
+                    case (true, true): return L("Speech & Language")
+                    case (true, false): return L("Speech")
+                    default: return L("Language")
+                    }
+                }()
+                Text(capText)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+    }
+
+    private func groupedVendors(for items: [ModelEntry]) -> [(name: String, items: [ModelEntry])] {
+        var order: [String] = []
+        var map: [String: [ModelEntry]] = [:]
+        for item in items {
+            let key = item.vendorGroup.isEmpty ? L("Models") : item.vendorGroup
+            if map[key] == nil { order.append(key) }
+            map[key, default: []].append(item)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+}
+
+/// Layer 3: Searchable, collapsible, pinned/recent-first Speech Model Picker Sheet.
+/// Search bar is visible at top but NOT auto-focused so 1-tap switches stay keyboard-free.
+struct ActiveSpeechPickerSheet: View {
+    @ObservedObject var model: AppModel
+    var title: String = L("Speech model")
+    var allowInheritDefault: Bool = false
+    var isInheritedSelected: Bool = false
+    var onSelectInheritDefault: (() -> Void)? = nil
+    var onSelect: ((SpeechModelSelection) -> Void)? = nil
+    var selectedSelection: SpeechModelSelection? = nil
+
+    private static let onDeviceSectionID = "__on_device__"
+
+    @State private var search = ""
+    @State private var collapsedAccountIDs: Set<String> = []
+    @State private var expandedAllAccountIDs: Set<String> = []
+    @State private var initializedCollapse = false
+    @State private var showingLongRolePicker = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var isAppleActive: Bool {
+        if allowInheritDefault && isInheritedSelected { return false }
+        if let selectedSelection {
+            if case .local(.onDevice) = selectedSelection { return true }
+            return false
+        }
+        return onSelect == nil && model.settings.speech.engine == .onDevice
+    }
+
+    private var isQwenActive: Bool {
+        if allowInheritDefault && isInheritedSelected { return false }
+        if let selectedSelection {
+            if case .local(.localANE) = selectedSelection { return true }
+            return false
+        }
+        return onSelect == nil && model.settings.speech.engine == .localANE
+    }
+
+    /// Voxt's own recognition (LocalEngines); its model is prepared in Settings, On-device.
+    private var isVoxtActive: Bool {
+        if allowInheritDefault && isInheritedSelected { return false }
+        if let selectedSelection { return selectedSelection == .local(.local) }
+        return onSelect == nil && model.settings.speech.engine == .local
+    }
+
+    private var offersVoxt: Bool { model.localReadiness.asr == .ready || model.settings.speech.engine == .local }
+
+    private var activeSlotID: String {
+        model.settings.speech.preset
+    }
+
+    private var activeModelID: String {
+        let raw = model.settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? (model.speechPreset?.defaultModel ?? "") : raw
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        TextField(L("Search models…"), text: $search)
+                            .plainInput()
+                        if !search.isEmpty {
+                            Button {
+                                search = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if allowInheritDefault && query.isEmpty {
+                    Section {
+                        Button {
+                            VoxtHaptics.selection()
+                            onSelectInheritDefault?()
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Same as default"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("Follow your primary speech model"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                if isInheritedSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(theme.colors.ink.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if query.isEmpty {
+                    let quickRefs = quickAccessRefs
+                    if !quickRefs.isEmpty {
+                        Section {
+                            ForEach(quickRefs, id: \.self) { ref in
+                                quickAccessRow(ref)
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Recent"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                // On-Device engines (collapsible just like cloud provider sections)
+                let onDeviceMatches = query.isEmpty
+                    || ["apple speech", "on-device", "offline", "qwen3-asr 1.7b", "qwen3-asr 0.6b", "qwen3", "本机", "离线", "苹果"]
+                        .contains(where: { $0.contains(query) || query.contains($0) })
+                if onDeviceMatches {
+                    let hasQwen = model.isQwenANEReady || model.settings.speech.engine == .localANE
+                    let onDeviceCount = 1 + (hasQwen ? 1 : 0) + (offersVoxt ? 1 : 0)
+                    let isOnDeviceCollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.onDeviceSectionID)
+                    Section {
+                        if query.isEmpty {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    if isOnDeviceCollapsed {
+                                        collapsedAccountIDs.remove(Self.onDeviceSectionID)
+                                    } else {
+                                        collapsedAccountIDs.insert(Self.onDeviceSectionID)
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    VoxtIconBadge("iphone", size: 22, cornerRadius: 5, bordered: true)
+                                    Text(verbatim: "\(L("On-device")) (\(onDeviceCount))")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Spacer()
+                                    Image(systemName: isOnDeviceCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("picker.provider.toggle.onDevice")
+                        }
+
+                        if !isOnDeviceCollapsed {
+                            localRow(
+                                title: L("Apple Speech"),
+                                subtitle: L("Fast streaming"),
+                                engine: .onDevice,
+                                selected: isAppleActive
+                            )
+                            if offersVoxt {
+                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), choice: model.settings.speech.localRecognition, engine: .local, selected: isVoxtActive)
+                            }
+                            if hasQwen {
+                                localRow(
+                                    title: L("Qwen3-ASR 1.7B"),
+                                    subtitle: L("Offline multilingual"),
+                                    engine: .localANE,
+                                    selected: isQwenActive
+                                )
+                            }
+                        }
+                    } header: {
+                        if !query.isEmpty {
+                            VoxtSectionHeader(L("On-device"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                // Configured remote speech accounts (collapsible when >3 accounts)
+                let accounts = model.configuredSpeechAccounts
+                ForEach(accounts) { account in
+                    if let slotID = model.speechSlotID(for: account) {
+                        let enabled = model.enabledSpeechModels(for: account)
+                        let visibleModels: [String] = {
+                            guard !query.isEmpty else { return enabled }
+                            let acctMatch = model.accountDisplayName(account).lowercased().contains(query)
+                            return acctMatch ? enabled : enabled.filter { $0.lowercased().contains(query) }
+                        }()
+                        if !visibleModels.isEmpty || (enabled.isEmpty && query.isEmpty) {
+                            let isCollapsed = query.isEmpty && collapsedAccountIDs.contains(account.id)
+                            Section {
+                                if query.isEmpty {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            if isCollapsed {
+                                                collapsedAccountIDs.remove(account.id)
+                                            } else {
+                                                collapsedAccountIDs.insert(account.id)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack {
+                                            AppFaviconView(
+                                                url: model.accountFaviconURL(account),
+                                                glyph: model.accountGlyph(account),
+                                                bundledID: account.providerID == "custom" ? nil : account.providerID,
+                                                size: 22,
+                                                cornerRadius: 5
+                                            )
+                                            Text(verbatim: "\(model.accountDisplayName(account)) (\(max(visibleModels.count, 1)))")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundStyle(theme.colors.textPrimary.color)
+                                            Spacer()
+                                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("picker.provider.toggle.\(account.id)")
+                                }
+
+                                if !isCollapsed {
+                                    if visibleModels.isEmpty {
+                                        remoteSpeechRow(account: account, slotID: slotID, modelID: "")
+                                    } else {
+                                        let showAll = !query.isEmpty || expandedAllAccountIDs.contains(account.id) || visibleModels.count <= 6
+                                        let slice = showAll ? visibleModels : Array(visibleModels.prefix(5))
+                                        ForEach(slice, id: \.self) { m in
+                                            remoteSpeechRow(account: account, slotID: slotID, modelID: m)
+                                        }
+                                        if !showAll {
+                                            Button {
+                                                expandedAllAccountIDs.insert(account.id)
+                                            } label: {
+                                                Text(L("Show all (%d)", visibleModels.count))
+                                                    .voxtText(.caption)
+                                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                            }
+                                        }
+                                    }
+                                }
+                            } header: {
+                                if !query.isEmpty {
+                                    VoxtSectionHeader(model.accountDisplayName(account))
+                                        .textCase(nil)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Cursor-style search breakthrough for non-enabled catalog matches
+                if !query.isEmpty {
+                    let extras = hiddenSpeechMatches
+                    if !extras.isEmpty {
+                        Section {
+                            ForEach(extras, id: \.refKey) { item in
+                                Button {
+                                    model.setModelEnabled(true, modelID: item.modelID, accountID: item.account.id)
+                                    selectRemote(account: item.account, modelID: item.modelID)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(verbatim: item.modelID)
+                                                .voxtText(.body)
+                                                .foregroundStyle(theme.colors.textPrimary.color)
+                                            Text(verbatim: model.accountDisplayName(item.account))
+                                                .voxtText(.caption)
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        Spacer()
+                                        Text(L("Use"))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(theme.colors.control.color))
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Also available in your providers"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                if onSelect == nil && !allowInheritDefault && query.isEmpty {
+                    Section {
+                        Button {
+                            VoxtHaptics.selection()
+                            showingLongRolePicker = true
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Long recordings"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("Optional model for in-app sessions"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                Text(model.speechLongOverrideLabel)
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("picker.speech.longRole")
+                    } header: {
+                        VoxtSectionHeader(L("By scenario"))
+                            .textCase(nil)
+                    }
+                }
+            }
+            .voxtGroupedSurface()
+            .navigationTitle(title)
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Done")) { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showingLongRolePicker) {
+                let currentLong: SpeechModelSelection? = model.settings.speechLongOverride.map { ov in
+                    if ov.engine == .local { return .local(.local) }
+                    if ov.engine != .remote {
+                        return .local(ov.engine == .localANE ? .localANE : ov.localModel == .qwen3ASR17BANE ? .localANE : .onDevice)
+                    }
+                    return .remote(accountID: ov.accountID, modelID: ov.model)
+                }
+                ActiveSpeechPickerSheet(
+                    model: model,
+                    title: L("Long recordings"),
+                    allowInheritDefault: true,
+                    isInheritedSelected: model.settings.speechLongOverride == nil,
+                    onSelectInheritDefault: {
+                        model.setSpeechLongOverride(nil)
+                    },
+                    onSelect: { selection in
+                        model.setSpeechLongOverride(selection)
+                    },
+                    selectedSelection: currentLong
+                )
+                .voxtThemed()
+            }
+            .onAppear {
+                guard !initializedCollapse else { return }
+                initializedCollapse = true
+                let accounts = model.configuredSpeechAccounts
+                if accounts.count > 3 {
+                    let selectedRemoteAccountID: String? = {
+                        if case .remote(let acctID, _) = selectedSelection { return acctID }
+                        return nil
+                    }()
+                    let selectedIsLocal: Bool = {
+                        if allowInheritDefault && isInheritedSelected { return false }
+                        if case .local = selectedSelection { return true }
+                        return selectedSelection == nil && (isAppleActive || isQwenActive || isVoxtActive)
+                    }()
+                    if !selectedIsLocal {
+                        collapsedAccountIDs.insert(Self.onDeviceSectionID)
+                    }
+                    for acct in accounts {
+                        let keepExpanded: Bool
+                        if let selectedRemoteAccountID {
+                            keepExpanded = (acct.id == selectedRemoteAccountID)
+                        } else if selectedIsLocal || (allowInheritDefault && isInheritedSelected) {
+                            keepExpanded = false
+                        } else {
+                            keepExpanded = (model.speechSlotID(for: acct) == activeSlotID)
+                        }
+                        if !keepExpanded {
+                            collapsedAccountIDs.insert(acct.id)
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var quickAccessRefs: [String] {
+        var refs: [String] = []
+        for r in model.settings.recentSpeechModels {
+            if !refs.contains(r) { refs.append(r) }
+            if refs.count >= 4 { break }
+        }
+        return refs.filter { ref in
+            if ref == "local::onDevice" { return true }
+            if ref == "local::localANE" { return model.isQwenANEReady }
+            if ref == "local::local" { return offersVoxt }
+            guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
+            return model.configuredSpeechAccounts.contains(where: { $0.id == parsed.accountID })
+        }
+    }
+
+    @ViewBuilder
+    private func quickAccessRow(_ ref: String) -> some View {
+        if ref == "local::onDevice" {
+            localRow(title: L("Apple Speech"), subtitle: L("On-device"), engine: .onDevice, selected: isAppleActive)
+        } else if ref == "local::local" {
+            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-device"), engine: .local, selected: isVoxtActive)
+        } else if ref == "local::localANE" {
+            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-device"), engine: .localANE, selected: isQwenActive)
+        } else if let parsed = AppModel.parseModelRefKey(ref),
+                  let account = model.configuredSpeechAccounts.first(where: { $0.id == parsed.accountID }),
+                  let slotID = model.speechSlotID(for: account) {
+            remoteSpeechRow(account: account, slotID: slotID, modelID: parsed.modelID, showAccountSubtitle: true)
+        }
+    }
+
+    private func localRow(title: String, subtitle: String, choice: LocalRecognitionChoice? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
+        Button {
+            VoxtHaptics.selection()
+            if let onSelect {
+                onSelect(.local(engine))
+            } else {
+                model.activateLocalSpeech(engine)
+            }
+            dismiss()
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                VoxtIconBadge("iphone", size: 26, cornerRadius: 6, bordered: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Group {
+                        if let choice {
+                            LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        } else {
+                            Text(subtitle)
+                        }
+                    }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func remoteSpeechRow(account: ProviderAccount, slotID: String, modelID: String, showAccountSubtitle: Bool = false) -> some View {
+        let selected: Bool = {
+            if allowInheritDefault && isInheritedSelected { return false }
+            if let selectedSelection {
+                if case .remote(let selAcct, let selModel) = selectedSelection {
+                    return selAcct == account.id && (modelID.isEmpty || selModel == modelID)
+                }
+                return false
+            }
+            return onSelect == nil
+                && model.settings.speech.engine == .remote
+                && activeSlotID == slotID
+                && (modelID.isEmpty || activeModelID == modelID)
+        }()
+        return Button {
+            selectRemote(account: account, modelID: modelID)
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                AppFaviconView(
+                    url: model.accountFaviconURL(account),
+                    glyph: model.accountGlyph(account),
+                    bundledID: account.providerID == "custom" ? nil : account.providerID,
+                    size: 26,
+                    cornerRadius: 6
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: modelID.isEmpty ? model.accountDisplayName(account) : modelID)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showAccountSubtitle {
+                        Text(verbatim: model.accountDisplayName(account))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectRemote(account: ProviderAccount, modelID: String) {
+        VoxtHaptics.selection()
+        if let onSelect {
+            onSelect(.remote(accountID: account.id, modelID: modelID))
+        } else {
+            model.activateSpeechModel(account: account, model: modelID)
+        }
+        dismiss()
+    }
+
+    private var hiddenSpeechMatches: [(account: ProviderAccount, modelID: String, refKey: String)] {
+        var out: [(ProviderAccount, String, String)] = []
+        for account in model.configuredSpeechAccounts {
+            let enabledSet = Set(model.enabledSpeechModels(for: account))
+            for m in model.suggestedSpeechModels(for: account) where !enabledSet.contains(m) {
+                if m.lowercased().contains(query) {
+                    out.append((account, m, AppModel.modelRefKey(accountID: account.id, modelID: m)))
+                }
+            }
+        }
+        return Array(out.prefix(8))
+    }
+}
+
+/// Layer 3: Searchable, collapsible, pinned/recent-first Language Model Picker Sheet.
+struct ActiveLanguagePickerSheet: View {
+    @ObservedObject var model: AppModel
+    var title: String = L("Language model")
+    var allowOff: Bool = true
+    var allowInheritDefault: Bool = false
+    var isInheritedSelected: Bool = false
+    var onSelectInheritDefault: (() -> Void)? = nil
+    var onSelect: ((LanguageModelSelection) -> Void)? = nil
+    var selectedSelection: LanguageModelSelection? = nil
+
+    @State private var search = ""
+    @State private var collapsedAccountIDs: Set<String> = []
+    @State private var expandedAllAccountIDs: Set<String> = []
+    @State private var initializedCollapse = false
+    @State private var showingSummaryRolePicker = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var isOffSelected: Bool {
+        if allowInheritDefault && isInheritedSelected { return false }
+        if let selectedSelection {
+            if case .off = selectedSelection { return true }
+            return false
+        }
+        return onSelect == nil && !model.settings.transcribe.cleanup
+    }
+
+    private var activeSlotID: String {
+        model.settings.languageModel.preset
+    }
+
+    private var activeModelID: String {
+        let raw = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? (model.preset?.defaultModel ?? "") : raw
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        TextField(L("Search models…"), text: $search)
+                            .plainInput()
+                        if !search.isEmpty {
+                            Button {
+                                search = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if allowInheritDefault && query.isEmpty {
+                    Section {
+                        Button {
+                            VoxtHaptics.selection()
+                            onSelectInheritDefault?()
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Same as default"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("Follow your primary language model"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                if isInheritedSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(theme.colors.ink.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if allowOff && query.isEmpty {
+                    Section {
+                        Button {
+                            VoxtHaptics.selection()
+                            if let onSelect {
+                                onSelect(.off)
+                            } else {
+                                model.settings.transcribe.cleanup = false
+                                model.saveNow()
+                            }
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Off (raw transcript)"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("Keep speech recognition output without AI cleanup"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                if isOffSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(theme.colors.ink.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // dictation recognised by Voxt's own model is cleaned up on the iPhone only; the cloud rows are for the rest
+                if onSelect == nil && !allowInheritDefault && LocalEngines.available && model.settings.speech.engine == .local {
+                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+                    if !choices.isEmpty {
+                        Section {
+                            ForEach(choices, id: \.self) { localCleanupRow($0) }
+                        } header: {
+                            VoxtSectionHeader(L("On-device"))
+                                .textCase(nil)
+                        } footer: {
+                            Text(LocalModelStatus.preparation + "\n"
+                                + L("Dictation uses the on-device model. Everything else uses the cloud model below."))
+                        }
+                    }
+                }
+
+                if query.isEmpty {
+                    let quickRefs = quickAccessRefs
+                    if !quickRefs.isEmpty {
+                        Section {
+                            ForEach(quickRefs, id: \.self) { ref in
+                                if let parsed = AppModel.parseModelRefKey(ref),
+                                   let account = model.configuredLanguageAccounts.first(where: { $0.id == parsed.accountID }),
+                                   let slotID = model.llmSlotID(for: account) {
+                                    remoteLanguageRow(account: account, slotID: slotID, modelID: parsed.modelID, showAccountSubtitle: true)
+                                }
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Recent"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                let accounts = model.configuredLanguageAccounts
+                if accounts.isEmpty {
+                    Section {
+                        VStack(spacing: VoxtSpacing.sp3) {
+                            VoxtEmptyState(symbol: "cpu", title: L("No language providers configured yet"))
+                            NavigationLink {
+                                ProvidersHubView(model: model)
+                            } label: {
+                                Text(L("Add provider account"))
+                            }
+                            .buttonStyle(.voxt(.primary, size: .compact))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, VoxtSpacing.sp2)
+                        .listRowBackground(Color.clear)
+                    }
+                } else {
+                    ForEach(accounts) { account in
+                        if let slotID = model.llmSlotID(for: account) {
+                            let enabled = model.enabledLanguageModels(for: account)
+                            let visibleModels: [String] = {
+                                guard !query.isEmpty else { return enabled }
+                                let acctMatch = model.accountDisplayName(account).lowercased().contains(query)
+                                return acctMatch ? enabled : enabled.filter { $0.lowercased().contains(query) }
+                            }()
+                            if !visibleModels.isEmpty || (enabled.isEmpty && query.isEmpty) {
+                                let isCollapsed = query.isEmpty && collapsedAccountIDs.contains(account.id)
+                                Section {
+                                    if query.isEmpty {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                if isCollapsed {
+                                                    collapsedAccountIDs.remove(account.id)
+                                                } else {
+                                                    collapsedAccountIDs.insert(account.id)
+                                                }
+                                            }
+                                        } label: {
+                                            HStack {
+                                                AppFaviconView(
+                                                    url: model.accountFaviconURL(account),
+                                                    glyph: model.accountGlyph(account),
+                                                    bundledID: account.providerID == "custom" ? nil : account.providerID,
+                                                    size: 22,
+                                                    cornerRadius: 5
+                                                )
+                                                Text(verbatim: "\(model.accountDisplayName(account)) (\(max(visibleModels.count, 1)))")
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                                Spacer()
+                                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("picker.provider.toggle.\(account.id)")
+                                    }
+
+                                    if !isCollapsed {
+                                        if visibleModels.isEmpty {
+                                            remoteLanguageRow(account: account, slotID: slotID, modelID: "")
+                                        } else {
+                                            let showAll = !query.isEmpty || expandedAllAccountIDs.contains(account.id) || visibleModels.count <= 6
+                                            let slice = showAll ? visibleModels : Array(visibleModels.prefix(5))
+                                            ForEach(slice, id: \.self) { m in
+                                                remoteLanguageRow(account: account, slotID: slotID, modelID: m)
+                                            }
+                                            if !showAll {
+                                                Button {
+                                                    expandedAllAccountIDs.insert(account.id)
+                                                } label: {
+                                                    Text(L("Show all (%d)", visibleModels.count))
+                                                        .voxtText(.caption)
+                                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } header: {
+                                    if !query.isEmpty {
+                                        VoxtSectionHeader(model.accountDisplayName(account))
+                                            .textCase(nil)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !query.isEmpty {
+                    let extras = hiddenLanguageMatches
+                    if !extras.isEmpty {
+                        Section {
+                            ForEach(extras, id: \.refKey) { item in
+                                Button {
+                                    model.setModelEnabled(true, modelID: item.modelID, accountID: item.account.id)
+                                    selectRemote(account: item.account, modelID: item.modelID)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(verbatim: item.modelID)
+                                                .voxtText(.body)
+                                                .foregroundStyle(theme.colors.textPrimary.color)
+                                            Text(verbatim: model.accountDisplayName(item.account))
+                                                .voxtText(.caption)
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        Spacer()
+                                        Text(L("Use"))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(theme.colors.control.color))
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Also available in your providers"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                if onSelect == nil && !allowInheritDefault && query.isEmpty {
+                    Section {
+                        Button {
+                            VoxtHaptics.selection()
+                            showingSummaryRolePicker = true
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Meeting summaries"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("Optional model for summaries and follow-up"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                Text(model.summaryLLMOverrideLabel)
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("picker.language.summaryRole")
+                    } header: {
+                        VoxtSectionHeader(L("By scenario"))
+                            .textCase(nil)
+                    }
+                }
+            }
+            .voxtGroupedSurface()
+            .navigationTitle(title)
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Done")) { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showingSummaryRolePicker) {
+                let currentSummary: LanguageModelSelection? = model.settings.summaryLLMOverride.map {
+                    .remote(accountID: $0.accountID, modelID: $0.model)
+                }
+                ActiveLanguagePickerSheet(
+                    model: model,
+                    title: L("Meeting summaries"),
+                    allowOff: false,
+                    allowInheritDefault: true,
+                    isInheritedSelected: model.settings.summaryLLMOverride == nil,
+                    onSelectInheritDefault: {
+                        model.setSummaryLLMOverride(nil)
+                    },
+                    onSelect: { selection in
+                        model.setSummaryLLMOverride(selection)
+                    },
+                    selectedSelection: currentSummary
+                )
+                .voxtThemed()
+            }
+            .onAppear {
+                guard !initializedCollapse else { return }
+                initializedCollapse = true
+                let accounts = model.configuredLanguageAccounts
+                if accounts.count > 3 {
+                    let selectedRemoteAccountID: String? = {
+                        if case .remote(let acctID, _) = selectedSelection { return acctID }
+                        return nil
+                    }()
+                    for acct in accounts {
+                        let keepExpanded: Bool
+                        if let selectedRemoteAccountID {
+                            keepExpanded = (acct.id == selectedRemoteAccountID)
+                        } else if isOffSelected || (allowInheritDefault && isInheritedSelected) {
+                            keepExpanded = false
+                        } else {
+                            keepExpanded = (model.llmSlotID(for: acct) == activeSlotID)
+                        }
+                        if !keepExpanded {
+                            collapsedAccountIDs.insert(acct.id)
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var quickAccessRefs: [String] {
+        var refs: [String] = []
+        for r in model.settings.recentLanguageModels {
+            if !refs.contains(r) { refs.append(r) }
+            if refs.count >= 4 { break }
+        }
+        return refs.filter { ref in
+            guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
+            return model.configuredLanguageAccounts.contains(where: { $0.id == parsed.accountID })
+        }
+    }
+
+    private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {
+        Button {
+            VoxtHaptics.selection()
+            model.cleanUpDictation(with: choice)
+            dismiss()
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                VoxtIconBadge("iphone", size: 26, cornerRadius: 6, bordered: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: choice.name)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Group {
+                        LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        if !choice.runs() { Text(L("Not supported on this iPhone")) }
+                    }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                Spacer()
+                if model.activeLocalCleanup == choice {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!choice.runs())
+        .accessibilityIdentifier("picker.language.\(choice.rawValue)")
+    }
+
+    private func remoteLanguageRow(account: ProviderAccount, slotID: String, modelID: String, showAccountSubtitle: Bool = false) -> some View {
+        let selected: Bool = {
+            if allowInheritDefault && isInheritedSelected { return false }
+            if let selectedSelection {
+                if case .remote(let selAcct, let selModel) = selectedSelection {
+                    return selAcct == account.id && (modelID.isEmpty || selModel == modelID)
+                }
+                return false
+            }
+            return onSelect == nil
+                && model.settings.transcribe.cleanup
+                && activeSlotID == slotID
+                && (modelID.isEmpty || activeModelID == modelID)
+        }()
+        return Button {
+            selectRemote(account: account, modelID: modelID)
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                AppFaviconView(
+                    url: model.accountFaviconURL(account),
+                    glyph: model.accountGlyph(account),
+                    bundledID: account.providerID == "custom" ? nil : account.providerID,
+                    size: 26,
+                    cornerRadius: 6
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: modelID.isEmpty ? model.accountDisplayName(account) : modelID)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showAccountSubtitle {
+                        Text(verbatim: model.accountDisplayName(account))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectRemote(account: ProviderAccount, modelID: String) {
+        VoxtHaptics.selection()
+        if let onSelect {
+            onSelect(.remote(accountID: account.id, modelID: modelID))
+        } else {
+            model.activateLanguageModel(account: account, model: modelID)
+        }
+        dismiss()
+    }
+
+    private var hiddenLanguageMatches: [(account: ProviderAccount, modelID: String, refKey: String)] {
+        var out: [(ProviderAccount, String, String)] = []
+        for account in model.configuredLanguageAccounts {
+            let enabledSet = Set(model.enabledLanguageModels(for: account))
+            for m in model.suggestedLanguageModels(for: account) where !enabledSet.contains(m) {
+                if m.lowercased().contains(query) {
+                    out.append((account, m, AppModel.modelRefKey(accountID: account.id, modelID: m)))
+                }
+            }
+        }
+        return Array(out.prefix(8))
+    }
+}

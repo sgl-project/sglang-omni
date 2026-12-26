@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -131,6 +131,10 @@
         {
           "code": "openai gpt-4.1-mini",
           "label": "OpenAI · gpt-4.1-mini"
+        },
+        {
+          "code": "openai gpt-4.1-nano",
+          "label": "OpenAI · gpt-4.1-nano"
         },
         {
           "code": "openai gpt-4.1",

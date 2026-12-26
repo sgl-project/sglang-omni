@@ -67,7 +67,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		{i18n.PlatformFor(translator, "Anywhere on the Mac", "Anywhere in Windows"), []sheetRowViewState{
 			{first(features.Transcribe.Hotkeys), translator.T("Transcribe")},
 			{first(features.Translate.Hotkeys), translator.T("Translate")},
-			{first(features.Rewrite.Hotkeys), translator.X("voice feature", "Ask")},
+			{first(features.Rewrite.Hotkeys), translator.T("Rewrite")},
 			{uitext.HotkeyGlyphs(features.PasteLast.Keys), translator.T("Paste the last result")},
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
