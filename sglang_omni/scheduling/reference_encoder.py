@@ -280,22 +280,9 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 logger.exception("reference encode batch worker: drain failed")
                 continue
             if batch:
-                try:
-                    results: list[ArtifactT | BaseException] = self.encode_batch(
-                        [item for item, _ in batch]
-                    )
-                except BaseException as exc:
-                    logger.exception("reference encode batch worker: encode failed")
-                    results = [exc] * len(batch)
-                for (_, future), outcome in zip(batch, results):
-                    if future.cancelled():
-                        continue
-                    else:
-                        pass
-                    if isinstance(outcome, BaseException):
-                        future.set_exception(fresh_exception(outcome))
-                    else:
-                        future.set_result(outcome)
+                self.complete_batch(batch)
+                # note (shichangs): the next drain can block indefinitely while the futures still own the raw artifacts.
+                del batch
             else:
                 pass
             if stopping:
@@ -303,6 +290,22 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 return
             else:
                 pass
+
+    def complete_batch(
+        self, batch: list[tuple[InputT, concurrent.futures.Future[ArtifactT]]]
+    ) -> None:
+        try:
+            results = self.encode_batch([item for item, _ in batch])
+        except BaseException as exc:
+            logger.exception("reference encode batch worker: encode failed")
+            results = [exc] * len(batch)
+        for (_, future), outcome in zip(batch, results):
+            if future.cancelled():
+                continue
+            elif isinstance(outcome, BaseException):
+                future.set_exception(fresh_exception(outcome))
+            else:
+                future.set_result(outcome)
 
     def drain_pending_on_shutdown(self) -> None:
         """Fail queued waiters instead of leaving them to time out."""
