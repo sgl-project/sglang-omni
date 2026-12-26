@@ -35,7 +35,9 @@ SHORT_ENCODER_STEP_FRAMES = 40
 CORPUS = "XXXXRT/qwen3-asr-test-corpus"
 CORPUS_REVISION = "f9feac766b68130358bc889d97d61cfb58fa3702"
 LENGTH_BUCKETS_SECONDS = ((0, 5), (5, 10), (10, 20), (20, 32), (32, 100))
-MOSS_PROMPT = "Transcribe the audio as plain text without timestamps or speaker labels."
+# note (XXXXRT): one of the model's official prompts. Asked for plain text, MOSS sometimes translates a recording that mixes languages or is longer than its encoder takes at once, or stops after a few words.
+MOSS_PROMPT = "转录为文本，使用 [S01] [S02] [S03]等说话人标签。"
+MOSS_TAG = re.compile(r"\[(?:\d+\.\d+|S\d+)\]")
 
 
 @dataclass(kw_only=True)
@@ -179,7 +181,8 @@ class Recognizer:
         self.is_moss = settings["model"] == "moss-transcribe-diarize"
         self.cache_length: int = settings["cache_length"]
         self.encoder_windows: int = settings["encoder_windows"]
-        if sys.platform == "win32":
+        system = "windows" if sys.platform == "win32" else "linux"
+        if system == "windows":
             load_windows_backend()
         # note (XXXXRT): only a CUDA graph makes a fixed length faster than the exact one. Older programs have no fixed lengths.
         fixed_rows: list[int] = []
@@ -199,7 +202,7 @@ class Recognizer:
         # note (XXXXRT): a method does not keep the program it came from alive.
         self.programs: list[Program] = [
             runtime.load_program(
-                folder / f"{name}.pte", data_path=folder / f"{name}.ptd"
+                folder / system / f"{name}.pte", data_path=folder / f"{name}.ptd"
             )
             for name in ("encoder", "decoder")
         ]
@@ -523,6 +526,8 @@ class Recognizer:
             [token for token in tokens if token not in self.stop_token_ids],
             skip_special_tokens=False,
         )
+        if self.is_moss:
+            text = MOSS_TAG.sub(" ", text)
         return Transcription(
             text=" ".join(text.split("<asr_text>")[-1].split()),
             encode_ms=1e3 * (encoded - started),
