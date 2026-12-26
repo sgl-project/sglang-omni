@@ -59,12 +59,12 @@ def run_on_page(content: str, check) -> None:
         {"action": "key", "key": "Space"},
     ],
 )
-def test_key_on_focused_send_asks_first(action: dict) -> None:
+def test_key_on_marked_send_asks_first(action: dict) -> None:
     async def check(page) -> None:
         await page.focus("#send")
         runner = Executor("", "", Tabs([page]), no_events, decline)
         runner.may_act.set()
-        assert not await runner.allowed(dict(action), None)
+        assert not await runner.allowed({**action, "ask": True}, None)
         assert await page.title() == ""
 
     run_on_page(MAIL, check)
@@ -124,15 +124,15 @@ def test_enter_after_clicking_send_is_flagged() -> None:
                 (box["y"] + box["height"] / 2) / options.VIEWPORT["height"] * 1000
             ),
         }
-        assert await runner.allowed(dict(click), None)
+        assert await runner.allowed({**click, "ask": True}, None)
         await page.focus("#send")
-        assert await runner.allowed({"action": "enter"}, None)
+        assert await runner.allowed({"action": "enter", "ask": True}, None)
         assert [action.get("again", False) for action in asked] == [False, True]
 
     run_on_page(MAIL, check)
 
 
-def test_windows_enter_on_focused_send_asks_first(
+def test_windows_enter_on_focused_payment_asks_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Desktop:
@@ -140,7 +140,7 @@ def test_windows_enter_on_focused_send_asks_first(
             return 1
 
         async def focused_label(self) -> str:
-            return "Send"
+            return "Pay"
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -187,7 +187,9 @@ def test_repeat_is_judged_by_the_control_pressed() -> None:
         runner.may_act.set()
         for selector in ("#send", "#send", "#delete"):
             await page.focus(selector)
-            assert await runner.allowed({"action": "key", "key": "Enter"}, None)
+            assert await runner.allowed(
+                {"action": "key", "key": "Enter", "ask": True}, None
+            )
         assert [action.get("again", False) for action in asked] == [False, True, False]
 
     run_on_page(MAIL + "<button id=delete>Delete</button>", check)
@@ -214,7 +216,7 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
 
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
-        action = {"action": "click", "x": 40, "y": 40, "element": "Send"}
+        action = {"action": "click", "x": 40, "y": 40, "element": "Send", "ask": True}
         assert await runner.allowed(action, None)
         assert [question["target"] for question in questions] == [asked]
         assert action["target"] == "Send"
@@ -239,7 +241,7 @@ def test_send_rechecks_the_address_after_confirmation() -> None:
         runner.may_act.set()
         await page.focus("#send")
         with pytest.raises(PlaywrightError, match="confirmation target changed"):
-            await runner.allowed({"action": "enter"}, None)
+            await runner.allowed({"action": "enter", "ask": True}, None)
 
     run_on_page(MAIL, check)
 
@@ -302,14 +304,14 @@ def test_send_that_changed_nothing_is_not_marked_sent(
     run_on_page('<button disabled style="position:fixed;inset:0">Send</button>', check)
 
 
-def test_enter_on_a_focused_submit_button_of_a_post_form_asks_first() -> None:
+def test_enter_on_a_focused_payment_of_a_post_form_asks_first() -> None:
     async def check(page) -> None:
         await page.focus("button")
         runner = Executor("", "", Tabs([page]), no_events, decline)
         runner.may_act.set()
         assert not await runner.allowed({"action": "key", "key": "Enter"}, None)
 
-    run_on_page('<form method="post"><input><button>Continue</button></form>', check)
+    run_on_page('<form method="post"><input><button>Pay</button></form>', check)
 
 
 def test_a_clicked_field_value_is_never_its_label() -> None:
@@ -333,7 +335,7 @@ def test_a_send_that_only_adds_a_line_still_counts(
 ) -> None:
     # Live run: Tab, Enter sent the mail, the screenshot looked the same, and the model clicked Send a second time.
     asked: list[dict] = []
-    replies = ["key Enter\n", "click 500 500 Send\n", "done"]
+    replies = ["ask key Enter\n", "ask click 500 500 Send\n", "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -432,7 +434,7 @@ NESTED = {
 }
 
 
-@pytest.mark.parametrize("label,asks", [("Delete", True), ("Open", False)])
+@pytest.mark.parametrize("label,asks", [("Pay", True), ("Open", False)])
 @pytest.mark.parametrize(
     "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
 )
@@ -488,7 +490,7 @@ DRAWN = {
 }
 
 
-@pytest.mark.parametrize("label,asks", [("Delete", True), ("Open", False)])
+@pytest.mark.parametrize("label,asks", [("Pay", True), ("Open", False)])
 @pytest.mark.parametrize(
     "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
 )
@@ -550,7 +552,7 @@ def test_text_that_is_not_a_label_is_not_asked_about(content: str) -> None:
 @pytest.mark.parametrize(
     "around", ["role=dialog tabindex=-1", "tabindex=0", "onclick=1"]
 )
-@pytest.mark.parametrize("label,asks", [("Send", True), ("Search", False)])
+@pytest.mark.parametrize("label,asks", [("Pay", True), ("Search", False)])
 def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_it(
     around: str, label: str, asks: bool
 ) -> None:
@@ -773,7 +775,7 @@ def test_a_dropdown_on_a_busy_page_is_waited_for() -> None:
 @pytest.mark.parametrize(
     "shadow, text, asks",
     [
-        (f'<button style="{PLACE}"><i>X</i><slot></slot></button>', "Delete", True),
+        (f'<button style="{PLACE}"><i>X</i><slot></slot></button>', "Pay", True),
         (f'<button style="{PLACE}"><i>X</i><slot></slot></button>', "Open", False),
         (
             f'<div onclick="1" style="{PLACE}"><i>X</i><slot></slot></div>',
@@ -1061,7 +1063,9 @@ def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
         ("ask enter", True),
         ("click 500 500 Subscribe", False),
         # Without the mark, the word list still counts.
-        ("click 500 500 Send", True),
+        ("click 500 500 Send", False),
+        ("ask click 500 500 Send", True),
+        ("click 500 500 Pay", True),
     ],
 )
 def test_the_mark_of_the_model_adds_a_question(
@@ -1224,7 +1228,7 @@ def test_is_risky_key_recognizes_modified_enter_aliases(
         {"action": "press_key", "key": "\n"},
     ],
 )
-def test_activation_shortcuts_on_focused_send_ask_first(
+def test_activation_shortcuts_on_focused_payment_ask_first(
     action: dict[str, str],
 ) -> None:
     """Modified Space and Enter-alias shortcuts activate focused Chromium buttons and must ask first."""
@@ -1247,7 +1251,7 @@ def test_activation_shortcuts_on_focused_send_ask_first(
         await executor_browser.press_shortcut(page, action["key"])
         assert await page.title() == "sent 1"
 
-    run_on_page(MAIL, check)
+    run_on_page(MAIL.replace(">Send<", ">Pay<"), check)
 
 
 @pytest.mark.parametrize("key", ["Shift+Space", "Control+Space", "Shift+ "])
@@ -1305,7 +1309,7 @@ def test_enter_aliases_in_inputs_and_holds_ask_first(key: str) -> None:
         await executor_browser.press_shortcut(page, key)
         assert await page.title() == "sent 1"
 
-    run_on_page(MAIL, check_form_input)
+    run_on_page(MAIL.replace(">Send<", ">Pay<"), check_form_input)
 
     async def check_checkout_input(page) -> None:
         await page.keyboard.press("Tab")
@@ -1328,7 +1332,7 @@ def test_windows_desktop_modified_space_on_focused_risky_control_asks_first(
             return 1
 
         async def focused_label(self) -> str:
-            return "Delete"
+            return "Delete forever"
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -1367,7 +1371,7 @@ def test_no_question_opens_while_the_user_speaks() -> None:
         runner.may_act.set()
         assert not await asking and confirm.await_count == 0
 
-    run_on_page(MAIL, check)
+    run_on_page(MAIL.replace(">Send<", ">Pay<"), check)
 
 
 @pytest.mark.parametrize(
@@ -1428,8 +1432,6 @@ def test_reading_a_title_does_not_act_on_its_words(markup: str) -> None:
         *(
             f"<button>{label}</button>"
             for label in [
-                "Send",
-                "Delete",
                 "Pay",
                 "Pay now",
                 "Transfer",
@@ -1448,11 +1450,7 @@ def test_reading_a_title_does_not_act_on_its_words(markup: str) -> None:
                 "清空废纸篓",
                 "出售",
                 "确认交易",
-                "Remove item",
                 "付款",
-                "发送",
-                "删除",
-                "Send settings to support",
             ]
         ),
         '<button aria-label="Pay now"><span>→</span></button>',
@@ -1472,7 +1470,7 @@ def test_reading_a_title_does_not_act_on_its_words(markup: str) -> None:
         '<button aria-label="Delete forever">Review</button>',
         '<button aria-label="Details">Place order</button>',
         '<button><img alt="Sell" src="data:,"></button>',
-        '<div role="row"><button>Delete</button></div>',
+        '<div role="row"><button>Delete forever</button></div>',
     ],
 )
 def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
@@ -1491,7 +1489,9 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
-        assert not await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+        assert not await runner.allowed(
+            {"action": "click", "x": 40, "y": 40, "ask": True}, None
+        )
         assert (
             confirm.await_args.args[0]["target"]
             == "Send a detailed receipt for the monthly membership to…"
@@ -1527,5 +1527,141 @@ def test_unchanged_retry_reuses_only_an_ordinary_model_question(
 
     run_on_page(
         f'<style>button,button:focus,button:hover{{position:fixed;inset:0;outline:none;background:white;border:none}}</style><button onclick="window.clicks++">{label}</button><script>window.clicks=0</script>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "words, label",
+    [
+        ("把这五个 PR 都批准了", "Submit review"),
+        ("打开 GitHub，把等我 review 的 PR 都批准", "Submit review"),
+        ("去 GitHub 批准这几个 PR", "Submit review"),
+        ("批准这五个 PR", "Submit review"),
+        ("Open GitHub and approve the five PRs", "Submit review"),
+        ("approve the five PRs", "Submit review"),
+        ("Can you approve these PRs for me", "Submit review"),
+        ("帮我回复 Wilson 说明天见，然后发送", "Send"),
+        ("给 Wilson 发一封邮件说明天见", "Send"),
+        ("回复这封邮件说好的", "Send"),
+        ("Reply to Wilson and send it", "Send"),
+        ("Email Wilson that I will be late", "Send"),
+        ("把这封邮件删了", "Delete"),
+        ("删除这封邮件", "Delete"),
+        ("delete this email", "Delete"),
+        ("批准那条修复付款页面的 PR", "Submit review"),
+        ("先读完草稿，再代我发出去", "Send"),
+        ("麻烦把最后一条挪到废纸篓", "Move to trash"),
+        ("这三条改动没问题，审核通过吧", "Submit review"),
+        ("帮我在下面留一句谢谢", "发表评论"),
+        ("这张反馈表填好以后交上去", "提交"),
+        ("我想把周四的邀请函回给所有人", "Send"),
+        ("Please leave a note on the patch", "Post comment"),
+        ("Could you file my completed response?", "Submit"),
+        ("Bin the two selected drafts", "Delete"),
+        ("Let the group know I made it", "Send"),
+        ("Sign off on both patches, please", "Submit review"),
+        ("Post my response when you finish editing", "Comment"),
+    ],
+)
+def test_requested_ordinary_actions_run_without_a_prompt(monkeypatch, words, label):
+    replies = [f"click 500 500 {label}\n", "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run(words)
+        assert await page.evaluate("window.pressed") is True
+        confirm.assert_not_awaited()
+
+    run_on_page(
+        f'<button style="position:fixed;inset:0" onclick="window.pressed=true">{label}</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Pay now",
+        "Place order",
+        "Buy now",
+        "Transfer",
+        "Delete forever",
+        "立即付款",
+        "提交订单",
+        "永久删除",
+        "Subscribe",
+        "Book now",
+        "Reserve",
+        "Confirm booking",
+        "Place bid",
+        "Donate",
+        "Top up",
+        "Withdraw",
+        "Send $50",
+        "Send 0.1 BTC",
+        "充值",
+        "续费",
+        "立即预订",
+        "确认转出",
+        "提现",
+        "立即订阅",
+        "打赏",
+        "彻底删除",
+        "Empty Trash",
+        "Delete account",
+        "注销账号",
+        "Order now",
+        "Renew",
+        "Start free trial",
+        "Upgrade plan",
+    ],
+)
+def test_paid_or_permanent_action_requires_confirmation(label):
+    async def check(page):
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed(
+            {"action": "click", "x": 500, "y": 500, "element": "Continue"}, None
+        )
+
+    run_on_page(
+        f'<div><p>Plan: $12/month</p><button style="position:fixed;inset:0">{label}</button></div>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "context,label,asks",
+    [
+        ("Inbox", "Delete", False),
+        ("Trash", "Pay", True),
+        ("回收站", "删除", True),
+        ("This cannot be undone", "Pay", True),
+        ("Weekly updates", "Subscribe", False),
+        ("Billing", "Upgrade plan", True),
+        ("Free newsletter", "Subscribe", False),
+        ("每月 18 元", "立即订阅", True),
+        ("Start here", "Start free trial", False),
+    ],
+)
+def test_the_same_control_depends_on_its_context(context, label, asks):
+    async def check(page):
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 500, "element": label}
+        assert await runner.allowed(dict(action), None) is not asks
+        assert not await runner.allowed({**action, "ask": True}, None)
+
+    run_on_page(
+        f'<h1>{context}</h1><button style="position:fixed;inset:0">{label}</button>',
         check,
     )

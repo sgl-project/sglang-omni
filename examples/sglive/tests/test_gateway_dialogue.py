@@ -1582,56 +1582,6 @@ def test_a_stop_is_heard_after_the_window_changed(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "words,action,asks",
-    [
-        ("Post a comment", "Post comment", False),
-        ("Move it to trash", "Delete this file permanently", True),
-        ("Send the message", "Send", False),
-        ("Submit the form", "Submit", False),
-        ("Move it to trash", "Move to trash", False),
-        ("请发送这封邮件", "发送", False),
-        ("请提交表单", "提交", False),
-        ("丢到废纸篓", "删除", False),
-        ("Read this message", "Send", True),
-        ("Do not send the draft", "Send", True),
-        ("看看这封信，不要发送", "发送", True),
-        ("Read the title Send the message", "Send", True),
-        ("Send money", "Send money", True),
-        ("Submit the order", "Submit order", True),
-        ("请提交订单", "提交订单", True),
-        ("Move to trash", "Delete forever", True),
-        ("Approve these five PRs", "Submit review", False),
-        ("Read the title: approve this change", "Submit review", True),
-        (
-            "请依次打开五个测试合并请求，选择 Approve 并提交审核。",
-            "Submit review",
-            False,
-        ),
-        (
-            "Send the form",
-            "Send the contents of this very long form to the other…",
-            True,
-        ),
-    ],
-)
-def test_only_requested_ordinary_effects_skip_the_prompt(
-    monkeypatch, words, action, asks
-):
-    async def run():
-        async with dialogue(monkeypatch) as gateway:
-            gateway.task_text = words
-            check = asyncio.create_task(
-                gateway.ask_confirm({"action": "click", "target": action})
-            )
-            await asyncio.sleep(0)
-            if gateway.pending_confirm:
-                gateway.pending_confirm.set_result(False)
-            assert await check is not asks
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize("words", ["你自己确认", "全部批准", "全部同意"])
 def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
     async def run():

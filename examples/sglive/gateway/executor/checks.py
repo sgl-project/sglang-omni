@@ -9,7 +9,10 @@ from typing import Awaitable
 
 from gateway.executor.actions import (
     LEAVES,
+    PLAN,
     RISKY,
+    DELETE,
+    contextual_risk,
     is_backspace,
     is_checkout,
     is_line_delete_key,
@@ -181,11 +184,15 @@ class PageChecks:
                     named or posts or marked or risky_control(label, content=content)
                 )
             else:
-                risky = (
-                    named
-                    or posts
-                    or risky_control(label)
-                    or bool(RISKY.search(label) and activates)
+                risky = named or risky_control(label) or (posts and not label.strip())
+            if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
+                context = await self.read_pressed(
+                    "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
+                    "e?.parentElement?.innerText,document.querySelector('[aria-current=page]')?.innerText].filter(Boolean)",
+                    *(() if activates else self.pixel(action)),
+                )
+                risky = risky or contextual_risk(
+                    label, "\n".join(str(text) for text in context)
                 )
             checkout = not (
                 DESKTOP or LEAVES.search(label)
@@ -311,7 +318,7 @@ class PageChecks:
                 for point in points
             ]
             return next(
-                (entry for entry in targets if RISKY.search(entry[0])),
+                (entry for entry in targets if risky_control(entry[0])),
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
@@ -411,6 +418,7 @@ class PageChecks:
                 and action.get("ask")
                 and action.get("target")
                 and action["action"] == "click"
+                and not RISKY.fullmatch(action["target"])
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
@@ -465,7 +473,14 @@ class PageChecks:
         self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
-        if sensitive and not checkout and not switch and not action.get("disabled"):
+        # An ordinary send can still have an effect even when it needs no extra prompt.
+        writes = RISKY.fullmatch(str(action.get("target") or (hit[1] if hit else "")))
+        if (
+            (sensitive or writes)
+            and not checkout
+            and not switch
+            and not action.get("disabled")
+        ):
             self.irreversible.append(action)
         return True
 

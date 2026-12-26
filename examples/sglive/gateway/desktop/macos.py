@@ -41,6 +41,9 @@ from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     LEAVES,
+    DELETE,
+    PLAN,
+    contextual_risk,
     is_checkout,
     presses_enter,
     presses_focused,
@@ -696,6 +699,23 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
+        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+            parent = ax.attribute(button, "AXParent")
+            nearby = (
+                [
+                    str(ax.attribute(child, "AXValue") or ax.label(child))
+                    if ax.role_of(child) == "AXStaticText"
+                    else ax.label(child)
+                    for child in ax.visible_children(parent)[:24]
+                ]
+                if parent
+                else []
+            )
+            window = ax.attribute(button, "AXWindow")
+            if window:
+                nearby.append(ax.label(window))
+            if contextual_risk(hit[1], "\n".join(nearby)):
+                return True
         return (
             button is not None
             and not LEAVES.search(ax.label(button))
