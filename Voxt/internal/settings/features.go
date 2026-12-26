@@ -32,25 +32,26 @@ type Features struct {
 	// session whose text goes to the Notes page instead of where the
 	// cursor is. Only a tap; empty keys: off.
 	Note Hotkey `json:"note"`
-	// TasksOn enables the experimental DeepSeek Harness integration.
-	TasksOn bool `json:"tasksOn,omitempty"`
+	// TasksOn shows Tasks, the DeepSeek Harness integration (the settings
+	// file only). On by default since 12-2026: a document without it, from
+	// when it was off, turns on.
+	TasksOn bool `json:"tasksOn"`
 	// TaskComputer exposes the optional tool, without granting app access.
-	TaskComputer bool `json:"taskComputer,omitempty"`
+	TaskExtension    bool `json:"taskExtension,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	TaskComputer     bool `json:"taskComputer,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
-	TaskCapsule     bool `json:"taskCapsule,omitempty"`
-	TaskMailProfile bool `json:"taskMailProfile,omitempty"`
+	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
 	// Tap, double tap or long press. Empty keys (the default) turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
-	TaskDir string `json:"taskDir,omitempty"`
-	// TaskAsk: a task asks before it writes outside TaskDir. On by
-	// default. When off, it asks for nothing and can change or delete anything the
-	// user's account can.
-	TaskAsk    bool      `json:"taskAsk"`
-	TaskBackup bool      `json:"taskBackup,omitempty"`
-	TaskModel  TaskModel `json:"taskModel,omitzero"`
+	TaskDir        string    `json:"taskDir,omitempty"`
+	TaskPermission string    `json:"taskPermission,omitempty"`
+	TaskBackup     bool      `json:"taskBackup,omitempty"`
+	TaskModel      TaskModel `json:"taskModel,omitzero"`
+	SGLive         SGLive    `json:"sglive,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
@@ -82,11 +83,10 @@ type Features struct {
 	// voiceEndCommandText), and is left out of the text; "" is off. Only
 	// a speech model that streams hears it (internal/session).
 	EndWord string `json:"endWord,omitempty"`
-	// Hidden are the features left out of the sidebar, Home and the
-	// command palette (Settings → General, as Voxt 1.x's home could):
-	// HideTranslate, HideRewrite, HideAppEnhancement, HideNotes,
-	// HideMeetings. A hidden feature's shortcuts and scene rules are off;
-	// its settings and saved data stay.
+	// Hidden are the pages left out of the sidebar, Home and the command
+	// palette (the settings file only): HideNotes, HideMeetings. A hidden
+	// page's shortcut is off; its settings and saved data stay. The other
+	// ids, of features that had a page until 12-2026, are ignored.
 	Hidden []string `json:"hidden,omitempty"`
 	// CardSizes are the answer card's sizes by feature (store.Kind:
 	// transcribe, translate, rewrite), 0 small, 1
@@ -115,12 +115,14 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// Tasks are opt-in under General or Experimental. Other pages are visible by default.
+// Tasks can be turned off in the settings file.
 func (f Features) IsHidden(id string) bool {
 	if id == "tasks" {
 		return !f.TasksOn
 	}
-	return slices.Contains(f.Hidden, id)
+	// Only the pages of what is saved can be hidden; an older document may
+	// name others, which have no page any more.
+	return (id == HideNotes || id == HideMeetings) && slices.Contains(f.Hidden, id)
 }
 
 // CardSizeSteps is how many sizes the answer card has.
@@ -143,6 +145,18 @@ func (f Features) ShowsCard(kind string) bool {
 		return f.Rewrite.ShowCard
 	}
 	return false
+}
+
+// SetShowsCard turns kind's card switch on or off.
+func (f *Features) SetShowsCard(kind string, on bool) {
+	switch kind {
+	case "transcribe":
+		f.Transcribe.ShowCard = on
+	case "translate":
+		f.Translate.ShowCard = on
+	case "rewrite":
+		f.Rewrite.ShowCard = on
+	}
 }
 
 // Feature is what every feature has: its shortcuts, the models it uses
@@ -182,6 +196,27 @@ type Transcribe struct {
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+	// OmitTrailingPeriod deterministically strips one isolated trailing
+	// declarative period after transcription (preserving ellipses, questions,
+	// exclamations, abbreviations, and protected spans).
+	OmitTrailingPeriod bool `json:"omitTrailingPeriod,omitempty"`
+	// ChineseSpacing controls automatic half-width spaces between Han
+	// characters and ASCII letters/digits: "off" | "latin" | "latin_and_digits".
+	// Empty defaults to "latin" (EffectiveChineseSpacing).
+	ChineseSpacing string `json:"chineseSpacing,omitempty"`
+}
+
+// EffectiveChineseSpacing resolves Transcribe.ChineseSpacing, defaulting empty
+// or unrecognized values to "latin".
+func (t Transcribe) EffectiveChineseSpacing() string {
+	switch strings.ToLower(strings.TrimSpace(t.ChineseSpacing)) {
+	case "off":
+		return "off"
+	case "latin_and_digits":
+		return "latin_and_digits"
+	default:
+		return "latin"
+	}
 }
 
 // The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).
@@ -315,7 +350,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {
@@ -375,4 +410,20 @@ func splitChord(keys string) (key string, mods map[string]string) {
 		key = part
 	}
 	return key, mods
+}
+
+const (
+	TaskAutomatic = "automatic"
+	TaskCritical  = "critical"
+	TaskAll       = "all"
+)
+
+// TaskMode also handles absent, legacy and unrecognized preferences.
+func TaskMode(mode string) string {
+	switch mode {
+	case TaskCritical, TaskAll:
+		return mode
+	default:
+		return TaskAutomatic
+	}
 }

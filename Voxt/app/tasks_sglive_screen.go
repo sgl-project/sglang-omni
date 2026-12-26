@@ -4,6 +4,7 @@ package main
 // for an action, and Voxt does it. Looks and clicks are in tasks_sglive_press.go.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -12,7 +13,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 )
@@ -26,31 +26,59 @@ type sgliveScreen struct {
 	item   *taskItem
 	target proto.App
 	field  string
+	did    *sgliveDid
+	again  int      // the process of did.home, if the app was restarted before Resume; else 0
+	said   []string // the user's words that the request is for
+	own    bool     // Voxt wrote the words of the request
+	looked bool     // a look of the request worked
+	app    string   // the app of the newest look; acts on another one are refused
 
 	run     *sgliveRun // the request, for looks and clicks (tasks_sglive_press.go)
 	request string
 }
 
 // aimSGLive says where item's next words were said.
-func (a *app) aimSGLive(item *taskItem, target proto.App, field string) {
+func (a *app) aimSGLive(item *taskItem, said sgliveScreen) {
 	if run, ok := item.run.(*sgliveRun); ok {
-		run.screen = sgliveScreen{a: a, item: item, target: target, field: field}
+		said.a, said.item = a, item
+		run.screen = said
 	}
 }
 
-// Only an unused local dictation field can accept a retry. Type clears
-// the field on both a confirmed paste and an uncertain one.
-func (a *app) retryDictation(item *taskItem) bool {
-	return item.sglive && item.field != "" && item.snap.State == harness.Failed && a.sgliveTypes != nil && a.sgliveTypes()
+// home is the app where the request begins: the one that the user spoke in, until
+// a look or an act. The task may go on in others. 0: any app.
+func (s *sgliveScreen) home() int {
+	if s.looked || s.did.acted() {
+		return 0
+	}
+	return cmp.Or(s.again, s.did.home.PID)
 }
 
-// sgliveNoRepeat reports whether item's words must not go out again by themselves:
-// Voxt can only type them, and has no field for that, or may have typed them.
-func (a *app) sgliveNoRepeat(item *taskItem) bool {
-	return item.sglive && item.field == "" && a.sgliveTypes != nil && a.sgliveTypes()
+// spoken is the app where the user said the request, or began the task if they
+// wrote it in Voxt.
+func (s *sgliveScreen) spoken() proto.App {
+	if s.did != nil && s.did.home.PID != 0 {
+		return s.did.home
+	}
+	return s.target
 }
 
+// Type types a dictation, at most once for the user's words.
 func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
+	if s.own {
+		return sglive.Result{Result: sglive.Refused, Message: "These words are not the user's, so Voxt does not type them."}
+	}
+	s.did.dictates.Store(true)
+	result := maybeDone(&s.did.typed, func() sglive.Result { return s.typeOnce(ctx, text) })
+	s.a.post(func() {
+		if !s.item.snap.State.Busy() {
+			s.a.syncTaskPanel() // a stopped card shows Resume by what was typed
+		}
+	})
+	return result
+}
+
+func (s *sgliveScreen) typeOnce(ctx context.Context, text string) sglive.Result {
 	released, used := make(chan struct{}), false
 	s.a.post(func() {
 		defer close(released)
@@ -74,10 +102,13 @@ func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
 	defer done()
 	io := s.a.textIO()
 	inserted := deliver.Insert(insert, io, deliver.Request{
-		Text: text, Target: s.target, TargetOnly: true, TaskField: s.field, AnyEditable: true,
+		Text: text, Target: s.target, TargetOnly: true, TaskField: s.field, AnyEditable: true, YieldToPrompt: true,
 		Self: os.Getpid(), Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok },
 		VerifyMS: deliver.DefaultVerifyMS, Stop: ctx,
 	})
+	if inserted.Reason == deliver.ReasonSystemPrompt {
+		s.run.blocks(reasonSGLivePrompt)
+	}
 	result := typed(insert, io, text, inserted)
 	if result.Result == sglive.Done || result.Result == sglive.Unsure {
 		s.a.post(func() {
@@ -96,6 +127,8 @@ func typed(ctx context.Context, io familyText, text string, inserted deliver.Res
 	case deliver.ReasonNone:
 	case deliver.ReasonNotFront:
 		return sglive.Result{Result: sglive.ViewChanged, Message: "The user's text field or its selection changed."}
+	case deliver.ReasonSystemPrompt:
+		return sglive.Result{Result: sglive.Failed, Message: "macOS is asking the user something in a system dialog, so Voxt typed nothing."}
 	case deliver.ReasonNoTarget:
 		return sglive.Result{Result: sglive.Refused, Message: "The user was not in a text field."}
 	case deliver.ReasonNotEditable:

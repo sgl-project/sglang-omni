@@ -44,11 +44,11 @@ func (a *app) answerToTask() {
 var errTaskBlocked = errors.New("the task cannot start")
 
 // taskConfig is how a task in dir runs now: the runtime, the key, and
-// whether it asks first. It may block, so it runs off the main thread. An
+// the workspace sandbox. It may block, so it runs off the main thread. An
 // error says why none can start, and what of it the user solves is told
 // on the page.
-func (a *app) taskConfig(dir string, ask bool, model settings.TaskModel) (harness.Config, error) {
-	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: ask, Bare: ask}
+func (a *app) taskConfig(dir string, model settings.TaskModel) (harness.Config, error) {
+	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: true, Bare: true}
 	own, home := a.ownTasksDir(), a.homeDir
 	bin, err := a.harnessBinary()
 	var key string
@@ -85,6 +85,24 @@ func (a *app) taskConfig(dir string, ask bool, model settings.TaskModel) (harnes
 	return cfg, nil
 }
 
+func configureTaskBrowser(cfg *harness.Config, enabled, remember, extension bool) {
+	cfg.Computer = enabled
+	if !enabled {
+		return
+	}
+	cfg.BrowserLabels = map[string]string{
+		"site":    i18n.T("Approved site"),
+		"active":  i18n.T("Background control"),
+		"paused":  i18n.T("Paused · You’re in control"),
+		"outside": i18n.T("Paused · Outside approved site"),
+	}
+	if extension {
+		cfg.BrowserLabels["extension"] = "true"
+	} else if remember {
+		cfg.BrowserLabels["rememberMail"] = "true"
+	}
+}
+
 func taskNotStarted(err error) *taskFixViewState {
 	return &taskFixViewState{Text: i18n.T("Could not start the task: %s", err.Error()), Warn: true, Progress: -1}
 }
@@ -92,7 +110,7 @@ func taskNotStarted(err error) *taskFixViewState {
 // sendTask sends the draft: to the task it is for, or as a new one.
 func (a *app) sendTask() {
 	words := strings.TrimSpace(a.tasksUI.draft)
-	if a.tasks.selection.files.blocked() || a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
+	if a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	item := a.task(a.tasks.to)
@@ -103,16 +121,16 @@ func (a *app) sendTask() {
 		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection))
+	a.sayToTask(item, words, taskContext(a.tasks.selection), false)
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
 // them in the turn that runs, takes them as the answer to a question, or
 // begins the next turn. A new task, one of an earlier run of Voxt, one
 // that failed and one at rest since Ask me first was changed get a
-// conversation first, with the key and the settings of now.
-func (a *app) sayToTask(item *taskItem, words, context string) {
-	a.stopTaskFile(item.id)
+// conversation first, with the key and the settings of now. own: Voxt wrote
+// the words, not the user.
+func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
@@ -124,14 +142,13 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	}
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
 	private := !a.prefs.Privacy.KeepHistory
-	target, field, spoken := a.tasks.target, a.tasks.field, a.tasks.spoken
+	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
-	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
-	computer := a.prefs.Features.TaskComputer
-	mailRoot, siteRoot := a.taskMailRoot(), a.taskSiteRoot()
+	run, id := item.run, item.snap.ID
+	computer, remember, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskExtension
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
-	fresh := run == nil || item.snap.State == harness.Failed || rests && (item.asks != ask || item.keyVersion != keyVersion)
+	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
 	// A turn could finish while the new baseline is being read.
 	var active []*taskFolderScan
 	if rests {
@@ -146,7 +163,14 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
-	front := item.sglive && target.PID != 0 && target.PID != os.Getpid() && frontmostPID() == os.Getpid()
+	back := home
+	if back.PID == 0 || isSelf(back) {
+		back = target
+	} else if back != target && a.sgliveTypes != nil && a.sgliveTypes() {
+		// Note (Jiaxin Deng): a look goes to home and dictated text to target. Each brings its own app back from VoxtNew.
+		back = proto.App{}
+	}
+	front := item.sglive && a.tasks.sendingDraft != "" && back.PID != 0 && !isSelf(back) && frontmostPID() == os.Getpid()
 	a.async(func() {
 		// Idle cleanup may already be checking for services. Let it finish
 		// before starting a new turn on that conversation.
@@ -163,8 +187,8 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 		if missingFolder {
 			err = errTaskBlocked
 		} else if fresh {
-			cfg, err = a.taskConfig(item.dir, ask, item.model)
-			cfg.Computer, cfg.MailRoot, cfg.SiteRoot = computer, mailRoot, siteRoot
+			cfg, err = a.taskConfig(item.dir, item.model)
+			configureTaskBrowser(&cfg, computer, remember, extension)
 		}
 		var before *taskFolderScan
 		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
@@ -174,7 +198,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			run.Close() // a conversation is in one process at a time
 		}
 		if err == nil && front {
-			_, _ = activateTarget(target.PID) // before the words go out: the gateway looks at once
+			_, _ = activateTarget(back.PID) // before the words go out: the gateway looks at once
 		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
@@ -192,28 +216,40 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 			if err == nil && fresh {
 				cfg.ID = id
+				if id != "" {
+					cfg.PriorTokens = item.snap.Tokens
+				}
 				a.leaveTaskRun(item)
 				item.keyVersion = keyVersion
-				item.run, item.asks, item.gone = a.taskRunFor(cfg), ask, make(chan struct{})
+				item.run, item.gone = a.taskRunFor(cfg), make(chan struct{})
 				go a.watchTask(item, item.run, item.gone)
 			}
+			asked := item.asked()
 			if err == nil {
 				var backupDir string
 				if a.prefs.Features.TaskBackup {
 					backupDir = a.taskBackupDir()
 				}
-				if draft != "" && (spoken || target.PID != 0) {
-					a.aimSGLive(item, target, field)
-				} else {
-					a.aimSGLive(item, item.target, item.field)
+				if draft != "" {
+					asked.said, asked.did = []string{words}, sgliveSaid(proto.App{}) // words written in Voxt can go on in any app
+					if spoken || target.PID != 0 {
+						asked.did, asked.target, asked.field = sgliveSaid(home), target, field
+					}
+				} else if asked.did == nil {
+					asked.did = sgliveUnknown()
 				}
+				again := 0
+				if app := a.previewApp(); draft == "" && app.BundleID != "" && app.BundleID == asked.did.home.BundleID {
+					again = app.PID // the app can have been restarted since the user spoke
+				}
+				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
 				if draft != "" {
 					a.tasks.target, a.tasks.field, a.tasks.selection = target, field, selection
-					a.tasks.spoken = spoken
+					a.tasks.home, a.tasks.spoken = home, spoken
 					if a.tasks.heardFor == item.id {
 						a.tasks.heardFor = to
 					}
@@ -233,22 +269,16 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				a.syncTaskPanel()
 				return
 			}
+			item.said, item.did, item.target, item.field = asked.said, asked.did, asked.target, asked.field
 			if !item.snap.State.Busy() {
 				a.startTaskScan(item, before, active)
 				item.context, item.files, item.services = context, nil, nil
 				item.undo = taskUndo{}
-				item.missingSource = false
-			} else if context != "" {
-				// Only the first message's context is available for a retry.
-				item.missingSource = true
 			}
 			// The last spoken to is the first of the page.
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
-				if spoken || target.PID != 0 {
-					item.target, item.field = target, field
-				}
 				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
@@ -260,7 +290,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
-			if draft == "" && (item.snap.State == taskInterrupted || taskBegan(item.snap)) {
+			if draft == "" && (own || item.snap.State == taskInterrupted || taskBegan(item.snap)) {
 				item.resumeStarted = snapshot.Started
 			}
 			a.taskChanged(item, snapshot)
@@ -300,6 +330,8 @@ func (item *taskItem) detachRun() {
 	if item.gone != nil {
 		close(item.gone)
 	}
+	asked := item.asked()
+	item.said, item.did, item.target, item.field = asked.said, asked.did, asked.target, asked.field
 	item.gone, item.run, item.services = nil, nil, nil
 }
 
@@ -310,28 +342,22 @@ func (a *app) continueTask(id string) {
 	if item == nil || a.tasks.sending || item.snap.State.Busy() || a.sgliveNoRepeat(item) {
 		return
 	}
-	if item.snap.State != harness.Failed && item.snap.State != harness.Stopped && item.snap.State != taskInterrupted {
-		return
-	}
-	if item.needsTaskSource() || taskNeedsReview(item.snap, a.retryDictation(item)) || item.currentMail() != nil {
-		if !a.panelVisible() {
-			a.panelShowTask(id)
-		}
-		a.talkToTask(id)
-		return
-	}
-	words, context := i18n.T("Go on from where you stopped."), ""
-	if a.sgliveTypes != nil && a.sgliveTypes() {
-		// Dictation begins with its phrase, and nothing was typed yet. The last
-		// words replaced those before them.
-		said := item.lastSaid()
-		if len(said) == 0 {
+	words, context, said := i18n.T("Go on from where you stopped."), "", item.lastSaid()
+	asked := item.asked()
+	left := a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0 ||
+		asked.did == nil) // an earlier run of Voxt may have acted
+	here := a.sgliveTypes != nil && a.sgliveTypes()
+	if here {
+		if len(asked.said) == 0 {
 			return
 		}
-		words = said[len(said)-1]
-	} else if a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0) {
+		said, left = asked.said, asked.did.acted()
+	}
+	if left {
 		// The gateway forgets the request when the connection breaks.
-		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(item.lastSaid(), "\n")
+		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(said, "\n")
+	} else if here {
+		words = strings.Join(said, "\n") // as the user said them: dictation begins with its phrase
 	} else if item.snap.State == taskInterrupted {
 		if item.snap.ID == "" {
 			return
@@ -340,7 +366,7 @@ func (a *app) continueTask(id string) {
 	} else if !taskBegan(item.snap) && len(item.snap.Words) > 0 {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
-	a.sayToTask(item, words, context)
+	a.sayToTask(item, words, context, left)
 }
 
 // lastSaid are the user's words of the last turn that has any: one that
@@ -368,14 +394,13 @@ func (a *app) warmTask() {
 	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting || a.taskModelProblem(nil) != nil {
 		return
 	}
-	computer := a.prefs.Features.TaskComputer
-	mailRoot, siteRoot := a.taskMailRoot(), a.taskSiteRoot()
-	dir, ask, model := a.tasksDir(), a.prefs.Features.TaskAsk, a.prefs.Features.TaskModel
+	computer, remember, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskExtension
+	dir, model := a.tasksDir(), a.prefs.Features.TaskModel
 	a.async(func() {
-		cfg, err := a.taskConfig(dir, ask, model)
-		cfg.Computer, cfg.MailRoot, cfg.SiteRoot = computer, mailRoot, siteRoot
+		cfg, err := a.taskConfig(dir, model)
+		configureTaskBrowser(&cfg, computer, remember, extension)
 		a.post(func() {
-			if err != nil || computer != a.prefs.Features.TaskComputer || mailRoot != a.taskMailRoot() || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
+			if err != nil || computer != a.prefs.Features.TaskComputer || remember != a.prefs.Features.TaskRememberMail || extension != a.prefs.Features.TaskExtension || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return
 			}
 			a.tasks.warm, a.tasks.warmAs = a.taskRunFor(cfg), cfg
@@ -430,8 +455,8 @@ func (a *app) draftSent(words string) {
 	if draft == words {
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
-		a.tasks.spoken = false
-		a.tasks.selection = taskSelection{}
+		a.tasks.home, a.tasks.spoken = proto.App{}, false
+		a.dropTaskSelection()
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
 	}
@@ -441,10 +466,6 @@ func (a *app) draftSent(words string) {
 // taskContext is what a task is told of the user's screen: the text
 // selected in the app they spoke in. "" without a selection.
 func taskContext(selection taskSelection) string {
-	if files := selection.files; files != nil {
-		selection.files = nil
-		return strings.TrimSpace(taskContext(selection) + "\n\n" + files.text)
-	}
 	if selection.Text == "" {
 		return ""
 	}

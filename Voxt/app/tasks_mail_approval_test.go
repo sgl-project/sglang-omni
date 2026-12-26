@@ -22,28 +22,22 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 	}
 	show()
-	if !r.has("Sign in to Gmail") || !r.has("the task continues") || !r.has("Never share passwords or codes") || r.has("Send this email?") {
+	if !r.has("Sign in to Gmail") || !r.has("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.") || r.has("Send this email?") {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "Sign in")
-	if !slices.Equal(run.did, []string{"allow login"}) {
+	ask.ID, ask.MailResume = "resume", true
+	show()
+	click(t, r.tt, "I’ve signed in")
+	if !slices.Equal(run.did, []string{"allow login", "allow resume"}) {
 		t.Fatal(run.did)
 	}
-	ask.ID, ask.SavedMailbox = "saved", true
-	show()
-	if !r.has("Open Gmail in the saved Voxt profile?") || !r.has("Open mailbox") {
-		t.Fatal(r.tt.Texts())
-	}
-	click(t, r.tt, "Cancel")
-	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{From: "sender@example.invalid", To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
+	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
 	for _, id := range []string{"web", "direct"} {
 		if id == "direct" {
 			ask = harness.Ask{ID: id, Step: harness.Step{Tool: "send_email", Input: `{"to":"to@example.invalid","cc":"cc@example.invalid","bcc":"bcc@example.invalid","subject":"Review","body":"Hello!"}`}}
 		}
 		show()
-		if r.has("sender@example.invalid") != (id == "web") || r.has("From") != (id == "web") {
-			t.Fatal(r.tt.Texts())
-		}
 		for _, text := range []string{"Send this email?", "to@example.invalid", "cc@example.invalid", "bcc@example.invalid", "Review", "Hello!"} {
 			if !r.has(text) || r.has("misleading") {
 				t.Fatal(r.tt.Texts())
@@ -54,7 +48,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 		click(t, r.tt, "Don't allow")
 	}
-	if !slices.Equal(run.did, []string{"allow login", "refuse saved", "refuse web", "refuse direct"}) {
+	if !slices.Equal(run.did, []string{"allow login", "allow resume", "refuse web", "refuse direct"}) {
 		t.Fatal(run.did)
 	}
 }

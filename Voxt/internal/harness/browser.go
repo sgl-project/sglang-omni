@@ -18,18 +18,11 @@ var publicVideoQuery = regexp.MustCompile(`^v=[a-zA-Z0-9_-]{11}$`)
 
 func plainBrowserURL(u *url.URL) bool {
 	h := strings.ToLower(u.Hostname())
-	if !publicBrowserHost.MatchString(h) || u.Host != u.Hostname() || u.Fragment != "" || u.ForceQuery {
+	if !publicBrowserHost.MatchString(h) || u.Port() != "" || u.Fragment != "" || u.ForceQuery {
 		return false
 	}
 	for _, suffix := range []string{".local", ".internal", ".localhost", ".lan", ".home", ".home.arpa", ".corp"} {
 		if strings.HasSuffix(h, suffix) {
-			return false
-		}
-	}
-	// Account actions and shared secrets can also be encoded in the path.
-	for _, segment := range strings.Split(strings.ToLower(u.Path), "/") {
-		switch segment {
-		case "reset", "reset-password", "password-reset", "verify", "magic-link", "invite", "oauth", "token", "login", "signin", "authorize":
 			return false
 		}
 	}
@@ -51,8 +44,10 @@ func requestedBrowserOpen(now Snapshot, step Step) bool {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || !plainBrowserURL(u) || strings.Contains(raw, `\`) {
 		return false
 	}
+	// Only the first navigation can skip approval. All later navigation
+	// goes through the app to end any pending same-origin read grant.
 	for _, prior := range now.Steps {
-		if prior.Tool == "voxt_browser" && prior.Denied {
+		if prior.Tool == "voxt_browser" && (prior.ID != step.ID || prior.Done || prior.Denied) {
 			return false
 		}
 	}

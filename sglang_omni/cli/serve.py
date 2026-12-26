@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Annotated, Literal, NoReturn
 
 import click
@@ -31,7 +32,7 @@ from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
 from sglang_omni.mps.control import SubprocessMpsControlClient
 from sglang_omni.mps.devices import NvmlDeviceInfo
 from sglang_omni.mps.replica_profiles import decide_replica_profile, placed_gpu_ids
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import cpu_numa, cpu_numa_memory, current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
 )
@@ -242,6 +243,115 @@ def stage_tp_gpu_ids(stage) -> list[int]:
     else:
         pass
     return [int(g) for g in gpu]
+
+
+def split_cpu_placement(
+    config: PipelineConfig, cli_patches: ConfigPatchSet
+) -> tuple[ConfigPatchSet, dict[str, int | list[int]]]:
+    """Keep CLI NUMA ids out of the pipeline's logical GPU topology."""
+    cli_patches.require_no_conflicts()
+    winners = cli_patches.winners()
+    topology_patches = ConfigPatchSet()
+    stage_gpus: dict[str, int | list[int]] = {}
+    for patch in cli_patches:
+        parts = patch.key.split(".")
+        if (
+            len(parts) == 3
+            and parts[0] == "stages"
+            and parts[2] == "gpu"
+            and patch.value is not None
+        ):
+            name = parts[1]
+            try:
+                stage = config.stage_named(name)
+            except KeyError as exc:
+                raise ValueError(f"Unknown stage {name!r} for --{name}.gpu") from exc
+            stage_gpus[name] = patch.value
+            nodes = patch.value if isinstance(patch.value, list) else [patch.value]
+            tp_patch = winners.get(f"stages.{name}.tp_size")
+            rank_count = tp_patch.value if tp_patch else stage.tp_size
+            if len(nodes) not in (1, rank_count) or min(nodes) < 0:
+                raise ValueError(
+                    f"--{name}.gpu requires one non-negative NUMA node or one per TP rank (tp_size={rank_count})."
+                )
+            else:
+                pass
+            if rank_count != stage.tp_size:
+                logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+                topology_patches.add(replace(patch, value=logical_ids))
+            else:
+                pass
+        else:
+            topology_patches.add(patch)
+    for key, patch in winners.items():
+        parts = key.split(".")
+        if (
+            len(parts) != 3
+            or parts[0] != "stages"
+            or parts[2] != "tp_size"
+            or f"stages.{parts[1]}.gpu" in winners
+        ):
+            continue
+        else:
+            pass
+        name = parts[1]
+        stage = config.stage_named(name)
+        rank_count = patch.value
+        if rank_count == stage.tp_size:
+            continue
+        else:
+            pass
+        logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+        topology_patches.add(
+            ConfigPatch.create(
+                f"stages.{name}.gpu",
+                logical_ids,
+                patch.source,
+                root=type(config),
+                layer=patch.layer,
+                specificity=patch.specificity,
+            )
+        )
+    return topology_patches, stage_gpus
+
+
+def mem_fraction_static_stages(user_patches: ConfigPatchSet) -> set[str]:
+    """Stages whose engine.mem_fraction_static a user source sets, as opposed to a model or builder default."""
+    stages: set[str] = set()
+    for key, patch in user_patches.winners().items():
+        parts = key.split(".")
+        if (
+            len(parts) == 4
+            and parts[0] == "stages"
+            and parts[2:] == ["engine", "mem_fraction_static"]
+            and patch.value is not None
+        ):
+            stages.add(parts[1])
+        else:
+            pass
+    return stages
+
+
+def cpu_stage_env_writes(
+    *,
+    stage_gpus: dict[str, int | list[int]],
+    mem_fraction_static_stages: set[str],
+) -> dict[str, object]:
+    """Stage env writes that carry what CPU placement and KV sizing need to know about the user's settings.
+
+    A stage's --<stage>.gpu ids name its NUMA nodes, beneath any NUMA map the worker's env sets. A stage the user gave a static memory fraction keeps SGLang's own KV sizing.
+    """
+    writes: dict[str, object] = {
+        f"stages.{stage}.env.{cpu_numa.STAGE_NODES_ENV}": "+".join(
+            map(str, [gpus] if isinstance(gpus, int) else gpus)
+        )
+        for stage, gpus in stage_gpus.items()
+    }
+    for stage in mem_fraction_static_stages:
+        writes[f"stages.{stage}.env.{cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV}"] = (
+            "1"
+        )
+    return writes
 
 
 def gate_custom_all_reduce_on_topology(
@@ -730,13 +840,29 @@ def serve(
     else:
         pass
     try:
-        merged_config = config_manager.merge_config(
-            extra_args,
-            extra_patches=flag_patches,
-        )
         cli_patches = patches_from_dotted_cli(extra_args, config_manager.config).merge(
             flag_patches
         )
+        stage_gpus = {}
+        if current_platform.is_cpu():
+            cli_patches, stage_gpus = split_cpu_placement(
+                config_manager.config, cli_patches
+            )
+        else:
+            pass
+        merged_config = config_manager.merge_config({}, extra_patches=cli_patches)
+        if current_platform.is_cpu():
+            merged_config = apply_engine_writes(
+                merged_config,
+                cpu_stage_env_writes(
+                    stage_gpus=stage_gpus,
+                    mem_fraction_static_stages=mem_fraction_static_stages(
+                        config_manager.source_patches.merge(cli_patches)
+                    ),
+                ),
+            )
+        else:
+            pass
     except (ConfigPathError, ValueError) as exc:
         # Unknown path, unwritable path, two sources disagreeing at one
         # precedence, or a value the schema refuses. Every one of these

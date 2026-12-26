@@ -164,13 +164,13 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	in := taskPanelInput{
 		Open: a.panel.open, Drafting: a.panel.draft, Focused: a.panel.keyed, Current: a.panel.current,
 		Draft: a.tasksPageModel(now).taskDraftViewState, Question: a.panel.question,
-		KeptDraft: !a.panel.open && (a.tasksUI.draft != "" || a.tasks.selection.files != nil),
+		KeptDraft: !a.panel.open && a.tasksUI.draft != "",
 	}
 	if keys := a.prefs.Features.Task.Keys; keys != "" {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
 	}
 	editor := in.Drafting && in.Draft.To == in.Current
-	direct := !in.Drafting && in.Current != "" && (a.tasksUI.draft == "" && a.tasks.selection.files == nil)
+	direct := !in.Drafting && in.Current != "" && a.tasksUI.draft == ""
 	if editor || direct {
 		live := a.taskVoiceOnCard()
 		voice := a.cardVoice(live && a.sess.State == session.Recording)

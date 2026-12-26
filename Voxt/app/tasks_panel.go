@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -44,15 +45,14 @@ type taskPanel struct {
 	hover    bool   // the pointer is over it
 	// ids are the tasks of the panel, the oldest first: those spoken to
 	// since Voxt started, until the user is done with them.
-	ids        []string
-	opened     map[string]bool // presence prevents reopening, true permits one reminder
-	question   int             // the question the number keys answer
-	voiceTabs  []string
-	voiceTurn  time.Time
-	voiceState harness.State
-	micSession string // Speech from the card keeps the original insertion target.
-	win        taskPanelWindow
-	result     taskResultNotice
+	ids            []string
+	opened         map[string]bool // requests that opened their card once
+	question       int             // the question the number keys answer
+	blurredSession string          // The user left this voice draft before recognition finished.
+	micSession     string          // A click in the card keeps the original insertion target.
+	micHome        proto.App       // the app that the user was in at that click
+	win            taskPanelWindow
+	result         taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -84,7 +84,7 @@ func (a *app) panelSaid(item *taskItem) {
 	p := &a.panel
 	p.include(item.id)
 	// A second utterance can arrive while the first send is pending.
-	keepDraft := p.draft && ((strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.files != nil) || a.taskVoiceOnCard())
+	keepDraft := p.draft && (strings.TrimSpace(a.tasksUI.draft) != "" || a.taskVoiceOnCard())
 	if !keepDraft && (p.draft || p.current == item.id) {
 		p.draft, p.current = false, item.id
 		if p.open && p.selected {
@@ -130,13 +130,15 @@ func (a *app) panelOpenNext() {
 
 // panelDraft shows the draft in the panel, with the keyboard (rule 1): in
 // the card of the task it is for, or on its own.
-func (a *app) panelDraft() {
+func (a *app) panelDraft() { a.openTaskDraft(true) }
+
+func (a *app) openTaskDraft(focus bool) {
 	p, to := &a.panel, a.tasks.to
 	if to != "" {
 		p.include(to)
 	}
-	p.open, p.draft, p.keyed, p.current = true, true, true, to
-	a.tasksUI.focusDraft = true
+	p.open, p.draft, p.keyed, p.current = true, true, focus, to
+	a.tasksUI.focusDraft = focus
 	a.syncTaskPanel()
 }
 
@@ -150,7 +152,7 @@ func (a *app) syncCapsule() {
 		}
 		return
 	}
-	if a.tasksUI.draft != "" || a.tasks.selection.files != nil {
+	if a.tasksUI.draft != "" {
 		p.current = a.tasks.to
 		return
 	}
@@ -212,13 +214,6 @@ func (a *app) panelFold() {
 		return
 	}
 	p := &a.panel
-	// Folding an unanswered request acknowledges the notice, not the action.
-	if item := a.task(p.current); p.open && item != nil && len(item.snap.Asks) > 0 {
-		key := item.id + "/" + item.snap.Asks[0].ID
-		if p.opened[key] {
-			p.opened[key] = false
-		}
-	}
 	if p.fromList {
 		if p.draft && a.tasks.to != "" {
 			a.collapseTaskDraft()
@@ -232,7 +227,7 @@ func (a *app) panelFold() {
 	if p.draft {
 		p.draft = false
 		a.clearEmptyTaskDraft()
-		if a.tasksUI.draft == "" && a.tasks.selection.files == nil {
+		if a.tasksUI.draft == "" {
 			a.tasks.to = ""
 		} else {
 			a.leaveTaskDraft()
@@ -248,7 +243,7 @@ func (a *app) reopenTaskPanel() {
 	}
 	if id := a.panel.current; a.task(id) != nil {
 		a.panelShowTask(id)
-	} else if a.tasksUI.draft != "" || a.tasks.selection.files != nil {
+	} else if a.tasksUI.draft != "" {
 		a.panel.selected = true
 		a.panelDraft()
 	} else if items := a.panelTasks(); len(items) > 0 {
@@ -291,11 +286,10 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 			a.addTaskResult(item)
 		}
 	}
-	if len(snap.Asks) > 0 {
-		key := item.id + "/" + snap.Asks[0].ID
-		if _, seen := p.opened[key]; !seen {
+	if len(snap.Asks) > 0 && item.needsTaskReply(snap.Asks[0].ID) {
+		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
-			if !p.draft && (a.tasksUI.draft == "" && a.tasks.selection.files == nil) && (!p.open || p.current == item.id) {
+			if !p.draft && a.tasksUI.draft == "" && (!p.open || p.current == item.id) {
 				p.current, p.open, p.question, p.keyed = item.id, true, 0, false
 			}
 			ask := snap.Asks[0].ID
@@ -312,28 +306,22 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 // panelRemind reminds the user once of a request nobody answered for a
 // while: the capsule says so all along, but it is easy to miss.
 func (a *app) panelRemind(item *taskItem, ask string) {
-	p := &a.panel
-	key := item.id + "/" + ask
-	if a.quitting || !p.opened[key] || a.task(item.id) != item || item.snap.State != harness.Asking ||
-		len(item.snap.Asks) == 0 || item.snap.Asks[0].ID != ask {
-		return
+	open := func() bool {
+		return slices.ContainsFunc(item.snap.Asks, func(other harness.Ask) bool { return other.ID == ask })
 	}
-	if a.panelRecording() {
+	switch {
+	case !open() || a.quitting:
+	case a.panelRecording(): // a notice would take the recording's place
 		a.later(time.Second, func() { a.panelRemind(item, ask) })
-		return
+	default:
+		a.showNotice(sessionNotice{text: i18n.T("A task still needs you."), warn: true})
 	}
-	p.opened[key] = false
-	// Do not interrupt someone already answering, or replace an active notice.
-	if (p.open && p.current == item.id && p.keyed) || a.notice != nil {
-		return
-	}
-	a.showNotice(sessionNotice{text: i18n.T("A task still needs you."), warn: true})
 }
 
 // Focus a request on the selected task without switching conversations.
 func (a *app) panelTaskKey() bool {
 	p := &a.panel
-	if a.tasksWatched() || p.draft || a.tasks.sending || (strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.files != nil) {
+	if a.tasksWatched() || p.draft || a.tasks.sending || strings.TrimSpace(a.tasksUI.draft) != "" {
 		return false
 	}
 	next := a.task(p.current)
@@ -351,11 +339,23 @@ func (a *app) panelTaskKey() bool {
 // panelFocused: a click on the panel gave it the keyboard (rule 1), or
 // one elsewhere took it.
 func (a *app) panelFocused(on bool) {
+	// Native focus has already changed. Do not focus again or hide and
+	// re-show the window in response to the user's own switch.
+	a.panel.win.key = on
 	if on == a.panel.keyed {
 		return
 	}
 	a.panel.keyed = on
+	if a.sess.Task && a.sess.State.Live() {
+		if on {
+			a.panel.blurredSession = ""
+		} else {
+			a.panel.blurredSession = a.sess.ID
+			a.tasksUI.focusDraft = false
+		}
+	}
 	a.syncTaskPanel()
+	a.syncHotkeys()
 }
 
 // Keep the capsule target and its shortcuts together until the pointer leaves.
@@ -421,23 +421,6 @@ func (a *app) taskVoiceOnCard() bool {
 		!a.tasksWatched() && (a.taskInFront() || !a.box.open && !a.answer.open)
 }
 
-// Dictation belongs to a task only while its chosen card owns the keyboard.
-// A hover, an automatic approval card or a different editor must not capture it.
-func (a *app) focusedTaskSpeech() bool {
-	p := &a.panel
-	if !p.keyed || !a.taskInFront() || !a.panelVisible() || a.tasks.sending || a.renaming || a.answer.inserting || a.sess.State.Live() {
-		return false
-	}
-	item := a.task(p.current)
-	if item == nil || item.inserting || item.sending || len(item.snap.Asks) > 0 || item.snap.State == harness.Asking || item.snap.State == harness.Stopping {
-		return false
-	}
-	if edit := item.currentMail(); edit != nil && edit.editing {
-		return false
-	}
-	return a.taskListening() == item.id && (a.tasks.to == item.id || a.tasks.to == "" && a.tasksUI.draft == "" && a.tasks.selection.files == nil)
-}
-
 func (a *app) taskMicrophone() {
 	if a.taskVoiceOnCard() {
 		a.stopSession()
@@ -446,10 +429,6 @@ func (a *app) taskMicrophone() {
 	if !a.panelVisible() || a.tasks.sending || a.sess.State.Live() {
 		return
 	}
-	a.recordTaskCard("")
-}
-
-func (a *app) recordTaskCard(hold string) {
 	if !a.panel.draft {
 		a.talkToTask(a.panel.current)
 	}
@@ -458,55 +437,23 @@ func (a *app) recordTaskCard(hold string) {
 	}
 	// No target: clicking the microphone shouldn't read another app's selection.
 	a.tasks.heardFor = a.tasks.to
-	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true, HoldBinding: hold}); id != "" {
+	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession = id
-		a.panel.voiceTabs = nil
-		if item := a.voiceCommandTarget(); item != nil {
-			a.panel.voiceTurn = item.snap.Started
-			a.panel.voiceState = item.snap.State
-			a.captureTaskVoiceTabs()
-		}
+		a.panel.micSession, a.panel.micHome = id, a.previewApp()
 	}
 }
 
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
 
-// Local commands use only the transcript captured by the task card. A
-// cleanup model's rewrite must never trigger a task action.
-func (a *app) taskVoiceCommand(s session.Snapshot) bool {
-	p := &a.panel
-	if s.ID == "" || s.ID != p.micSession || len(p.voiceTabs) == 0 {
-		return false
-	}
-	defer func() { p.voiceTabs = nil }()
-	if s.Selection != "" || s.Raw == "" || s.Problem != nil {
-		return false
-	}
-	item := a.voiceCommandTarget()
-	if item == nil || !item.snap.Started.Equal(p.voiceTurn) {
-		return false
-	}
-	// A turn can fail or stop during transcription without changing Started.
-	// A command recorded before that outcome cannot authorize a retry.
-	if item.snap.State != p.voiceState && taskVoiceAction(s.Raw) != "" {
-		return false
-	}
-	return a.taskVoiceSwitch(item.id, s.Raw) || a.controlTaskByVoice(s.Raw, item.id)
+func (a *app) panelSpokenDraft() {
+	a.openTaskDraft(!a.leaveTaskKeyboardOutside())
 }
 
-// Check both at capture and on recognition. An open draft is content, not a command.
-func (a *app) voiceCommandTarget() *taskItem {
-	p := &a.panel
-	if !p.keyed || !p.draft || !a.taskInFront() || p.current != a.tasks.heardFor || a.tasks.to != p.current {
-		return nil
-	}
-	if a.tasks.sending || a.tasksUI.draft != "" || a.tasks.selection != (taskSelection{}) {
-		return nil
-	}
-	item := a.task(p.current)
-	if item == nil || item.sending || item.inserting || len(item.snap.Asks) > 0 || item.currentMail() != nil {
-		return nil
-	}
-	return item
+// A shortcut can open a listening draft without ever taking focus.
+// During a meeting the user may still be typing in the call's chat.
+func (a *app) leaveTaskKeyboardOutside() bool {
+	front, target := a.front.BundleID, a.sess.Target.BundleID
+	switched := front != "" && target != "" && front != target && !isSelf(a.front)
+	return !a.panel.keyed && (switched || a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
+		a.protectChat() || meetingApp(target))
 }

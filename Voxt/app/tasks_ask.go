@@ -16,11 +16,9 @@ import (
 )
 
 type taskAskViewState struct {
-	Mail           *taskMailDraft `json:"-"`
-	SafariOpen     bool           `json:"-"`
-	BrowserMissing bool           `json:"-"`
-	MailLogin      bool           `json:"-"`
-	ID             string         `json:"id"`
+	Mail      *taskMailDraft `json:"-"`
+	MailLogin bool           `json:"-"`
+	ID        string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
@@ -40,6 +38,10 @@ type taskAskViewState struct {
 	ToolDetails bool               `json:"toolDetails,omitempty"`
 	Checking    bool               `json:"checking,omitempty"`
 	ShowCommand bool               `json:"showCommand,omitempty"`
+	OpenPage    bool               `json:"-"`
+	ReadOrigin  string             `json:"-"`
+	ForFolder   bool               `json:"-"`
+	Reusable    bool               `json:"reusable,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -131,33 +133,18 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	switch {
 	case step.Tool == "voxt_browser":
-		if ask.BrowserMissing {
-			view.BrowserMissing = true
-			view.Sentence = translator.T("A background browser is needed")
-			view.Where = translator.T("Install Chrome or Edge in Applications, then retry.")
-			return view
-		}
 		view.describeBrowser(translator, step, args)
-		if ask.SavedSite != "" {
-			view.Sentence = translator.T("Use your saved %s sign-in?", ask.SavedSite)
-			view.Impact = translator.T("Open this link in the background with your Voxt profile. Reading the page and taking actions require separate approval.")
-			view.Confirm = translator.T("Use saved sign-in")
-			return view
-		}
-		if ask.PersonalOpen {
-			view.Sentence = translator.T("Open this page in your Chrome profile?")
-			view.Impact = translator.T("Chrome may use your signed-in account and select the new tab. Voxt requests a background launch without reading the page.")
-			view.Confirm = translator.T("Open in Chrome")
-			return view
-		}
-		if ask.SafariOpen {
-			view.SafariOpen = true
-			view.Sentence = translator.T("Open this page in Safari?")
-			view.Impact = translator.T("Voxt will ask Safari to open the page in the background. Safari may use your signed-in accounts. This only opens the page.")
-			view.Confirm = translator.T("Open in Safari")
-			return view
-		}
 		view.describeMailBrowser(translator, ask)
+		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
+			view.OpenPage = true
+			view.Confirm = translator.T("Open only")
+			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.")
+		}
+		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
+			view.ReadOrigin = ask.BrowserOrigin
+			view.Impact = translator.T("If you allow reads for this turn, the task model can read text and controls on other pages at %s.", ask.BrowserOrigin)
+			view.Confirm = translator.T("Allow once")
+		}
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
 	case file && args.FilePath != "":
@@ -206,6 +193,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	case in.PathChecks[ask.ID] == nil || !in.PathChecks[ask.ID].ready:
 		view.Checking = true
 		view.Warning = translator.T("Checking the file location…")
+	case in.PathChecks[ask.ID].file.Path != "":
+		view.Reusable = true
+		view.ForFolder = filepath.Dir(in.PathChecks[ask.ID].file.Path) != in.Home
+		if view.ForFolder {
+			view.Impact += " " + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
+		}
 	case in.PathChecks[ask.ID].runs:
 		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")
 	}
@@ -297,8 +290,9 @@ func taskRealPath(path string) string {
 // Only a new file approval needs filesystem access. Keep rendering both
 // cards from memory while a slow volume is being checked.
 type taskPathCheck struct {
-	step        harness.Step
-	ready, runs bool
+	step                  harness.Step
+	ready, runs, answered bool
+	file                  harness.FilePermission
 }
 
 func (a *app) checkTaskPaths(item *taskItem) {
@@ -323,19 +317,40 @@ func (a *app) checkTaskPaths(item *taskItem) {
 		}
 		check := &taskPathCheck{step: ask.Step}
 		checks[ask.ID] = check
-		dir, home := item.dir, a.homeDir
+		dir, home, live := item.dir, a.homeDir, item.sglive
 		a.async(func() {
 			runs := taskRunsPath(args.FilePath, dir, home)
+			var file harness.FilePermission
+			var create bool
+			if !runs && !live {
+				file, create = ask.Document(home)
+			}
 			a.post(func() {
-				if item.pathChecks[ask.ID] == check {
-					check.runs, check.ready = runs, true
+				if item.pathChecks[ask.ID] != check || a.quitting {
+					return
+				}
+
+				check.runs, check.ready = runs, true
+				if file.Path != "" && !check.answered && item.snap.State == harness.Asking && item.run != nil {
+					check.file = file
+					if item.permissions.allows(file, create) {
+						check.answered = item.run.Allow(ask.ID, true) == nil
+					}
+				}
+				if !check.answered && item.snap.State == harness.Asking {
+					a.panelChanged(item, item.snap)
 				}
 			})
 		})
 	}
 }
 
-func (item *taskItem) pathReady(id string) bool {
+// A folded panel waits for the path check. An automatic reply should
+// never pull the user back into the task.
+func (item *taskItem) needsTaskReply(id string) bool {
+	if id != "" && item.permissions.browserAnswered == id {
+		return false
+	}
 	check := item.pathChecks[id]
-	return check == nil || check.ready
+	return check == nil || check.ready && !check.answered
 }

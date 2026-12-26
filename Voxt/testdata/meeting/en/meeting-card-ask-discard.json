@@ -1,0 +1,33 @@
+{
+  "name": "meeting-card-ask-discard",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "recording",
+    "mode": "meeting",
+    "dot": "live",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "Meeting",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "question": {
+      "id": "discard",
+      "title": "Discard this meeting?",
+      "detail": "Recording stops and everything so far is deleted",
+      "no": "Continue recording",
+      "yes": "Discard",
+      "danger": true
+    },
+    "rows": null
+  }
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*se
 	a.useSGLive(endpoint)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
 	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the draft", func() bool { return a.tasksUI.draft == words })
 	a.sendTask()
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
@@ -177,10 +178,35 @@ func TestSGLiveSecondTask(t *testing.T) {
 	}
 }
 
+// Each card has a conversation of its own, also after another card spoke.
+func TestSGLiveConversationOfACard(t *testing.T) {
+	lines := []string{`> {"pid":1,"type":"hello"}`}
+	for i, words := range []string{"one", "two", "one again"} {
+		id, card := fmt.Sprintf("r%d", i), words[:3]
+		lines = append(lines, `> {"id":"`+id+`","text":"look `+words+`","type":"text","conversation":"`+card+`"}`,
+			`< {"request": "`+id+`", "type": "done", "answer": "seen"}`, `< {"request": "`+id+`", "type": "ended"}`)
+	}
+	a, first := speakToSGLive(t, sglivetest.Serve(t, lines), "look one")
+	rest := func(item *taskItem, earlier int) {
+		t.Helper()
+		a.pump("the answer", func() bool {
+			return len(item.turns) == earlier && item.snap.State == harness.Waiting && !a.tasks.sending
+		})
+	}
+	rest(first, 0)
+	a.tasksUI.draft, a.tasks.to = "look two", ""
+	a.sendTask()
+	a.pump("the second task", func() bool { return len(a.tasks.items) == 2 })
+	rest(a.tasks.items[0], 0)
+	a.tasksUI.draft, a.tasks.to = "look one again", first.id
+	a.sendTask()
+	rest(first, 1)
+}
+
 // sgliveRunning is a task that sent the requests, on a link without a gateway.
 func sgliveRunning(requests ...string) *sgliveRun {
 	l := &sgliveLink{turned: func(harness.Snapshot) {}}
-	l.run = &sgliveRun{link: l, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
+	l.run = &sgliveRun{link: l, sent: map[string]*sgliveScreen{}, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
 	for _, id := range requests {
 		l.run.turn.Sent(id)
 	}
@@ -371,7 +397,7 @@ func TestSGLiveConfirmationOpensBeforeTheWordsGoOut(t *testing.T) {
 
 // The connection breaks while a confirmation is open. The gateway then drops the
 // action and forgets the request, so the card must not offer the old question,
-// and a completed screen action requires fresh instructions before retrying.
+// and Try again must say what was asked, for a new approval.
 func TestSGLiveBreaksWhileAsking(t *testing.T) {
 	const (
 		hello   = `> {"type":"hello","pid":1}`
@@ -379,7 +405,7 @@ func TestSGLiveBreaksWhileAsking(t *testing.T) {
 		typed   = `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"}}`
 		look    = `< {"request": "a", "type":"task","text":"","route":"look"}`
 		request = "write Ada and send the form"
-		left    = "I checked the name. Send the form now."
+		left    = "Look at the screen and do only what is left of this request: " + request
 	)
 	send := func(text string) string { return `> {"type":"text","id":"a","text":"` + text + `"}` }
 	for name, tc := range map[string]struct {
@@ -395,19 +421,12 @@ func TestSGLiveBreaksWhileAsking(t *testing.T) {
 				hello, send(tc.again), look}, tc.second, []string{ask, sglivetest.Broken,
 				hello, send(left), look, ask, `> {"type":"confirm","id":1,"ok":true}`, `< {"request": "a", "type":"done","answer":"Sent."}`, `< {"request": "a", "type":"ended"}`})
 			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), request)
-			for _, actions := range [][]string{tc.first, tc.second} {
+			for range 2 {
 				a.pump("the failure", func() bool { return item.snap.State == harness.Failed })
 				if len(item.snap.Asks) != 0 || sgliveCard(a, item).Problem == nil {
 					t.Fatalf("asks %+v after the connection broke", item.snap.Asks)
 				}
 				a.continueTask(item.id)
-				if len(actions) != 0 {
-					if a.tasks.sending || a.tasks.to != item.id || a.tasksUI.draft != "" || sgliveCard(a, item).CanContinue {
-						t.Fatal("expected an empty review draft after the screen action")
-					}
-					a.tasksUI.draft = left
-					a.sendTask()
-				}
 				a.pump("the retry", func() bool { return !a.tasks.sending && item.snap.State != harness.Failed })
 			}
 			a.pump("the confirmation", func() bool { return item.snap.State == harness.Asking })

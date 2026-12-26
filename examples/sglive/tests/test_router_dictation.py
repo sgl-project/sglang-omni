@@ -11,6 +11,7 @@ from gateway import router
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_parameters
 from patching import patch_all
 
 
@@ -123,6 +124,102 @@ TYPED = [
 LONG = "Buy milk. " * 30
 
 
+def test_stop_is_offered_only_while_a_task_runs() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        names = tool_parameters(body["tools"])
+        assert ("\nstop:" in body["messages"][0]["content"]) == ("stop" in names)
+        call = {"function": {"name": "stop", "arguments": "{}"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", "剩下的我自己来", [], "", ""
+            route = await router.route_request(*request, allow_stop=True)
+            assert route == {"action": "stop"}
+            with pytest.raises(ValueError, match="Invalid function call for stop"):
+                await router.route_request(*request)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("content", "verdict"),
+    [
+        ("change", "change"),
+        ("Stop.", "stop"),
+        ("other: this is not a change", "other"),
+        ('{"tool": "ignore"}', "ignore"),
+        ("<think>a change?</think>progress", "progress"),
+        ("", "ignore"),
+        ("I cannot tell.", "ignore"),
+        ("It is not a change, so ignore.", "ignore"),
+        ("The words are a change.", "change"),
+    ],
+)
+def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
+    """The router saw the last events only, and read ignore written as text as a new request, which ended the task."""
+    sent: list[dict] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            heard = await router.judge_for_task(
+                http,
+                "http://model/v1",
+                "model",
+                "改成周六的",
+                ["查周五的机票", "只要直飞的"],
+                [f"click {row}" for row in range(30)],
+                "Front window: Safari",
+                "",
+            )
+            assert heard == verdict
+
+    asyncio.run(run())
+    (body,) = sent
+    asked = body["messages"][1]["content"]
+    assert "tools" not in body
+    assert (
+        asked.index("查周五的机票")
+        < asked.index("只要直飞的")
+        < asked.index("改成周六的")
+    )
+    assert "Steps so far: 30" in asked and "click 25" not in asked
+
+
+@pytest.mark.parametrize(
+    ("content", "action"),
+    [
+        ("ignore", "ignore"),
+        (' {"tool": "ignore"}\n', "ignore"),
+        ("Do not ignore the form.", "look"),
+        ("", "look"),
+    ],
+)
+def test_an_ignore_written_as_text_starts_no_task(content: str, action: str) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            route = await router.route_request(
+                http, "http://model/v1", "model", "他说明天来", [], "", ""
+            )
+            assert route == {"action": action}
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("log", "dictating"),
     [
@@ -177,6 +274,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             self.wait_for_load_state = AsyncMock()
             self.evaluate = AsyncMock(return_value=["Text editor", False, False])
             self.buttons_within, self.frames = Mock(return_value=[]), []
+            self.security_switch = Mock(return_value=None)
 
         @property
         def url(self) -> str:
@@ -215,7 +313,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             pass
         if words == "帮我换一行":
             function = {"name": "press_key", "arguments": '{"key": " Return "}'}
-        elif words == "Thanks for your help.":
+        elif words in ("Thanks for your help.", "谢谢"):
             function = {"name": "ignore", "arguments": "{}"}
         elif words in ("Coffee for you?", "Tea for you?"):
             function = {"name": "look", "arguments": "{}"}
@@ -254,6 +352,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             )
             await say("Thanks for your help.")
             page.window = 2
+            await say("谢谢")
             await say("new line", "What does it cost?", "Three pears.")
             await gateway.stop("button")
             await say("Where is it?", "Four figs.")
@@ -281,6 +380,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "Two lemons.": True,
         "帮我换一行": True,
         "Thanks for your help.": True,
+        "谢谢": False,
         "What does it cost?": False,
         "Three pears.": True,
         "Where is it?": False,
@@ -298,6 +398,9 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "How so?": desktop,
     }
     dictating, other = prompts["Who called?"], prompts["What does it cost?"]
+    assert router.MESSAGE_THANKS_RULE in prompts["Thanks for your help."]
+    assert router.MESSAGE_THANKS_RULE not in dictating
+    assert router.MESSAGE_THANKS_RULE not in prompts["谢谢"]
     assert "a remark, thanks" in other and "a remark, thanks" not in dictating
     assert "could answer" in other and "could answer" not in dictating
     assert router.SKIP_RULE in dictating

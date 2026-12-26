@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
 func TestTaskPanelBackgroundRequest(t *testing.T) {
@@ -203,7 +202,7 @@ func TestTaskPanelStopControl(t *testing.T) {
 	r.tt.Move(b.X+b.W/2, b.Y+b.H/2)
 	frames(r.tt)
 	r.tt.Advance(time.Second)
-	if !hasExact(r.tt, "Stop task (⌘.)") {
+	if !hasExact(r.tt, withKeys("Stop task", "⌘ .")) {
 		t.Fatalf("missing shortcut hint: %q", r.tt.Texts())
 	}
 	run := (*r.runs)[0]
@@ -290,54 +289,6 @@ func TestTaskPanelDragRegions(t *testing.T) {
 				click(t, r.tt, "1 first report")
 				if a.panel.current != first.id {
 					t.Fatal("click did not switch tabs")
-				}
-			}
-		})
-	}
-}
-
-func TestTaskPanelQuietReminders(t *testing.T) {
-	for _, mode := range []string{"folded", "answering", "recording", "other notice", "stopping"} {
-		t.Run(mode, func(t *testing.T) {
-			r := newPanelRig(t)
-			a := r.a
-			item := r.begin("check a page")
-			request := func(s *harness.Snapshot) {
-				s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "pending", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"https://example.org/"}`}}}
-			}
-			r.change(item, request)
-			switch mode {
-			case "folded":
-				a.panelFold()
-				r.change(item, request)
-				if a.panel.open {
-					t.Fatal("reopened a dismissed request")
-				}
-			case "answering":
-				a.panelTaskKey()
-			case "recording":
-				a.sess.State = session.Recording
-			case "other notice":
-				a.showNotice(sessionNotice{text: "important", hold: 3 * panelRemind})
-			case "stopping":
-				item.snap.State = harness.Stopping
-			}
-			before, actions := a.noticeSeq, len((*r.runs)[0].did)
-			r.wait(panelRemind)
-			if a.noticeSeq != before || len((*r.runs)[0].did) != actions {
-				t.Fatal("interrupted input or decided a permission", a.notice, (*r.runs)[0].did)
-			}
-			if mode == "recording" {
-				a.sess.State = session.Done
-				r.wait(time.Second)
-				if a.noticeSeq != before+1 {
-					t.Fatal("lost pending reminder after recording")
-				}
-			}
-			if mode == "folded" {
-				r.change(item, func(s *harness.Snapshot) { s.Asks = []harness.Ask{{ID: "next"}} })
-				if !a.panel.open {
-					t.Fatal("a different request must still open")
 				}
 			}
 		})

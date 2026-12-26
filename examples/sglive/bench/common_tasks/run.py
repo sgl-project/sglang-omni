@@ -34,6 +34,14 @@ from common_tasks.core import (  # noqa: E402
     load_tasks,
     select_tasks,
 )
+from common_tasks.session import (  # noqa: E402
+    RECALL,
+    Gateways,
+    Job,
+    plan,
+    release,
+    take,
+)
 
 SCHEMA = 1
 # The benchmark opens only its own pages, and no window, microphone or desktop, whatever the shell has set.
@@ -53,7 +61,10 @@ ENDINGS = ("done", "declined", "ignored", "stopped", "error")
 UNMEASURED = {
     "ok": False,
     "state_ok": None,
+    "identical_resubmits": None,
+    "identical_chat_sends": None,
     "note": "",
+    "check_raised": None,
     "error": None,
     "ending": None,
     "answer": "",
@@ -73,6 +84,7 @@ UNMEASURED = {
     "confirmation_missing": None,
     "interrupt_to_stop_ms": [],
     "page_problems": [],
+    "earlier_tasks": None,
     "events": [],
 }
 
@@ -102,8 +114,18 @@ class MeteredStream(*(library.AsyncByteStream for library in HTTP_LIBRARIES)):
         async for chunk in self.inner:
             *lines, self.rest = (self.rest + chunk).split(b"\n")
             for line in lines:
-                if line.startswith(b"data: {"):
-                    self.read(json.loads(line[6:]))
+                if line.startswith(b"data:") and (
+                    payload := line[5:].lstrip()
+                ).startswith(b"{"):
+                    try:
+                        event = json.loads(payload)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        # note (CruxZhou): The gateway must see the original bytes even when the meter cannot read a chunk.
+                        continue
+                    else:
+                        self.read(event)
+                else:
+                    pass
             yield chunk
 
     def read(self, data: dict) -> None:
@@ -137,14 +159,25 @@ def since(call: dict) -> float:
 
 def note_usage(call: dict, usage: dict | None) -> None:
     usage = usage or {}
-    found = {
-        "prompt_tokens": usage.get("prompt_tokens") or usage.get("input_tokens"),
-        "completion_tokens": usage.get("completion_tokens")
-        or usage.get("output_tokens"),
-        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-        or usage.get("cache_read_input_tokens"),
-    }
-    call.update({name: count for name, count in found.items() if count is not None})
+    prompt_details = usage.get("prompt_tokens_details") or {}
+    for name, count, fallback in (
+        ("prompt_tokens", usage.get("prompt_tokens"), usage.get("input_tokens")),
+        (
+            "completion_tokens",
+            usage.get("completion_tokens"),
+            usage.get("output_tokens"),
+        ),
+        (
+            "cached_tokens",
+            prompt_details.get("cached_tokens"),
+            usage.get("cache_read_input_tokens"),
+        ),
+    ):
+        tokens = count if count is not None else fallback
+        if tokens is not None:
+            call[name] = tokens
+        else:
+            pass
 
 
 def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
@@ -300,15 +333,17 @@ async def converse(task: Task, server: ModuleType, client: Client) -> None:
 
 
 async def run_once(
-    server: ModuleType, task: Task, limit_s: float, calls: list[dict]
+    gateways: Gateways,
+    task: Task,
+    limit_s: float,
+    calls: list[dict],
+    session: str | None,
 ) -> dict:
-    others = asyncio.all_tasks()
+    server, others = gateways.server, asyncio.all_tasks()
     calls.clear()
-    await server.gateway.http.aclose()
-    server.gateway = server.Gateway()
-    server.START_URL = ",".join(task.urls)
     client, error = Client(task), None
-    async with server.lifespan(server.app):
+    async with gateways.open(task, session):
+        earlier_tasks = gateways.task_count
         tabs = server.gateway.tabs
         env = Env(tabs.page.context, list(tabs.pages))
         await env.context.set_offline(True)
@@ -339,12 +374,22 @@ async def run_once(
             # Only what was answered to the last words counts.
             if event["type"] in ("said", "done"):
                 env.answer = event.get("answer", "")
+        check_raised = False
         try:
             state_ok, note = await judge(task, env)
         except Exception as failure:
+            # The run error stays whatever the gateway already reported.
             state_ok, note = False, f"the check raised {failure!r}"[:300]
+            check_raised = True
         client.inbox.put_nowait({"type": "websocket.disconnect"})
         await asyncio.wait([connection])
+        if session:
+            release(env)
+            await idle(server)
+            # The gateway lives on, and so must all it has started: its preview ends for good if a title it waits for is cancelled.
+            others = asyncio.all_tasks()
+        else:
+            pass
     leftovers = asyncio.all_tasks() - others - {asyncio.current_task()}
     for leftover in leftovers:
         leftover.cancel()
@@ -355,13 +400,17 @@ async def run_once(
     return measured(task, client, events, calls, ended, error == "timeout") | {
         "ok": state_ok and error is None,
         "state_ok": state_ok,
+        "identical_resubmits": env.identical_resubmits,
+        "identical_chat_sends": env.identical_chat_sends,
         "note": note,
+        "check_raised": check_raised,
         "error": error,
         "answer": env.answer,
         "interrupt_to_stop_ms": [
             round(value, 1) for value in samples["interrupt_to_stop_ms"]
         ],
         "page_problems": env.problems,
+        "earlier_tasks": earlier_tasks,
     }
 
 
@@ -377,6 +426,31 @@ def action_line(event: dict) -> str:
     return " ".join(values) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
+
+
+def action_lines(events: list[tuple[float, dict]]) -> list[str]:
+    """Keep one line per action and the original events for timing."""
+    lines = []
+    current = None
+    for _, event in events:
+        if event["type"] == "action":
+            current = event
+            lines.append(action_line(event))
+        elif (
+            event["type"] == "action_text"
+            and current is not None
+            and current.get("action_id") == event["action_id"]
+        ):
+            lines[-1] = action_line(current | {"action": event["action"]})
+        elif event["type"] == "action_feedback" and event["status"] in (
+            "failed",
+            "skipped",
+        ):
+            lines.append(action_line(event))
+            current = None
+        else:
+            pass
+    return lines
 
 
 def measured(
@@ -427,13 +501,7 @@ def measured(
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),
         "action_count": len(acted),
-        "actions": [
-            action_line(event)
-            for _, event in events
-            if event["type"] == "action"
-            or event["type"] == "action_feedback"
-            and event["status"] in ("failed", "skipped")
-        ],
+        "actions": action_lines(events),
         "router_ms": [
             call.get("total_ms") for call in calls if call["kind"] == "router"
         ],
@@ -480,6 +548,7 @@ async def work() -> None:
     # Every event is in the row already, and parallel workers would share one session log.
     session.SESSION_LOG = Path(os.devnull)
     server.warm_up = no_warm_up
+    gateways = Gateways(server)
     tasks = {}
     print("ready", file=replies, flush=True)
     while line := await asyncio.to_thread(sys.stdin.readline):
@@ -487,12 +556,15 @@ async def work() -> None:
         if job["task"] not in tasks:
             tasks |= {task.id: task for task in load_tasks([job["family"]])}
         try:
-            row = await run_once(server, tasks[job["task"]], job["limit_s"], calls)
+            row = await run_once(
+                gateways, tasks[job["task"]], job["limit_s"], calls, job["session"]
+            )
         except Exception as error:
             row = {"error": f"{type(error).__name__}: {error}"[:300]}
         print(
             json.dumps(row, ensure_ascii=False, default=str), file=replies, flush=True
         )
+    await gateways.close()
 
 
 def without_secrets(text: str) -> str:
@@ -626,8 +698,14 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         **FIXED_ENV,
         "PYTHONIOENCODING": "utf-8",
     }
-    # Note (Jiaxin Deng): a whole round of tasks before the next one, so a slow spell of the server falls on all tasks alike.
-    jobs = [(run, task) for run in range(args.runs) for task in tasks]
+    if not (args.family or args.tasks):
+        tasks = [task for task in tasks if task.family != RECALL]
+    elif args.session and any(task.family == RECALL for task in tasks):
+        raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
+    else:
+        pass
+    sessions = plan(tasks, args.runs, args.session, args.order)
+    jobs = [job for session in sessions for job in session]
     common = {
         "schema": SCHEMA,
         "variant": args.variant,
@@ -637,13 +715,18 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     passed, failures, was_measured = 0, Counter(), False
 
-    async def serve(worker: Worker, queue: Iterator[tuple[int, Task]]) -> None:
+    async def serve(worker: Worker, queue: Iterator[Job]) -> None:
         nonlocal passed, was_measured
-        for run, task in queue:
+        for run, session, task in queue:
             limit_s = args.time_limit or task.time_limit_s
             began = time.strftime("%Y-%m-%dT%H:%M:%S")
             found = await worker.run(
-                {"task": task.id, "family": task.family, "limit_s": limit_s}
+                {
+                    "task": task.id,
+                    "family": task.family,
+                    "limit_s": limit_s,
+                    "session": session,
+                }
             )
             row = {
                 **common,
@@ -653,6 +736,7 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                 "tags": task.all_tags,
                 "language": task.language,
                 "run": run,
+                "session": session,
                 "min_actions": task.min_actions,
                 "time_limit_s": limit_s,
                 "task_hash": task.content_hash,
@@ -668,14 +752,14 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                 failures[task.id] += 1
             print(brief(row), flush=True)
 
-    workers = [Worker(env) for _ in range(min(args.parallel, len(jobs)))]
+    workers = [Worker(env) for _ in range(min(args.parallel, len(sessions)))]
     # Importing the gateway takes seconds of CPU, so nothing is timed until every worker has done it.
     await asyncio.gather(
         *(worker.start() for worker in workers), return_exceptions=True
     )
-    queue = iter(jobs)
+    queue = iter(sessions)
     try:
-        await asyncio.gather(*(serve(worker, queue) for worker in workers))
+        await asyncio.gather(*(serve(worker, take(queue)) for worker in workers))
     finally:
         await asyncio.gather(*(worker.stop() for worker in workers))
     print(f"{passed}/{len(jobs)} runs passed, written to {args.out}")
@@ -692,6 +776,16 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, str]]:
     parser.add_argument("--tasks", default="", help="comma-separated ids, or quick")
     parser.add_argument("--runs", type=int, default=1, help="runs of every task")
     parser.add_argument("--parallel", type=int, default=1, help="runs at the same time")
+    parser.add_argument(
+        "--session",
+        type=int,
+        default=0,
+        metavar="N",
+        help="N tasks one after the other in one session; default a session for each",
+    )
+    parser.add_argument(
+        "--order", type=int, default=0, help="number of the first order for --session"
+    )
     parser.add_argument("--variant", default="base", help="name of what is measured")
     parser.add_argument(
         "--env",
@@ -719,6 +813,10 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, str]]:
         parser.error(f"not a setting of the gateway: {', '.join(sorted(unknown))}")
     if args.runs < 1 or args.parallel < 1:
         parser.error("--runs and --parallel must be at least 1")
+    if args.session < 0:
+        parser.error("--session must not be negative")
+    else:
+        pass
     return args, overrides
 
 

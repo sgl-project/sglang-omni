@@ -81,8 +81,7 @@ type taskViewState struct {
 	UndoMessage    string              `json:"undoMessage,omitempty"`
 	SavedFile      string              `json:"savedFile,omitempty"`
 	HasVersions    bool                `json:"hasVersions,omitempty"`
-	executables    map[string]*taskExecutable
-	launching      *taskExecutable
+	finderOnly     map[string]bool
 	Files          []foldersnap.Change    `json:"files"`
 	Services       []taskServiceViewState `json:"services"`
 	StoppingPID    int                    `json:"stopping_pid"`
@@ -108,7 +107,6 @@ type taskTurnViewState struct {
 }
 
 type taskStateInput struct {
-	MissingSource        bool
 	mailEdit             *taskMailEdit
 	CustomModel          bool
 	HasDraft             bool
@@ -121,11 +119,9 @@ type taskStateInput struct {
 	CanInsert            bool // there is an app to put the answer in
 	Sends                bool // a screenshot is on its way to a model (tasks_sglive.go)
 	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
-	RetryDictation       bool
 	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
-	Executables          map[string]*taskExecutable
-	Launching            *taskExecutable
+	FinderOnly           map[string]bool
 	Files                []foldersnap.Change
 	Undo                 taskUndo
 	Services             *taskServices
@@ -174,6 +170,12 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
+		switch s.Reason {
+		case harness.ReasonBudget:
+			task.Note = translator.T("Stopped to limit model usage. Continue to start a new token budget for this task.")
+		case harness.ReasonRepeated:
+			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
+		}
 	}
 	if s.State == taskInterrupted {
 		if s.ID == "" {
@@ -189,7 +191,6 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
-	taskReviewRecovery(translator, &task, in)
 	if in.NoRepeat {
 		task.CanContinue = false
 		if task.Problem != nil && task.Problem.Action == taskFixContinue {
@@ -215,7 +216,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 				task.documents[path] = true
 			}
 		}
-		task.executables, task.launching = in.Executables, in.Launching
+		task.finderOnly = in.FinderOnly
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
 		task.HasVersions = s.HasVersions
 		if services := in.Services; services != nil {
@@ -366,7 +367,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	} else if s.State == harness.Working && (previous.Tool == "write" || previous.Tool == "edit") && (previous.Failed || retry > 0) {
 		task.Step = task.Details[len(task.Details)-1]
 	}
-	if len(task.Details) == 0 && len(task.Todos) == 0 {
+	if len(task.Details) == 0 && len(task.Todos) == 0 && s.TurnTokens == 0 {
 		return
 	}
 	parts := []string{translator.T("Details")}
@@ -376,8 +377,15 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	if len(s.Steps) > 0 && !task.Running {
 		parts = append(parts, task.Time)
 	}
+	if s.TurnTokens > 0 {
+		parts = append(parts, translator.T("%s tokens this turn", taskCount(s.TurnTokens)))
+		task.Details = append(task.Details, translator.T("This turn: %d tokens", s.TurnTokens))
+		if s.TurnAgentTokens > 0 {
+			task.Details = append(task.Details, translator.T("Included from subagents: %d tokens", s.TurnAgentTokens))
+		}
+	}
 	if s.Tokens > 0 {
-		parts = append(parts, translator.T("%s tokens", taskCount(s.Tokens)))
+		task.Details = append(task.Details, translator.T("Conversation total: %d tokens", s.Tokens))
 	}
 	task.DetailsLine = strings.Join(parts, " · ")
 }
@@ -403,7 +411,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	switch s.Reason {
 	case harness.ReasonPath:
 		return fix(translator.T("Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components."), "", "")
-	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
 		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()
@@ -411,12 +419,10 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		return problem
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
-	case harness.ReasonFollowUp:
-		return again(translator.T("Voxt couldn’t confirm whether the task received your follow-up. It wasn’t sent again."))
 	case harness.ReasonStop:
-		return again(translator.T("Voxt could not confirm that all background processes stopped."))
+		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:
-		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings → Tasks. The request was not sent."))
+		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings › Tasks. The request was not sent."))
 	case harness.ReasonInstall:
 		return fix(translator.T("DeepSeek Harness is not on this Mac yet."), translator.T("Install"), taskFixSetup)
 	case harness.ReasonKey:
@@ -461,7 +467,7 @@ func taskRowLine(task taskViewState) string {
 	case line == "":
 		return task.Status
 	case task.Tone == toneStop:
-		return task.Status + " · " + line
+		return i18n.T("%s. %s", task.Status, line)
 	}
 	return line
 }

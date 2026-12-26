@@ -45,7 +45,7 @@
         }
       ],
       "preset_selected": "Middle mouse + fn ⇧",
-      "preset_about": "Middle mouse + fn ⇧: click the wheel to transcribe, double-click to rewrite. Mouse shortcuts need Accessibility.",
+      "preset_about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to rewrite. Mouse shortcuts need Accessibility.",
       "preset_warnings": null,
       "shortcuts": [
         {
@@ -60,7 +60,7 @@
         },
         {
           "title": "Rewrite",
-          "keys": "Middle mouse button",
+          "keys": "fn ⌃",
           "problems": null
         },
         {

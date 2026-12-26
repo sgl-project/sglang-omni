@@ -8,7 +8,7 @@ import (
 // A draft is display text only. Never turn a name or a placeholder into an
 // address. The original answer remains available in Give.
 type taskMailDraft struct {
-	From, To, CC, BCC, Subject, Body string
+	To, CC, BCC, Subject, Body string
 }
 
 // Default Copy and Insert target the compose field. Never paste headers

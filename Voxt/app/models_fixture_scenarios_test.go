@@ -6,7 +6,6 @@ import (
 
 	"github.com/hehehai/actnowkit/hfhub"
 	fammodels "github.com/hehehai/actnowkit/models"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dictation"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -179,7 +178,6 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 	})
 	add("models-hidden-open", func(input *modelsViewStateInput) {
 		input.Settings.Models.Hidden = []string{models.ASRFast}
-		input.HiddenOpen = true
 	})
 	add("models-hidden-retired-legacy", func(input *modelsViewStateInput) {
 		input.Settings.Models.Hidden = []string{models.LLMTranslate}
@@ -195,12 +193,10 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 		}
 		add("models-keep-"+name, func(input *modelsViewStateInput) {
 			input.Settings.Models.KeepLoaded = value
-			input.AdvancedOpen = true
 		})
 	}
 	add("models-keep-unknown", func(input *modelsViewStateInput) {
 		input.Settings.Models.KeepLoaded = "unknown"
-		input.AdvancedOpen = true
 	})
 
 	add("models-delete-plain", func(input *modelsViewStateInput) {
@@ -216,53 +212,17 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 	add("models-network-automatic", func(input *modelsViewStateInput) {
 		input.NetworkOpen = true
 	})
-	add("models-network-no-proxy", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.NetworkForm.proxyMode = proxyNone
-	})
 	add("models-network-custom-validation", func(input *modelsViewStateInput) {
 		input.NetworkOpen = true
-		input.NetworkForm.proxyMode = proxyCustom
 		input.NetworkForm.proxyURL = "not-a-proxy"
 	})
 	scenarios[len(scenarios)-1].modelsProblem = "proxy"
 	add("models-network-password-validation", func(input *modelsViewStateInput) {
 		input.NetworkOpen = true
-		input.NetworkForm.proxyMode = proxyCustom
 		input.NetworkForm.proxyURL = "http://fixture"
 		input.NetworkForm.proxyPassword = "bad\"password"
 	})
 	scenarios[len(scenarios)-1].modelsProblem = "password"
-	for index, name := range []string{"official", "mirror"} {
-		add("models-network-source-"+name, func(input *modelsViewStateInput) {
-			input.NetworkOpen = true
-			input.NetworkForm.source = index + 1
-		})
-	}
-	add("models-network-source-custom", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.NetworkForm.source = len(networkSources)
-		input.NetworkForm.sourceURL = "fixture-source"
-	})
-	add("models-network-follows", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.FamilyOthers = true
-	})
-	add("models-network-own", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.FamilyOthers = true
-		input.Settings.Family.Follow = map[string]bool{actnow.KeyProxy: false}
-	})
-	add("models-network-conflict", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.FamilyOthers = true
-		input.Settings.Family.Follow = map[string]bool{actnow.KeyProxy: false}
-		input.Settings.Family.Conflicts = []string{actnow.KeyProxy}
-	})
-	add("models-network-readonly", func(input *modelsViewStateInput) {
-		input.NetworkOpen = true
-		input.FamilyReadOnly = true
-	})
 
 	assign := func(id string, kind local.Kind, selected [4]bool) modelAssignmentStateInput {
 		input := modelAssignmentStateInput{Kind: kind, ID: id, Selected: selected, Settings: settings.Defaults()}

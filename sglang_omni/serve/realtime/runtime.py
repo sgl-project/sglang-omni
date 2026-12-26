@@ -376,6 +376,8 @@ class SessionRuntime:
                     return False
                 else:
                     raise ProtocolError("admission_rejected", str(exc)) from exc
+            elif ContextExhaustedError.matches(exc):
+                raise ProtocolError("invalid_request", str(exc)) from exc
             elif isinstance(exc, TimeoutError):
                 message = str(exc) or "session open timed out"
                 raise SessionOpenTimeoutError(message) from exc
@@ -566,6 +568,14 @@ class SessionRuntime:
                 self.pending_call_outputs.append(pending_output)
                 self.input_ready.set()
         await pending_output.completion
+
+    async def say(self, text: str) -> None:
+        """Have the session speak the text verbatim."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.say(text)
+            self.mark_activity()
 
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""

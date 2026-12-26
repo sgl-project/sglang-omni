@@ -21,14 +21,15 @@ import (
 // app it was spoken in.
 func TestSessionTask(t *testing.T) {
 	_, keys, _ := fileSetup(t, "tidy the folder", &fakeChat{text: "Tidy the folder."})
-	ev := script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger))
+	ev := helpertest.Opt("front", textEditApp.BundleID)
 	a := newSessionApp(t, helpertest.Opt("selection", "buy milk")+","+ev, func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
 		s.Features.TasksOn, s.Features.TaskTold = true, true
 	}, keys)
+	tap(a, hotkey.Task, textEditApp)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
+	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
 		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
 	}
 	a.speak()
@@ -113,16 +114,7 @@ func TestTaskInsertAfterSwitch(t *testing.T) {
 
 func newVoiceTaskCard(t *testing.T, helperOptions string) (*sessionApp, *ui.Tester, *[]*fakeTask) {
 	t.Helper()
-	return voiceTaskCardOptions(t, "more detail", "More detail.", helperOptions)
-}
-
-func voiceTaskCardWithText(t *testing.T, raw, result string) (*sessionApp, *ui.Tester, *[]*fakeTask) {
-	t.Helper()
-	return voiceTaskCardOptions(t, raw, result, helpertest.Opt("selection", "unrelated text"))
-}
-func voiceTaskCardOptions(t *testing.T, raw, result, helperOptions string) (*sessionApp, *ui.Tester, *[]*fakeTask) {
-	t.Helper()
-	_, keys, _ := fileSetup(t, raw, &fakeChat{text: result})
+	_, keys, _ := fileSetup(t, "more detail", &fakeChat{text: "More detail."})
 	a := newSessionApp(t, helperOptions, func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
@@ -146,8 +138,8 @@ func TestTaskCardVoice(t *testing.T) {
 	item := a.tasks.items[0]
 	checkCard := func() {
 		t.Helper()
-		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
-			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
+		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden {
+			t.Fatalf("lost the task card in %s (%+v): %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow())
 		}
 	}
 	a.setTaskCapsule(true)
@@ -251,6 +243,69 @@ func TestTaskCardVoiceAfterRefusal(t *testing.T) {
 	}
 }
 
+func TestTaskVoiceBlurKeepsKeyboardOutside(t *testing.T) {
+	a, tt, _ := newVoiceTaskCard(t, "")
+	a.setTaskCapsule(true)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
+	click(t, tt, "Record")
+	a.pump("voice draft", func() bool { return a.sess.State == session.Recording })
+	a.prefs.Features.ReturnFinishes = true
+	a.panelFocused(true)
+	if !a.panel.keyed || !a.returnFinishes() {
+		t.Fatal("clicking the task editor should give it the keyboard and keep Return bound")
+	}
+	a.speak()
+	a.panelFocused(false)
+	if a.returnFinishes() || a.panel.keyed {
+		t.Fatal("leaving the task editor should release Return to the front app")
+	}
+	tap(a, hotkey.Task, textEditApp)
+	a.pump("late draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft != "More detail." || !a.panelVisible() {
+		t.Fatalf("draft %q, keyed %v, focus %v", a.tasksUI.draft, a.panel.keyed, a.tasksUI.focusDraft)
+	}
+}
+
+func TestTaskFromMeetingAppWithoutVoxtMeeting(t *testing.T) {
+	for _, bundle := range []string{"us.zoom.xos", "zoom.us", "com.microsoft.teams2", "com.electron.lark", "com.tinyspeck.slackmacgap"} {
+		t.Run(bundle, func(t *testing.T) {
+			a, _, _ := newVoiceTaskCard(t, helpertest.Opt("front", bundle))
+			chat := proto.App{PID: 591, BundleID: bundle}
+			a.front = chat
+			tap(a, hotkey.Task, chat)
+			a.pump("task", func() bool { return a.sess.State == session.Recording })
+			a.speak()
+			if a.returnFinishes() || strings.Contains(a.hotkeysSent, `"id":"finish"`) || a.meetingActive() {
+				t.Fatal("Return must stay in chat without a Voxt meeting")
+			}
+			tap(a, hotkey.Task, chat)
+			a.pump("draft", func() bool { return a.sess.State.Ended() })
+			if a.panel.keyed || !a.panel.open || !a.panel.draft || a.tasksUI.draft == "" {
+				t.Fatalf("keyboard %v, draft %q", a.panel.keyed, a.tasksUI.draft)
+			}
+		})
+	}
+}
+
+func TestTaskFromZoomRespectsDisabledReturn(t *testing.T) {
+	a, _, _ := newVoiceTaskCard(t, "")
+	a.prefs.Features.ReturnFinishes = false
+	zoom := proto.App{PID: 591, BundleID: "us.zoom.xos", Name: "Zoom"}
+	a.front = zoom
+	tap(a, hotkey.Task, zoom)
+	a.pump("task", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	if a.returnFinishes() || strings.Contains(a.hotkeysSent, `"id":"finish"`) {
+		t.Fatal("Return should stay unbound when disabled")
+	}
+	tap(a, hotkey.Task, zoom)
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.draft == "" {
+		t.Fatalf("keyboard %v, draft %q", a.panel.keyed, a.tasksUI.draft)
+	}
+}
+
 func TestTranscribeBesideTaskPanel(t *testing.T) {
 	for _, mode := range []string{"hidden", "folded", "open"} {
 		t.Run(mode, func(t *testing.T) {
@@ -311,4 +366,39 @@ func TestSessionTaskHoldRelease(t *testing.T) {
 		return
 	}
 	t.Fatal("missing task binding")
+}
+
+func TestTaskSwitchToChatKeepsKeyboardOutside(t *testing.T) {
+	a, _, _ := newVoiceTaskCard(t, helpertest.Opt("front", textEditApp.BundleID))
+	a.front = textEditApp
+	tap(a, hotkey.Task, textEditApp)
+	a.pump("task", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	a.helperNotified(appActivated(proto.App{PID: 592, BundleID: "com.microsoft.teams2"}))
+	if a.returnFinishes() || strings.Contains(a.hotkeysSent, `"id":"finish"`) {
+		t.Fatal("Return must follow the switch to chat")
+	}
+	tap(a, hotkey.Task, a.front)
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft == "" {
+		t.Fatalf("keyboard %v, focus %v, draft %q", a.panel.keyed, a.tasksUI.focusDraft, a.tasksUI.draft)
+	}
+}
+
+func TestSwitchedTaskOpensMissingDraftWithoutFocus(t *testing.T) {
+	a, _, _ := newVoiceTaskCard(t, helpertest.Opt("front", textEditApp.BundleID))
+	a.front = textEditApp
+	tap(a, hotkey.Task, textEditApp)
+	a.pump("task", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	a.panel.open, a.panel.draft = false, false
+	a.helperNotified(appActivated(proto.App{PID: 593, BundleID: "com.apple.Notes"}))
+	if strings.Contains(a.hotkeysSent, `"id":"finish"`) {
+		t.Fatal("switching to Notes should release Return")
+	}
+	tap(a, hotkey.Task, a.front)
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if !a.panel.open || !a.panel.draft || a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft == "" {
+		t.Fatalf("open %v, draft %v, keyed %v, text %q", a.panel.open, a.panel.draft, a.panel.keyed, a.tasksUI.draft)
+	}
 }

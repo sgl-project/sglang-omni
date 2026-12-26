@@ -86,7 +86,7 @@ func TestTasksFailuresInWords(t *testing.T) {
 	}{
 		{harness.ReasonPath, "x", "Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components.", ""},
 		{harness.ReasonVersion, "x", "Voxt could not save the original file. This edit was blocked.", taskFixContinue},
-		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", taskFixContinue},
+		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", ""},
 		{harness.ReasonInstall, "x", "DeepSeek Harness is not on this Mac yet.", taskFixSetup},
 		{harness.ReasonKey, "x", "DeepSeek did not accept the API key.", taskFixKey},
 		{harness.ReasonBalance, "x", "The DeepSeek account has no balance left.", taskFixTopUp},
@@ -380,9 +380,9 @@ func TestTaskPermissionChinese(t *testing.T) {
 		{"bash", `{"command":"ls a\\nrm b"}`, "具体影响无法确认", ""},
 		{"bash", `{"command":"rm -rf data"}`, "删除 data 和里面的全部内容", ""},
 		{"bash", `{"command":"cat $(pwd)"}`, "具体影响无法确认", ""},
-		{"write", `{"file_path":"/tmp/a","content":""}`, "新建或覆盖 a", "原有内容会被清空"},
+		{"write", `{"file_path":"/tmp/a","content":""}`, "要写入 a", "原有内容会被清空"},
 		{"grep", `{"pattern":"合同","path":"/tmp/docs"}`, "在文件内容中搜索 合同", "搜索范围：/tmp/docs"},
-		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "要发送这封邮件吗？\n收件人：a@example.org", "邮件主题：日程"},
+		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "它想发邮件给 a@example.org", "邮件主题：日程"},
 	} {
 		v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: tc.tool, Input: tc.input}}, taskStateInput{})
 		if tc.tool == "send_email" && v.Confirm != "允许" {
@@ -391,6 +391,9 @@ func TestTaskPermissionChinese(t *testing.T) {
 		if !strings.Contains(v.Sentence, tc.title) || !strings.Contains(v.Impact, tc.impact) || v.Command == "" {
 			t.Errorf("%s: %+v", tc.input, v)
 		}
+	}
+	if v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: "voxt_browser"}, Mail: &harness.MailReview{To: "a@example.org"}}, taskStateInput{}); v.Sentence != "要发送这封邮件吗？" || v.Mail == nil || v.Mail.To != "a@example.org" {
+		t.Errorf("browser mail approval: %+v", v)
 	}
 }
 
@@ -481,6 +484,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	if a.tasksSettingsModel().Computer || !a.tasksPageModel(time.Now()).PermissionHint {
 		t.Fatal("computer tool must be opt-in")
 	}
+	tt.SetSize(windowWidth, 1700)
 	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
 		t.Fatal(err)
@@ -507,9 +511,20 @@ func TestTaskComputerSetting(t *testing.T) {
 	if a.tasksPageModel(time.Now()).PermissionHint {
 		t.Fatal("optional screen recording must not keep the hint active")
 	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
+	if a.tasksSettingsModel().RememberMail {
+		t.Fatal("mailbox storage must be opt-in")
+	}
+	a.setTaskRememberMail(true)
 	item := send(t, a, tt, "read a test control")
+	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
+		t.Fatal("missing opt-in")
+	}
+	a.setTaskRememberMail(false)
+	if !a.tasksSettingsModel().RememberMail {
+		t.Fatal("changed mailbox profile during a task")
+	}
 	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
 		t.Fatal("setting was not propagated independently")
 	}
@@ -543,7 +558,7 @@ func TestComputerApprovalScope(t *testing.T) {
 func TestTaskBrowserApproval(t *testing.T) {
 	tr := i18n.NewTranslator("zh-Hans")
 	for _, tt := range []struct{ input, want string }{
-		{`{"action":"open","url":"https://example.org/"}`, "后台浏览器"},
+		{`{"action":"open","url":"https://example.org/"}`, "后台 Chrome 浏览器"},
 		{`{"action":"read","url":"https://example.org/"}`, "发给任务模型"},
 		{`{"action":"fill","url":"https://example.org/","label":"标题","value":"周会"}`, "填写网页上的“标题”"},
 		{`{"action":"click","url":"https://example.org/","label":"发送"}`, "点击网页上的“发送”"},
@@ -591,5 +606,19 @@ func TestTaskPermissionSequence(t *testing.T) {
 		if got := (taskComputerSetup{Checked: true, Access: tc.access, Screen: tc.screen}).nextAfter(tc.prev); got != tc.want {
 			t.Fatal(tc, got)
 		}
+	}
+}
+
+func TestTaskTurnUsage(t *testing.T) {
+	item := taskItem{snap: harness.Snapshot{ID: "main", State: harness.Stopped, Reason: harness.ReasonRepeated, Tokens: 1300000, TurnTokens: 26000, TurnAgentTokens: 8000}}
+	saved := item.saved(time.Now()).item()
+	v := cardOf(saved.snap)
+	if !strings.Contains(v.DetailsLine, "26k tokens this turn") || !slices.Equal(v.Details, []string{"This turn: 26000 tokens", "Included from subagents: 8000 tokens", "Conversation total: 1300000 tokens"}) || v.Note == "" || !v.CanContinue {
+		t.Fatalf("%+v", v)
+	}
+	item.snap.Reason = harness.ReasonBudget
+	v = cardOf(item.saved(time.Now()).item().snap)
+	if !v.CanContinue || !strings.Contains(v.Note, "budget") {
+		t.Fatalf("budget stop: %+v", v)
 	}
 }

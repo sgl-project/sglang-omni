@@ -20,6 +20,8 @@ from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
 from gateway.session import gateway as gateway_module
+from gateway.session import speech as speech_module
+from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.tts import (
     InterruptedSpeech,
@@ -293,6 +295,213 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
         ]
 
+    async def test_switching_conversations_keeps_interrupted_speech_with_its_reply(
+        self,
+    ) -> None:
+        """Stopping on a new card put words from the previous reply in its memory."""
+        await self.gateway.open_conversation("first")
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        self.events.clear()
+        await self.gateway.open_conversation("first")
+        assert not self.events
+
+        await self.gateway.open_conversation("second")
+        await self.gateway.stop("button")
+        assert self.gateway.memory.lines() == []
+        assert [event for event in self.events if event["type"] == "tts_stop"] == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
+        ]
+        await self.gateway.open_conversation("first")
+        assert self.gateway.memory.lines() == [
+            "  you: done Hello world.",
+            '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
+        ]
+
+    async def test_switching_conversations_stops_late_audio_without_an_interruption(
+        self,
+    ) -> None:
+        """A browser can still have the previous card's audio queued after its estimated end."""
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        self.elapsed_seconds = 1.1
+        self.events.clear()
+        await self.gateway.open_conversation("next")
+        assert self.events == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
+        ]
+        await self.gateway.open_conversation(None)
+        assert self.gateway.memory.lines() == []
+
+    async def test_stop_during_conversation_switch_ends_the_waiting_request(
+        self,
+    ) -> None:
+        """A request waiting for the previous audio to stop could run after another client pressed Stop."""
+        await self.check_cancelled_switch(disconnect=False)
+
+    async def test_losing_the_requesting_browser_during_a_switch(self) -> None:
+        """A failed write to the requesting browser let its command run for the remaining browser."""
+        await self.check_cancelled_switch(disconnect=True)
+
+    async def check_cancelled_switch(self, *, disconnect: bool) -> None:
+        await self.gateway.open_conversation("first")
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        other = AsyncMock(spec=WebSocket, headers={})
+        request = {"type": "text", "conversation": "next", "id": "b", "text": "open"}
+        other.receive.side_effect = [
+            {"type": "websocket.receive", "text": json.dumps(request)},
+            {"type": "websocket.disconnect"},
+        ]
+        stop: asyncio.Task[None] | None = None
+
+        async def receive(text: str) -> None:
+            nonlocal stop
+            self.receive_text(text)
+            if self.events[-1]["type"] != "tts_stop":
+                return
+            elif disconnect:
+                raise OSError("browser closed")
+            else:
+                stop = asyncio.create_task(self.gateway.stop("button"))
+                await asyncio.sleep(0)
+
+        if disconnect:
+            other.send_text.side_effect = receive
+        else:
+            self.socket.send_text.side_effect = receive
+        with (
+            patch.object(server, "gateway", self.gateway),
+            patch("gateway.browser_sender.EVENT_HIGH_WATER", 1),
+        ):
+            await asyncio.wait_for(server.client_socket(other), timeout=5)
+        if not disconnect:
+            assert stop is not None
+            await asyncio.wait_for(stop, timeout=5)
+        else:
+            pass
+        assert self.gateway.conversation == "first"
+        assert [event for event in self.events if event.get("request") == "b"] == [
+            {"type": "ended", "request": "b"}
+        ]
+
+    async def test_mic_interrupts_audio_after_a_gap_in_the_stream(self) -> None:
+        """A gap counted as playback left the last audio playing over the listener."""
+
+        async def delayed_stream() -> AsyncIterator[bytes]:
+            yield bytes(24000)
+            self.elapsed_seconds = 1.2
+            yield bytes(24000)
+
+        self.response = httpx.Response(200, content=delayed_stream())
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        self.elapsed_seconds = 1.3
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        assert self.events[-3:] == [
+            {"type": "tts_done", "speech_id": 1, "duration_s": 1.0},
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.lines() == [
+            '  conversation: Assistant speech interrupted after 0.6s (heard: "Hello...")'
+        ]
+
+    async def test_barge_in_stops_audio_delivered_late_to_the_browser(self) -> None:
+        """A delayed browser kept playing after the gateway thought the reply had ended."""
+        release = asyncio.Event()
+
+        async def delayed_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = delayed_send
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+        self.addAsyncCleanup(sender.stop)
+        self.response = httpx.Response(200, content=bytes(24000))
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        assert not self.events
+
+        self.elapsed_seconds = 0.2
+        release.set()
+        assert sender.writer is not None
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events[-1] == {
+            "type": "tts_done",
+            "speech_id": 1,
+            "duration_s": 0.5,
+        }
+        self.events.clear()
+
+        self.elapsed_seconds = 0.55
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.lines() == []
+
+    async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
+        """A notification sound must not cut off a reply before it lasts long enough."""
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 1.0):
+            for _ in range(5):
+                await self.gateway.on_mic(loud)
+            assert all(event["type"] != "tts_stop" for event in self.events)
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert self.events[-1] == {
+            "type": "tts_stop",
+            "speech_id": 1,
+            "reason": "speech_started",
+        }
+
+    async def test_barge_in_stops_a_reply_started_after_the_minimum(self) -> None:
+        """A reply could talk over the user if no TTS was playing at the threshold."""
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.2):
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+            await self.synthesizer.speak("Hello world.", "done")
+            await self.finish_stream()
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert [event for event in self.events if event["type"] == "tts_stop"] == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+        ]
+
+    async def test_quiet_chunk_resets_the_barge_in_minimum(self) -> None:
+        """A pause inside an utterance must break the continuous-speech minimum."""
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        quiet = array("h", [0] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 1.0):
+            for _ in range(5):
+                await self.gateway.on_mic(loud)
+            await self.gateway.on_mic(quiet)
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
+
+    async def test_disabled_barge_in_keeps_tts_playing(self) -> None:
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN", False):
+            for _ in range(10):
+                await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
+
     async def test_in_flight_interruption_is_limited_to_delivered_pcm(self) -> None:
         stream = PcmStream(bytes(24000), pause=True)
         self.response = httpx.Response(200, stream=stream)
@@ -381,6 +590,14 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_barge_in_during_supersession_also_stops_the_new_reply(self) -> None:
         """A final answer could start after the listener interrupted a progress update."""
+        await self.check_barge_in_during_supersession()
+
+    async def test_barge_in_threshold_reached_during_supersession(self) -> None:
+        """The first microphone chunk met the minimum while the old reply was closing."""
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.1):
+            await self.check_barge_in_during_supersession()
+
+    async def check_barge_in_during_supersession(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)
         self.response = httpx.Response(200, stream=stream)
         await self.synthesizer.speak("Checking", "progress")
@@ -484,6 +701,57 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.broadcast({"type": "done", "answer": "No listener"})
         assert self.synthesizer.active_task is None
 
+    async def test_last_browser_disconnect_releases_tts_cancel_blocked_on_stalled_sender(
+        self,
+    ) -> None:
+        """Disconnecting the last stalled browser must wake tts.cancel before disconnect cleanup awaits speech_lock."""
+        release = asyncio.Event()
+        release.set()
+        listening = asyncio.Event()
+        disconnect = asyncio.Event()
+
+        async def slow_send(text: str) -> None:
+            if json.loads(text).get("type") == "tts_audio":
+                release.clear()
+            else:
+                pass
+            await release.wait()
+
+        async def receive() -> dict[str, str]:
+            listening.set()
+            await disconnect.wait()
+            return {"type": "websocket.disconnect"}
+
+        self.response = httpx.Response(200, content=bytes(2400))
+        self.socket.send_text.side_effect = slow_send
+        self.socket.receive.side_effect = receive
+        self.gateway.clients.clear()
+        try:
+            with (
+                patch.object(server, "gateway", self.gateway),
+                patch("gateway.browser_sender.EVENT_HIGH_WATER", 2),
+            ):
+                client_task = asyncio.create_task(server.client_socket(self.socket))
+                await asyncio.wait_for(listening.wait(), timeout=2)
+                sender = self.gateway.browser_senders[self.socket]
+                await self.synthesizer.speak("First reply", "done")
+                await self.finish_stream()
+                barge_in = asyncio.create_task(
+                    self.synthesizer.cancel("speech_started")
+                )
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert self.synthesizer.speech_lock.locked()
+                assert not sender.writable.is_set()
+                assert not barge_in.done()
+                disconnect.set()
+                await asyncio.wait_for(asyncio.gather(client_task, barge_in), timeout=2)
+                assert sender.closed
+                assert sender.writer is None or sender.writer.done()
+        finally:
+            disconnect.set()
+            release.set()
+
     async def test_http_and_pcm_failures_leave_text_and_allow_another_reply(
         self,
     ) -> None:
@@ -528,6 +796,102 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             ("tts_audio", 2),
             ("tts_done", 2),
         ]
+
+    async def test_tts_events_never_carry_request_ids_or_trail_after_ended(
+        self,
+    ) -> None:
+        """TTS playback outlives its request and may be stopped by a later one, so it must carry no request id."""
+        token_a = REQUEST_ID.set("req-a")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "First answer."})
+            await self.gateway.broadcast({"type": "ended"})
+        finally:
+            REQUEST_ID.reset(token_a)
+        await self.finish_stream()
+        own_a = [
+            event["type"] for event in self.events if event.get("request") == "req-a"
+        ]
+        assert own_a == ["done", "ended"]
+        tts_events = [
+            event
+            for event in self.events
+            if event["type"] in ("tts_audio", "tts_done", "tts_stop")
+        ]
+        assert tts_events
+        assert all("request" not in event for event in tts_events)
+
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        token_b = REQUEST_ID.set("req-b")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "Second answer."})
+            await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        finally:
+            REQUEST_ID.reset(token_b)
+        self.response = httpx.Response(200, content=bytes(2400))
+        token_c = REQUEST_ID.set("req-c")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "Third answer."})
+        finally:
+            REQUEST_ID.reset(token_c)
+        await self.finish_stream()
+        tts_stops = [event for event in self.events if event["type"] == "tts_stop"]
+        assert len(tts_stops) == 2
+        assert all("request" not in event for event in tts_stops)
+
+    async def test_speech_started_is_skipped_when_stop_clears_speech_during_tts_cancel(
+        self,
+    ) -> None:
+        """A concurrent stop during TTS cancellation must not leave a dangling speech_started."""
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.synthesizer.speak("Reading aloud", "done")
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        original_receive = self.receive_text
+        stop_task: asyncio.Task[None] | None = None
+
+        async def stop_on_tts_stop(text: str) -> None:
+            nonlocal stop_task
+            original_receive(text)
+            if json.loads(text)["type"] == "tts_stop" and stop_task is None:
+                stop_task = asyncio.create_task(self.gateway.stop("button"))
+                await asyncio.sleep(0)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = stop_on_tts_stop
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        assert stop_task is not None
+        await asyncio.wait_for(stop_task, timeout=5)
+        assert [event["type"] for event in self.events] == [
+            "tts_audio",
+            "tts_stop",
+            "stopped",
+        ]
+
+    async def test_mic_restart_during_barge_in_announces_speech_once(self) -> None:
+        """Restarting the microphone during cancellation announced the new utterance twice."""
+        await self.synthesizer.speak("Reading aloud", "done")
+        await self.finish_stream()
+        loud = array("h", [2000] * 2048).tobytes()
+        new_speech: asyncio.Task[None] | None = None
+
+        async def restart_mic(text: str) -> None:
+            nonlocal new_speech
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                await self.gateway.receive_mic_state({"active": False})
+                await self.gateway.receive_mic_state({"active": True})
+                new_speech = asyncio.create_task(self.gateway.on_mic(loud))
+                await asyncio.sleep(0)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = restart_mic
+        await self.gateway.on_mic(loud)
+        assert new_speech is not None
+        await asyncio.wait_for(new_speech, timeout=5)
+        assert [event["type"] for event in self.events].count("speech_started") == 1
 
     async def test_speech_does_not_fall_back_to_executor_credentials(self) -> None:
         for tts_key in (None, "  "):

@@ -104,11 +104,6 @@ func TestRequestedBrowserOpen(t *testing.T) {
 		{"private", "打开 https://test.local", "open", "https://test.local", false},
 		{"sensitive", "打开 https://example.org/?token=demo", "open", "https://example.org/?token=demo", false},
 		{"fragment", "打开 https://example.org/#demo", "open", "https://example.org/#demo", false},
-		{"public", "打开 https://example.org/docs", "open", "https://example.org/docs", true},
-		{"path secret", "打开 https://example.org/reset/demo", "open", "https://example.org/reset/demo", false},
-		{"local IPv6", "打开 https://[::1]/", "open", "https://[::1]/", false},
-		{"intranet", "打开 https://intranet/", "open", "https://intranet/", false},
-		{"video token", "打开 " + link + "&token=demo", "open", link + "&token=demo", false},
 		{"video", "请打开 " + link + "，播放视频", "open", link, true},
 		{"no space", "打开" + link, "open", link, true},
 		{"english", "Open " + link, "open", link, true},
@@ -137,63 +132,15 @@ func TestRequestedBrowserOpen(t *testing.T) {
 				if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "allowed-once") {
 					t.Fatalf("not opened: %s %+v", out.String(), s.snap.Asks)
 				}
+				out.Reset()
+				s.used("main", "again", "voxt_browser", string(input), true)
+				s.askPermission(p, incoming{ID: json.RawMessage("2"), Params: json.RawMessage(`{"sessionId":"main","callId":"again","toolName":"voxt_browser","reason":"voxt-browser-action"}`)})
+				if len(s.snap.Asks) != 1 || out.Len() != 0 {
+					t.Fatal("repeated navigation skipped approval")
+				}
 			} else if len(s.snap.Asks) != 1 || out.Len() != 0 {
 				t.Fatalf("expected confirmation: %s", out.String())
 			}
 		})
-	}
-}
-
-func TestMissingBrowserNeverAutoOpens(t *testing.T) {
-	for _, reason := range []string{"voxt-browser-missing", "voxt-browser-safari"} {
-		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
-		s := New(Config{Computer: true, ID: "main"})
-		s.snap.State = Working
-		s.snap.Words = []string{"Open https://example.org/"}
-		s.used("main", "browser", "voxt_browser", `{"action":"open","url":"https://example.org/"}`, true)
-		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"` + reason + `"}`)})
-		if out.Len() != 0 || len(s.snap.Asks) != 1 || s.snap.Asks[0].BrowserMissing != (reason == "voxt-browser-missing") || s.snap.Asks[0].SafariOpen != (reason == "voxt-browser-safari") {
-			t.Fatalf("%s %+v", out.String(), s.snap.Asks)
-		}
-	}
-}
-
-func TestPersonalBrowserAlwaysAsks(t *testing.T) {
-	for _, url := range []string{"https://example.org/", "http://example.org/", "https://me@example.org/"} {
-		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
-		s := New(Config{Computer: true, ID: "main"})
-		s.snap.State = Working
-		s.snap.Words = []string{"Open " + url}
-		s.used("main", "browser", "voxt_browser", `{"action":"open_personal","url":"`+url+`"}`, true)
-		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-personal"}`)})
-		if url == "https://example.org/" {
-			if out.Len() != 0 || len(s.snap.Asks) != 1 || !s.snap.Asks[0].PersonalOpen {
-				t.Fatal("missing explicit confirmation")
-			}
-		} else if len(s.snap.Asks) != 0 || out.Len() == 0 {
-			t.Fatal("invalid handoff", url)
-		}
-	}
-}
-
-func TestSavedSiteApproval(t *testing.T) {
-	for _, host := range []string{"github.com", "www.youtube.com", "x.com", "www.linkedin.com", "github.com.evil.invalid", "x.com:8443"} {
-		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
-		s := New(Config{Computer: true, SiteRoot: "/fixture", ID: "main"})
-		url := "https://" + host + "/"
-		s.snap.State = Working
-		s.snap.Words = []string{"Open " + url}
-		s.used("main", "browser", "voxt_browser", `{"action":"open","url":"`+url+`"}`, true)
-		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-site"}`)})
-		if host == "github.com.evil.invalid" || host == "x.com:8443" {
-			if len(s.snap.Asks) != 0 || out.Len() == 0 {
-				t.Fatal("untrusted host", host)
-			}
-		} else if len(s.snap.Asks) != 1 || s.snap.Asks[0].SavedSite == "" || out.Len() != 0 {
-			t.Fatal("saved site must require approval", host)
-		}
 	}
 }

@@ -252,7 +252,7 @@ func (v *taskAskViewState) describeFile(translator *i18n.Translator, step harnes
 	if step.Tool == "edit" {
 		content = args.NewString
 		label = translator.T("Replacement text")
-		v.Impact = translator.T("This changes text in the named file. Each new request needs a separate decision.")
+		v.Impact = translator.T("This changes text in the named file.")
 		if args.ReplaceAll {
 			v.Impact = translator.T("This changes every matching occurrence in this file.")
 		}
@@ -334,7 +334,7 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 	label := plainText(strings.ReplaceAll(args.Label, "\n", `\n`))
 	switch args.Action {
 	case "open":
-		v.Sentence = translator.T("Open this page in an isolated background browser?")
+		v.Sentence = translator.T("Open this page in a separate background Chrome browser?")
 	case "read":
 		v.Sentence = translator.T("Share this page’s text and controls with your task model?")
 		if id := taskVideoID(taskSourceURL(args.URL)); id != "" && taskVideoSite(id) == "Bilibili" {
@@ -358,16 +358,16 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 	if ask.MailProvider != "" {
 		v.MailLogin = true
 		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
-		v.Where = translator.T("Sign in and complete verification in the separate browser window. Never share passwords or codes in chat. Once your inbox is ready, the window minimizes and the task continues. Reading and sending still require approval.")
-		v.Impact = ""
+		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
+		v.Impact = translator.T("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
-		if ask.SavedMailbox {
-			v.Sentence = translator.T("Open %s in the saved Voxt profile?", ask.MailProvider)
-			v.Where = translator.T("Check the account in the browser. Sign in there if needed. Site data stays on this Mac. Reading and sending still require approval.")
-			v.Confirm = translator.T("Open mailbox")
+		if ask.MailResume {
+			v.Impact = ""
+			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
+			v.Confirm = translator.T("I’ve signed in")
 		}
 	} else if m := ask.Mail; m != nil {
-		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
+		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")
 		v.Warning = ""
 		v.Impact = ""

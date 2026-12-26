@@ -24,6 +24,7 @@ type tasksActions interface {
 	loadTaskLocalCover(id, path string)
 	taskVideoCover(string) (*ui.Bitmap, bool)
 	loadTaskVideoCover(string)
+	keyActions
 	// The draft.
 	newPanelTask()
 	reviewNewTask()
@@ -34,8 +35,6 @@ type tasksActions interface {
 	taskMicrophone()
 	cancelSession()
 	dropTaskSelection()
-	attachTaskFiles(to string, paths []string)
-	removeTaskFiles()
 	chooseTaskExample(text string)
 	fixTask(id, action string)
 	chooseTaskModel(id string)
@@ -43,12 +42,13 @@ type tasksActions interface {
 	stopTask(id string)
 	continueTask(id string)
 	replyTask(id, ask string, allow bool)
+	allowTaskFile(id, ask string, folder bool)
+	allowTaskReads(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)
 	insertTaskAnswer(id string)
 	copyTaskAnswer(id string)
-	shareTaskNote(id, text string)
 	copyFeatureText(text string)
 	removeTask(id string)
 	collapseTaskDraft()
@@ -57,8 +57,6 @@ type tasksActions interface {
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
 	openTaskFile(id, path string)
-	stopTaskFile(id string)
-	runTaskFile(id, path string, target *taskExecutable)
 	copyTaskFilePath(id, path string, nameOnly bool)
 	showTaskVersions(id string)
 	undoTaskFile(id string, file undoFileViewState)
@@ -114,7 +112,7 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	widePageHeader(c, i18n.T("Tasks"), func() {
+	topBar(c, i18n.T("Tasks"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
 		if state.Total > 0 || local.query != "" {
 			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
 				local.sent = nil
@@ -124,7 +122,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
 			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Task settings")).Shrink(0)
 			if state.PermissionHint {
-				button.Tooltip(i18n.T("Task settings · Set up Mac app control"))
+				button.Tooltip(i18n.T("Set up Mac app control"))
 				size := px(t, 7)
 				ui.Box(c.Key("permission-dot")).Absolute().Top(px(t, 1)).Right(px(t, 1)).Size(size, size).Radius(size / 2).Background(ui.Hex("#31BE65")).PassThrough()
 			}
@@ -139,8 +137,9 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 	if state.Ticking {
 		c.After(time.Second) // the times of the tasks at work, the download's bar
 	}
-	ui.Scroll(c.Key("tasks-scroll")).Grow(1).MinHeight(0).Children(func() {
+	pageScroll(c, "tasks-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(t, sp4)).Children(func() {
+			keyNotice(c, state.KeyNotice, actions)
 			ui.Column(c.Key("tasks-top")).Gap(px(t, sp2)).Children(func() {
 				if !state.InPanel && state.NewDraft && linkButton(c.Key("review-new"), i18n.T("Review new task")).Disabled(state.Sending).Clicked() {
 					actions.reviewNewTask()
@@ -148,11 +147,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 				if !state.InPanel && state.To == "" { // else it is in that task's card
 					card(c.Key("task-composer")).Children(func() {
 						taskDraftField(c, &state.taskDraftViewState, i18n.T("What should it do?"), actions, local, func() {
-							if state.NoKeys {
-								if linkButton(c.Key("task-choose-keys"), i18n.T("Choose a shortcut to speak tasks from any app.")).Clicked() {
-									actions.navigate(tasksSettingsPath)
-								}
-							} else {
+							if !state.NoKeys {
 								caption(c, state.Hint)
 							}
 						})
@@ -194,7 +189,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 	row.Children(func() {
 		ui.Row(c.Key("head")).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Gap(px(t, 4)).Grow(1).MinWidth(0).Children(func() { taskCardHead(c, task) })
-			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.Platform("Show the folder in Finder", "Show the folder in File Explorer")).Clicked() {
 				actions.showTaskFolder(task.ID)
 			}
 			if len(task.Asks) == 0 && !state.Sending && iconButton(c.Key("fold"), icons.AltArrowUp, i18n.T("Show less")).Clicked() {
@@ -235,16 +230,16 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 				ui.Text(c, task.displayTitle()).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 				line := task.Line
 				if task.Running {
-					line = task.Status + " · " + task.Time
+					line = i18n.T("%s, %s", task.Status, task.Time)
 				}
-				ui.Text(c, line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+				ui.Text(c, line).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
 				caption(c, task.Clock).SingleLine().Shrink(0)
 			})
 		})
 		if row.Clicked() {
 			actions.panelShowTask(task.ID)
 		}
-		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.Platform("Show the folder in Finder", "Show the folder in File Explorer")).Clicked() {
 			actions.showTaskFolder(task.ID)
 		}
 		if fix := task.Problem; fix != nil && fix.Action != "" && fix.Button != "" && !task.HasDraft {

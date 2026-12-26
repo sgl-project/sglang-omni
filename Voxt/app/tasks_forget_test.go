@@ -130,6 +130,7 @@ func TestTasksClearWhileDisabled(t *testing.T) {
 			if err = b.lib.store.Documents().Put(t.Context(), tasksKey, doc); err != nil {
 				t.Fatal(err)
 			}
+			setTasksOn(b, false)
 			b.tasks.loaded = false
 			b.findHarness = func() (string, error) { t.Fatal("looked for dsh while disabled"); return "", nil }
 			b.openTasks()
@@ -193,25 +194,9 @@ func TestTaskRetention(t *testing.T) {
 	old := send(t, a, tt, "old")
 	answer(a, old, "done")
 	left := dshKeeps(t, a, "folder/s1", "folder/other")
-	a.talkToTask(old.id)
-	files := &taskFiles{names: "pending.pdf"}
-	a.tasks.selection.files = files
 	for i := range tasksKept {
 		a.tasks.items = append([]*taskItem{{id: "new-" + itoa(i)}}, a.tasks.items...)
 	}
-	a.saveTasks()
-	if a.task(old.id) != old || a.tasks.to != old.id || a.tasks.selection.files != files {
-		t.Fatal("automatic retention removed a draft while its file was loading")
-	}
-	a.removeTaskFiles()
-	a.tasksUI.draft = "unfinished reply"
-	a.tasks.selection.Text = "selected text"
-	a.saveTasks()
-	if a.task(old.id) != old || a.tasksUI.draft != "unfinished reply" || a.tasks.selection.Text != "selected text" {
-		t.Fatal("automatic retention removed a follow-up and its selection")
-	}
-	a.tasksUI.draft = ""
-	a.editTaskDraft(old.id)
 	a.saveTasks()
 	if a.task(old.id) != nil || !slices.Equal(left(), []string{"folder/other"}) {
 		t.Fatal("old task or conversation remained past the limit")

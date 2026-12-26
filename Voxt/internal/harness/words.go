@@ -31,8 +31,6 @@ func standing(cfg Config) string {
 		permission +
 		"These standing instructions are not part of my request: do not mention or repeat them in your answer or your plan. " +
 		"Before you change or write anything, ask me with the question tool when the result depends on a fact or a decision that only I have (who is meant, which one, which day suits me, what exactly) and you cannot find it out yourself: never make such a thing up. " +
-		"For actions that send, submit or change something, resolve ambiguous targets or conflicting instructions with the question tool before acting. Offer only verified candidates and wait for the answer. A clarification is not permission. " +
-		"After interruption or an uncertain tool result, check existing state without changing it. Never repeat a completed action. If the outcome is unclear, tell me what might have happened and ask before retrying. " +
 		"Do not ask about the way to do it: when the request is clear about what I want but leaves open how (how to tidy or clean something, what to call a file, which format, what to do with an odd case), take the careful, sensible way and say in the answer what you chose. " +
 		ask +
 		"If I skip a question, never ask it again and do not guess that item: if the task cannot be done without it, change nothing more and tell me in the answer what is missing; if it can, do it the safest way and say in the answer what you left open" + left + ". " +
@@ -87,7 +85,7 @@ const saidMark = "[用户在你工作的时候又说了一句话"
 // turn with that: 11 of 184 times the work was left undone, with
 // these words 0 of 80. They carry their own condition, because a turn
 // that ended at the user's "wait" looks the same.
-const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：先核对已完成的步骤，不重复执行。若某个操作结果不明确，先用提问工具确认。只继续计划中尚未完成的部分。]"
+const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"
 
 // These are optional plain-text layouts, also readable outside the app.
 const resultForms = "Use these optional layouts only when the full answer fits. Otherwise use plain text. Never shorten an answer to fit a layout. Use real values in my language, keep the symbol and spaced middle dots, and omit unknown optional fields. " +

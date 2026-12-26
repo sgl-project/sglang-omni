@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -395,6 +396,16 @@ func TestTaskPanelAnswer(t *testing.T) {
 	if !a.panelLetterKeys() {
 		t.Fatalf("r and c do not bind on the card: %+v visible %v", a.panel, a.panelVisible())
 	}
+	generation := a.cardHotkeyGeneration()
+	a.meetMgr = meeting.NewManager(meeting.Config{})
+	a.meetSnap = meeting.Snapshot{ID: "call", State: meeting.StateRecording}
+	if generation == 0 || a.cardHotkeyGeneration() != 0 {
+		t.Fatal("hovering over a task must leave the meeting chat its letters")
+	}
+	a.meetSnap = meeting.Snapshot{}
+	if next := a.cardHotkeyGeneration(); next == 0 || next == generation {
+		t.Fatal("expected fresh letter bindings after the meeting")
+	}
 	other := helperPastes(a, panelNotes.PID+1, true)
 	a.panelLetter("card.insert")
 	if len(*other) != 0 || a.notice == nil || !strings.Contains(a.notice.text, "Notes is no longer in front") ||
@@ -617,19 +628,6 @@ func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	}
 }
 
-func TestTaskPanelCapsuleWiderThanItsWindow(t *testing.T) {
-	a, _, _ := newTasksApp(t)
-	state := taskPanelViewState{Capsule: taskPanelCapsule{Text: strings.Repeat("Waiting for you · ", 6), Tone: toneWait}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		taskPanelView(c, &state, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
-	}, 160+2*layout.Pad, panelCapsuleH+2*layout.Pad)
-	frames(tt)
-	if a.panel.win.capsuleW != panelCapsuleW {
-		t.Errorf("the capsule measured %d wide in a window made for 160, want %d", a.panel.win.capsuleW, panelCapsuleW)
-	} else {
-	}
-}
-
 func TestTaskPanelKeepsBothSizes(t *testing.T) {
 	a, _, _ := newTasksApp(t)
 	a.panel.open = true
@@ -703,13 +701,15 @@ func TestTaskPanelCompactDraft(t *testing.T) {
 	if v.Height > 210 || !v.Ticking || r.has("Send") || a.tasksUI.draft != "" {
 		t.Fatalf("recording: %dx%d, %q", v.Width, v.Height, r.tt.Texts())
 	}
-	for _, width := range []int{panelCardW, 360} {
+	for _, width := range []int{layout.AnswerW, panelCardW, 360} {
+		// Check the shared minimum, then both standalone task widths.
+		a.setSessionsOn(width == layout.AnswerW)
 		a.prefs.Features.CardFrames = map[string]settings.CardFrame{"task": {W: width, H: v.Height}}
 		r.tt.SetSize(width+2*layout.Pad, v.Height+2*layout.Pad)
 		frames(r.tt)
 		end, ok := r.tt.Find("Stop recording")
 		cancel, found := r.tt.Find("Cancel")
-		if !ok || !found || end.X+end.W > cancel.X || cancel.X+cancel.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
+		if r.view().Width != width || !ok || !found || end.X+end.W > cancel.X || cancel.X+cancel.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
 			t.Fatalf("recording controls at %d: cancel=%+v stop=%+v", width, cancel, end)
 		}
 	}

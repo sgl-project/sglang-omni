@@ -336,11 +336,6 @@ func (a *agent) serve(l net.Listener) {
 			_ = json.NewDecoder(c).Decode(&m)
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if m.Method == "steer" && quoted(m.Text) == "lose acknowledgement" {
-				a.heard = append(a.heard, m.Text)
-				a.end("completed", 0)
-				return // accepted, then disconnected before replying
-			}
 			if a.deaf {
 				return
 			}
@@ -369,11 +364,7 @@ func (a *agent) serve(l net.Listener) {
 				}
 				switch words := a.read(); words {
 				case "how far?", "wait a moment":
-					// The command completed before the progress reply. The remaining plan is safe to resume.
-					a.event("tool/result", map[string]any{"message": map[string]any{"toolCallId": fmt.Sprint("c", a.turns)}})
 					a.say("half way")
-				case "status without a tool result":
-					a.say("outcome unknown")
 				default:
 					a.say("all right")
 					a.tool()

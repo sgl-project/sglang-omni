@@ -7,15 +7,16 @@ import os
 import time
 import unittest
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from gateway.executor import browser, executor, prompts
 from gateway.executor.executor import Executor
+from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched
+from patching import patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -80,6 +81,9 @@ class Desktop:
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
 
@@ -106,7 +110,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
+        self.page.on = MagicMock()
+        self.page.remove_listener = MagicMock()
+        self.page.is_closed = MagicMock(return_value=False)
         self.page.screenshot.return_value = jpeg()
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
@@ -117,7 +124,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         # (executor, client, whether the route had returned) for every screenshot model request.
         self.calls: list[tuple[Executor, object, bool]] = []
 
-    async def route_request(self, *args: object) -> dict:
+    async def route_request(self, *args: object, **options: object) -> dict:
         self.routing.set()
         await self.route_gate.wait()
         self.route_returned = True
@@ -170,6 +177,186 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == kind
         ]
 
+    async def test_usage_coverage_is_independent_of_stream_closure(self) -> None:
+        from gateway import server
+
+        agent = Executor("", "test", self.gateway.tabs, AsyncMock(), AsyncMock())
+        agent.speculation = Speculation(self.gateway.speculation)
+
+        # A consumer can close a generator without cancelling its HTTP read.
+        async def response():
+            async with agent.visual_request():
+                agent.read_chunk(
+                    'data: {"choices":[{"delta":{"content":"A"}}],"usage":null}'
+                )
+                yield "A"
+
+        stream = response()
+        await anext(stream)
+        await stream.aclose()
+        async with agent.visual_request():
+            agent.read_chunk('data: {"choices":[{"finish_reason":"stop","delta":{}}]}')
+        async with agent.visual_request():
+            agent.read_chunk(
+                'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":7,"completion_tokens":0}}'
+            )
+        agent.speculation.decide("discarded")
+        with patch.object(server, "gateway", self.gateway):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+            ) as client:
+                response = await client.get("/metrics/speculation")
+                response.raise_for_status()
+                counts = response.json()
+                self.assertEqual(
+                    (await client.get("/metrics")).json(), self.gateway.summary()
+                )
+        self.assertEqual(counts["discarded_requests"], 3)
+        self.assertEqual(counts["discarded_consumer_closed"], 1)
+        self.assertEqual(counts["discarded_missing_during_stream"], 1)
+        self.assertEqual(counts["discarded_missing_after_finish"], 1)
+        self.assertEqual(counts["discarded_complete"], 1)
+        self.assertEqual(counts["discarded_completion_tokens"], 0)
+        self.assertNotIn("discarded_cancelled", counts)
+
+    async def test_retry_does_not_inherit_usage_and_later_steps_are_excluded(
+        self,
+    ) -> None:
+        agent = Executor("", "test", self.gateway.tabs, AsyncMock(), AsyncMock())
+        totals = self.gateway.speculation
+        agent.speculation = Speculation(totals)
+        with self.assertRaises(httpx.ReadError):
+            async with agent.visual_request():
+                agent.read_chunk('data: {"usage":{"prompt_tokens":12},"choices":[]}')
+                raise httpx.ReadError("disconnected")
+        async with agent.visual_request():
+            agent.speculation.decide("adopted")
+            agent.read_chunk('data: {"usage":{"completion_tokens":3},"choices":[]}')
+        async with agent.visual_request():
+            agent.read_chunk(
+                'data: {"usage":{"prompt_tokens":9,"completion_tokens":7},"choices":[]}'
+            )
+        self.assertEqual(totals["requests_started"], 2)
+        self.assertEqual(totals["adopted_requests"], 2)
+        self.assertEqual(totals["adopted_failed"], 1)
+        self.assertEqual(totals["adopted_partial"], 2)
+        self.assertEqual(totals["adopted_complete"], 0)
+        self.assertEqual(totals["adopted_partial_prompt_tokens"], 12)
+        self.assertEqual(totals["adopted_partial_completion_tokens"], 3)
+
+    async def test_unadopted_run_reports_usage_without_emitting_actions(self) -> None:
+        """Cancellation before upload, during streaming and after a full reply are different."""
+        for phase in ("before", "missing", "partial", "complete", "failed"):
+            with self.subTest(phase=phase):
+                await self.make_gateway({"action": "ignore"})
+                ready = asyncio.Event()
+                hold = asyncio.Event()
+
+                async def capture(**kwargs):
+                    ready.set()
+                    await hold.wait()
+
+                class Stream(httpx.AsyncByteStream):
+                    async def __aiter__(self):
+                        if phase == "missing":
+                            ready.set()
+                            await hold.wait()
+                        yield b'data: {"choices":[{"delta":{"content":"done ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":1}}\n\n'
+                        if phase == "partial":
+                            ready.set()
+                            await hold.wait()
+                        yield b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":4}}\n\ndata: [DONE]\n\n'
+                        ready.set()
+
+                def respond(request):
+                    if phase == "failed":
+                        ready.set()
+                        return httpx.Response(400)
+                    return httpx.Response(200, stream=Stream())
+
+                if phase == "before":
+                    self.page.screenshot.side_effect = capture
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond)
+                ) as self.gateway.http:
+                    with patch.object(Executor, "deltas", DELTAS):
+                        self.utterance("把名字填成 Ada")
+                        await asyncio.wait_for(ready.wait(), 2)
+                        self.route_gate.set()
+                        await self.finish()
+                totals = self.gateway.speculation
+                self.assertEqual(totals["started"], 1)
+                self.assertEqual(totals["discarded"], 1)
+                self.assertEqual(totals["requests_started"], int(phase != "before"))
+                self.assertEqual(
+                    totals["discarded_requests"], totals["requests_started"]
+                )
+                self.assertEqual(totals["discarded_complete"], int(phase == "complete"))
+                self.assertEqual(
+                    totals["discarded_cancelled"], int(phase in ("missing", "partial"))
+                )
+                self.assertEqual(
+                    totals["discarded_missing"], int(phase in ("missing", "failed"))
+                )
+                self.assertEqual(
+                    totals["discarded_missing_before_chunk"],
+                    int(phase in ("missing", "failed")),
+                )
+                self.assertEqual(totals["discarded_failed"], int(phase == "failed"))
+                self.assertEqual(totals["discarded_partial"], int(phase == "partial"))
+                self.assertEqual(
+                    totals["discarded_prompt_tokens"], 100 if phase == "complete" else 0
+                )
+                self.assertEqual(
+                    totals["discarded_completion_tokens"],
+                    4 if phase == "complete" else 0,
+                )
+                self.assertEqual(
+                    totals["discarded_partial_prompt_tokens"],
+                    100 if phase == "partial" else 0,
+                )
+                self.assertEqual(self.events("action"), [])
+                self.assertNotIn("done ok", str(self.gateway.memory.lines()))
+
+    async def test_only_the_speculative_stream_counts_once(self) -> None:
+        calls = []
+
+        async def respond(request):
+            calls.append(request)
+            self.model_called.set()
+            if len(calls) == 1:
+                await self.route_gate.wait()
+                text = "key Tab\nkey Tab\n"
+            else:
+                text = "done finished"
+            chunk = {
+                "choices": [{"delta": {"content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 7},
+            }
+            return httpx.Response(
+                200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as self.gateway.http:
+            with (
+                patch.object(Executor, "deltas", DELTAS),
+                patch.object(Executor, "moved_on", AsyncMock(return_value=False)),
+            ):
+                self.utterance("按两次制表键")
+                await asyncio.wait_for(self.model_called.wait(), 2)
+                self.route_gate.set()
+                await self.finish()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.events("action")), 2)
+        totals = self.gateway.speculation
+        self.assertEqual(totals["adopted"], 1)
+        self.assertEqual(totals["requests_started"], 1)
+        self.assertEqual(totals["adopted_requests"], 1)
+        self.assertEqual(totals["adopted_prompt_tokens"], 20)
+        self.assertEqual(totals["adopted_completion_tokens"], 7)
+
     async def test_first_model_request_starts_before_route_returns(self) -> None:
         self.utterance("把名字填成 Ada")
         await asyncio.wait_for(self.model_called.wait(), timeout=2)
@@ -202,6 +389,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             self.route_gate.set()
             await self.finish()
         self.assertEqual(desktop.injected, [(2, "click")])
+        self.assertEqual(self.gateway.speculation["discarded"], 1)
         self.assertEqual(self.events("error"), [])
         self.assert_no_leak()
 
@@ -316,10 +504,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assert_no_leak()
 
-    async def test_unfinished_tasks_report_terminal_failure(self) -> None:
+    async def test_unfinished_tasks_report_the_terminal_result(self) -> None:
         for reply, status in (
             ("I have no command.", "failed"),
-            ("type hello", "stuck"),
+            ("type hello", "completed"),
         ):
             with self.subTest(reply=reply):
                 await self.make_gateway(reply=reply)
@@ -331,6 +519,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                 done = self.events("done")
                 self.assertEqual(len(done), 1)
                 self.assertEqual(done[0]["status"], status)
+                if status == "completed":
+                    self.page.keyboard.type.assert_awaited_once_with("hello")
+                    self.assertEqual(done[0]["answer"], "ok")
+                    self.assertEqual(len(self.calls), 2)
                 self.assert_no_leak()
 
     async def test_other_routes_discard_the_speculative_run(self) -> None:
@@ -371,6 +563,8 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.page.keyboard.type.assert_not_awaited()
         self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.gateway.speculation["tasks_cancelled"], 1)
+        self.assertEqual(self.gateway.speculation["discarded"], 1)
         self.assert_no_leak()
 
     async def test_stop_words_and_confirmation_answers_start_nothing(self) -> None:
@@ -399,6 +593,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.route_gate.set()
         await self.finish()
+        self.assertFalse(self.gateway.speculation)
         self.assertTrue(self.calls[0][2])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
@@ -410,6 +605,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.calls, [])
             self.route_gate.set()
             await self.finish()
+        self.assertFalse(self.gateway.speculation)
         self.assertTrue(self.calls[0][2])
         self.page.keyboard.type.assert_awaited_once_with("hello")
         self.assert_no_leak()

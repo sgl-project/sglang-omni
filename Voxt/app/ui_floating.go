@@ -15,3 +15,11 @@ const hudSmoothing = false
 func hudContent(view func(*ui.Context)) *ui.Content {
 	return ui.View(view).FontSmoothing(hudSmoothing)
 }
+
+// drawnThen is view, and after after each drawing.
+func drawnThen(view func(*ui.Context), after func()) func(*ui.Context) {
+	return func(c *ui.Context) {
+		view(c)
+		after()
+	}
+}

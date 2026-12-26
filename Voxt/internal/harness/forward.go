@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -38,15 +40,28 @@ func (s *Session) steer(text string) bool {
 		return false
 	}
 	got, err := s.p.plugin(3*time.Second, "steer", now.ID, text)
-	if err == nil && got.OK {
-		return true
+	return err == nil && got.OK || s.prompt(text)
+}
+
+// prompt gives dsh a turn to do.
+func (s *Session) prompt(text string) bool {
+	if s.Snapshot().State == Stopping {
+		return false
 	}
-	// Only an explicit idle refusal proves the words were not queued.
-	// A lost reply after agent.steer must never replay a user action.
-	if err == nil && got.Was == "idle" && got.Error == "" {
-		return s.prompt(text)
+	ctx, cancel := context.WithTimeoutCause(context.Background(), s.startWait, errors.New("DeepSeek Harness took no request"))
+	defer cancel()
+	s.prompted = true
+	err := s.p.call(ctx, "session/prompt", map[string]any{
+		"sessionId": s.Snapshot().ID, "contentBlocks": []any{map[string]string{"type": "text", "text": text}},
+	})
+	if err != nil {
+		if said := (*rpcError)(nil); !errors.As(err, &said) {
+			s.giveUp() // it could still take the request, and work unseen
+		}
+		if s.Snapshot().State != Stopping {
+			s.prompted = false
+		}
+		s.fail(err)
 	}
-	s.giveUp()
-	s.fail(&turnError{ReasonFollowUp, "could not confirm follow-up delivery"})
-	return false
+	return err == nil
 }

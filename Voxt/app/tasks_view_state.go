@@ -19,7 +19,8 @@ import (
 const tasksBatch = 20
 
 type tasksViewState struct {
-	PermissionHint bool `json:"permission_hint,omitempty"`
+	PermissionHint bool                `json:"permission_hint,omitempty"`
+	KeyNotice      *keyNoticeViewState `json:"key_notice,omitempty"`
 	taskDraftViewState
 	ModelHint  string                      `json:"model_hint,omitempty"`
 	ModelLabel string                      `json:"model_label,omitempty"`
@@ -49,8 +50,6 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
-	Attachment     string          `json:"attachment,omitempty"`
-	FileError      bool            `json:"file_error,omitempty"`
 	ReturnFinishes bool            `json:"-"`
 	CanStop        bool            `json:"-"`
 	NewDraft       bool            `json:"new_draft,omitempty"`
@@ -131,14 +130,14 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 				state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
 			}
 		} else {
-			state.Settings = speak + " · " + state.Settings
+			state.Settings = translator.T("Speak with %s. %s", speak, state.Settings)
 		}
 	}
 	if len(in.Models) > 0 && (!in.NoKey || in.Model != "") {
 		state.ModelLabel, state.Models = in.ModelLabel, in.Models
 		state.ModelHint = taskModelHint(translator)
 	} else if in.Model != "" {
-		state.Settings += " · " + in.Model + " (" + in.Address + ")"
+		state.Settings = translator.T("%s, %s", state.Settings, in.Model+" ("+in.Address+")")
 	}
 	if state.Total == 0 {
 		for _, example := range taskExampleList(translator) {
@@ -195,16 +194,6 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 func buildTaskDraft(translator *i18n.Translator, in tasksViewStateInput) taskDraftViewState {
 	state := taskDraftViewState{NewDraft: in.NewDraft, To: in.To, Blocks: taskBlocks(translator, in), Problem: in.Problem, Sending: in.Sending}
 	state.Ready = len(state.Blocks) == 0 && !in.Sending && strings.TrimSpace(in.Draft) != ""
-	if files := in.Selection.files; files != nil {
-		state.Attachment = translator.T("Send extracted text only: %s", files.names)
-		if files.blocked() {
-			state.Ready = false
-			state.Attachment = translator.T("Reading %s…", files.names)
-			if files.problem != "" {
-				state.Attachment, state.FileError = files.problem, true
-			}
-		}
-	}
 	if excerpt := noteExcerpt(oneLine(plainText(in.Selection.Text))); excerpt != "" {
 		state.Selection = translator.T("With the selected text: “%s”", excerpt)
 		if in.Selection.App != "" {

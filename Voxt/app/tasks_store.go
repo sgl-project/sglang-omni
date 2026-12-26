@@ -40,23 +40,23 @@ type savedTask struct {
 	ID      string             `json:"id"`
 	Dir     string             `json:"dir"`
 	Session string             `json:"session,omitempty"`
-	// Preserve the need for a source across relaunches, never its contents.
-	HadSource bool `json:"had_source,omitempty"`
 	// Sessions are all its conversations, its subagents' too.
-	Sessions []string       `json:"sessions,omitempty"`
-	Turns    []taskTurn     `json:"turns,omitempty"`
-	Words    []string       `json:"words,omitempty"`
-	Prompt   string         `json:"prompt,omitempty"`
-	Added    []string       `json:"added,omitempty"`
-	State    harness.State  `json:"state"`
-	Reason   harness.Reason `json:"reason,omitempty"`
-	Tokens   int            `json:"tokens,omitempty"`
-	Todos    []harness.Todo `json:"todos,omitempty"`
-	Steps    []harness.Step `json:"steps,omitempty"`   // without their inputs
-	Message  string         `json:"message,omitempty"` // its answer, or what it said last
-	Error    string         `json:"error,omitempty"`
-	Started  time.Time      `json:"started"`
-	Ended    time.Time      `json:"ended"`
+	Sessions        []string       `json:"sessions,omitempty"`
+	Turns           []taskTurn     `json:"turns,omitempty"`
+	Words           []string       `json:"words,omitempty"`
+	Prompt          string         `json:"prompt,omitempty"`
+	Added           []string       `json:"added,omitempty"`
+	State           harness.State  `json:"state"`
+	Reason          harness.Reason `json:"reason,omitempty"`
+	Tokens          int            `json:"tokens,omitempty"`
+	TurnTokens      int            `json:"turn_tokens,omitempty"`
+	TurnAgentTokens int            `json:"turn_agent_tokens,omitempty"`
+	Todos           []harness.Todo `json:"todos,omitempty"`
+	Steps           []harness.Step `json:"steps,omitempty"`   // without their inputs
+	Message         string         `json:"message,omitempty"` // its answer, or what it said last
+	Error           string         `json:"error,omitempty"`
+	Started         time.Time      `json:"started"`
+	Ended           time.Time      `json:"ended"`
 	// Files are what its last turn changed in Dir.
 	Files  []foldersnap.Change `json:"files,omitempty"`
 	NoDiff bool                `json:"no_diff,omitempty"`
@@ -82,7 +82,9 @@ func (item *taskItem) record(snap harness.Snapshot) {
 		item.followedSteps = len(old.Steps)
 	}
 	item.snap = snap
-	item.keepMailEdit()
+	if item.currentMail() == nil {
+		item.mailEdit = nil
+	}
 	item.know(snap)
 }
 
@@ -97,7 +99,7 @@ func taskProgressChanged(old, now harness.Snapshot) bool {
 // For an unfinished turn Ended is the checkpoint time, not a confirmed stop.
 func (item *taskItem) saved(now time.Time) savedTask {
 	snap := item.snap
-	s := savedTask{HadSource: item.context != "" || item.missingSource, Name: item.name, SGLive: item.sglive, Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
+	s := savedTask{Name: item.name, SGLive: item.sglive, Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, TurnTokens: snap.TurnTokens, TurnAgentTokens: snap.TurnAgentTokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
 	if snap.State.Busy() {
 		s.Ended = now
 	}
@@ -117,7 +119,7 @@ func (item *taskItem) saved(now time.Time) savedTask {
 // item is the task as it was kept: without a conversation, until the user
 // says something to it (sayToTask).
 func (s savedTask) item() *taskItem {
-	snap := harness.Snapshot{ID: s.Session, Words: s.Words, State: s.State, Reason: s.Reason, Tokens: s.Tokens, Todos: s.Todos, Steps: s.Steps, Result: s.Message, Started: s.Started, Ended: s.Ended}
+	snap := harness.Snapshot{ID: s.Session, Words: s.Words, State: s.State, Reason: s.Reason, Tokens: s.Tokens, TurnTokens: s.TurnTokens, TurnAgentTokens: s.TurnAgentTokens, Todos: s.Todos, Steps: s.Steps, Result: s.Message, Started: s.Started, Ended: s.Ended}
 	if s.Prompt != "" {
 		snap.Words = append([]string{s.Prompt}, s.Added...)
 	}
@@ -135,7 +137,7 @@ func (s savedTask) item() *taskItem {
 	if s.Error != "" {
 		snap.Err = errors.New(s.Error)
 	}
-	item := &taskItem{missingSource: s.HadSource, name: s.Name, sglive: s.SGLive, model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
+	item := &taskItem{name: s.Name, sglive: s.SGLive, model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
 	item.know(snap) // one kept before Sessions were
 	return item
 }

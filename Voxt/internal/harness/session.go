@@ -44,6 +44,9 @@ type Session struct {
 	backupErr error         // a failed backup refused the edit; wait for the turn to finish
 
 	// Only the jobs use what follows.
+	turnUsage
+	seenMessages map[[2]string]bool
+
 	p        *process   // nil while none runs
 	before   children   // services from earlier requests
 	retired  []*process // earlier services whose dsh was unresponsive
@@ -73,7 +76,7 @@ type asked struct {
 
 // New is a Session that has started nothing yet.
 func New(cfg Config) *Session {
-	return &Session{cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID}, asks: map[string]asked{}, startWait: startWait}
+	return &Session{cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID, Tokens: cfg.PriorTokens}, asks: map[string]asked{}, startWait: startWait}
 }
 
 // Start starts dsh before there is anything to say, which saves its
@@ -107,7 +110,10 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 	}
 	if s.snap.State.Busy() {
 		s.snap.Words = append(s.snap.Words, words)
-		s.doLocked(func() { s.tell(text) })
+		s.doLocked(func() {
+			s.reads = nil
+			s.tell(text)
+		})
 	} else {
 		if s.snap.State == Stopped {
 			reminder := afterStop
@@ -155,7 +161,7 @@ func (s *Session) ForwardAnswer(ask string, answers map[string]string, done func
 
 // Allow gives or refuses the permission an ask wants, for that one step.
 func (s *Session) Allow(ask string, yes bool) error {
-	return s.settle(ask, nil, func(a Ask) any { return allowed(yes && !a.BrowserMissing) })
+	return s.settle(ask, nil, func(Ask) any { return allowed(yes) })
 }
 
 type permission struct {
@@ -333,6 +339,7 @@ func (s *Session) touch() {
 
 // begin starts a turn with the user's words, from rest.
 func (s *Session) begin(text, backupDir string) {
+	s.turnUsage = turnUsage{}
 	s.backupErr = nil
 	s.owed, s.idle, s.nudged, s.passed = false, false, false, 1
 	if backupDir != "" {
@@ -364,30 +371,12 @@ func (s *Session) begin(text, backupDir string) {
 	s.p.baseline.Store(&before)
 	cfg := s.cfg
 	cfg.BackupDir = backupDir
-	s.prompt(text + "\n\n" + standing(cfg))
-}
-
-// prompt gives dsh a turn to do.
-func (s *Session) prompt(text string) bool {
-	if s.Snapshot().State == Stopping {
-		return false
-	}
-	ctx, cancel := context.WithTimeoutCause(context.Background(), s.startWait, errors.New("DeepSeek Harness took no request"))
-	defer cancel()
-	s.prompted = true
-	err := s.p.call(ctx, "session/prompt", map[string]any{
-		"sessionId": s.Snapshot().ID, "contentBlocks": []any{map[string]string{"type": "text", "text": text}},
-	})
+	prompt, err := s.taskPrompt(text, cfg)
 	if err != nil {
-		if said := (*rpcError)(nil); !errors.As(err, &said) {
-			s.giveUp() // it could still take the request, and work unseen
-		}
-		if s.Snapshot().State != Stopping {
-			s.prompted = false
-		}
 		s.fail(err)
+		return
 	}
-	return err == nil
+	s.prompt(prompt)
 }
 
 // Cancel the turn itself. Answering an open question first would let
@@ -520,7 +509,7 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged && !s.Snapshot().uncertainChange() {
+	if s.idle && !s.nudged {
 		s.nudged = true
 		s.prompt(goOn)
 		return
@@ -562,6 +551,9 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		}
 		// A queued stop still needs the turn end to clean up its services.
 		s.end = endReason{}
+		if state == Stopped {
+			reason = now.Reason
+		}
 		now.State, now.Reason, now.Err, now.Ended = state, reason, err, time.Now()
 		now.Background, now.Retrying = 0, false
 		if n := len(now.Said); n > 0 && state == Waiting {

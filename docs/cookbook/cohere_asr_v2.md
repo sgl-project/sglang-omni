@@ -19,6 +19,36 @@ MODEL_PATH="$(
 
 For Intel XPU installation and launch, see the [Cohere Transcribe 2 Nano XPU recipe](../other_platforms/installation_xpu.md#cohere-transcribe-2-nano-speech-to-text-single-xpu).
 
+## Apple Silicon
+
+`cohere2_transcribe_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves Cohere Transcribe 2 and this Nano through the same `/v1/audio/transcriptions` API as one C++ process without PyTorch or Python, plus `/v1/realtime`. It loads the official BF16 checkpoints, runs the encoder in FP16 and quantizes the decoder to 8 bits at load, and decodes greedily by default.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+hf download CohereLabs/cohere-transcribe-2.0-nano config.json model.safetensors tokenizer.json \
+  --revision 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8 --local-dir cohere-transcribe-2-nano
+
+~/omni-runtime/bin/cohere2_transcribe_server --model-path cohere-transcribe-2-nano \
+  --model-name CohereLabs/cohere-transcribe-2.0-nano --port 8000
+```
+
+For the 2B model, use `CohereLabs/cohere-transcribe-2.0` at revision `48365bd792a8542f8a833ee468c261106a9dc80d`.
+
+The sections from [Server Configuration](#server-configuration) on describe the `sgl-omni` server. The MLX server takes 16 kHz mono WAV files, and `language` and `temperature` with the same values. It differs in the rest:
+
+| Field | Default | Description |
+|---|---|---|
+| `transcript_mode` | `verbatim` | `clean` leaves out fillers and false starts. `--transcript-mode` changes the default |
+| `chunk_duration` | `35` | Longest chunk in seconds, 2 to 35. Longer audio is cut at the quietest 100 ms of the 5 seconds before each limit, with at least 4 seconds in the last chunk, and the texts are joined |
+| `max_new_tokens` | each chunk's remaining decoder length | One budget for the whole request, spent in chunk order |
+| `stream` | `false` | Send the finished transcript as one `transcript.text.done` event instead of JSON; there are no deltas |
+| `include_generation_metadata` | `false` | With `stream=true`, add the token count, the finish reason and each chunk's text |
+
+`response_format` and `prompt` are accepted and have no effect: a response without `stream` is always `{"text": ...}`.
+
+`/v1/realtime` takes 16 kHz mono PCM16 in `input_audio_buffer.append` events, and `language` and `transcript_mode` in `session.update`. It sends a preview of the open segment for each second of new audio, and a final when the segment reaches 30 seconds, cut at a quiet point, or when the client sends `input_audio_buffer.commit` or `transcription.done`. `--first-decode-ms`, `--decode-interval-ms` and `--max-segment-seconds` change the pace.
+
 ## Server Configuration
 
 Start the server with the downloaded checkpoint:
@@ -206,7 +236,8 @@ The warm pass sends the same audio as the timed repeats, but the numbers do not 
 
 ## Known Limitations
 
-- The pipeline runs on CUDA GPUs and Intel XPUs.
+These apply to the `sgl-omni` server on CUDA GPUs and Intel XPUs. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
+
 - Only verbatim transcripts are served. The checkpoint's clean transcript mode, word timestamps and forced alignment are not exposed, so `srt` and `vtt` are HTTP 400.
 - `/v1/audio/translations` is HTTP 400.
 - Live audio through `/v1/realtime` is not supported.

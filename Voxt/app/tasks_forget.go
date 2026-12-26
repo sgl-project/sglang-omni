@@ -61,10 +61,7 @@ func (a *app) pruneTasks(now time.Time) bool {
 		}
 		end := item.snap.Ended
 		tooOld := !end.IsZero() && end.Before(cutoff)
-		// A file can still be loading before the first keystroke. Protect the
-		// active editor just like a parked draft until it is cleared or sent.
-		activeDraft := a.tasks.to == item.id && (a.tasksUI.draft != "" || a.tasks.selection.files != nil || a.tasks.selection.Text != "")
-		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil && item.waitingDraft == nil && !activeDraft {
+		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil && item.waitingDraft == nil {
 			expired = append(expired, item)
 			continue
 		}
@@ -78,7 +75,6 @@ func (a *app) pruneTasks(now time.Time) bool {
 
 // forgetTask deletes item, which is at rest; the caller saves the list.
 func (a *app) forgetTask(item *taskItem) {
-	a.stopTaskFile(item.id)
 	forget := a.forgetting(item)
 	item.detachRun() // forgetting closes the run before removing its files
 	a.panelDrop(item.id)

@@ -18,8 +18,9 @@ import (
 type event struct {
 	SessionID string `json:"sessionId"`
 	Event     struct {
-		Type string `json:"type"`
-		Data struct {
+		EventID json.RawMessage `json:"eventId"`
+		Type    string          `json:"type"`
+		Data    struct {
 			CallID    string  `json:"callId"`
 			Name      string  `json:"name"`
 			Arguments string  `json:"arguments"`
@@ -38,9 +39,10 @@ type event struct {
 }
 
 type words struct {
-	ToolCallID string  `json:"toolCallId"`
-	IsError    bool    `json:"isError"`
-	Content    content `json:"content"`
+	ID         json.RawMessage `json:"id"`
+	ToolCallID string          `json:"toolCallId"`
+	IsError    bool            `json:"isError"`
+	Content    content         `json:"content"`
 }
 
 // content is the text of a message, which dsh sends as a string or in blocks.
@@ -185,8 +187,14 @@ func (s *Session) take(e event) {
 			s.owed, s.idle = true, true
 		}
 	case "assistant/message":
-		s.heard(strings.TrimSpace(string(data.Message.Content)), own, data.Usage.TotalTokens)
+		if !s.replayed(e) {
+			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
+		}
 	case "tool/call":
+		if s.reserveExceeded(now) {
+			s.update(func(now *Snapshot) { s.limitLocked(now) })
+			return
+		}
 		s.used(e.SessionID, data.CallID, data.Name, data.Arguments, own)
 		if data.Name == "bash" {
 			s.observeCommand(data.CallID)
@@ -197,13 +205,29 @@ func (s *Session) take(e event) {
 				s.withdrawPermission(id)
 			}
 		}
+		var completed Step
+		replay := false
 		s.update(func(now *Snapshot) {
 			for i := range now.Steps {
-				if now.Steps[i].sessionID == e.SessionID && now.Steps[i].ID == data.Message.ToolCallID && !now.Steps[i].Done {
+				if now.Steps[i].sessionID != e.SessionID || now.Steps[i].ID != data.Message.ToolCallID {
+					continue
+				}
+				if now.Steps[i].Done {
+					replay = true
+				} else {
 					now.Steps[i].Done, now.Steps[i].Failed = true, data.Message.IsError
+					completed = now.Steps[i]
 				}
 			}
 		})
+		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
+			s.mu.Lock()
+			if s.snap.State == Working && len(s.snap.Words) == s.passed {
+				s.snap.Reason = ReasonRepeated
+				s.stopLocked()
+			}
+			s.mu.Unlock()
+		}
 	case "todo/write":
 		if own {
 			s.update(func(now *Snapshot) {
@@ -219,12 +243,12 @@ func (s *Session) take(e event) {
 }
 
 // heard is something dsh said.
-func (s *Session) heard(text string, own bool, tokens int) {
+func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
-		now.Tokens += tokens
+		s.recordUsageLocked(now, sessionID, tokens)
 		now.Retrying = false
 		switch {
-		case !own || text == "":
+		case sessionID != now.ID || text == "":
 		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
 			// The "ok" that goOn asks for: the user did not.
 		default:
@@ -355,17 +379,28 @@ func (s *Session) askPermission(p *process, m incoming) {
 			return
 		}
 	}
-	ask := Ask{Step: step}
+	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
 	if step.Tool == "voxt_browser" {
 		var reason string
-		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || !ask.browserReason(reason) || ask.SavedSite != "" && s.cfg.SiteRoot == "" {
+		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil {
 			p.reply(m.ID, allowed(false))
 			return
 		}
-		ask.SavedMailbox = ask.MailProvider != "" && s.cfg.MailRoot != ""
-		// Only the isolated navigation itself. A subsequent read shares page
-		// contents with the model and still needs a separate decision.
-		if reason == "voxt-browser-action" && requestedBrowserOpen(now, step) {
+		if s.cfg.BrowserLabels["extension"] == "true" {
+			// Only route to the extension. Chrome must approve the task in its
+			// popup before opening a tab or reading its pinned document.
+			action, u := ask.browserTarget()
+			route := reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
+				(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
+				(u.Fragment == "" || u.Fragment == "inbox")
+			p.reply(m.ID, allowed(route))
+			return
+		}
+		if !ask.browserReason(reason) {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		if requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}

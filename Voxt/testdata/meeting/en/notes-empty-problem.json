@@ -1,0 +1,35 @@
+{
+  "name": "notes-empty-problem",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "Say a thought in any app, and Voxt keeps it here as a note",
+      "keys": "Command+Space",
+      "problems": [
+        "macOS uses these keys for Spotlight."
+      ],
+      "problem_codes": [
+        "system"
+      ],
+      "system_codes": [
+        "spotlight"
+      ],
+      "empty_hint": "Pick a key to start one."
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "Notes",
+      "text": "⌘Space"
+    }
+  }
+}

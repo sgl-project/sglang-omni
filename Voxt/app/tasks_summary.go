@@ -10,7 +10,7 @@ import (
 
 // A single source can accompany a longer answer. Keep its original position
 // for inline plain URLs. For Markdown, retain the label in the sentence and
-// keep the destination on the preview for the separate Copy link action.
+// put the full destination on a separate line when pasted as plain text.
 var taskSummaryAddress = regexp.MustCompile(`https?://[^\s，。；！？、（）【】《》“”‘’]+`)
 
 func taskSummarySource(text string) *taskResult {
@@ -60,7 +60,8 @@ func taskSummarySource(text string) *taskResult {
 	return &taskResult{Kind: "summary", Summary: body, Previews: []*taskSourcePreview{taskPreview(u, raw, title, "")}}
 }
 
-// Copy only answer content. The separate Copy link action owns preview URLs.
+// Copy includes a video shown from a completed browser read even when the
+// model omitted the address. Insert stays faithful to the requested text.
 func (a taskAnswerViewState) copyText() string {
 	if a.Result == nil && strings.HasPrefix(a.Give, "|") {
 		if a.dev == nil {
@@ -70,8 +71,15 @@ func (a taskAnswerViewState) copyText() string {
 			return taskTableText(a.dev.table)
 		}
 	}
-	if a.Result != nil && a.Result.Kind == "summary" {
-		return a.Result.Summary
+	if a.Result != nil && a.Result.Kind == "link" && len(a.Result.Previews) == 1 && !strings.Contains(a.Give, "://") {
+		p := a.Result.Previews[0]
+		if p.VideoID != "" {
+			if id, ok := strings.CutPrefix(p.VideoID, taskBiliPrefix); ok {
+				return a.Give + "\n\nhttps://www.bilibili.com/video/" + id
+			}
+			return a.Give + "\n\nhttps://www.youtube.com/watch?v=" + p.VideoID
+		}
+		return a.Give
 	}
 	return a.pasteText()
 }

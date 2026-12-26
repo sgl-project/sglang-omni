@@ -42,6 +42,19 @@ func shownTriggers(a *app) []string {
 // a moment; importing it again changes
 // nothing. A file that is not snippets, or has none Voxt can use, says why
 // in the dialog, which stays open.
+func openSnippetsImport(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if _, ok := tt.Find(i18n.T("Import from a file")); ok { // the empty page's link
+		clickControl(t, tt, i18n.T("Import from a file"))
+		return
+	}
+	clickControl(t, tt, i18n.T("More actions"))
+	if err := tt.ChooseMenuItem(i18n.T("Import from a file…")); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+}
+
 func TestSnippetsImport(t *testing.T) {
 	a, tt := snippetsTester(t)
 	dir := t.TempDir()
@@ -54,7 +67,7 @@ func TestSnippetsImport(t *testing.T) {
 	t.Cleanup(func() { chooseSnippetsFile = saved })
 	chooseSnippetsFile = func(a *app, then func(string)) { then(in) }
 
-	click(t, tt, "Import…")
+	openSnippetsImport(t, tt)
 	if !has(tt, "Choose a .json file") || hasSubstring(tt, `"text": "zoom.us/j/123"`) {
 		t.Fatalf("the dialog, its format folded: %q", tt.Texts())
 	}
@@ -84,7 +97,7 @@ func TestSnippetsImport(t *testing.T) {
 	if has(tt, want) || a.snipUI.notice != "" {
 		t.Errorf("the notice stayed after %v", snippetsImportNoticeSkippedFor)
 	}
-	click(t, tt, "Import…")
+	openSnippetsImport(t, tt)
 	click(t, tt, "Choose a .json file")
 	frames(tt)
 	if want := "Imported snippets: 0 new, 0 updated, 1 skipped."; len(a.snip.list.Snippets) != 3 || !has(tt, want) {
@@ -100,7 +113,7 @@ func TestSnippetsImport(t *testing.T) {
 		bad := filepath.Join(dir, name)
 		os.WriteFile(bad, []byte(data), 0o644)
 		chooseSnippetsFile = func(a *app, then func(string)) { then(bad) }
-		click(t, tt, "Import…")
+		openSnippetsImport(t, tt)
 		click(t, tt, "Choose a .json file")
 		want := map[string]string{
 			"terms.json": "Could not import terms.json: it is not a JSON list of snippets.",
@@ -144,7 +157,7 @@ func TestSnippetsImportExample(t *testing.T) {
 		os.WriteFile(in, []byte(snippetsImportExample()), 0o644)
 		chooseSnippetsFile = func(a *app, then func(string)) { then(in) }
 
-		click(t, tt, i18n.T("Import…"))
+		openSnippetsImport(t, tt)
 		click(t, tt, i18n.T("Choose a .json file"))
 		got := storedSnippets(t, a, tt, 3)
 		if got[0].Text != "Best, Alex" || got[1].Trigger != email || got[1].Text != "name@company.com" ||
@@ -206,11 +219,10 @@ func TestSnippetsSearchSortEdit(t *testing.T) {
 	if !ok {
 		t.Fatalf("no row: %q", firstTexts(tt))
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	frames(tt)
-	clickControl(t, tt, "Edit my email")
 	if !a.snipUI.editOpen || a.snipUI.edit.trigger != "my email" || a.snipUI.edit.id == "" {
-		t.Errorf("Edit opened %+v", a.snipUI)
+		t.Errorf("the row opened %+v", a.snipUI)
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,14 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 )
 
 // The plugin uses private APIs for interrupting a running turn.
@@ -31,8 +30,8 @@ var plugin []byte
 //go:embed plugin/computer.mjs
 var computerPlugin []byte
 
-//go:embed plugin/browser.mjs
-var browserPlugin []byte
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
+var browserModules embed.FS
 
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
@@ -100,6 +99,13 @@ func (s *Session) open() error {
 		"cwd": s.cfg.Dir, "provider": provider, "model": model,
 		"approvalRequests": true, "capabilities": map[string]any{"userQuestions": true},
 	})
+	// The SDK can finish initialization even if a plugin failed to load.
+	// Check before resuming a conversation or sending any user text.
+	if err == nil && runtime.GOOS == "darwin" {
+		if reply, e := p.plugin(2*time.Second, "privacy", "", ""); e != nil || !reply.OK {
+			err = errors.New("task file protection is unavailable")
+		}
+	}
 	id := s.Snapshot().ID
 	switch {
 	case err != nil:
@@ -202,25 +208,42 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return "", "", err
 	}
+	if runtime.GOOS == "darwin" {
+		if err := writePrivatePaths(dir); err != nil {
+			return dir, patch, err
+		}
+	}
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
 	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		// A missing optional module must not prevent ordinary tasks from starting.
 		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, "browser.mjs"), browserPlugin, 0600) // Computer control remains usable without Chrome.
-			if cfg.SiteRoot != "" {
-				root, _ := json.Marshal(cfg.SiteRoot)
-				yml = strings.TrimSuffix(yml, "}\n") + ", siteRoot: " + string(root) + "}\n"
+			// An incomplete module set disables only the optional browser import.
+			modules, err := browserModules.ReadDir("plugin")
+			if err != nil {
+				return dir, patch, err
 			}
-			if cfg.MailRoot != "" {
-				root, _ := json.Marshal(cfg.MailRoot)
-				yml = strings.TrimSuffix(yml, "}\n") + ", mailRoot: " + string(root) + "}\n"
+			for _, module := range modules {
+				data, err := browserModules.ReadFile("plugin/" + module.Name())
+				if err != nil {
+					return dir, patch, err
+				}
+				if err := os.WriteFile(filepath.Join(dir, module.Name()), data, 0600); err != nil {
+					return dir, patch, err
+				}
+			}
+			labels, err := json.Marshal(cfg.BrowserLabels)
+			if err != nil {
+				return dir, patch, err
 			}
 			cli, _ := json.Marshal(command)
-			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + "}\n"
+			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + ", browserLabels: " + string(labels) + "}\n"
 		}
 	}
+	// Keep the user's global skill catalog out of task prompts. Project
+	// skills still resolve from the task folder.
+	yml += "- id: skill-filesystem\n  config: {agentsHome: " + dir + "}\n"
 	if cfg.BaseURL != "" {
 		// The SDK profile already mounts llm-pi-ai. Add only this process's
 		// route. JSON quoting keeps the address and model inert in YAML.
@@ -238,7 +261,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 }
 
 // needed is what stays of the environment when it is Bare.
-var needed = []string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"}
+var needed = []string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
 
 // environ is the environment of dsh: its home, what it may do, and
 // Homebrew's commands, which an app opened from the Finder does not have
@@ -260,7 +283,7 @@ func environ(cfg Config) []string {
 			return strings.HasPrefix(kv, "DEEPSEEK_API_KEY=") || strings.HasPrefix(kv, CompatibleKeyEnv+"=")
 		})
 	}
-	env = taskProxyEnv(append(env, cfg.Env...), macx.SystemProxies())
+	env = append(env, cfg.Env...)
 	path := "/usr/bin:/bin:/usr/sbin:/sbin"
 	for _, kv := range env {
 		if value, ok := strings.CutPrefix(kv, "PATH="); ok {

@@ -6,7 +6,6 @@ package main
 // theme's: the page's, or the panel's dark one.
 
 import (
-	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -104,7 +103,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 		if ask := &task.Asks[0]; len(ask.Questions) > 0 {
 			taskQuestionsBlock(c, task.ID, ask, actions, local, current, keys)
 		} else {
-			taskPermissionBlock(c, task.ID, ask, local, actions)
+			taskPermissionBlock(c, ask, local, actions)
 		}
 	}
 	if task.Note != "" {
@@ -150,7 +149,7 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 	} else if answer.Give != "" {
 		reply := ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6)
 		if tools == nil {
-			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12))
+			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Fill)
 		}
 		reply.Children(func() {
 			var give ui.Element
@@ -288,7 +287,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 			}
 			b := strong(c.Key(key), "").Label(label)
 			if key == "say" && task.CanContinue && !task.HasDraft {
-				b.Border(1, tok(c.Theme()).G[5])
+				b.Border(1, tok(c.Theme()).PopLine)
 				if !b.Hovered() && !b.Pressed() {
 					b.Background(ovInk(c, 0.08))
 				}
@@ -314,9 +313,6 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)
 		button("copy", copyLabel, "c", task.Give != "", func() { actions.copyTaskAnswer(task.ID) }, ui.KeyC)
-		button("notes", i18n.T("Add to Notes…"), "", task.canShareNote(), func() {
-			actions.shareTaskNote(task.ID, task.copyText())
-		})
 		strong = ui.Button
 		say(!task.Reports)
 	})
@@ -333,7 +329,7 @@ func taskProgressBlock(c *ui.Context, task *taskViewState, local *tasksLocalUI) 
 	k := tok(t)
 	ui.Column(c.Key("progress")).Gap(6).Children(func() {
 		if task.StepOf != "" {
-			ui.Box(c.Key("bar")).Height(3).Radius(1.5).Background(k.Text3.Alpha(0.35)).Children(func() {
+			ui.Box(c.Key("bar")).Height(3).Radius(1.5).Background(k.Ink(.16)).Children(func() {
 				ui.Box(c).Height(3).Radius(1.5).Background(k.Accent).WidthPercent(max(task.Fraction*100, 4))
 			})
 		}
@@ -350,7 +346,7 @@ func taskProgressBlock(c *ui.Context, task *taskViewState, local *tasksLocalUI) 
 		}
 		if task.Progress != "" { // what it said last: with a stopped task too
 			ui.Row(c.Key("said")).Gap(8).AlignItems(ui.Stretch).Children(func() {
-				ui.Box(c).Width(2).Radius(1).Background(k.Text3.Alpha(0.5)).Shrink(0)
+				ui.Box(c).Width(2).Radius(1).Background(k.Ink(.16)).Shrink(0)
 				ui.Text(c, task.Progress).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).MaxLines(3).Ellipsis("…").Selectable()
 			})
 		}
@@ -402,8 +398,9 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 	return local.open[key]
 }
 
-// Keep permission warnings above long previews.
-func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
+// taskPermissionBlock is a request for a permission: what it would do,
+// where, and the proposed changes. Keep warnings above long previews.
+func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
 	k := tok(c.Theme())
 	line := k.Accent
 	if ask.Mail != nil {
@@ -444,14 +441,7 @@ func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, loca
 				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			}
 		}
-		if ask.SafariOpen {
-			if ui.Button(c.Key("download"), i18n.T("Download Chrome")).Clicked() {
-				actions.openLink(c.Services(), "https://www.google.com/chrome/")
-				actions.replyTask(task, ask.ID, false)
-			}
-			return
-		}
-		if ask.MailLogin || ask.BrowserMissing {
+		if ask.MailLogin {
 			return
 		}
 		show := i18n.T("Show the command")
@@ -469,47 +459,6 @@ func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, loca
 	})
 }
 
-// ⌘⏎ allows once and Esc refuses. Enter alone never grants permission.
-func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if ask.Mail != nil {
-			ui.Text(c, i18n.T("Allowing sends immediately.")).FontSize(12).TextColor(tok(c.Theme()).Danger).MinWidth(0).Grow(1)
-		} else {
-			ui.Spacer(c)
-		}
-		if ask.BrowserMissing {
-			download := primaryButton(c.Key("download"), i18n.T("Download Chrome"))
-			later := ui.Button(c.Key("later"), i18n.T("Not now"))
-			if download.Clicked() {
-				actions.openLink(c.Services(), "https://www.google.com/chrome/")
-				actions.replyTask(task, ask.ID, false)
-			} else if later.Clicked() || keys && c.Shortcut(0, ui.KeyEscape) {
-				actions.replyTask(task, ask.ID, false)
-			}
-			return
-		}
-		strong := primaryButton
-		if ask.Warning != "" && ask.Mail == nil {
-			strong = recordButton // with no limits: the colour of what cannot be undone
-		}
-		label := cmp.Or(ask.Confirm, i18n.T("Allow once"))
-		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
-		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
-		no := i18n.T("Don't allow")
-		if ask.MailLogin {
-			no = i18n.T("Cancel")
-		}
-		deny := ui.Button(c.Key("deny"), "").Label(no)
-		deny.Children(func() { keyedLabel(c, no, "Esc", keys) })
-		switch {
-		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
-			actions.replyTask(task, ask.ID, false)
-		case !ask.Checking && (allow.Clicked() || ask.Confirm == "" && keys && c.Shortcut(ui.Cmd, ui.KeyEnter)):
-			actions.replyTask(task, ask.ID, true)
-		}
-	})
-}
-
 // digitKeys are 1 to 9, the keys of a question's options.
 var digitKeys = [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 
@@ -519,7 +468,7 @@ func keyedLabel(c *ui.Context, label, key string, keys bool) {
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).SingleLine()
 		if keys && key != "" {
-			ui.Text(c, key).FontSize(11).Opacity(0.55).SingleLine()
+			ui.Text(c, i18n.Keys(key)).FontSize(11).Opacity(0.55).SingleLine()
 		}
 	})
 }
@@ -540,16 +489,16 @@ func taskQuestionsBlock(c *ui.Context, task string, ask *taskAskViewState, actio
 					chosen := option.Chosen
 					number := strconv.Itoa(oi + 1)
 					row := ui.ButtonBase(c.Key("option-"+option.Label)).Justify(ui.Start).AlignItems(ui.Start).Padding(7, 10).Radius(8).Label(option.Label).
-						Border(1, k.Text3.Alpha(0.35)).Background(k.Text3.Alpha(0.08))
+						Border(1, k.PopLine).Background(k.Ink(.04))
 					if chosen {
-						row.Border(1, k.Accent).Background(k.Accent.Alpha(0.16))
+						row.Border(1, k.Accent).Background(k.AccentSoft)
 					} else if row.Hovered() {
-						row.Background(k.Text3.Alpha(0.16))
+						row.Background(k.Fill)
 					}
 					row.Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Start).Grow(1).MinWidth(0).Children(func() {
 							if oi < 9 {
-								ui.Text(c, number).FontSize(11).FontWeight(600).TextColor(k.Text2).Padding(1, 5).Radius(4).Background(k.Text3.Alpha(0.2)).Shrink(0)
+								ui.Text(c, number).FontSize(11).FontWeight(600).TextColor(k.Text2).Padding(1, 5).Radius(4).Background(k.Ink(.10)).Shrink(0)
 							}
 							ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 								ui.Text(c, option.Label)
@@ -572,7 +521,7 @@ func taskQuestionsBlock(c *ui.Context, task string, ask *taskAskViewState, actio
 					placeholder = i18n.T("Or type your own")
 				}
 				field := ui.TextAreaBase(c.Key("typed"), local.typedFor(task+"/"+ask.ID+"/"+question.ID)).Label(placeholder).Placeholder(placeholder).
-					Lines(1, 3).Padding(6, 8).Radius(6).Background(k.Text3.Alpha(0.1))
+					Lines(1, 3).Padding(6, 8).Radius(6).Background(k.Field)
 				field.OnTextKey(func(key ui.TextKey) bool {
 					if key.Key == ui.KeyEnter && (key.Mods == 0 || key.Mods == ui.Cmd) {
 						actions.sendTaskAnswers(task, ask.ID)
@@ -581,6 +530,25 @@ func taskQuestionsBlock(c *ui.Context, task string, ask *taskAskViewState, actio
 					return false
 				})
 			})
+		}
+	})
+}
+
+// taskQuestionsButtons are Don't answer and Send.
+func taskQuestionsButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
+	k := tok(c.Theme())
+	ui.Row(c.Key("answer-buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if len(ask.Questions) > 1 {
+			ui.Text(c, i18n.T("%d of %d answered", ask.Answered, len(ask.Questions))).FontSize(12).TextColor(k.Text3).SingleLine()
+		}
+		ui.Spacer(c)
+		if ui.Button(c.Key("dont-answer"), i18n.T("Don't answer")).Clicked() {
+			actions.declineTask(task, ask.ID)
+		}
+		send := primaryButton(c.Key("send-answers"), "").Label(i18n.T("Send the answers")).Disabled(ask.Answered == 0)
+		send.Children(func() { keyedLabel(c, i18n.T("Send"), "⏎", keys) })
+		if send.Clicked() {
+			actions.sendTaskAnswers(task, ask.ID)
 		}
 	})
 }

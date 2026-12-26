@@ -13,24 +13,33 @@ type waitingTaskDraft struct {
 	selection taskSelection
 	target    proto.App
 	field     string
+	home      proto.App
 	spoken    bool
 }
 
+// taskSpeech is what the user said to a task.
+type taskSpeech struct {
+	text, selection string
+	target          proto.App // where the result can be inserted, with field
+	field           string
+	home            proto.App // the app that the user was in
+}
+
 func (a *app) currentTaskDraft() waitingTaskDraft {
-	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.spoken}
+	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken}
 }
 
 func (a *app) showTaskDraft(d waitingTaskDraft) {
 	a.tasksUI.draft, a.tasksUI.draftSel = d.text, nil
-	a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.spoken = d.selection, d.target, d.field, d.spoken
+	a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken = d.selection, d.target, d.field, d.home, d.spoken
 	a.syncTaskComposing()
 }
 
-func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App, field string) {
-	d.text = strings.TrimSpace(strings.TrimSpace(d.text) + "\n" + text)
-	d.target, d.field, d.spoken = target, field, true
-	if selection = strings.TrimSpace(selection); selection != "" {
-		d.selection = taskSelection{files: d.selection.files, Text: selection, App: target.Name}
+func (d *waitingTaskDraft) appendSpeech(said taskSpeech) {
+	d.text = strings.TrimSpace(strings.TrimSpace(d.text) + "\n" + said.text)
+	d.target, d.field, d.home, d.spoken = said.target, said.field, said.home, true
+	if selection := strings.TrimSpace(said.selection); selection != "" {
+		d.selection = taskSelection{Text: selection, App: said.target.Name}
 		if r := []rune(selection); len(r) > taskSelectionRunes {
 			d.selection.Text, d.selection.Cut = string(r[:taskSelectionRunes]), true
 		}
@@ -39,12 +48,12 @@ func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App
 
 // Keep late recognition with the task selected at the start of recording.
 // Another task may be open even when its editor is still empty.
-func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field string) bool {
+func (a *app) keepLateSpeech(to string, said taskSpeech) bool {
 	if to == a.tasks.to {
 		return false
 	}
 	if to == "" {
-		a.parkTaskSpeech(&a.tasks.newDraft, text, selection, target, field)
+		a.parkTaskSpeech(&a.tasks.newDraft, said)
 		return true
 	}
 	item := a.task(to)
@@ -56,29 +65,24 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 		return true
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
-	// A newly selected tab can own the keyboard before it has any draft.
-	if a.taskInFront() && a.panel.current != "" && a.panel.current != to && !a.tasks.sending {
-		a.parkTaskSpeech(&item.waitingDraft, text, selection, target, field)
-		return true
-	}
 	// During a send, keep adding to the parked draft instead of opening a second copy.
 	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
-	if a.tasks.to == "" && (draft == "" && a.tasks.selection.files == nil || canFollowSend && draft != "") {
+	if a.tasks.to == "" && (draft == "" || canFollowSend) {
 		if item.waitingDraft != nil {
 			a.showTaskDraft(*item.waitingDraft)
 			a.tasks.to, item.waitingDraft = to, nil
 		}
 		return false
 	}
-	a.parkTaskSpeech(&item.waitingDraft, text, selection, target, field)
+	a.parkTaskSpeech(&item.waitingDraft, said)
 	return true
 }
 
-func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, target proto.App, field string) {
+func (a *app) parkTaskSpeech(slot **waitingTaskDraft, said taskSpeech) {
 	if *slot == nil {
 		*slot = &waitingTaskDraft{}
 	}
-	(*slot).appendSpeech(text, selection, target, field)
+	(*slot).appendSpeech(said)
 	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
 }
 
@@ -96,7 +100,7 @@ func (a *app) editTaskDraft(to string) {
 
 func (a *app) clearEmptyTaskDraft() {
 	if strings.TrimSpace(a.tasksUI.draft) == "" {
-		a.showTaskDraft(waitingTaskDraft{selection: taskSelection{files: a.tasks.selection.files}})
+		a.showTaskDraft(waitingTaskDraft{})
 	}
 }
 
@@ -111,7 +115,7 @@ func (a *app) reviewNewTask() {
 
 func (a *app) parkTaskDraft() bool {
 	a.clearEmptyTaskDraft()
-	if a.tasksUI.draft == "" && a.tasks.selection.files == nil {
+	if a.tasksUI.draft == "" {
 		return true
 	}
 	previous := a.task(a.tasks.to)

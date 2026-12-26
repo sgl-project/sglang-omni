@@ -46,7 +46,7 @@ func buildHomeReadinessList(translator *i18n.Translator, features settings.Featu
 	if !input.LanguageModelReady {
 		out = append(out, homeReadinessViewState{Key: "home-llm", Title: translator.T("Language model"), Kind: "warn",
 			Text:   translator.T("No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised."),
-			Action: translator.T("Open Language models"), Fix: homeFixLanguageModels})
+			Action: translator.T("Open Models"), Fix: homeFixLanguageModels})
 	} else {
 		out = append(out, homeReadinessViewState{Key: "home-llm", Title: translator.T("Language model"), OK: true, Text: input.LanguageModelName})
 	}
@@ -70,8 +70,8 @@ func buildHomeReadinessList(translator *i18n.Translator, features settings.Featu
 			Text:   translator.T("Without Accessibility access, results are copied for you to paste, and shortcuts such as %s do not work.", uitext.HotkeyTextFor(translator, "RightOption")),
 			Action: translator.T("Open Permissions"), Fix: homeFixPermissions})
 	}
-	// While Accessibility is a step to go, its line already says the shortcut waits for it.
-	if keys := buildHomeShortcutReadiness(translator, features, input.HotkeysInstalled); !keys.Warn || input.Accessibility || !input.PermissionsChecked {
+	// The Accessibility step already says the shortcut waits for it, and so does a helper that is not running.
+	if keys := buildHomeShortcutReadiness(translator, features, input.HotkeysInstalled); !keys.Warn || !input.PermissionsChecked || input.Accessibility && input.Helper.State == helper.Ready {
 		out = append(out, keys)
 	}
 	switch status := input.Helper; {
@@ -103,9 +103,9 @@ func buildHomeSpeechReadiness(translator *i18n.Translator, input homeReadinessIn
 	case input.SpeechStatus.Downloading:
 		state.Kind = "info"
 		state.Text = translator.T("The speech model is still downloading (%d%%).", downloadPercent(input.SpeechStatus))
-		state.Action, state.Fix = translator.T("Open Speech models"), homeFixSpeechModels
+		state.Action, state.Fix = translator.T("Open Models"), homeFixSpeechModels
 	case input.SpeechStatus.OnDisk:
-		state.Action, state.Fix = translator.T("Open Speech models"), homeFixSpeechModels
+		state.Action, state.Fix = translator.T("Open Models"), homeFixSpeechModels
 	case input.SpeechReady:
 		state.Action = translator.T("Download the recommended model (%s)", input.SpeechDownloadLeft)
 		state.Fix = homeFixSpeechDownload

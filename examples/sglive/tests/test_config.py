@@ -43,6 +43,12 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
 
 
+def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--client-screen", "--executor-style", "tools"])
+    assert "--client-screen requires --executor-style line" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [
@@ -352,6 +358,33 @@ def test_native_client_rejects_incompatible_settings(
     assert "hunter2" not in error
     assert "error: :" not in error
     assert "Value error, " not in error
+
+
+@pytest.mark.parametrize(
+    ("platform", "arguments", "expected"),
+    [
+        ("darwin", ["--desktop"], True),
+        ("darwin", ["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ("win32", ["--desktop"], False),
+        ("darwin", [], False),
+        ("darwin", ["--desktop", "--no-native-client"], False),
+        ("darwin", ["--desktop", "--client-screen"], False),
+        ("darwin", ["--desktop", "--supervised"], False),
+        ("darwin", ["--desktop", "--no-status-bar"], False),
+        ("darwin", ["--desktop", "--port", "0"], False),
+        ("darwin", ["--desktop", "--host", "192.168.1.5"], False),
+        ("darwin", ["--desktop", "--tts-base-url", "http://speech/v1"], False),
+        ("darwin", ["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], False),
+    ],
+)
+def test_macos_desktop_needs_no_web_page_unless_a_setting_does(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    arguments: list[str],
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(config.sys, "platform", platform)
+    assert config.from_command_line(arguments).native_client is expected
 
 
 @pytest.mark.parametrize(

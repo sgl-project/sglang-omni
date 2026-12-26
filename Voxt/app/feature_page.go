@@ -1,62 +1,59 @@
 package main
 
 import (
-	"time"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // featureUI is a feature page's widget-local state.
 type featureUI struct {
-	rows   []keyRow
-	paste  keyRow
-	cancel keyRow
-	seen   string
-
 	asr, llm string
 	svcSeen  string
 	lang     string
 
-	prompt      string
-	promptSeen  string
-	promptDirty bool
-	promptSeq   int
-	rules       bool
-	preview     bool
-	find        string
-	finder      finder
-	findFocus   bool
-	block       *sessionNotice
-	endWord     keyRow
+	endWord endWordEdit
 }
 
-func featurePage(c *ui.Context, state *featureViewState, actions featureActions, local *featureUI, tryActions tryCardActions) {
-	t := c.Theme()
-	columnPageHeader(c, state.Title, nil)
-	if state.RefreshRecording {
-		c.After(250 * time.Millisecond)
-	}
-	left := func() {
-		caption(c, state.Caption)
-		featureShortcuts(c, state.Feature, &state.Shortcuts, actions, local)
-		featureModels(c, state.Feature, &state.Models, actions, local)
-	}
-	right := func() {
-		switch state.Feature {
-		case "translate":
-			translateSettings(c, &state.Prompt, actions, local)
-		case "rewrite":
-			rewriteSettings(c, &state.Prompt, actions)
-		default:
-			trEnhance(c, &state.Models.Cleanup, actions)
+// featureSettings is a feature's section of Settings: what is chosen, its
+// models, and its instructions (labFeature). Its keys are in Shortcuts.
+func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, lab *labViewState, test *labTestViewState, actions interface {
+	featureActions
+	settingsMeetingActions
+	labActions
+}, local *featureUI, dialogs *labLocalUI, form *llmDebugUI) {
+	keyNotice(c, state.KeyNotice, actions)
+	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
+		for _, item := range items {
+			featureModelNotice(c, state.Prefix, item, actions)
 		}
-		cardSetting(c, state.Prefix, state.Feature, &state.Prompt.Card, actions)
-		featureRules(c, state.Prefix, state.Feature, &state.Prompt.Rules, actions, local)
-		sectionTitle(c, i18n.T("Try it"))
-		tryCard(c, &state.Try, tryActions)
 	}
-	ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
-		pageColumn(c).Gap(px(t, sp3)).Children(func() { left(); right() })
-	})
+	if !state.Shortcuts.HotkeysInstalled && state.Shortcuts.NoTapNotice != "" {
+		pageNotice(c, state.Prefix+"-no-tap", noticeWarn, i18n.T("The shortcut doesn’t work yet"), state.Shortcuts.NoTapNotice, func() {
+			if ui.Button(c.Key("open-perms"), i18n.T("Open Permissions")).Clicked() {
+				actions.openFeaturePermissions()
+			}
+		})
+	}
+	switch state.Feature {
+	case labTranscribe:
+		ui.Column(c).Gap(px(c.Theme(), sp2)).Shrink(0).Children(func() {
+			settingGroup(c, "", func() {
+				polishSetting(c, &state.Models.Cleanup, actions)
+				if !test.Off {
+					polishTiming(c, &state.Models.Cleanup, actions)
+				}
+			})
+			if test.Off && settingsSearchQuery == "" {
+				groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
+			}
+		})
+	case "translate":
+		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
+	}
+	settingGroup(c, "", func() { featureCardSetting(c, state, actions) })
+	if settingsSearchQuery == "" {
+		featurePreview(c, state)
+	}
+	modelGroup(c, choice, actions)
+	labFeature(c, state, lab, actions, local, dialogs, test, form)
 }

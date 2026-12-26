@@ -20,6 +20,9 @@ func TestCompatibleModelPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(raw), "- id: skill-filesystem\n  config: {agentsHome: "+dir+"}\n") {
+		t.Fatal("task skills must use a private agents home")
+	}
 	_, data, ok := strings.Cut(string(raw), "- id: llm-pi-ai\n  config: ")
 	var body struct {
 		Providers map[string]struct {
@@ -65,7 +68,7 @@ func TestModelErrorDoesNotStoreKey(t *testing.T) {
 
 func TestOptionalComputerPatch(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		cfg := Config{Computer: enabled, MailRoot: "/test/profile with spaces", Command: []string{"/Applications/DeepSeek Harness.app" + desktopCLI}}
+		cfg := Config{Computer: enabled, Command: []string{"/Applications/DeepSeek Harness.app" + desktopCLI}}
 		dir, patch, err := pluginDir(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -75,15 +78,15 @@ func TestOptionalComputerPatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), `mailRoot: "/test/profile with spaces"`) != enabled || strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
+		if strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
 			t.Fatalf("unexpected startup dependency: %s", raw)
 		}
-		for _, module := range []string{"computer.mjs", "browser.mjs"} {
+		for _, module := range []string{"computer.mjs", "browser.mjs", "browser-profile.mjs", "browser-extension.mjs", "marker.mjs", "browser-pipe.mjs", "browser-page.mjs"} {
 			data, err := os.ReadFile(dir + "/" + module)
 			if enabled && err != nil || !enabled && !os.IsNotExist(err) {
 				t.Fatalf("enabled=%t module=%s: %v", enabled, module, err)
 			}
-			if enabled && module == "browser.mjs" && (!strings.Contains(string(data), "'--headless=new'") || !strings.Contains(string(data), "'--mute-audio'")) {
+			if enabled && module == "browser-profile.mjs" && (!strings.Contains(string(data), "'--headless=new'") || !strings.Contains(string(data), "'--mute-audio'")) {
 				t.Fatal("the task browser must start muted without opening a foreground window")
 			}
 		}

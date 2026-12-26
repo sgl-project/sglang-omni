@@ -96,10 +96,10 @@ func (a *app) taskFolderChanged(item *taskItem) {
 		valid := err == nil && statErr == nil && os.SameFile(before.root, root)
 		var files []foldersnap.Change
 		var undo taskUndo
-		var runs map[string]*taskExecutable
+		var finderOnly map[string]bool
 		if valid {
 			files = foldersnap.Diff(before.files, now)
-			runs = taskExecutables(before.path, files)
+			finderOnly = taskFinderOnly(before.path, files)
 			if archive != nil && len(files) != 0 {
 				choices := foldersnap.UndoFiles(before.path, archive, before.files, now)
 				undo = undoChoices(turn, undoTargets(item.dir, before.path, steps, choices))
@@ -113,16 +113,16 @@ func (a *app) taskFolderChanged(item *taskItem) {
 			if !valid {
 				return
 			}
-			item.files, item.undo, item.executables = files, undo, runs
+			item.files, item.undo, item.finderOnly = files, undo, finderOnly
 			for path := range taskLocalPaths(item.dir, a.homeDir, files) {
-				if runs[path] == nil {
+				if !finderOnly[path] {
 					a.requestTaskPreview(item.id, path, false)
 				}
 			}
 			if !item.private {
 				for _, file := range files[:min(taskFilesMax, len(files))] {
 					path := cmp.Or(file.To, file.Path)
-					if file.Kind != "deleted" && taskLocalVideo(path) && runs[path] == nil {
+					if file.Kind != "deleted" && taskLocalVideo(path) && !finderOnly[path] {
 						a.loadTaskLocalCover(item.id, path)
 					}
 				}
@@ -223,6 +223,33 @@ func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.
 	return slices.DeleteFunc(files, func(file foldersnap.Undo) bool { return !paths[file.Path] })
 }
 
+// Only regular documents get an Open action or automatic preview. Check
+// again on click because a file can change after the scan.
+func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
+	hidden := make(map[string]bool)
+	for _, file := range files[:min(len(files), taskFilesMax)] {
+		path := cmp.Or(file.To, file.Path)
+		if file.Kind == foldersnap.Deleted {
+			continue
+		}
+		if !filepath.IsLocal(path) {
+			hidden[path] = true
+			continue
+		}
+		full := filepath.Join(root, filepath.FromSlash(path))
+		resolved, err := filepath.EvalSymlinks(full)
+		info, statErr := os.Lstat(full)
+		if err != nil || statErr != nil || resolved != full || !taskOpenable(path, info) {
+			hidden[path] = true
+		}
+	}
+	return hidden
+}
+
+func taskOpenable(path string, info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 && !strings.EqualFold(filepath.Ext(path), ".command")
+}
+
 var openTaskDocument = mygo.Shell.OpenPath
 
 func (a *app) copyTaskFilePath(id, path string, nameOnly bool) {
@@ -262,7 +289,7 @@ func (a *app) openTaskFile(id, path string) {
 			}
 			// Reveal executables, application bundles and redirected paths
 			// instead of launching them from a task result.
-			if resolved != filepath.Join(root, filepath.FromSlash(path)) || !info.Mode().IsRegular() || info.Mode().Perm()&0111 != 0 || strings.EqualFold(filepath.Ext(path), ".command") {
+			if resolved != filepath.Join(root, filepath.FromSlash(path)) || !taskOpenable(path, info) {
 				revealInFinder(full)
 				return
 			}

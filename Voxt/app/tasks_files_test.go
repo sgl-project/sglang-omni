@@ -323,3 +323,24 @@ func TestTaskFolderAliasChanges(t *testing.T) {
 		t.Fatalf("alias changes: %q", got)
 	}
 }
+
+func TestTaskProgramsFinderOnly(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "create programs")
+	dir := folderOf(t, a, map[string]string{"binary": "binary", "script": "#!/bin/sh\nexit 0\n", "job.command": "test"})
+	for _, name := range []string{"binary", "script"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer(a, item, "Created.")
+	tt = openListedTask(t, a, tt, item)
+	if has(tt, "Run file") {
+		t.Fatal("task program is runnable")
+	}
+	for _, name := range []string{"binary", "script", "job.command"} {
+		if got := openMenu(t, tt, name); !slices.Equal(got, []string{"Show in Finder", "-", "Copy path", "Copy file name"}) {
+			t.Errorf("%s menu %q", name, got)
+		}
+	}
+}
