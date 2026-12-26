@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -83,6 +84,7 @@ func TestTasksFailuresInWords(t *testing.T) {
 		err          string
 		text, action string
 	}{
+		{harness.ReasonPath, "x", "Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components.", ""},
 		{harness.ReasonVersion, "x", "Voxt could not save the original file. This edit was blocked.", taskFixContinue},
 		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", ""},
 		{harness.ReasonInstall, "x", "DeepSeek Harness is not on this Mac yet.", taskFixSetup},
@@ -237,7 +239,7 @@ func TestTaskAskWarns(t *testing.T) {
 	if got := build("bash", "{\"command\":\"echo \u202egnp.exe\\nrm -rf x\u200b\"}"); !strings.Contains(got.Command, "echo \\u{202e}gnp.exe\nrm -rf x\\u{200b}") {
 		t.Errorf("the command: %q", got.Command)
 	}
-	if got := build("write", `{"file_path":"/Users/u/Documents/a.txt","content":"one\ntwo"}`); got.Sentence != "It wants to write a.txt" || got.Where != "Outside the task folder: ~/Documents" || got.Writes != "one\ntwo" {
+	if got := build("write", `{"file_path":"/Users/u/Documents/a.txt","content":"one\ntwo"}`); got.Sentence != "It wants to write a.txt" || got.Where != "Outside the task folder: ~/Documents" || len(got.Preview) != 1 || got.Preview[0].Text != "one\ntwo" {
 		t.Errorf("a write: %+v", got)
 	}
 }
@@ -307,7 +309,7 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 		f()
 	}
 	frames(tt)
-	if !has(tt, "This file runs by itself") {
+	if !has(tt, "This file may run automatically") {
 		t.Fatalf("no warning: %q", tt.Texts())
 	}
 	click(t, tt, "Allow once")
@@ -342,20 +344,281 @@ func TestTaskToolPermission(t *testing.T) {
 }
 
 func TestTaskPermissionDetailsFolded(t *testing.T) {
-	a, tt, _ := newTasksApp(t)
+	a, tt, runs := newTasksApp(t)
 	item := send(t, a, tt, "check plugins")
 	const input = `{"action":"install_bundle","target":"example","sandbox_permissions":"danger-full-access"}`
 	change(a, item, func(s *harness.Snapshot) {
 		step := harness.Step{ID: "c", Tool: "plugin_manager", Input: input, Detail: input}
 		s.Steps = []harness.Step{step}
-		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "p", Step: step}}
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "p", Step: step}, {ID: "next", Step: harness.Step{Tool: "bash", Input: `{"command":"pwd"}`}}}
 	})
 	frames(tt)
-	if !has(tt, "It wants to install example") || !has(tt, "Installed plugins can run code") || !has(tt, "Runs once with no limits") || has(tt, "install_bundle") {
+	if !has(tt, "Pending requests: 2") || has(tt, "Voxt cannot confirm what this command") || !has(tt, "It wants to install example") || !has(tt, "Installed plugins can run code") || !has(tt, "Runs once with no limits") || has(tt, "install_bundle") {
 		t.Fatalf("summary: %q", tt.Texts())
 	}
 	click(t, tt, "Show request details")
 	if !has(tt, input) {
 		t.Errorf("details: %q", tt.Texts())
+	}
+	click(t, tt, "Install plugin")
+	if !slices.Equal((*runs)[0].did, []string{"allow p"}) {
+		t.Fatalf("unexpected decision: %v", (*runs)[0].did)
+	}
+	change(a, item, func(s *harness.Snapshot) { s.Asks = s.Asks[1:] })
+	frames(tt)
+	if !has(tt, "pwd") || has(tt, "Pending requests:") || has(tt, "install_bundle") {
+		t.Fatalf("next request: %q", tt.Texts())
+	}
+}
+
+func TestTaskPermissionChinese(t *testing.T) {
+	translator := i18n.NewTranslator("zh-Hans")
+	for _, tc := range []struct{ tool, input, title, impact string }{
+		{"bash", `{"command":"rm 草稿.txt","description":"只查看"}`, "文件不会进入废纸篓", "任务说明：只查看"},
+		{"bash", `{"command":"mv a.txt b.txt"}`, "可能覆盖已有文件", ""},
+		{"bash", `{"command":"cat a && rm b","description":"查看文件"}`, "具体影响无法确认", "任务说明："},
+		{"bash", `{"command":"ls a\\nrm b"}`, "具体影响无法确认", ""},
+		{"bash", `{"command":"rm -rf data"}`, "删除 data 和里面的全部内容", ""},
+		{"bash", `{"command":"cat $(pwd)"}`, "具体影响无法确认", ""},
+		{"write", `{"file_path":"/tmp/a","content":""}`, "要写入 a", "原有内容会被清空"},
+		{"grep", `{"pattern":"合同","path":"/tmp/docs"}`, "在文件内容中搜索 合同", "搜索范围：/tmp/docs"},
+		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "它想发邮件给 a@example.org", "邮件主题：日程"},
+	} {
+		v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: tc.tool, Input: tc.input}}, taskStateInput{})
+		if tc.tool == "send_email" && v.Confirm != "允许" {
+			t.Errorf("email confirmation: %q", v.Confirm)
+		}
+		if !strings.Contains(v.Sentence, tc.title) || !strings.Contains(v.Impact, tc.impact) || v.Command == "" {
+			t.Errorf("%s: %+v", tc.input, v)
+		}
+	}
+	if v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: "voxt_browser"}, Mail: &harness.MailReview{To: "a@example.org"}}, taskStateInput{}); v.Sentence != "要发送这封邮件吗？" || v.Mail == nil || v.Mail.To != "a@example.org" {
+		t.Errorf("browser mail approval: %+v", v)
+	}
+}
+
+func TestTaskPermissionPreview(t *testing.T) {
+	tr := i18n.NewTranslator("zh-Hans")
+	build := func(tool, input string) taskAskViewState {
+		return buildTaskAsk(tr, harness.Ask{Step: harness.Step{Tool: tool, Input: input}}, taskStateInput{})
+	}
+	edit := build("edit", `{"file_path":"/tmp/notes","old_string":"周一","new_string":"周二","replace_all":true}`)
+	if !strings.Contains(edit.Impact, "所有匹配") || len(edit.Preview) != 2 || edit.Preview[0].Text != "周一" || edit.Preview[1].Text != "周二" {
+		t.Fatalf("edit: %+v", edit)
+	}
+	removed := build("edit", `{"file_path":"/tmp/a","old_string":"旧地址","new_string":""}`)
+	missing := build("edit", `{"file_path":"/tmp/a","old_string":"旧地址"}`)
+	if !strings.Contains(removed.Impact, "删除") || strings.Contains(missing.Impact, "删除") || len(missing.Preview) != 2 || !strings.Contains(missing.Preview[1].Text, "无法预览") {
+		t.Fatalf("removed: %+v missing: %+v", removed, missing)
+	}
+	long := strings.Repeat("甲", 155)
+	mail := build("send_mail", `{"to":["`+long+`","middle@example.org","`+long+`"],"cc":[],"bcc":"hidden@example.org","body":"`+long+`"}`)
+	if !strings.Contains(mail.Sentence, "middle@example.org") || !strings.Contains(mail.Sentence, "密送：hidden@example.org") || strings.Contains(mail.Where, "无法确认") || len(mail.Preview) != 1 || mail.Preview[0].Text != long || mail.Preview[0].Short != strings.Repeat("甲", 150)+"…" {
+		t.Fatalf("mail: %+v", mail)
+	}
+	unknown := build("send_email", `{"to":"a","bcc":[{"name":"b"}]}`)
+	if !strings.Contains(unknown.Where, "无法确认") || !strings.Contains(unknown.Preview[0].Text, "无法预览") {
+		t.Fatalf("unknown: %+v", unknown)
+	}
+}
+
+func TestTaskPermissionExpandPreview(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "check edit")
+	(*runs)[0].did = nil
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "edit", Step: harness.Step{Tool: "edit", Input: `{"file_path":"/tmp/notes","old_string":"Monday","new_string":"Tuesday\na\nb\nc\nlast line"}`}}}
+	})
+	frames(tt)
+	if !has(tt, "Monday") || !has(tt, "Tuesday") || has(tt, "last line") || has(tt, "old_string") {
+		t.Fatalf("preview: %q", tt.Texts())
+	}
+	click(t, tt, "Show full text")
+	if !has(tt, "last line") || has(tt, "old_string") || len((*runs)[0].did) != 0 {
+		t.Fatalf("expanded: %q, decisions: %v", tt.Texts(), (*runs)[0].did)
+	}
+}
+
+func TestTaskPluginApprovalScope(t *testing.T) {
+	tr := i18n.NewTranslator("zh-Hans")
+	for _, tc := range []struct{ input, label, scope string }{
+		{`{"action":"list_bundles","limit":25}`, "", "不会安装插件"},
+		{`{"action":"install_bundle","target":"demo"}`, "安装插件", "以后的任务"},
+		{`{"action":"install_bundle","target":"demo","approvedBuilds":["build-one","build-two"]}`, "信任脚本并安装", "build-one, build-two"},
+		{`{"action":"set_version_exemption","target":"demo@1","runtimeVersion":"0.3.0-rc.2","enabled":true,"acceptRisk":true}`, "允许跳过检查", "数据丢失"},
+		{`{"action":"set_plugin","target":"demo","enabled":false}`, "停用插件", "其他任务"},
+	} {
+		step := harness.Step{Tool: "plugin_manager", Input: tc.input}
+		v := buildTaskAsk(tr, harness.Ask{Step: step}, taskStateInput{})
+		if step.ListsPlugins() || v.Confirm != tc.label || !strings.Contains(v.Where+v.Impact+v.Warning, tc.scope) || v.Command != tc.input {
+			t.Errorf("%s: %+v", tc.input, v)
+		}
+	}
+}
+
+func TestTaskPanelPersistentApproval(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("find a plugin")
+	run := (*r.runs)[0]
+	run.did = nil
+	r.change(item, func(s *harness.Snapshot) {
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "setup", Step: harness.Step{Tool: "plugin_manager", Input: `{"action":"install_bundle","target":"demo","approvedBuilds":["builder"]}`}}}
+	})
+	r.a.panelTaskKey()
+	frames(r.tt)
+	if !r.a.panel.keyed || !r.has("Trust scripts and install") || !r.has("builder") || !r.has("future tasks") || r.has("Allow once") {
+		t.Fatalf("scope: %q", r.tt.Texts())
+	}
+	r.key(ui.Cmd, ui.KeyEnter)
+	if len(run.did) != 0 {
+		t.Fatalf("shortcut granted persistent access: %v", run.did)
+	}
+	r.key(0, ui.KeyEscape)
+	if !slices.Equal(run.did, []string{"refuse setup"}) {
+		t.Fatalf("escape: %v", run.did)
+	}
+}
+
+func TestTaskComputerSetting(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	if a.tasksSettingsModel().Computer || !a.tasksPageModel(time.Now()).PermissionHint {
+		t.Fatal("computer tool must be opt-in")
+	}
+	tt.SetSize(windowWidth, 1700)
+	click(t, tt, "Task settings")
+	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
+		t.Fatalf("missing system settings: %v", tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
+	frames(tt)
+	if !has(tt, "Allowed") || !has(tt, "Check again") || has(tt, "Request permissions in order") || has(tt, "Open Accessibility") || has(tt, "Open Screen Recording") {
+		t.Fatal(tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Failed: true}
+	frames(tt)
+	if !has(tt, "Unable to check") || has(tt, "Not allowed") {
+		t.Fatal(tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Screen: true}
+	if !a.tasksPageModel(time.Now()).PermissionHint {
+		t.Fatal("missing Accessibility needs a hint")
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Access: true}
+	if a.tasksPageModel(time.Now()).PermissionHint {
+		t.Fatal("optional screen recording must not keep the hint active")
+	}
+	a.navigate(tasksPath)
+	frames(tt)
+	if a.tasksSettingsModel().RememberMail {
+		t.Fatal("mailbox storage must be opt-in")
+	}
+	a.setTaskRememberMail(true)
+	item := send(t, a, tt, "read a test control")
+	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
+		t.Fatal("missing opt-in")
+	}
+	a.setTaskRememberMail(false)
+	if !a.tasksSettingsModel().RememberMail {
+		t.Fatal("changed mailbox profile during a task")
+	}
+	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
+		t.Fatal("setting was not propagated independently")
+	}
+	a.setTaskComputer(false)
+	if !a.tasksSettingsModel().Computer {
+		t.Fatal("interrupted a running session")
+	}
+	answer(a, item, "Done")
+	a.setTaskComputer(false)
+	a.talkToTask(item.id)
+	send(t, a, tt, "continue normally")
+	if len(*runs) != 2 || (*runs)[1].cfg.Computer || (*runs)[1].cfg.ID != "s1" || !slices.Contains((*runs)[0].did, "close") {
+		t.Fatal("old session retained computer access")
+	}
+}
+
+func TestComputerApprovalScope(t *testing.T) {
+	tr := i18n.NewTranslator("zh-Hans")
+	ask := harness.Ask{ComputerConsent: "voxt-action", Step: harness.Step{Tool: "voxt_computer", Input: `{"app":"com.apple.Safari","action":"fill","value":"周一","element":"e7","description":"填写日期"}`}}
+	v := buildTaskAsk(tr, ask, taskStateInput{})
+	if !strings.Contains(v.Sentence, "Safari") || v.Confirm != "允许" || len(v.Preview) != 1 || v.Preview[0].Text != "周一" {
+		t.Fatalf("%+v", v)
+	}
+	ask.ComputerConsent = "Allow computer use to launch if needed, read, capture, and control Safari?\n\nDetails"
+	v = buildTaskAsk(tr, ask, taskStateInput{})
+	if !strings.Contains(v.Impact, "Safari") || v.Confirm != "本次会话允许" || !strings.Contains(v.Command, "Details") {
+		t.Fatalf("%+v", v)
+	}
+}
+
+func TestTaskBrowserApproval(t *testing.T) {
+	tr := i18n.NewTranslator("zh-Hans")
+	for _, tt := range []struct{ input, want string }{
+		{`{"action":"open","url":"https://example.org/"}`, "后台 Chrome 浏览器"},
+		{`{"action":"read","url":"https://example.org/"}`, "发给任务模型"},
+		{`{"action":"fill","url":"https://example.org/","label":"标题","value":"周会"}`, "填写网页上的“标题”"},
+		{`{"action":"click","url":"https://example.org/","label":"发送"}`, "点击网页上的“发送”"},
+	} {
+		v := buildTaskAsk(tr, harness.Ask{Step: harness.Step{Tool: "voxt_browser", Input: tt.input}}, taskStateInput{})
+		if v.Where != "https://example.org/" || !strings.Contains(v.Sentence, tt.want) || v.Confirm != "允许" || v.Command != tt.input {
+			t.Fatalf("%+v", v)
+		}
+		if strings.Contains(tt.input, "fill") && (len(v.Preview) != 1 || v.Preview[0].Text != "周会") {
+			t.Fatal("missing fill preview")
+		}
+		if strings.Contains(tt.input, "click") && !strings.Contains(v.Warning, "提交") {
+			t.Fatal("missing submit warning")
+		}
+	}
+}
+
+func TestTaskComputerSetupSkipsGranted(t *testing.T) {
+	for _, tt := range []struct {
+		s    taskComputerSetup
+		want string
+	}{
+		{taskComputerSetup{}, ""},
+		{taskComputerSetup{Checking: true}, ""},
+		{taskComputerSetup{Checked: true}, privacyAccessibility},
+		{taskComputerSetup{Checked: true, Screen: true}, privacyAccessibility},
+		{taskComputerSetup{Checked: true, Access: true}, privacyScreenCapture},
+		{taskComputerSetup{Checked: true, Access: true, Screen: true}, ""},
+	} {
+		if got := tt.s.nextPane(); got != tt.want {
+			t.Errorf("%+v got %q want %q", tt.s, got, tt.want)
+		}
+	}
+}
+
+func TestTaskPermissionSequence(t *testing.T) {
+	for _, tc := range []struct {
+		access, screen bool
+		prev, want     string
+	}{
+		{false, false, "", privacyAccessibility}, {true, false, "", privacyScreenCapture},
+		{false, false, privacyAccessibility, ""}, {true, false, privacyAccessibility, privacyScreenCapture},
+		{true, true, privacyAccessibility, ""}, {true, false, privacyScreenCapture, ""}, {false, true, privacyScreenCapture, ""},
+	} {
+		if got := (taskComputerSetup{Checked: true, Access: tc.access, Screen: tc.screen}).nextAfter(tc.prev); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestTaskTurnUsage(t *testing.T) {
+	item := taskItem{snap: harness.Snapshot{ID: "main", State: harness.Stopped, Reason: harness.ReasonRepeated, Tokens: 1300000, TurnTokens: 26000, TurnAgentTokens: 8000}}
+	saved := item.saved(time.Now()).item()
+	v := cardOf(saved.snap)
+	if !strings.Contains(v.DetailsLine, "26k tokens this turn") || !slices.Equal(v.Details, []string{"This turn: 26000 tokens", "Included from subagents: 8000 tokens", "Conversation total: 1300000 tokens"}) || v.Note == "" || !v.CanContinue {
+		t.Fatalf("%+v", v)
+	}
+	item.snap.Reason = harness.ReasonBudget
+	v = cardOf(item.saved(time.Now()).item().snap)
+	if !v.CanContinue || !strings.Contains(v.Note, "budget") {
+		t.Fatalf("budget stop: %+v", v)
 	}
 }

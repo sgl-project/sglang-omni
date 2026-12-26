@@ -167,6 +167,7 @@ type rewriteBoxViewState struct {
 
 // rewriteBoxActions are the input box's user intents.
 type rewriteBoxActions struct {
+	current      func() bool
 	viewState    func() rewriteBoxViewState
 	close        func()
 	escape       func()

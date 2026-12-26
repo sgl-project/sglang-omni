@@ -90,9 +90,17 @@ func TestDesktopSearchUsesCompatibleCopy(t *testing.T) {
 		}
 		return bin
 	}
-	old := makeApp(system, "0.3.0-rc.1")
-	if got, err := FindRuntime(system, personal); got != old || err != ErrDesktopOld {
-		t.Fatalf("update target %q: %v", got, err)
+	for _, version := range []string{"0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"} {
+		old := makeApp(system, version)
+		if got, err := FindRuntime(system, personal); got != old || err != ErrDesktopOld {
+			t.Fatalf("update target for %s: %q, %v", version, got, err)
+		}
+	}
+	for _, version := range []string{"0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1"} {
+		makeApp(system, version)
+		if got, err := FindRuntime(system, personal); got != "" || err != ErrDesktopUnknown {
+			t.Fatalf("unexpected update target for %s: %q, %v", version, got, err)
+		}
 	}
 	want := makeApp(personal, DesktopVersion)
 	for _, version := range []string{"0.3.0-rc.1", "0.3.1"} {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -68,8 +69,8 @@ func TestTranslatePage(t *testing.T) {
 func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
-		"Ask", "Ask needs a speech model", "Ask needs an AI service",
-		"Rules for Ask",
+		"Rewrite", "Rewrite needs a speech model", "Rewrite needs an AI service",
+		"Rules for Rewrite",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -189,13 +190,26 @@ func TestSessionBlocker(t *testing.T) {
 	}
 }
 
-// Tasks' section of Settings has the switch for asking, on by default.
+// The Tasks settings page defaults to asking. TestTasksPageAsksFirst exercises switching presets.
 func TestTasksAskSwitch(t *testing.T) {
 	a, tt := pageTester(t, tasksSettingsPath)
-	for _, on := range []bool{false, true} {
-		clickControl(t, tt, "Ask before changing other files")
-		if a.prefs.Features.TaskAsk != on {
-			t.Fatalf("the switch is not %v", on)
+	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "Ask before changes") {
+		t.Fatal("missing safe default")
+	}
+}
+
+func checkTaskPresets(t *testing.T, a *app, tt *ui.Tester) {
+	for i, key := range []ui.Key{ui.KeyDown, ui.KeyUp} {
+		if err := tt.ClickControl("Task permissions"); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		tt.Key(0, key)
+		frames(tt)
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+		if i == 0 && a.prefs.Features.TaskPermission != settings.TaskCritical {
+			t.Fatal("critical preset was not saved")
 		}
 	}
 }

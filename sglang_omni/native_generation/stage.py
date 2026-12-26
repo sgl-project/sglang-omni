@@ -692,7 +692,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         with self.abort_lock:
             request = self.native_requests.get(request_id)
             if request_id in self.aborted:
-                self.aborted.discard(request_id)
+                self.aborted.pop(request_id, None)
                 if request is not None and request.result is result:
                     self.native_requests.pop(request_id)
                     discarded = request

@@ -7,7 +7,7 @@ import os
 import time
 import unittest
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from gateway.executor import browser, executor, prompts
@@ -16,7 +16,7 @@ from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched
+from patching import patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -110,7 +110,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
+        self.page.on = MagicMock()
+        self.page.remove_listener = MagicMock()
+        self.page.is_closed = MagicMock(return_value=False)
         self.page.screenshot.return_value = jpeg()
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
@@ -501,10 +504,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assert_no_leak()
 
-    async def test_unfinished_tasks_report_terminal_failure(self) -> None:
+    async def test_unfinished_tasks_report_the_terminal_result(self) -> None:
         for reply, status in (
             ("I have no command.", "failed"),
-            ("type hello", "stuck"),
+            ("type hello", "completed"),
         ):
             with self.subTest(reply=reply):
                 await self.make_gateway(reply=reply)
@@ -516,6 +519,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                 done = self.events("done")
                 self.assertEqual(len(done), 1)
                 self.assertEqual(done[0]["status"], status)
+                if status == "completed":
+                    self.page.keyboard.type.assert_awaited_once_with("hello")
+                    self.assertEqual(done[0]["answer"], "ok")
+                    self.assertEqual(len(self.calls), 2)
                 self.assert_no_leak()
 
     async def test_other_routes_discard_the_speculative_run(self) -> None:
