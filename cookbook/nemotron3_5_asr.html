@@ -663,6 +663,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
@@ -742,6 +743,27 @@ and <code class="docutils literal notranslate"><span class="pre">MAX_COMPILE_COR
 add <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> to mount the WebSocket endpoint. Results recorded for
 this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
 claim should name the tested SKU.</p>
+</section>
+<section id="intel-cpu">
+<h3>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h3>
+<p>Install the CPU environment from <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Installation — Intel CPU</span></a>, then start the server inside it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/nemotron-3.5-asr-streaming-0.6b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Transcribe a complete file with the request from <a class="reference internal" href="#transcribe-audio"><span class="std std-ref">Transcribe Audio</span></a>, for example as plain text:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nvidia/nemotron-3.5-asr-streaming-0.6b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>text
+</pre></div>
+</div>
+<p>For live audio, run the <a class="reference internal" href="#native-streaming"><span class="std std-ref">Native Streaming</span></a> client unchanged against the same server.</p>
+<p>The model runs eager in <code class="docutils literal notranslate"><span class="pre">float32</span></code> with PyTorch SDPA attention. The streaming encoder does not capture graphs on CPU, so <code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph</span></code> has no effect. Nemotron does not run on an SGLang engine, so SGLang’s CPU attention backends such as <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> do not apply.</p>
+<p>The ASR process starts with <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS=32</span></code>, or with the usable CPU count when that is smaller. A larger OpenMP team slows this model down: on a 512-CPU Xeon 6980P, the 512 threads the process would otherwise get ran one realtime session at RTF 2.1, against 0.55 with 32 threads. To use another count, export <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> before <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>; an <code class="docutils literal notranslate"><span class="pre">env_defaults</span></code> entry in a pipeline config also takes precedence over the default.</p>
+<p>These results used one Intel Xeon 6980P host (2 sockets, 512 CPUs) with the CPU builds of PyTorch 2.14.0 and SGLang 1.0.0 and the default <code class="docutils literal notranslate"><span class="pre">float32</span></code> and <code class="docutils literal notranslate"><span class="pre">num_lookahead_tokens=3</span></code>. Validated: complete-file transcription in <code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, <code class="docutils literal notranslate"><span class="pre">text</span></code>, and SSE; native realtime sessions, one and four at a time; and FLEURS clips in German, French, Spanish, Japanese, and Korean. Other CPU models, other dtypes, and other lookahead values were not tested.</p>
 </section>
 </section>
 <section id="transcribe-audio">
@@ -1104,6 +1126,7 @@ devices run the encoder eager.</p></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
