@@ -224,6 +224,21 @@ def silent_wav(
     return output.getvalue()
 
 
+def float_wav(samples: list[float]) -> bytes:
+    """32-bit float samples in a 16 kHz mono WAV file."""
+    data = struct.pack(f"<{len(samples)}f", *samples)
+    rate = VOXT_SAMPLE_RATE
+    return (
+        b"RIFF"
+        + struct.pack("<I", 36 + len(data))
+        + b"WAVEfmt "
+        + struct.pack("<IHHIIHH", 16, 3, 1, rate, rate * 4, 4, 32)
+        + b"data"
+        + struct.pack("<I", len(data))
+        + data
+    )
+
+
 def tone_pcm(seconds: int) -> bytes:
     return b"".join(
         struct.pack("<h", round(3276 * math.sin(0.05 * index)))
