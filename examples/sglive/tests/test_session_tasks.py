@@ -31,6 +31,7 @@ from gateway.session import options, phrases, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
 BOTH = pytest.mark.parametrize("is_wrong", [False, True], ids=["right", "wrong"])
@@ -1817,6 +1818,31 @@ def test_browser_dictation_waits_for_delayed_focus() -> None:
             )
             await ask(gateway, "Start dictation. Hello world")
             assert await page.locator("input").input_value() == "Hello world"
+            assert client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_retries_focus_after_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            read_pressed = Executor.read_pressed
+            await page.locator("input").focus()
+            checks = 0
+
+            async def navigate(self: Executor, script: str, *point: float) -> list:
+                nonlocal checks
+                checks += 1
+                if checks == 1:
+                    raise PlaywrightError("Execution context was destroyed")
+                return await read_pressed(self, script, *point)
+
+            monkeypatch.setattr(Executor, "read_pressed", navigate)
+            await ask(gateway, "Start dictation. Hello")
+            assert checks == 2
+            assert await page.locator("input").input_value() == "Hello"
             assert client.of("done")
 
     asyncio.run(run())

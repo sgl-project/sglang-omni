@@ -1199,14 +1199,17 @@ class Routing:
                     # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                     try:
                         async with asyncio.timeout(0.6):
-                            while (
-                                self.executor.may_act.is_set()
-                                and await self.executor.read_pressed(
-                                    "e=>[!!e&&!e.matches('body,html')]"
-                                )
-                                != [True]
-                            ):
-                                await asyncio.sleep(0.02)
+                            while self.executor.may_act.is_set():
+                                try:
+                                    focused = await self.executor.read_pressed(
+                                        "e=>[!!e&&!e.matches('body,html')]"
+                                    )
+                                except PlaywrightError:
+                                    focused = []
+                                if focused == [True]:
+                                    break
+                                else:
+                                    await asyncio.sleep(0.02)
                     except TimeoutError:
                         pass
                     if self.executor.stopped.is_set():
