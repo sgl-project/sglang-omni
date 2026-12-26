@@ -1615,6 +1615,23 @@ def test_windows_keyboard_press_rejects_non_modifier_prefixes_cross_platform(
     fake_windll = MagicMock()
 
     monkeypatch.setitem(sys.modules, "pynput", fake_pynput)
+    # The window property store declares COM types at import time, even for a keyboard-only test.
+    monkeypatch.setitem(
+        sys.modules,
+        "comtypes",
+        types.SimpleNamespace(
+            GUID=ctypes.c_wchar_p,
+            IUnknown=ctypes.Structure,
+            COMMETHOD=Mock(),
+            HRESULT=ctypes.c_long,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "gateway.desktop.windows_volume",
+        types.SimpleNamespace(set_muted=None, set_volume=None),
+    )
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
     monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
     desktop_pkg = importlib.import_module("gateway.desktop")
     previous_module = sys.modules.get("gateway.desktop.windows")
