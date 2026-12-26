@@ -108,7 +108,6 @@ def make_arkasr_scheduler_adapters(
     merge_factor: int = 4,
     audio_token_id: int = 151663,
     audio_encoder_service: ArkasrPreLMEncoderService | None = None,
-    requests_carry_suppressed_tokens: bool = False,
 ) -> tuple[
     Callable[[StagePayload], ArkASRRequestData | DeferredAdmission[ArkASRRequestData]],
     Callable[[ArkASRRequestData], StagePayload],
@@ -126,14 +125,8 @@ def make_arkasr_scheduler_adapters(
     # adversarial / OOD audio can leak markers like <tool_call> or
     # <|audio|> into transcripts (skip_special_tokens only strips the few
     # "special" ones, not the non-special added tokens). We suppress at sampling
-    # and strip on decode as belt-and-suspenders.
+    # (the model runner's mask) and strip on decode as belt-and-suspenders.
     _suppressed_ids = build_suppressed_token_ids(tokenizer)
-    # note (ratish): the model runner masks these for the whole batch where it can.
-    logit_bias = (
-        {str(tid): -100.0 for tid in _suppressed_ids}
-        if requests_carry_suppressed_tokens and _suppressed_ids
-        else None
-    )
 
     def _build_prompt_ids(num_audio_tokens: int) -> list[int]:
         prompt = (
@@ -211,7 +204,6 @@ def make_arkasr_scheduler_adapters(
             temperature=temperature,
             top_p=1.0,
             stop_token_ids=[eos_token_id],
-            logit_bias=logit_bias,
         )
         sampling_params.normalize(tokenizer=None)
 
@@ -250,7 +242,7 @@ def make_arkasr_scheduler_adapters(
         payload = data.stage_payload
         output_ids = list(data.output_ids or [])
         # belt-and-suspenders: drop any suppressed marker tokens that slipped
-        # through before decoding (logit_bias suppresses them at sampling, but a
+        # through before decoding (the runner masks them at sampling, but a
         # non-greedy request could still surface one).
         if _suppressed_ids:
             _drop = set(_suppressed_ids)

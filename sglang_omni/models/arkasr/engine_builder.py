@@ -193,7 +193,6 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         self.audio_encoder_service: ArkasrPreLMEncoderService | None = None
         self.speculative_worker_class: type[BaseSpecWorker] | None = None
         self.draft_checkpoint: TemporaryDirectory[str] | None = None
-        self.requests_carry_suppressed_tokens = False
 
     def resolve_checkpoint(self, model_path: str) -> str:
         if "@" in model_path:
@@ -292,10 +291,6 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
                 overrides
             )
-            # note (ratish): each tensor parallel rank verifies on its own slice of the vocabulary, where the runner's mask would hit other tokens.
-            self.requests_carry_suppressed_tokens = (
-                int(overrides.get("tp_size", 1)) != 1
-            )
             # note (wilsonzheng0327): async decode under a draft means speculative overlap, so it stays off unless the operator asks for it.
             if self.enable_async_decode is None:
                 self.enable_async_decode = False
@@ -328,16 +323,13 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> ArkasrModelRunner:
-        suppressed_token_ids = (
-            []
-            if self.requests_carry_suppressed_tokens
-            else build_suppressed_token_ids(self.tokenizer)
-        )
         return ArkasrModelRunner(
             model_worker,
             output_proc,
             suppress_index=torch.tensor(
-                suppressed_token_ids, dtype=torch.int64, device=model_worker.device
+                build_suppressed_token_ids(self.tokenizer),
+                dtype=torch.int64,
+                device=model_worker.device,
             ),
         )
 
@@ -408,7 +400,6 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             merge_factor=self.merge_factor,
             audio_token_id=self.audio_token_id,
             audio_encoder_service=self.audio_encoder_service,
-            requests_carry_suppressed_tokens=self.requests_carry_suppressed_tokens,
         )
 
     def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:

@@ -840,27 +840,6 @@ def test_arkasr_runner_masks_the_markers_on_decode_and_verify_rows(
     assert torch.equal(verify.next_token_logits, expected)
 
 
-@pytest.mark.parametrize(("tp_size", "carries"), [(1, False), (2, True)])
-def test_arkasr_requests_carry_the_markers_only_for_a_draft_on_several_ranks(
-    monkeypatch: pytest.MonkeyPatch, tp_size: int, carries: bool
-) -> None:
-    """A rank's verify logits hold its slice of the vocabulary, where the mask would hit other tokens."""
-    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
-    monkeypatch.setattr(
-        arkasr_builder,
-        "prepare_dflash_draft",
-        lambda overrides: (SimpleNamespace(name="draft"), object),
-    )
-    monkeypatch.setattr(
-        arkasr_builder, "dflash_speculative_reserve_tokens", lambda overrides, name: 0
-    )
-    builder = arkasr_engine_builder()
-
-    builder.adjust_overrides({**DFLASH_OVERRIDES, "tp_size": tp_size})
-
-    assert builder.requests_carry_suppressed_tokens is carries
-
-
 def test_arkasr_dflash_worker_reaches_the_decoder() -> None:
     model = ArkasrForConditionalGeneration.__new__(ArkasrForConditionalGeneration)
     nn.Module.__init__(model)
