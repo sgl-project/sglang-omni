@@ -112,6 +112,10 @@ public final class AppModel: ObservableObject {
                 || settings.speech != oldValue.speech {
                 reconcileBackgroundDictationHost()
             }
+            if settings.keyboard.idleTimeout != oldValue.keyboard.idleTimeout {
+                dictation?.idleTimeout = settings.keyboard.idleTimeout.duration
+                dictation?.refreshCompileNeeded()
+            }
             if settings.dictionary != oldValue.dictionary {
                 syncKnownDictionaryTerms()
             }
@@ -593,6 +597,7 @@ public final class AppModel: ObservableObject {
                 }
             )
         }
+        dictation?.idleTimeout = loaded.keyboard.idleTimeout.duration
         refreshHistoryState(resetPagination: true)
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
