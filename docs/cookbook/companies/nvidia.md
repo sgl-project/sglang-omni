@@ -12,6 +12,7 @@ titlesonly: true
 ../nemotron_diarization.md
 ../nemotron3_5_asr.md
 ../nemotron_transcribe.md
+../parakeet_tdt.md
 ../nemotron_voicechat.md
 ../personaplex.md
 ```
