@@ -31,6 +31,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		deny, outsideRead, unrestricted, private, shell bool
 		calls                                           int
 	}{
+		{name: "followup", tokens: 110, calls: 2},
 		{name: "allow", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
 		{name: "limit", tokens: 100000, calls: 1},
@@ -116,6 +117,19 @@ func TestSignedHarnessDispatch(t *testing.T) {
 						t.Error("expected only the last two matching reads in full")
 					}
 				}
+				if tc.name == "followup" {
+					b, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					count := bytes.Count(b, []byte("These standing instructions are not part of my request"))
+					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
+					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
+						t.Error("incorrect prompt history")
+					}
+					streamDispatchFixture(w, n, "", nil, tc.tokens)
+					return
+				}
 				tool := "write"
 				args := map[string]string{"file_path": path, "content": "updated"}
 				switch {
@@ -160,6 +174,13 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			now := wait()
+			if tc.name == "followup" {
+				if now.State != Waiting || now.Result != "done" {
+					t.Fatalf("first turn: %s", now.State)
+				}
+				say(t, s, "请再检查一次。")
+				now = wait()
+			}
 			if tc.deny || tc.outsideRead {
 				wantTool := "write"
 				if tc.outsideRead {

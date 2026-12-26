@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compactReads } from './index.mjs';
+import { createHash } from 'node:crypto';
+import { compactReads, promptHistory } from './index.mjs';
 
 const doc = 'Read fixture. '.repeat(100);
 function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') {
@@ -63,4 +64,32 @@ test('keep other files, writes, errors, mixed media, unmatched calls and tiny re
   ];
   const request = { messages, sessionId: 'root' };
   assert.equal(compactReads(request), request);
+});
+
+test('remove only attested, matching host suffixes from previous turns of this session', () => {
+  const history = promptHistory();
+  const suffix = '\n\nHost formatting rules. 备份开启。';
+  const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
+  const submit = (messages, tail) => {
+    const text = messages.at(-1).content[0].text;
+    const digest = createHash('sha256').update(text).digest('hex');
+    history.begin('main', { digest, suffixBytes: Buffer.byteLength(tail) });
+    return history.project({ sessionId: 'main', messages });
+  };
+  const first = user('one', '我引用了这段文字' + suffix + suffix);
+  assert.equal(submit([first], suffix).messages[0], first);
+  const other = user('two', '换个设置\n\n备份关闭。');
+  submit([first, other], '\n\n备份关闭。');
+  const quoted = user('three', 'quote' + suffix);
+  const last = user('four', 'continue' + suffix);
+  const messages = [first, other, quoted, last];
+  const result = submit(messages, suffix);
+  assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
+  assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
+  assert.deepEqual(result.messages.slice(1), messages.slice(1));
+  const changed = user('one', 'changed' + suffix);
+  assert.equal(submit([changed, last], suffix).messages[0], changed);
+  assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
+  history.begin('main', null);
+  assert.equal(history.project({ sessionId: 'main', messages }).messages, messages);
 });

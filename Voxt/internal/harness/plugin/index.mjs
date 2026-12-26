@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 export const name = 'voxt-host';
@@ -210,6 +210,47 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
+// Remember only prompts attested by the host during this process. A user
+// quoting our instructions, a different backup setting, or history restored
+// from another process must not be mistaken for a redundant host suffix.
+export function promptHistory() {
+  let current;
+  const known = new Map();
+  function begin(sessionId, description) {
+    if (current && current.sessionId !== sessionId) known.clear();
+    current = { sessionId, digest: description?.digest, suffixBytes: description?.suffixBytes };
+  }
+  function project(request) {
+    if (!current?.digest || request.sessionId !== current.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
+    const { messages } = request;
+    let projected, suffix;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
+          m.content[0]?.type !== 'text' || typeof m.content[0].text !== 'string') continue;
+      if (suffix && known.get(m.id)?.suffixBytes !== current.suffixBytes) continue;
+      const { text } = m.content[0];
+      const digest = createHash('sha256').update(text).digest('hex');
+      if (!suffix) {
+        if (digest !== current.digest) return request;
+        const bytes = Buffer.from(text);
+        if (bytes.length <= current.suffixBytes) return request;
+        suffix = bytes.subarray(-current.suffixBytes).toString();
+        if (!suffix.startsWith('\n\n')) return request;
+        known.set(m.id, current);
+        if (known.size > 64) known.delete(known.keys().next().value);
+        continue;
+      }
+      if (known.get(m.id)?.digest !== digest || !text.endsWith(suffix)) continue;
+      const block = Object.freeze({ ...m.content[0], text: text.slice(0, -suffix.length) });
+      projected ??= messages.slice();
+      projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
+    }
+    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+  }
+  return { begin, project };
+}
+
 // Project only the final model input. The SDK freezes the request used for
 // replay. Never edit its messages, tools, call IDs or persisted transcript.
 export function compactReads(request) {
@@ -315,11 +356,12 @@ export function guardUsage(ctx) {
 
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
+  const history = promptHistory();
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
     const project = llm.forAdapter.bind(llm);
-    llm.forAdapter = (...args) => compactReads(project(...args));
+    llm.forAdapter = (...args) => compactReads(history.project(project(...args)));
   });
   let endBrowser;
   // One SDK process per conversation. Restrict the actual registry before
@@ -410,9 +452,11 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
 
   const answer = async ({ method, sessionId, text }) => {
     if (method === 'toolset') {
-      if (!['browser', 'read', 'normal'].includes(text)) return { ok: false };
+      const request = JSON.parse(text);
+      if (!['browser', 'read', 'normal'].includes(request.mode)) return { ok: false };
+      history.begin(sessionId, request.mode === 'normal' ? request : null);
       resetUsage();
-      mode = text;
+      mode = request.mode;
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
       return { ok: true };
