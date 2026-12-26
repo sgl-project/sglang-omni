@@ -305,10 +305,17 @@ def metrics_label_engine_writes(pipeline_config: PipelineConfig) -> dict[str, ob
     # note (wilsonzheng0327): SGLang labels a scheduler's series by model path and rank, so
     # two stages of one model (a thinker and its talker) would overwrite each other. The
     # stage name is written last, so a shared custom label cannot merge them again.
+    # note (ArtificialIdoit): Drop legacy stage labels because SGLang reserves stage for request-phase latency.
     return {
         f"stages.{stage.name}.engine.extra_metric_labels": {
-            **(stage.engine.overrides().get("extra_metric_labels") or {}),
-            "stage": stage.name,
+            **{
+                label_name: label_value
+                for label_name, label_value in (
+                    stage.engine.overrides().get("extra_metric_labels") or {}
+                ).items()
+                if label_name != "stage"
+            },
+            "omni_stage": stage.name,
         }
         for stage in pipeline_config.stages
         if stage.engine is not None and stage.engine.overrides().get("enable_metrics")
