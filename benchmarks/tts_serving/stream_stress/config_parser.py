@@ -17,6 +17,8 @@ from typing import Any
 
 DEFAULT_OUTPUT = "stress_results.jsonl"
 SAMPLE_ID_FIELDS: tuple[str, ...] = ("id", "key", "sample_id", "sample_key", "uid")
+# Note (Jiaxin Deng): a request's language is whatever its model accepts, e.g. English for Qwen3-TTS, so both spellings map to the code SeedTTS and the scorer use.
+LANGUAGE_CODES = {"en": "en", "english": "en", "zh": "zh", "chinese": "zh"}
 
 
 @dataclass(frozen=True, kw_only=True)
