@@ -9,7 +9,9 @@ from pathlib import Path
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 from transformers import AutoTokenizer
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -137,6 +139,22 @@ class VoiceChatEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "trust_remote_code": False,
         }
         return defaults
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if not current_platform.is_cpu():
+            return
+        elif not cpu_has_amx_support():
+            raise ValueError(
+                "VoiceChat on CPU requires an Intel Xeon with AMX: SGLang's CPU "
+                "convolution reads weights that only AMX loading packs."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "VoiceChat on CPU requires bfloat16 engines because SGLang's CPU "
+                "convolution and RMSNorm kernels have no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            pass
 
     def setup_model(self, *, model_worker, checkpoint_dir, device, gpu_id, server_args):
         del model_worker, checkpoint_dir, device, gpu_id, server_args

@@ -12,7 +12,9 @@ from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstrea
     _init_amx_conv_state,
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.server_args import ServerArgs
 
+from sglang_omni.models.nemotron_voicechat import engine_builder
 from sglang_omni.models.nemotron_voicechat.duplex_stages import (
     TalkerBuilder,
     ThinkerBuilder,
@@ -235,3 +237,18 @@ def test_cpu_attention_backend(
     defaults = builder.generation_defaults(dtype="bfloat16")
 
     assert defaults.get("attention_backend") == expected
+
+
+@pytest.mark.parametrize(
+    ("has_amx", "dtype", "message"),
+    [(False, "bfloat16", "with AMX"), (True, "float32", "requires bfloat16")],
+)
+def test_cpu_engine_refuses_what_its_kernels_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, has_amx: bool, dtype: str, message: str
+) -> None:
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
+
+    with pytest.raises(ValueError, match=message):
+        NemotronVoiceChatEngineBuilder().validate_before_infrastructure(
+            ServerArgs(model_path="unused", dtype=dtype)
+        )
