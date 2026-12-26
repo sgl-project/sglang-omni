@@ -402,6 +402,11 @@ class Qwen3OmniPreprocessor:
                 local_files_only=False,
             )
             self.model_dir = str(resolve_model_path(model_path, local_files_only=False))
+        video_processor = self.processor.video_processor
+        # note (ratish): the HF processor resizes a frame whose sides are not multiples of a merged patch, so frames sized by the library's default of 28 were resized twice.
+        self.video_frame_size_multiple: int = (
+            video_processor.patch_size * video_processor.merge_size
+        )
         self.tokenizer: PreTrainedTokenizerBase = self.processor.tokenizer
         self.max_token_chars = max(len(token) for token in self.tokenizer.get_vocab())
         self.normalizer = self.tokenizer.backend_tokenizer.normalizer
@@ -852,6 +857,7 @@ class Qwen3OmniPreprocessor:
                     audio_target_sr=audio_target_sr,
                     resource_connector=connector,
                     video_decode_threads=self.video_decode_threads,
+                    frame_size_multiple=self.video_frame_size_multiple,
                 ),
                 ensure_audio_list_async(
                     request_audios,

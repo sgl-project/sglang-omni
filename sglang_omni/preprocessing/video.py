@@ -130,6 +130,7 @@ class VideoMediaIO(MediaIO[tuple[torch.Tensor, float, npt.NDArray[np.float32] | 
         extract_audio: bool = False,
         audio_target_sr: int = 16000,
         decode_threads: int,
+        frame_size_multiple: int = qwen_vision.IMAGE_FACTOR,
         **kwargs: object,
     ) -> None:
         """Initialize VideoMediaIO.
@@ -144,6 +145,7 @@ class VideoMediaIO(MediaIO[tuple[torch.Tensor, float, npt.NDArray[np.float32] | 
             extract_audio: If True, extract audio from video and return as third element.
             audio_target_sr: Target sample rate for audio extraction (default: 16000).
             decode_threads: FFmpeg threads this video's torchcodec decoders may use together.
+            frame_size_multiple: Pixels both frame sides are rounded to a multiple of.
             **kwargs: Additional arguments (for compatibility with MultiModalResourceConnector).
         """
         super().__init__()
@@ -156,6 +158,7 @@ class VideoMediaIO(MediaIO[tuple[torch.Tensor, float, npt.NDArray[np.float32] | 
         self.extract_audio = extract_audio
         self.audio_target_sr = audio_target_sr
         self.decode_threads = decode_threads
+        self.frame_size_multiple = frame_size_multiple
         self.kwargs = kwargs
 
     def load_path(self, filepath: Path) -> tuple[torch.Tensor, float]:
@@ -167,6 +170,7 @@ class VideoMediaIO(MediaIO[tuple[torch.Tensor, float, npt.NDArray[np.float32] | 
             max_pixels=self.max_pixels,
             total_pixels=self.total_pixels,
             decode_threads=self.decode_threads,
+            frame_size_multiple=self.frame_size_multiple,
         )
 
     def load_bytes(
@@ -232,6 +236,7 @@ async def ensure_video_list_async(
     extract_audio: bool = False,
     audio_target_sr: int = 16000,
     video_decode_threads: int,
+    frame_size_multiple: int = qwen_vision.IMAGE_FACTOR,
 ) -> tuple[
     list[object], list[float] | None, list[npt.NDArray[np.float32] | None] | None
 ]:
@@ -250,6 +255,7 @@ async def ensure_video_list_async(
         extract_audio: If True, extract audio from videos and return as third element.
         audio_target_sr: Target sample rate for audio extraction (default: 16000).
         video_decode_threads: FFmpeg threads the request's videos share while they load together.
+        frame_size_multiple: Pixels both frame sides are rounded to a multiple of.
 
     Returns:
         Tuple of (normalized video list, sample_fps_list or None, extracted_audio_list or None).
@@ -297,6 +303,7 @@ async def ensure_video_list_async(
                 extract_audio=extract_audio,
                 audio_target_sr=audio_target_sr,
                 decode_threads=decode_threads,
+                frame_size_multiple=frame_size_multiple,
             )
         else:
             media_io = VideoMediaIO(
@@ -308,6 +315,7 @@ async def ensure_video_list_async(
                 extract_audio=extract_audio,
                 audio_target_sr=audio_target_sr,
                 decode_threads=decode_threads,
+                frame_size_multiple=frame_size_multiple,
             )
             video_path = Path(video_item)
             loop = asyncio.get_running_loop()
@@ -616,8 +624,9 @@ def load_video_path(
     total_pixels: int | None = None,
     *,
     decode_threads: int,
+    frame_size_multiple: int = qwen_vision.IMAGE_FACTOR,
 ) -> tuple[torch.Tensor, float]:
-    """Load a local video into a torch tensor (T, C, H, W) on CPU."""
+    """Load a local video into a torch tensor (T, C, H, W) on CPU, both frame sides a multiple of frame_size_multiple pixels."""
     path = Path(path)
     ele: dict[str, str | float | int] = {"video": str(path)}
     if fps is not None:
@@ -698,13 +707,13 @@ def load_video_path(
         resized_height, resized_width = qwen_vision.smart_resize(
             ele["resized_height"],
             ele["resized_width"],
-            factor=qwen_vision.IMAGE_FACTOR,
+            factor=frame_size_multiple,
         )
     else:
         resized_height, resized_width = qwen_vision.smart_resize(
             height,
             width,
-            factor=qwen_vision.IMAGE_FACTOR,
+            factor=frame_size_multiple,
             min_pixels=min_pixels,
             max_pixels=max_pixels,
         )
