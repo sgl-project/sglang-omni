@@ -127,6 +127,7 @@ from sglang_omni.scheduling.types import (
     SchedulerRequest,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.vendor.sglang.batch_result_processor import release_then_stream
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
 from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_engine
 from tests.unit_test.pipeline.helpers import run_scheduler
@@ -4636,10 +4637,10 @@ def test_stream_output_atomically_claims_request_data_against_abort() -> None:
     assert scheduler.outbox.get_nowait().type == "result"
 
 
-def test_an_abort_during_the_send_leaves_a_finished_request_to_its_result_step(
+def test_an_abort_before_the_release_leaves_a_finished_request_to_its_result_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cancel between a request's finish and its send must not free its KV, which the scheduler thread is about to release."""
+    """A cancel between a request's finish and its release must not free its KV, which the scheduler thread is about to release."""
     releases: list[tuple[str, int]] = []
     monkeypatch.setattr(
         request_retirer_module,
@@ -4668,19 +4669,20 @@ def test_an_abort_during_the_send_leaves_a_finished_request_to_its_result_step(
     scheduler.cur_batch = batch
     scheduler.last_batch = None
 
-    def cancel_the_other_request(_data: SimpleNamespace) -> dict[str, bool]:
+    def cancel_the_other_request() -> None:
         abort_thread = threading.Thread(target=scheduler.abort, args=(cancelled.rid,))
         abort_thread.start()
         abort_thread.join(timeout=1)
         assert not abort_thread.is_alive()
-        return {"ok": True}
 
-    scheduler.result_adapter = cancel_the_other_request
-    request_retirer_module.stream_then_release(
+    scheduler.result_adapter = lambda _data: {"ok": True}
+    release_then_stream(
         stream=lambda: scheduler.stream_output(batch.reqs),
         reqs=batch.reqs,
         release_ops=[
-            partial(scheduler.release_request_kv_cache, req) for req in batch.reqs
+            partial(scheduler.release_request_kv_cache, sent),
+            cancel_the_other_request,
+            partial(scheduler.release_request_kv_cache, cancelled),
         ],
     )
 
@@ -6851,7 +6853,7 @@ def test_a_step_releases_a_finished_request_before_it_sends(
             )
         ),
         output_streamer=SimpleNamespace(
-            stream_output=lambda requests, return_logprob, skip_request=None: (
+            stream_output=lambda requests, return_logprob, skip_req=None: (
                 events.append(("send", [request.rid for request in requests]))
             )
         ),

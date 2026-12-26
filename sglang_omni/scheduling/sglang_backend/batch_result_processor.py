@@ -15,7 +15,7 @@ from sglang_omni.vendor.sglang.batch_result_processor import (
 
 
 class OmniBatchResultProcessor(SchedulerBatchResultProcessor):
-    """Releases a prefill's cache rows before its outputs are sent, for the reason the vendored stream_then_release does."""
+    """Releases the requests a step finished before it sends their outputs, in a prefill here and in a decode step through the vendored stream_then_release, so building an output cannot read a finished request's cache row."""
 
     def _flush_prefill(  # noqa: leading-underscore  # upstream spelling
         self,

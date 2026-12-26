@@ -9,13 +9,13 @@ from unittest.mock import Mock
 import pytest
 import torch
 from sglang.srt.managers.req_types import FINISH_ABORT
-from sglang.srt.managers.scheduler_components.request_retirer import stream_then_release
 from sglang.srt.runtime_context import get_context
 
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.pd_scheduler import OmniDecodeScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.vendor.sglang.batch_result_processor import release_then_stream
 from tests.unit_test.pipeline.test_pd_lifecycle import decode_scheduler
 from tests.unit_test.pipeline.test_pd_utils import prefill_req, rebuilt_req
 
@@ -144,7 +144,7 @@ def test_first_sample_failure_preserves_other_requests(
 def test_a_failed_first_sample_that_finished_its_request_is_released_once(
     stream_scheduler: OmniDecodeScheduler,
 ) -> None:
-    """The step queues the release of a request its first token finishes, so a release here would give its slot back twice."""
+    """The step has released a request its first token finishes before it sends, so a release here would give its slot back twice."""
     request = rebuilt_req(prefill_req(max_new_tokens=1))
     error = RuntimeError("stream failed")
     released: list[str] = []
@@ -157,7 +157,7 @@ def test_a_failed_first_sample_that_finished_its_request_is_released_once(
     stream_scheduler.stream_output_builder = fail
     stream_scheduler.release_request_kv_cache = lambda req: released.append(req.rid)
     request.update_finish_state()
-    stream_then_release(
+    release_then_stream(
         stream=lambda: stream_scheduler.stream_output([request]),
         reqs=[request],
         release_ops=[partial(stream_scheduler.release_request_kv_cache, request)],

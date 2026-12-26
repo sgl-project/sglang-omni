@@ -523,7 +523,7 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 was_finished = request.finished()
                 request.finish_outside_step(FINISH_ABORT(str(error)))
                 if was_finished:
-                    # note (ratish): a request that finished on this token is released after the stream.
+                    # note (ratish): a request that finished on this token was released before the stream.
                     pass
                 else:
                     self.release_request_kv_cache(request)
