@@ -1867,10 +1867,12 @@ public final class AppModel: ObservableObject {
         refreshSummaryState(resetPagination: resetPagination)
     }
 
-    /// Runs a saved take again and reloads History.
-    func retry(_ take: Take) async {
-        guard retryingID == nil else { return }
+    /// Runs a saved take again, reloads History, and returns the created entry when successful.
+    @discardableResult
+    func retry(_ take: Take) async -> HistoryEntry? {
+        guard retryingID == nil else { return nil }
         dictation?.forget(take.id)
+        let beforeIDs = Set(historyStore.entries().map(\.id))
         retryingID = take.id
         if settings.speech.engine == .local, LocalEngines.prepare?(preparedSpeech) == true {
             for _ in 0..<1200 {
@@ -1884,6 +1886,12 @@ public final class AppModel: ObservableObject {
         await retrying.retry(take.id)
         retryingID = nil
         reloadHistory()
+        guard !unsent.contains(where: { $0.id == take.id }) else {
+            return nil
+        }
+        let entries = historyStore.entries()
+        return entries.first(where: { $0.audioID == take.id })
+            ?? entries.first(where: { !beforeIDs.contains($0.id) })
     }
 
     /// Deletes saved takes and reloads History.

@@ -182,7 +182,11 @@ struct HistoryView: View {
                                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                             Button {
                                                 VoxtHaptics.lightImpact()
-                                                Task { await model.retry(take) }
+                                                Task {
+                                                    if let created = await model.retry(take) {
+                                                        model.pendingHistoryDeepLink = .recording(created.id)
+                                                    }
+                                                }
                                             } label: {
                                                 Label(L("Retry"), systemImage: "arrow.clockwise")
                                             }
@@ -2217,9 +2221,11 @@ struct UnsentTakeDetail: View {
 
     private func retryNow() async {
         player.stop()
-        await model.retry(take)
+        let created = await model.retry(take)
         if let updated = model.unsent.first(where: { $0.id == take.id }) {
             take = updated
+        } else if let created {
+            model.pendingHistoryDeepLink = .recording(created.id)
         } else {
             dismiss()
         }

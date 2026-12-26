@@ -44,3 +44,6 @@
 "Undo" = "Widerrufen";
 "Update" = "Update";
 "Your recording is saved." = "Deine Aufnahme ist gesichert.";
+
+"On-device speech runs in Voxt. Tap to open" = "Lokale Sprache startet in Voxt. Tippen zum Öffnen";
+"Tap to open Voxt to start voice" = "Tippen, um Voxt für Sprache zu öffnen";

@@ -44,3 +44,6 @@
 "Undo" = "取り消す";
 "Update" = "アップデート";
 "Your recording is saved." = "録音を保存しました。";
+
+"On-device speech runs in Voxt. Tap to open" = "端末内音声は Voxt で起動します。タップして開く";
+"Tap to open Voxt to start voice" = "タップして Voxt を開き音声を開始";

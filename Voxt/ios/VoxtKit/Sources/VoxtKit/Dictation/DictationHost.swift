@@ -107,6 +107,8 @@ public final class DictationHost: ObservableObject {
 
     /// Handles the keyboard's link: turns the session on. False when url
     /// is not the keyboard's.
+    private var activityNonce: Int = 0
+
     @discardableResult
     public func open(_ url: URL) async -> Bool {
         guard DictationChannel.isStart(url) else { return false }
@@ -155,6 +157,8 @@ public final class DictationHost: ObservableObject {
                     return
                 }
                 lastError = nil
+                activityNonce &+= 1
+                state.closedByIdleTimeout = false
                 if heartbeat == nil {
                     startHeartbeat()
                 }
@@ -197,19 +201,21 @@ public final class DictationHost: ObservableObject {
         }
         active = true
         lastError = nil
+        activityNonce &+= 1
         DiagnosticsLog.shared.record(.keyboard, "keyboard.host.active")
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
         startHeartbeat()
         state.phase = .ready
+        state.closedByIdleTimeout = false
         state.message = ""
         publish()
         handleCommand()
     }
 
     /// Turns the keyboard's session off and lets the microphone go.
-    public func end() {
+    public func end(idleTimedOut: Bool = false) {
         activationGeneration &+= 1
         turningOn?.cancel()
         turningOn = nil
@@ -217,7 +223,10 @@ public final class DictationHost: ObservableObject {
         pendingStart = nil
         pendingStopAfterStart = false
         guard active else { return }
-        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.end", fields: ["phase": state.phase.rawValue])
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.end", fields: [
+            "phase": state.phase.rawValue,
+            "idleTimedOut": idleTimedOut ? "true" : "false",
+        ])
         active = false
         if session.state == .starting || session.state == .recording {
             session.cancel()
@@ -227,6 +236,7 @@ public final class DictationHost: ObservableObject {
         observation = nil
         microphone.release()
         state.phase = .off
+        state.closedByIdleTimeout = idleTimedOut
         state.level = 0
         state.partial = nil
         state.inputDevice = nil
@@ -479,6 +489,7 @@ public final class DictationHost: ObservableObject {
         let message = describe(problem)
         lastError = message
         state.phase = .off
+        state.closedByIdleTimeout = false
         state.message = message
         publish()
     }
@@ -498,6 +509,7 @@ public final class DictationHost: ObservableObject {
             var idleSince = clock.now
             var seenCommand = self?.lastCommand ?? 0
             var seenAppeared = self?.lastAppeared
+            var seenActivityNonce = self?.activityNonce ?? 0
             var sawActivity = false
             var recordingSince: ContinuousClock.Instant?
             while !Task.isCancelled {
@@ -527,13 +539,14 @@ public final class DictationHost: ObservableObject {
                     DiagnosticsLog.shared.record(.keyboard, "keyboard.host.recording_limit")
                     self.session.cancel() // its audio stays in History
                 }
-                if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared {
+                if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared || self.activityNonce != seenActivityNonce {
                     if self.session.isBusy || self.lastCommand != seenCommand {
                         sawActivity = true
                     }
                     idleSince = clock.now
                     seenCommand = self.lastCommand
                     seenAppeared = self.lastAppeared
+                    seenActivityNonce = self.activityNonce
                 }
                 if !self.state.result.isEmpty {
                     let acked = self.channel.acknowledgedResultID() >= self.state.resultID
@@ -547,16 +560,16 @@ public final class DictationHost: ObservableObject {
                 if !self.session.isBusy && !externalActive {
                     if currentIdleTimeout == .zero {
                         if sawActivity && self.state.result.isEmpty {
-                            self.end()
+                            self.end(idleTimedOut: true)
                             self.onIdleEnd()
                             return
                         } else if !sawActivity && idleSince.duration(to: clock.now) >= preFirstUseGrace {
-                            self.end()
+                            self.end(idleTimedOut: true)
                             self.onIdleEnd()
                             return
                         }
                     } else if idleSince.duration(to: clock.now) >= currentIdleTimeout {
-                        self.end()
+                        self.end(idleTimedOut: true)
                         self.onIdleEnd()
                         return
                     }

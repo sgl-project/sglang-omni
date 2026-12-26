@@ -160,6 +160,10 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var compileNeededModel: String? = nil
     /// Configured background mic standby timeout in minutes (0 = after each take, 5 = default, 30 = extended).
     @Published public private(set) var idleTimeoutMinutes: Int = 5
+    /// True strictly when the host explicitly closed due to its idle timeout.
+    @Published public private(set) var closedByIdleTimeout: Bool = false
+    /// True when in-keyboard capture is opted in while an on-device/local speech engine is active.
+    @Published public private(set) var inKeyboardMicPausedForLocalSpeech: Bool = false
     private var sessionWasResumedAfterDismiss = false
 
     public var isRecording: Bool { stage != nil }
@@ -1644,6 +1648,15 @@ public final class KeyboardModel: ObservableObject {
         if compileNeededModel != nextCompileNeeded { compileNeededModel = nextCompileNeeded }
         if let state, idleTimeoutMinutes != state.idleTimeoutMinutes {
             idleTimeoutMinutes = state.idleTimeoutMinutes
+        }
+        let micCfg = channel.experimentalMicConfig()
+        let nextPausedForLocal = (micCfg?.enabled == true) && (micCfg?.speechEngine != "remote")
+        if inKeyboardMicPausedForLocalSpeech != nextPausedForLocal {
+            inKeyboardMicPausedForLocalSpeech = nextPausedForLocal
+        }
+        let nextClosedByIdle = (state?.phase == .off) ? (state?.closedByIdleTimeout ?? false) : false
+        if closedByIdleTimeout != nextClosedByIdle {
+            closedByIdleTimeout = nextClosedByIdle
         }
         guard let state else {
             if saved != nil { saved = nil }

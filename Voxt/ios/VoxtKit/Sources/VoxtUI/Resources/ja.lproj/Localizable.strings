@@ -1240,3 +1240,8 @@
 "Typical P50" = "典型 P50";
 "Upload" = "アップロード";
 "Warm" = "常駐中";
+
+"Runs in Voxt app instead of inside the keyboard" = "キーボード内ではなく Voxt アプリで動作";
+"Switch anyway" = "切り替える";
+"Use on-device speech in Voxt app?" = "Voxt アプリで端末内音声を使いますか？";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS の制限により、端末内音声は Voxt アプリ内でのみ動作します。切り替えるとキーボード内録音は一時停止し、クラウド音声モデルに戻すと自動再開します。";

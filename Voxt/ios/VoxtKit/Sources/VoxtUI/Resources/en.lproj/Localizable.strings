@@ -1240,3 +1240,8 @@
 "Typical P50" = "Typical P50";
 "Upload" = "Upload";
 "Warm" = "Warm";
+
+"Runs in Voxt app instead of inside the keyboard" = "Runs in Voxt app instead of inside the keyboard";
+"Switch anyway" = "Switch anyway";
+"Use on-device speech in Voxt app?" = "Use on-device speech in Voxt app?";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model.";

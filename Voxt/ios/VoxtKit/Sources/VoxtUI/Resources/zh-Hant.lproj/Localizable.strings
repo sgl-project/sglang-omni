@@ -1240,3 +1240,8 @@
 "Typical P50" = "典型 P50";
 "Upload" = "音訊上傳";
 "Warm" = "已常駐";
+
+"Runs in Voxt app instead of inside the keyboard" = "需在 Voxt 主 App 執行，不支援鍵盤內直錄";
+"Switch anyway" = "仍要切換";
+"Use on-device speech in Voxt app?" = "改在 Voxt 主 App 使用本機語音？";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS 限制本機語音只能在 Voxt 主 App 執行。切換後鍵盤會改為開啟 Voxt 錄音，之後切回雲端語音模型會自動恢復鍵盤內直錄。";

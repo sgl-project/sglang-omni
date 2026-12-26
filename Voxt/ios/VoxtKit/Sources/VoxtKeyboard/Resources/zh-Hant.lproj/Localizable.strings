@@ -44,3 +44,6 @@
 "Undo" = "還原";
 "Update" = "更新";
 "Your recording is saved." = "錄音已儲存。";
+
+"On-device speech runs in Voxt. Tap to open" = "本機語音需在 Voxt 啟動，點此開啟";
+"Tap to open Voxt to start voice" = "點此開啟 Voxt 啟用語音";

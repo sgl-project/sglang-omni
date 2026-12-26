@@ -281,4 +281,25 @@ struct UIContractEvalTests {
         #expect(!card.contains("•"))
         #expect(!card.contains("—"))
     }
+
+    @Test func transparentOffStateCaptionOnDeviceWarningAndRetryRedirectContracts() throws {
+        let uiDir = Self.uiSourcesURL()
+        let kbView = try String(contentsOf: uiDir.deletingLastPathComponent().appendingPathComponent("VoxtKeyboard/KeyboardView.swift"), encoding: .utf8)
+        let picker = try String(contentsOf: uiDir.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        let history = try String(contentsOf: uiDir.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let appModel = try String(contentsOf: uiDir.appendingPathComponent("AppModel.swift"), encoding: .utf8)
+
+        #expect(kbView.contains("model.closedByIdleTimeout"))
+        #expect(kbView.contains("model.inKeyboardMicPausedForLocalSpeech"))
+        #expect(kbView.contains("On-device speech runs in Voxt. Tap to open"))
+        #expect(kbView.contains("Tap to open Voxt to start voice"))
+
+        #expect(picker.contains("pendingLocalPauseConfirm"))
+        #expect(picker.contains("Use on-device speech in Voxt app?"))
+        #expect(picker.contains("Runs in Voxt app instead of inside the keyboard"))
+
+        #expect(appModel.contains("func retry(_ take: Take) async -> HistoryEntry?"))
+        #expect(history.contains("let created = await model.retry(take)"))
+        #expect(history.contains("model.pendingHistoryDeepLink = .recording(created.id)"))
+    }
 }

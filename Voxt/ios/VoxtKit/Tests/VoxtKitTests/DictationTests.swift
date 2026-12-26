@@ -451,7 +451,25 @@ import Testing
         await s.host.activate()
         #expect(s.host.active)
         await waitUntil(seconds: 2) { !s.host.active }
-        #expect(!s.host.active && s.state.phase == .off && s.harness.recorder.releases == 1)
+        #expect(!s.host.active && s.state.phase == .off && s.state.closedByIdleTimeout == true && s.harness.recorder.releases == 1)
+
+        // Manual end must NOT report idle timeout.
+        let manual = Setup()
+        await manual.host.activate()
+        manual.host.end()
+        #expect(manual.state.phase == .off && manual.state.closedByIdleTimeout == false)
+    }
+
+    @Test func activateWhileActiveRefreshesIdleTimer() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(15)
+        s.host.idleTimeout = .milliseconds(120)
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(70))
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(s.host.active, "calling activate() while already active must extend the idle deadline")
+        s.host.end()
     }
 
     @Test func busySessionDoesNotTimeOutWhileIdleTimerRuns() async throws {
@@ -998,11 +1016,53 @@ final class FakeInput: TextInput {
         let s = Setup(state: DictationState(phase: .off, idleTimeoutMinutes: 0))
         s.model.refresh()
         #expect(s.model.idleTimeoutMinutes == 0)
-        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 30))
-        s.model.refresh()
-        #expect(s.model.idleTimeoutMinutes == 30)
-        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(30), idleTimeoutMinutes: 5))
+        #expect(s.model.closedByIdleTimeout == false)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 5, closedByIdleTimeout: true))
         s.model.refresh()
         #expect(s.model.idleTimeoutMinutes == 5)
+        #expect(s.model.closedByIdleTimeout == true)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 30, closedByIdleTimeout: false))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 30)
+        #expect(s.model.closedByIdleTimeout == false)
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(30), idleTimeoutMinutes: 5, closedByIdleTimeout: true))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 5)
+        #expect(s.model.closedByIdleTimeout == false)
+    }
+
+    @Test func keyboardModelFlagsInKeyboardMicPausedForOnDeviceSpeech() throws {
+        let s = Setup(state: DictationState(phase: .off))
+        let remoteCfg = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "moss",
+            speechEndpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechModel: "moss-transcribe-diarize-pro",
+            speechKeyAccount: "speech.moss",
+            speechKeyOptional: false,
+            llmPreset: "openai",
+            llmBaseURL: "https://api.openai.com/v1",
+            llmModel: "gpt-5.4-mini",
+            llmKeyAccount: "llm.openai",
+            llmKeyOptional: false,
+            transcribeCleanup: true,
+            transcribeStructure: true,
+            transcribePrompt: "",
+            translateCleanup: true,
+            translateTargetLanguage: "en",
+            translatePrompt: "",
+            mainLanguage: "zh",
+            otherLanguages: []
+        )
+        try s.channel!.setExperimentalMicConfig(remoteCfg)
+        s.model.refresh()
+        #expect(s.model.inKeyboardMicPausedForLocalSpeech == false)
+
+        var localCfg = remoteCfg
+        localCfg.speechEngine = "onDevice"
+        try s.channel!.setExperimentalMicConfig(localCfg)
+        s.model.refresh()
+        #expect(s.model.inKeyboardMicPausedForLocalSpeech == true)
     }
 }

@@ -1240,3 +1240,8 @@
 "Typical P50" = "Typisch P50";
 "Upload" = "Upload";
 "Warm" = "Warm";
+
+"Runs in Voxt app instead of inside the keyboard" = "Läuft in der Voxt-App statt in der Tastatur";
+"Switch anyway" = "Trotzdem wechseln";
+"Use on-device speech in Voxt app?" = "Lokale Spracherkennung in der Voxt-App nutzen?";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS beschränkt lokale Spracherkennung auf die Voxt-App. Beim Wechsel pausiert die Tastaturaufnahme und startet bei einem Cloud-Modell wieder automatisch.";

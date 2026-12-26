@@ -98,11 +98,14 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var compileNeededModel: String?
     /// Configured background mic idle timeout in minutes (0 = after each use, 5 = default, 30 = extended).
     public var idleTimeoutMinutes: Int
+    /// True strictly when the host released the microphone due to its idle timeout
+    /// (as opposed to never started, manually closed, or suspended by iOS).
+    public var closedByIdleTimeout: Bool
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
                 rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil,
-                idleTimeoutMinutes: Int = 5) {
+                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -118,10 +121,11 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.mainAppRecording = mainAppRecording
         self.compileNeededModel = compileNeededModel
         self.idleTimeoutMinutes = idleTimeoutMinutes
+        self.closedByIdleTimeout = closedByIdleTimeout
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,6 +145,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
         compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)
         idleTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .idleTimeoutMinutes) ?? 5
+        closedByIdleTimeout = try c.decodeIfPresent(Bool.self, forKey: .closedByIdleTimeout) ?? false
     }
 
     /// Whether the app is there to answer a command at now.

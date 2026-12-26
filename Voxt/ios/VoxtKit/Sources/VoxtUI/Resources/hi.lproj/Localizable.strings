@@ -1240,3 +1240,8 @@
 "Typical P50" = "सामान्य P50";
 "Upload" = "अपलोड";
 "Warm" = "तैयार";
+
+"Runs in Voxt app instead of inside the keyboard" = "कीबोर्ड के बजाय Voxt ऐप में चलता है";
+"Switch anyway" = "फिर भी बदलें";
+"Use on-device speech in Voxt app?" = "Voxt ऐप में डिवाइस पर आवाज़ उपयोग करें?";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS डिवाइस पर आवाज़ को Voxt ऐप तक सीमित रखता है। बदलने से कीबोर्ड रिकॉर्डिंग रुकेगी और क्लाउड मॉडल पर लौटते ही स्वतः फिर चालू होगी।";

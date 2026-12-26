@@ -574,6 +574,12 @@ struct ActiveSpeechPickerSheet: View {
     @State private var initializedCollapse = false
     @State private var showingLongRolePicker = false
     @State private var pendingCompileSpeech: AppModel.InstalledOnDeviceSpeechModel?
+    @State private var pendingLocalPauseConfirm: PendingLocalSpeechPauseConfirmation?
+
+    private struct PendingLocalSpeechPauseConfirmation: Equatable {
+        let engine: SpeechEngineKind
+        let item: AppModel.InstalledOnDeviceSpeechModel?
+    }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -765,6 +771,12 @@ struct ActiveSpeechPickerSheet: View {
                             VoxtSectionHeader(L("Apple Speech"))
                                 .textCase(nil)
                         }
+                    } footer: {
+                        if onSelect == nil && model.settings.developer.experimentalInKeyboardMic {
+                            Text(L("Runs in Voxt app instead of inside the keyboard"))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
                     }
                 }
 
@@ -820,6 +832,12 @@ struct ActiveSpeechPickerSheet: View {
                         if !query.isEmpty {
                             VoxtSectionHeader(L("On-Device ANE"))
                                 .textCase(nil)
+                        }
+                    } footer: {
+                        if onSelect == nil && model.settings.developer.experimentalInKeyboardMic {
+                            Text(L("Runs in Voxt app instead of inside the keyboard"))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
                         }
                     }
                 }
@@ -1093,6 +1111,25 @@ struct ActiveSpeechPickerSheet: View {
         } message: {
             Text(L("First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail."))
         }
+        .alert(
+            L("Use on-device speech in Voxt app?"),
+            isPresented: Binding(
+                get: { pendingLocalPauseConfirm != nil },
+                set: { if !$0 { pendingLocalPauseConfirm = nil } }
+            )
+        ) {
+            Button(L("Cancel"), role: .cancel) {
+                pendingLocalPauseConfirm = nil
+            }
+            Button(L("Switch anyway")) {
+                if let pending = pendingLocalPauseConfirm {
+                    pendingLocalPauseConfirm = nil
+                    applyLocalSpeechSelection(engine: pending.engine, item: pending.item)
+                }
+            }
+        } message: {
+            Text(L("iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model."))
+        }
     }
 
     private var quickAccessRefs: [String] {
@@ -1119,24 +1156,34 @@ struct ActiveSpeechPickerSheet: View {
         }
     }
 
+    private func applyLocalSpeechSelection(engine: SpeechEngineKind, item: AppModel.InstalledOnDeviceSpeechModel?) {
+        if onSelect == nil,
+           let item,
+           let recognitionChoice = item.recognitionChoice,
+           case .onDisk(compiled: false) = model.localSpeechRuntimeState(recognitionChoice) {
+            pendingCompileSpeech = item
+            return
+        }
+        if let onSelect {
+            onSelect(.local(engine))
+        } else if let item {
+            model.activateLocalANESpeech(item)
+        } else {
+            model.activateLocalSpeech(engine)
+        }
+        dismiss()
+    }
+
     private func localRow(title: String, subtitle: String, icon: String = "cpu", choice: LocalRecognitionChoice? = nil, item: AppModel.InstalledOnDeviceSpeechModel? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
         Button {
             VoxtHaptics.selection()
             if onSelect == nil,
-               let item,
-               let recognitionChoice = item.recognitionChoice,
-               case .onDisk(compiled: false) = model.localSpeechRuntimeState(recognitionChoice) {
-                pendingCompileSpeech = item
+               model.settings.developer.experimentalInKeyboardMic,
+               model.settings.speech.engine == .remote {
+                pendingLocalPauseConfirm = PendingLocalSpeechPauseConfirmation(engine: engine, item: item)
                 return
             }
-            if let onSelect {
-                onSelect(.local(engine))
-            } else if let item {
-                model.activateLocalANESpeech(item)
-            } else {
-                model.activateLocalSpeech(engine)
-            }
-            dismiss()
+            applyLocalSpeechSelection(engine: engine, item: item)
         } label: {
             HStack(spacing: VoxtSpacing.sp3) {
                 VoxtIconBadge(icon, size: 26, cornerRadius: 6, bordered: true)

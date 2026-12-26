@@ -44,3 +44,6 @@
 "Undo" = "Deshacer";
 "Update" = "Actualizar";
 "Your recording is saved." = "Tu grabación se ha guardado.";
+
+"On-device speech runs in Voxt. Tap to open" = "La voz local se inicia en Voxt. Toca para abrir";
+"Tap to open Voxt to start voice" = "Toca para abrir Voxt e iniciar voz";

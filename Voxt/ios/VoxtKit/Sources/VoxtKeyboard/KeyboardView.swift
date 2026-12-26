@@ -749,11 +749,7 @@ public struct KeyboardView: View {
                         model.openLocalModelsToCompile()
                     }
                 } else {
-                    Text(
-                        model.idleTimeoutMinutes == 0
-                            ? K("Mic closes after each take. Tap to open Voxt")
-                            : String(format: K("Mic closes after %d min idle. Tap to open Voxt"), model.idleTimeoutMinutes)
-                    )
+                    Text(offStageCaption)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .multilineTextAlignment(.center)
@@ -768,6 +764,18 @@ public struct KeyboardView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(K("Open Voxt"))
+    }
+
+    private var offStageCaption: String {
+        if model.closedByIdleTimeout {
+            return model.idleTimeoutMinutes == 0
+                ? K("Mic closes after each take. Tap to open Voxt")
+                : String(format: K("Mic closes after %d min idle. Tap to open Voxt"), model.idleTimeoutMinutes)
+        }
+        if model.inKeyboardMicPausedForLocalSpeech {
+            return K("On-device speech runs in Voxt. Tap to open")
+        }
+        return K("Tap to open Voxt to start voice")
     }
 
     private var fullAccessStage: some View {
@@ -987,6 +995,8 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$showPausedWhileClosedPill.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$compileNeededModel.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$idleTimeoutMinutes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$closedByIdleTimeout.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$inKeyboardMicPausedForLocalSpeech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)

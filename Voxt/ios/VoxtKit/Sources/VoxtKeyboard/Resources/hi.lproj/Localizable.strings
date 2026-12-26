@@ -44,3 +44,6 @@
 "Undo" = "पूर्ववत करें";
 "Update" = "अपडेट";
 "Your recording is saved." = "आपकी रिकॉर्डिंग सहेजी गई है।";
+
+"On-device speech runs in Voxt. Tap to open" = "डिवाइस पर आवाज़ Voxt में चलती है। खोलने हेतु टैप करें";
+"Tap to open Voxt to start voice" = "आवाज़ शुरू करने के लिए Voxt खोलें";
