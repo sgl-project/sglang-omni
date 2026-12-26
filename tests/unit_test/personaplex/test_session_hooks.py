@@ -88,7 +88,7 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     whole = random_codec.encode(waveform.view(1, 1, -1))[0].T
     voice = torch.randn(2 * SAMPLES_PER_FRAME) * 0.3
 
-    hooks = open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu")))
+    hooks = open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu"), num_slots=1))
     streamed = []
     for index in range(frames):
         state = PersonaPlexState(
@@ -98,7 +98,13 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
             voice_waveform=voice if index == 0 else None,
         )
         unit_payload = payload(state)
-        hooks.append(unit(index), unit_payload, context([]))
+        hooks.append_batch(
+            [
+                SessionAppend(
+                    chunk=unit(index), payload=unit_payload, context=context([])
+                )
+            ]
+        )
         encoded = PersonaPlexState.from_dict(unit_payload.data)
         assert encoded.waveform is None and encoded.voice_waveform is None
         assert (encoded.voice_codes is not None) == (index == 0)
@@ -106,6 +112,122 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     hooks.close(CALL)
 
     assert torch.equal(torch.cat(streamed), whole)
+
+
+def encode_alone(codec, units: list[torch.Tensor]) -> torch.Tensor:
+    """One session's units encoded on its own batch-1 state → codes [F, 8]."""
+    state = codec.init_encode_state(batch_size=1)
+    return torch.cat(
+        [codec.encode_step(waveform.view(1, 1, -1), state)[0].T for waveform in units]
+    )
+
+
+def test_batched_sessions_encode_as_if_alone(small_context_codec):
+    """Sessions sharing encode steps at different offsets, past the attention ring, with a slot reused after warm-up and after a close, each get the codes of their own batch-1 stream."""
+    codec = small_context_codec
+    # a and b start three units apart; b's third unit holds two frames, so it encodes apart from a's one-frame unit of that step. c opens after a closes, takes a's slot and ends with an empty end of input.
+    schedule = {
+        SessionIdentity("a"): (0, [1] * 8),
+        SessionIdentity("b"): (3, [1, 1, 2, 1, 1, 1, 1, 1, 1, 1]),
+        SessionIdentity("c"): (8, [1, 1, 1, 1, 0]),
+    }
+    generator = torch.Generator().manual_seed(0)
+    units = {
+        session: [
+            torch.randn(frames * SAMPLES_PER_FRAME, generator=generator) * 0.3
+            for frames in frame_counts
+        ]
+        for session, (_, frame_counts) in schedule.items()
+    }
+    hooks = MimiEncodeHooks(codec, torch.device("cpu"), num_slots=2)
+    hooks.warm_up_serving_thread()
+    encode_shapes: list[tuple[int, int]] = []
+    encode_rows = hooks.encode_rows
+
+    def recording_encode_rows(waveform_B1T, slot_indices):
+        encode_shapes.append((len(slot_indices), waveform_B1T.shape[-1]))
+        return encode_rows(waveform_B1T, slot_indices)
+
+    hooks.encode_rows = recording_encode_rows
+    streamed: dict[SessionIdentity, list[torch.Tensor]] = {
+        session: [] for session in schedule
+    }
+    slots: dict[SessionIdentity, int] = {}
+    for step in range(13):
+        appends = []
+        for session, (start, frame_counts) in schedule.items():
+            index = step - start
+            if index == 0:
+                hooks.open(session, OmniRequest(inputs=None))
+                slots[session] = hooks.slots[session]
+            else:
+                pass
+            if 0 <= index < len(frame_counts):
+                chunk = TimedChunk(
+                    "audio",
+                    80.0 * index,
+                    80.0 * frame_counts[index],
+                    index,
+                    b"",
+                    "pcm16",
+                    index == len(frame_counts) - 1,
+                )
+                appends.append(
+                    SessionAppend(
+                        chunk=chunk,
+                        payload=payload(
+                            PersonaPlexState(waveform=units[session][index])
+                        ),
+                        context=SessionContext(
+                            session_identity=session,
+                            cancelled=threading.Event(),
+                            emit=lambda chunk: None,
+                        ),
+                    )
+                )
+            else:
+                pass
+        for append, unit_payload in zip(
+            appends, hooks.append_batch(appends), strict=True
+        ):
+            encoded = PersonaPlexState.from_dict(unit_payload.data)
+            assert encoded.waveform is None
+            streamed[append.context.session_identity].append(encoded.user_codes)
+        for session, (start, frame_counts) in schedule.items():
+            if step == start + len(frame_counts) - 1:
+                hooks.close(session)
+            else:
+                pass
+
+    unit_width = SAMPLES_PER_FRAME
+    assert encode_shapes == [
+        (1, unit_width),  # steps 0-2: a alone
+        (1, unit_width),
+        (1, unit_width),
+        (2, unit_width),  # steps 3-4: a and b
+        (2, unit_width),
+        (1, unit_width),  # step 5: a's one frame, then b's two
+        (1, 2 * unit_width),
+        (2, unit_width),  # steps 6-7: a and b; a closes after step 7
+        (2, unit_width),
+        (2, unit_width),  # steps 8-11: b and c
+        (2, unit_width),
+        (2, unit_width),
+        (2, unit_width),
+        (1, unit_width),  # step 12: b; c's empty end of input skips the encoder
+    ]
+    assert slots[SessionIdentity("c")] == slots[SessionIdentity("a")]
+    assert slots[SessionIdentity("b")] != slots[SessionIdentity("a")]
+    for session, session_units in units.items():
+        codes = torch.cat(streamed[session])
+        assert torch.equal(
+            codes,
+            encode_alone(
+                codec, [waveform for waveform in session_units if waveform.numel()]
+            ),
+        )
+    assert streamed[SessionIdentity("c")][-1].shape == (0, 8)
+    assert hooks.slots == {} and len(hooks.free_slots) == 2
 
 
 def decode_slots(codec, num_slots: int) -> MimiDecodeSlots:
@@ -226,9 +348,10 @@ def test_an_empty_end_of_input_emits_only_the_end(random_codec):
 
 
 def test_warm_up_runs_both_codecs_and_opens_no_call(random_codec):
-    encode = MimiEncodeHooks(random_codec, torch.device("cpu"))
+    encode = MimiEncodeHooks(random_codec, torch.device("cpu"), num_slots=2)
     decode = Code2WavHooks(decode_slots(random_codec, 1))
     encode.warm_up_serving_thread()
     decode.warm_up_serving_thread()
-    assert encode.states == {} and decode.states == {}
+    assert encode.slots == {} and len(encode.free_slots) == 2
+    assert decode.states == {}
     assert decode.decode_slots.active_slot_count == 0

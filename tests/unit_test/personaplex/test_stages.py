@@ -232,10 +232,11 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     monkeypatch, tmp_path
 ):
     loaded_modes = []
+    codec = Mock()
 
     def load_codec(*args, mode, **kwargs):
         loaded_modes.append(mode)
-        return Mock(), "cpu"
+        return codec, "cpu"
 
     monkeypatch.setattr(stages, "load_text_tokenizer", lambda _: FakeTokenizer())
     monkeypatch.setattr(stages, "load_codec", load_codec)
@@ -251,6 +252,7 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     for scheduler in [prompt, *codecs]:
         assert scheduler.max_open_sessions == 3
     assert all(scheduler.max_concurrency == 1 for scheduler in codecs)
+    codec.init_encode_state.assert_called_once_with(batch_size=3)
     assert decode_slots.call_args.kwargs["num_slots"] == 3
     assert loaded_modes == ["encode", "decode"]
 
@@ -315,15 +317,9 @@ def test_session_stage_settings_reach_their_factories(monkeypatch, tmp_path):
     config = resolve_session_config(
         str(tmp_path),
         preprocessing={"factory": {"voice_prompt_cache_bytes": 1024}},
-        mimi_encode={"factory": {"max_concurrency": 2}},
         code2wav={"factory": {"max_graph_frames": 0}},
         lm={"engine": {"max_running_requests": 8}},
     )
-    stage = config.stage_named("mimi_encode")
-    encode = stages.create_session_mimi_encode_executor(
-        **resolve_stage_factory_args(stage, config)
-    )
-    assert encode.max_concurrency == 2
     stage = config.stage_named("preprocessing")
     stages.create_session_preprocessing_executor(
         **resolve_stage_factory_args(stage, config)
@@ -337,9 +333,11 @@ def test_session_stage_settings_reach_their_factories(monkeypatch, tmp_path):
     assert lm_args["audio_temperature"] == 0.8
     assert lm_args["audio_top_k"] == 250
 
-    config = resolve_session_config(mimi_encode={"factory": {"unknown": 1}})
-    with pytest.raises(ValueError, match="does not accept"):
-        resolve_stage_factory_args(config.stage_named("mimi_encode"), config)
+    # Note (0xjeffro): Batched encode runs one call at a time, so it takes no max_concurrency.
+    for unknown in ("unknown", "max_concurrency"):
+        config = resolve_session_config(mimi_encode={"factory": {unknown: 1}})
+        with pytest.raises(ValueError, match="does not accept"):
+            resolve_stage_factory_args(config.stage_named("mimi_encode"), config)
 
 
 def test_session_lm_slots_below_max_sessions_plus_one_are_rejected():
