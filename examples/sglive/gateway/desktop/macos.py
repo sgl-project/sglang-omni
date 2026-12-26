@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import os
 import re
 import time
 import unicodedata
@@ -12,7 +14,6 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import EllipsisType
-from typing import Protocol
 
 import AppKit
 import ApplicationServices as AX
@@ -37,7 +38,12 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
-from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
+from gateway.desktop.page_answer import (
+    PAGE_HANG_S,
+    CheckInput,
+    ClickedPage,
+    page_answers,
+)
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     LEAVES,
@@ -83,6 +89,10 @@ CHROMIUM_PREFIXES = (
     "com.brave.browser",
     "company.thebrowser.browser",
     "org.chromium.chromium",
+)
+CHROMIUM_FRAMEWORKS = (
+    "Electron Framework.framework",
+    "Chromium Embedded Framework.framework",
 )
 # Chromium builds a page's accessibility tree about 2 s after it is asked.
 PAGE_WAIT_S = 3
@@ -384,8 +394,31 @@ def bundle_id(pid: int) -> str | None:
     return app.bundleIdentifier() if app else None
 
 
+@functools.lru_cache(maxsize=256)
+def bundle_embeds_chromium(bundle_path: str) -> bool:
+    """Whether a macOS application bundle embeds Electron or Chromium Embedded Framework."""
+    bundle_roots = [bundle_path]
+    if ".app/" in bundle_path:
+        bundle_roots.append(bundle_path.partition(".app/")[0] + ".app")
+    else:
+        pass
+    return any(
+        os.path.exists(os.path.join(bundle_root, "Contents", "Frameworks", framework))
+        for bundle_root in bundle_roots
+        for framework in CHROMIUM_FRAMEWORKS
+    )
+
+
 def is_chromium(pid: int) -> bool:
-    return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
+    if (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES):
+        return True
+    else:
+        application = (
+            AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        )
+        bundle_url = application.bundleURL() if application else None
+        bundle_path = bundle_url.path() if bundle_url else None
+        return isinstance(bundle_path, str) and bundle_embeds_chromium(bundle_path)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -446,10 +479,6 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
         await asyncio.sleep(0.05)
     # Note (Jiaxin Deng): an app can register with macOS at once and then load for long before it comes to the front.
     raise Unanswered(f"{name} is open but has not come to the front yet")
-
-
-class CheckInput(Protocol):
-    def __call__(self) -> None: ...
 
 
 class DesktopPage:
@@ -1159,24 +1188,93 @@ class DesktopPage:
             await asyncio.sleep(READ_STOP_S)
             check_input()
 
+        def focused_web_area(
+            page: ClickedPage,
+        ) -> tuple[bool, AX.AXUIElementRef | None]:
+            node = ax.focus(target.pid)
+            for _ in range(ax.MAX_DEPTH):
+                if node is None:
+                    break
+                else:
+                    role = ax.attribute(node, "AXRole")
+                if role == "AXWebArea":
+                    return True, node
+                elif role in ("AXWindow", "AXToolbar", "AXMenuBar"):
+                    return False, None
+                else:
+                    node = ax.attribute(node, "AXParent")
+            if target.window == page.window and page.web_area is not None:
+                return True, page.web_area
+            else:
+                return False, None
+
+        async def wait_for_clicked_page(
+            point: tuple[float, float],
+            page: ClickedPage,
+            was_seen: bool,
+            *,
+            verb: str,
+            record_press: bool,
+            web_area: AX.AXUIElementRef | None = None,
+        ) -> None:
+            answers = await page_answers(
+                target.pid, point, page, check_input, web_area=web_area
+            )
+            if answers is False and page.pressed_at < time.monotonic() - PAGE_HANG_S:
+                answers = page.telling = None
+            else:
+                pass
+            if not (answers or (answers is None and was_seen)):
+                raise PlaywrightError(
+                    f"The page has not reacted since the last click, so nothing was {verb}; wait, then look again"
+                )
+            else:
+                pass
+            if record_press:
+                # Before the press, as the app may not confirm one that it did.
+                page.pressed_at = time.monotonic()
+                page.seen = False
+                page.point = point
+                page.window = target.window
+            else:
+                pass
+
         async def page_is_ours() -> None:
             """The last check before a click. A page of Chromium must have answered since the click before."""
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(target.pid, ClickedPage())
                 point = target.point(action["x"], action["y"])
-                answers = await page_answers(target.pid, point, page, check_input)
-                if (
-                    answers is False
-                    and page.pressed_at < time.monotonic() - PAGE_HANG_S
-                ):
-                    answers = page.telling = None
-                if not (answers or (answers is None and seen)):
-                    raise PlaywrightError(
-                        "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
-                    )
-                # Before the press, as the app may not confirm one that it did.
-                page.pressed_at, page.seen = time.monotonic(), False
+                await wait_for_clicked_page(
+                    point, page, seen, verb="pressed", record_press=True
+                )
+            else:
+                pass
             await still_ours()
+
+        async def page_is_ready_for_keys(
+            verb: str, *, record_press: bool = False
+        ) -> None:
+            page = self.clicked.get(target.pid) if is_chromium(target.pid) else None
+            if (
+                page is not None
+                and page.point is not None
+                and page.window == target.window
+            ):
+                in_web_page, web_area = focused_web_area(page)
+                if in_web_page:
+                    await wait_for_clicked_page(
+                        page.point,
+                        page,
+                        page.seen,
+                        verb=verb,
+                        record_press=record_press,
+                        web_area=web_area,
+                    )
+                    await still_ours()
+                else:
+                    pass
+            else:
+                pass
 
         async with self.pointer_guard(target, action):
             await still_ours()
@@ -1184,6 +1282,7 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
+                await page_is_ready_for_keys("typed")
                 was_rebuilt = await self.type_text(
                     target,
                     action["text"],
@@ -1194,6 +1293,13 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
+                key = "Enter" if kind == "enter" else action["key"]
+                modifiers, name = split_shortcut(key)
+                activates = presses_focused(action)
+                if activates or name == "tab":
+                    await page_is_ready_for_keys("pressed", record_press=activates)
+                else:
+                    pass
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)
                 if (
@@ -1201,13 +1307,15 @@ class DesktopPage:
                     and current_focus != expected_text_focus
                 ):
                     raise PlaywrightError("Keyboard focus changed; action cancelled")
-                key = "Enter" if kind == "enter" else action["key"]
                 keypress(key)
-                modifiers, name = split_shortcut(key)
                 fast = not modifiers and name not in SLOW_KEYS
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind == "hold":
                 check_hold_time(action["ms"])
+                if presses_focused(action):
+                    await page_is_ready_for_keys("pressed", record_press=True)
+                else:
+                    pass
                 ax.check_input(ax.focus(target.pid))
                 await hold(action["key"], action["ms"], check_target)
                 await asyncio.sleep(KEY_SETTLE_S)

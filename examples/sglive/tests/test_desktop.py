@@ -9202,3 +9202,192 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         "focused-delete-element",
         "Delete",
     )
+
+
+class FakeBundleUrl:
+    def __init__(self, bundle_path: str) -> None:
+        self.bundle_path = bundle_path
+
+    def path(self) -> str:
+        return self.bundle_path
+
+
+class FakeRunningApplication:
+    def __init__(self, identifier: str, bundle_path: str | None) -> None:
+        self.identifier = identifier
+        self.url = FakeBundleUrl(bundle_path) if bundle_path is not None else None
+
+    def bundleIdentifier(self) -> str:
+        return self.identifier
+
+    def bundleURL(self) -> FakeBundleUrl | None:
+        return self.url
+
+
+class FakeRunningApplicationLookup:
+    def __init__(self, application: FakeRunningApplication) -> None:
+        self.application = application
+
+    def runningApplicationWithProcessIdentifier_(
+        self, pid: int
+    ) -> FakeRunningApplication:
+        return self.application
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize(
+    ("framework", "nested_helper", "expected"),
+    [
+        ("Electron Framework.framework", False, True),
+        ("Chromium Embedded Framework.framework", True, True),
+        ("Sparkle.framework", False, False),
+    ],
+)
+def test_electron_and_cef_bundles_count_as_chromium(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    framework: str,
+    nested_helper: bool,
+    expected: bool,
+) -> None:
+    app_root = tmp_path / "WorkspaceApp.app"
+    (app_root / "Contents" / "Frameworks" / framework).mkdir(parents=True)
+    if nested_helper:
+        reported_path = str(
+            app_root
+            / "Contents"
+            / "Frameworks"
+            / "WorkspaceApp Helper.app"
+            / "Contents"
+            / "MacOS"
+            / "WorkspaceApp Helper"
+        )
+    else:
+        reported_path = str(app_root)
+    application = FakeRunningApplication("com.example.workspace", reported_path)
+    monkeypatch.setattr(
+        macos.AppKit,
+        "NSRunningApplication",
+        FakeRunningApplicationLookup(application),
+    )
+
+    result = macos.is_chromium(4242)
+
+    assert result is expected
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize(
+    ("follow_up", "focused_node", "scenario", "expected_error"),
+    [
+        ({"action": "type", "text": "hello"}, "next", "steady", "nothing was typed"),
+        ({"action": "enter"}, "next", "steady", "nothing was pressed"),
+        ({"action": "key", "key": "Enter"}, "next", "steady", "nothing was pressed"),
+        (
+            {"action": "key", "key": "Command+Enter"},
+            "next",
+            "steady",
+            "nothing was pressed",
+        ),
+        ({"action": "key", "key": "Space"}, "next", "steady", "nothing was pressed"),
+        ({"action": "key", "key": "Tab"}, "next", "steady", "nothing was pressed"),
+        (
+            {"action": "hold", "key": "Space", "ms": 200},
+            "next",
+            "steady",
+            "nothing was pressed",
+        ),
+        (
+            {"action": "type", "text": "hello"},
+            "next",
+            "moved window",
+            "nothing was typed",
+        ),
+        (
+            {"action": "enter"},
+            "orphan",
+            "broken focus parent",
+            "nothing was pressed",
+        ),
+        ({"action": "enter"}, "reload", "steady", None),
+        ({"action": "enter"}, None, "another window", None),
+    ],
+)
+def test_typing_or_activating_keys_after_a_click_wait_for_the_page(
+    chromium_page: tuple[
+        macos.DesktopPage, macos.Target, list[str | float], ChromiumPage
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    follow_up: dict[str, str | int],
+    focused_node: str | None,
+    scenario: str,
+    expected_error: str | None,
+) -> None:
+    """Typing or pressing Enter, Space or Tab after a click on a hung web page waits until the page answers."""
+    page, target, log, shown = chromium_page
+    click = {"action": "click", "x": 550, "y": 550}
+    expected_focus = focused_node if follow_up["action"] == "type" else None
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focused_node)
+    monkeypatch.setattr(ax, "check_input", lambda focused, for_typing=False: None)
+    typed: list[str] = []
+
+    async def fake_type_text(
+        action_target: macos.Target,
+        text: str,
+        expected_text_focus: str | None = None,
+        accept_rebuilt_field: bool = False,
+        *,
+        check_input: macos.CheckInput,
+    ) -> bool:
+        typed.append(text)
+        return False
+
+    monkeypatch.setattr(page, "type_text", fake_type_text)
+
+    async def run() -> None:
+        await page.act(target, click)
+        follow_target = target
+        if scenario == "moved window":
+            shown.tree = {
+                name: (
+                    role,
+                    (left + 200, top + 200, right + 200, bottom + 200),
+                    parent,
+                )
+                for name, (role, (left, top, right, bottom), parent) in dict(
+                    shown.tree
+                ).items()
+            }
+            follow_target = replace(
+                target,
+                bounds=(200, 200, 300, 300),
+                display=(200, 200, 300, 300),
+            )
+        elif scenario == "broken focus parent":
+            shown.tree = dict(shown.tree) | {
+                "orphan": ("AXTextField", (10, 50, 40, 60), None)
+            }
+        elif scenario == "another window":
+            follow_target = replace(target, window=99)
+        else:
+            pass
+        shown.hangs = True
+        before = list(log)
+        if expected_error is not None:
+            with pytest.raises(PlaywrightError, match=expected_error):
+                await page.act(
+                    follow_target, follow_up, expected_text_focus=expected_focus
+                )
+            assert log == before
+            assert typed == []
+            shown.hangs = False
+            await page.act(follow_target, follow_up, expected_text_focus=expected_focus)
+        else:
+            await page.act(follow_target, follow_up, expected_text_focus=expected_focus)
+
+    asyncio.run(run())
+    if follow_up["action"] == "type":
+        assert typed == ["hello"]
+    else:
+        assert len(log) > 2

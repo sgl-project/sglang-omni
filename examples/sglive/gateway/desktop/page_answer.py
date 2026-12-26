@@ -9,6 +9,7 @@ import math
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Protocol
 
 import ApplicationServices as AX
 from gateway.desktop import accessibility as ax
@@ -31,6 +32,10 @@ Pair = tuple[Point, Point]
 Find = Callable[[Point], AX.AXUIElementRef | None]
 
 
+class CheckInput(Protocol):
+    def __call__(self) -> None: ...
+
+
 @dataclass
 class ClickedPage:
     """What is known of the page in one browser."""
@@ -40,6 +45,9 @@ class ClickedPage:
     seen: bool = True
     # The thing that told last that the page answers, and which pair of it.
     telling: tuple[AX.AXUIElementRef, int] | None = None
+    point: Point | None = None
+    window: int = 0
+    web_area: AX.AXUIElementRef | None = None
 
 
 def covers(element: AX.AXUIElementRef, place: Point) -> bool:
@@ -112,7 +120,12 @@ def telling_things(
 
 
 async def page_answers(
-    pid: int, point: Point, clicked: ClickedPage, check_input: Callable[[], None]
+    pid: int,
+    point: Point,
+    clicked: ClickedPage,
+    check_input: CheckInput,
+    *,
+    web_area: AX.AXUIElementRef | None = None,
 ) -> bool | None:
     """Whether the page at a point answers in PAGE_ANSWER_S. None where nothing on it is known to tell. True outside a page."""
     first: dict[Point, AX.AXUIElementRef] = {}
@@ -135,8 +148,24 @@ async def page_answers(
     page = find(point)
     while page is not None and ax.attribute(page, "AXRole") != "AXWebArea":
         page = ax.attribute(page, "AXParent")
+    if web_area is not None and page != web_area:
+        page = web_area
+    else:
+        pass
     if page is None:
         return True
+    else:
+        pass
+    clicked.web_area = page
+    if not covers(page, point):
+        bounds = ax.bounds(page)
+        if bounds is not None and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            point = ((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
+            find(point)
+        else:
+            pass
+    else:
+        pass
     known, known_pair = clicked.telling or (None, 0)
     if known is not None and not ax.contains(page, known):
         known = None
@@ -184,12 +213,14 @@ async def page_answers(
         return False if any(thing == known for thing, _ in things) else None
     # Note (Jiaxin Deng): late answers can still name a thing around another place that also covers the point, and the check
     # before the press would see a change that is none. They arrive within the time that the first one took.
-    target = first[point]
-    if not any(
+    target = first.get(point)
+    if target is None or not any(
         covers(outer, point) and not ax.contains(outer, target)
         for outer in outers - {page, target}
     ):
         return True
+    else:
+        pass
     answer_s = time.monotonic() - started
     settled_at = time.monotonic()
     while time.monotonic() - settled_at < answer_s < deadline - time.monotonic():
