@@ -89,32 +89,11 @@ The engine used only 64 physical cores of NUMA node 1 (`SGLANG_CPU_OMP_THREADS_B
 | Decode speed | 28.0 tok/s | 28.3 tok/s |
 | Two concurrent requests | 15-19.5 s | 15-19 s |
 
-Each run used a fresh server on a host checked to be quiet, with the workaround below, and counted ready time from launch to the first HTTP 200 from `/health`, Python imports included. A streaming client sent one cold request and then clips of 3.9, 4.2, 7.7, 19.1 and 29.3 s three times each, calling `/flush_cache` before every request, and counted decoded tokens with the checkpoint tokenizer. It then sent two concurrent pairs twice each. Runs with async decode on and off were interleaved against an unmodified main, and transcripts were identical across repeats and runs.
+Each run used a fresh server on a host checked to be quiet, with an external thread-widening workaround that [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) has since replaced, and counted ready time from launch to the first HTTP 200 from `/health`, Python imports included. A streaming client sent one cold request and then clips of 3.9, 4.2, 7.7, 19.1 and 29.3 s three times each, calling `/flush_cache` before every request, and counted decoded tokens with the checkpoint tokenizer. It then sent two concurrent pairs twice each. Runs with async decode on and off were interleaved against an unmodified main, and transcripts were identical across repeats and runs.
 
 The cap removes 97% of the process memory and leaves single-request latency where it was. With two rounds per configuration, small differences are not conclusive. The table measures one request at a time: throughput under high concurrency has not been validated, and two overlapping requests are already far slower than two sequential ones, on main as with the cap, so send requests one at a time.
 
-That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` leaves the calling stage thread on the first core it binds, and the pre-LM encoder thread and request-build workers started after it inherit that mask, so a 4 s clip spent more than three minutes in the encoder. The validation bound the engine to the physical cores of one NUMA node, started the server in the background, and widened every server thread left on the first of those cores back to the whole range:
-
-```bash
-export SGLANG_USE_CPU_ENGINE=1
-export SGLANG_CPU_OMP_THREADS_BIND=128-191
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --port 8000 &
-SERVER_PID=$!
-FIRST_CPU=${SGLANG_CPU_OMP_THREADS_BIND%%[-,]*}
-while kill -0 "$SERVER_PID" 2>/dev/null; do
-  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
-    for task in /proc/"$pid"/task/*; do
-      grep -qx $'Cpus_allowed_list:\t'"$FIRST_CPU" "$task/status" 2>/dev/null &&
-        taskset -cp "$SGLANG_CPU_OMP_THREADS_BIND" "${task##*/}" > /dev/null
-    done
-  done
-  sleep 2
-done
-```
-
-Widen only those threads: SGLang pins each of the engine's other OpenMP threads to its own core.
+The table predates #4733, which keeps stage threads from collapsing onto one core, so a launch needs no workaround now. One launch on a base that includes it, with the same binding and no workaround, held the same 12.4 GiB and returned identical transcripts, but was slower: a 4 s clip took 7.0 s and a 29 s clip 25.3 s, decoding about 3.3 tokens/s. The cap does not change decode speed, so that difference comes from the base and not from the cap.
 
 ### Ascend NPU
 
