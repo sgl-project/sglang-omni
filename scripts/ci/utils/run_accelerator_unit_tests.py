@@ -282,6 +282,16 @@ def run_multi_gpu_tests(
         command.append(f"--junitxml={junit_directory / 'multi_gpu.xml'}")
     else:
         pass
+    if trace_directory := os.environ.get("OMNI_GPU_TRACE_DIR"):
+        command.extend(
+            [
+                "-p",
+                "scripts.ci.utils.pytest_gpu_trace",
+                "--gpu-trace",
+                str(Path(trace_directory) / "multi.json"),
+                "--gpu-manifest",
+            ]
+        )
     command.extend(extra_pytest_arguments)
 
     multi_environment = dict(os.environ)
@@ -464,7 +474,15 @@ def main() -> int:
     arguments, extra_pytest_arguments = parse_arguments()
     python_executable = os.environ.get("OMNI_CI_PYTHON", sys.executable)
     gpu_identifiers = detect_visible_gpu_identifiers()
-    return execute_dual_gpu_run(
+    trace_root = os.environ.get("OMNI_GPU_TRACE_ROOT")
+    if trace_root:
+        if len(gpu_identifiers) < 2:
+            raise RuntimeError("GPU coverage requires two visible devices.")
+        attempt = os.environ.get("OMNI_CI_ATTEMPT", "1")
+        directory = Path(trace_root) / f"attempt-{int(attempt)}"
+        directory.mkdir(parents=True)
+        os.environ["OMNI_GPU_TRACE_DIR"] = str(directory)
+    status = execute_dual_gpu_run(
         python_executable=python_executable,
         gpu_identifiers=gpu_identifiers,
         partition_model_path=arguments.partition_model_file,
@@ -472,6 +490,10 @@ def main() -> int:
         junit_directory=arguments.junit_directory,
         extra_pytest_arguments=extra_pytest_arguments,
     )
+    if trace_root and status == 0:
+        with (Path(trace_root) / "completed").open("x") as stream:
+            stream.write(directory.name)
+    return status
 
 
 if __name__ == "__main__":

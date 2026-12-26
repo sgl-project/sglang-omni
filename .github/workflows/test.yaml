@@ -63,11 +63,18 @@ jobs:
         shell: bash
         env:
           OMNI_CI_STAGE_LABEL: unit-test-accelerator
+          GPU_COVERAGE: ${{ vars.OMNI_GPU_COVERAGE }}
           # note (wilsonzheng0327): SGLANG_CACHE_DIR/inductor holds conv graphs compiled while a test leaked cuDNN off, and the cache key does not record cuDNN.
           TORCHINDUCTOR_CACHE_DIR: /data/omni-ci/sglang-cache/inductor-unit-test-accelerator
         run: |
           source omni/bin/activate
           export PYTHONPATH=$PWD
+          if [[ -n "$GPU_COVERAGE" ]]; then
+            [[ "$GPU_COVERAGE" == record || "$GPU_COVERAGE" == enforce ]] || exit 2
+            export OMNI_GPU_TRACE_ROOT="$RUNNER_TEMP/gpu-coverage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            mkdir "$OMNI_GPU_TRACE_ROOT"
+            git -c safe.directory="$PWD" rev-parse HEAD > "$OMNI_GPU_TRACE_ROOT/sha"
+          fi
           if [ -f scripts/ci/utils/run_accelerator_unit_tests.py ] && [ -f scripts/ci/utils/run_parallel_accelerator_pytest.py ]; then
             bash .github/scripts/run_flaky_pytest.sh \
               "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
@@ -96,3 +103,15 @@ jobs:
               --auto-partition-size 2 \
               --partition-model-file .github/unit_test_accelerator_durations.json
           fi
+          if [[ -n "$GPU_COVERAGE" ]]; then
+            "${OMNI_CI_PYTHON}" -m scripts.ci.utils.verify_gpu_coverage "$OMNI_GPU_TRACE_ROOT" --mode "$GPU_COVERAGE"
+          fi
+
+      - name: Save accelerator timings and coverage
+        if: always() && vars.OMNI_GPU_COVERAGE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
