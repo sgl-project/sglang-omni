@@ -1744,6 +1744,37 @@ def test_rescore_never_writes_over_a_question_file_it_is_given(
     assert files_in(out) == before
 
 
+@pytest.mark.parametrize("spelling", ["in another letter case", "through a hard link"])
+def test_rescore_refuses_another_name_for_the_question_file_it_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], spelling: str
+) -> None:
+    """A name for the undecided.json rescore writes that differs from the output directory's, in another letter case where the file system ignores case, or a hard link elsewhere, is the same file and is refused as such; where the file system tells case apart the other spelling names no file and is refused as missing."""
+    cases_file, run = asking_run(tmp_path)
+    out = tmp_path / "out"
+    assert rescore_into(cases_file, run, out) == 0
+    questions = json.loads((out / QUESTIONS).read_text(encoding="utf-8"))
+    (out / QUESTIONS).write_text(json.dumps(answered(questions, 2)), encoding="utf-8")
+    if spelling == "through a hard link":
+        other = tmp_path / "answers.json"
+        os.link(out / QUESTIONS, other)
+    else:
+        other = tmp_path / out.name.upper() / QUESTIONS.upper()
+    before = files_in(out)
+    capsys.readouterr()
+
+    assert rescore_into(cases_file, run, out, other) == 1
+
+    error = capsys.readouterr().err
+    if other.is_file():
+        assert (
+            f"{out / QUESTIONS} is given with --match-decisions, and rescore would "
+            "write over it"
+        ) in error
+    else:
+        assert f"{other} is given with --match-decisions but is not a file" in error
+    assert files_in(out) == before
+
+
 def test_the_advice_rescore_gives_for_an_answered_question_file_works(
     tmp_path: Path,
 ) -> None:
