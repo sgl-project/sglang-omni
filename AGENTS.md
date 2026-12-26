@@ -4,6 +4,8 @@
 
 Read and follow [.claude/skills/code-review/coding-style.md](.claude/skills/code-review/coding-style.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
+When editing files under `docs/`, read and follow [docs/README.md](docs/README.md). Its Style and Documentation checks sections are the rules for documentation pages.
+
 Before starting a fix or optimization, search open pull requests and tracking issues for overlapping work.
 
 ## Performance pull requests

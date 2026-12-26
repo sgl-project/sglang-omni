@@ -43,6 +43,7 @@ PORT=8080 make serve
 - Categorize every new page under `docs/developer_reference/` into one of the four existing H2 section toctrees in `docs/developer_reference/sections/` (`architecture_and_runtime.md`, `model_and_feature_guides.md`, `benchmarks_and_profiling.md`, or `contributing_and_ci.md`). Do not add articles directly under `:caption: Developer Reference` in `docs/index.rst` or create additional section files under `docs/developer_reference/sections/`. Enforced by the `doc-style` hook ([checker](../scripts/check_doc_style.py)).
 - Give every opening code fence a language or format, such as `python`, `bash`, `text`, or `mermaid`. Close every fence.
 - Keep emoji out of prose, inline code, and URLs. Text presentation is allowed. Only top-level fenced code blocks indented by at most three spaces are exempt from the emoji check.
+- Point every relative link and image at a file that exists. A target starting with `/` resolves from `docs/`, any other target from the linking page. Pages move, for example the platform installation guides now live in `docs/other_platforms/`, so update links when you move or delete a file. Links inside code and anchors are not checked. The `doc-links` hook scans all of `docs/` on every commit, because a move can break a page the commit does not touch.
 
 The `doc-style` hook reports violations with file names and line numbers. To run just that hook from the repository root:
 
