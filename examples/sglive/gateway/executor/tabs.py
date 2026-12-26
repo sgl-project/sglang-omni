@@ -10,11 +10,14 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Request
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 # A request that takes longer than this is no answer to the last click, such as one that waits for news.
 ANSWER_S = 1.0
 # A page that is loading or hangs answers late or never, and the router and the model work without its title.
 TITLE_TIMEOUT_S = 0.2
+# A window that has not loaded after this long is shown as far as it came, and one that cannot be shown is no longer waited for.
+OPENING_LIMIT_S = 10.0
 
 
 @dataclass
@@ -75,7 +78,7 @@ class Tabs:
         try:
             frame = request.frame
         except PlaywrightError:
-            self.opening.add(request)
+            self.expect_window(request)
             return
         if frame.parent_frame is not None:
             pass
@@ -84,17 +87,30 @@ class Tabs:
         else:
             self.posted.discard(frame.page)
 
+    def expect_window(self, window: Page | Request) -> None:
+        self.opening.add(window)
+        # Its site may never answer, or its script never end.
+        asyncio.get_running_loop().call_later(
+            OPENING_LIMIT_S, self.opening.discard, window
+        )
+
     async def add(self, page: Page) -> None:
         # A window whose link downloaded a file has no address and never loads.
         if page.url:
-            self.opening.add(page)
+            self.expect_window(page)
         else:
             pass
         try:
             # A window opened with a size of its own; clicks are scaled by VIEWPORT.
             await page.set_viewport_size(VIEWPORT)
             # Playwright cannot capture a new window before it has loaded; until then the opener stays in front.
-            await page.wait_for_load_state(timeout=0)
+            try:
+                await page.wait_for_load_state(timeout=OPENING_LIMIT_S * 1000)
+            except PlaywrightTimeoutError:
+                # Something in it never comes, such as a picture; once its loading is stopped the window can be captured.
+                session = await page.context.new_cdp_session(page)
+                await session.send("Page.stopLoading")
+                await session.detach()
             opener = await page.opener()
         except PlaywrightError:
             return
