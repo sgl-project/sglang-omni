@@ -173,6 +173,11 @@ class Settings(BaseModel):
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
+    native_mic_on_start: bool = option(
+        True,
+        "voice",
+        "open the microphone with the macOS floating capsule; --supervised leaves that to its program",
+    )
     native_mic_voice_processing: bool = option(
         True, "voice", "echo cancellation for the included macOS microphone component"
     )

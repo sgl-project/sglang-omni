@@ -63,6 +63,8 @@ class BarView:
     assistant_text: str = ""
     assistant_kind: Literal["progress", "question"] | None = None
     question_id: int | None = None
+    # There is something to stop, also while the user speaks over it.
+    is_busy: bool = False
     assistant_revision: int = 0
     interactive: bool = True
     connected: bool = False
@@ -569,6 +571,9 @@ class Bar:
             assistant_text=self.assistant_text,
             assistant_kind=self.assistant_kind,
             question_id=self.question_id,
+            is_busy=self.is_dictating
+            or self.question_id is not None
+            or self.phase in (Phase.WORKING, Phase.CONFIRMING),
             assistant_revision=self.assistant_revision,
             interactive=self.connected and self.pointer_lock_id is None,
             connected=self.connected,

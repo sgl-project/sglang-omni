@@ -1335,3 +1335,42 @@ def test_capture_error_during_session_teardown_emits_no_mic_state(
             await asyncio.gather(session, return_exceptions=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "on_start, supervised, requests",
+    [(True, False, 1), (False, False, 0), (True, True, 0)],
+)
+def test_the_microphone_opens_with_the_capsule_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, on_start: bool, supervised: bool, requests: int
+) -> None:
+    from gateway import server
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        gateway = Gateway()
+        gateway.tabs = Mock()
+        gateway.tabs.page.initial_pointer.return_value = {}
+        gateway.bar_is_available = lambda: True
+        for name, value in {
+            "gateway": gateway,
+            "DESKTOP": True,
+            "MACOS": True,
+            "NATIVE_CLIENT": True,
+            "own_page": lambda socket: True,
+            "local_client": lambda socket: True,
+            "settings": server.settings.model_copy(
+                update={"native_mic_on_start": on_start, "supervised": supervised}
+            ),
+        }.items():
+            monkeypatch.setattr(server, name, value)
+        socket = AsyncMock()
+        socket.receive.return_value = {"type": "websocket.disconnect"}
+        try:
+            await server.client_socket(socket)
+        finally:
+            await gateway.http.aclose()
+        sent = [json.loads(call.args[0]) for call in socket.send_text.await_args_list]
+        assert sent.count({"type": "mic_control", "active": True}) == requests
+
+    asyncio.run(run())

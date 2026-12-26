@@ -110,6 +110,11 @@ class NativePanelSession:
     def event(self, event: dict[str, object]) -> None:
         self.views.put(self.bar.apply(event))
         self.tick()
+        self.settle()
+
+    def settle(self) -> None:
+        self.now += bar_macos.WIDTH_SECONDS
+        self.refresh(None)
 
     def tick(self) -> None:
         self.now += bar_macos.SCREEN_POLL_SECONDS + 0.01
@@ -275,9 +280,11 @@ def test_native_frame_rounding_does_not_drift_confirmation_anchor(
                     "action": {"action": "click", "target": "取消报告"},
                 }
             )
+            session.now += bar_macos.PROGRESS_SECONDS
             session.tick()
+            session.settle()
             assert session.origin() == original, cycle
-            assert session.frame.size.width == 227
+            assert session.frame.size.width == bar_macos.WIDTH
         # A real subsequent drag still becomes the position restored after a card.
         session.move((original[0] + 12, original[1] - 8))
         session.tick()
@@ -337,11 +344,12 @@ def test_native_progress_expires_without_events_and_question_does_not(
         card = session.content.subviews()[0]
         assert card.isHidden()
         assert session.subtitle.show.call_args.args[:2] == ("正在处理", "")
-        assert session.frame.size.width == 227 and session.frame.size.height == 51
+        assert session.frame.size.width == bar_macos.WIDTH
+        assert session.frame.size.height == bar_macos.BAR_HEIGHT
         session.subtitle.hide.reset_mock()
         session.now += bar_macos.PROGRESS_SECONDS + 1
         session.tick()
-        assert card.isHidden() and session.frame.size.width == 227
+        assert card.isHidden() and session.frame.size.width == bar_macos.WIDTH
         session.subtitle.hide.assert_called()
         session.subtitle.show.reset_mock()
         session.tick()
@@ -358,7 +366,8 @@ def test_native_progress_expires_without_events_and_question_does_not(
         session.tick()
         assert card.isHidden()
         assert session.subtitle.show.call_args.args[:2] == (question, "点击输入条回复")
-        assert session.frame.size.width == 227 and session.frame.size.height == 51
+        assert session.frame.size.width == bar_macos.WIDE_WIDTH
+        assert session.frame.size.height == bar_macos.BAR_HEIGHT
         session.event({"type": "mic_state", "active": True})
         assert (
             session.subtitle.show.call_args.args[1] == "直接说出答案，或点击输入条回复"
@@ -458,7 +467,7 @@ def test_subtitle_tracks_the_displayed_pointer_after_each_animation_frame(
         session.tick()
         assert session.subtitle.show.call_args.args[2] == (360, 280)
         assert session.bar.view().cursor_point == (900, 700)
-        assert session.frame.size.width == 227
+        assert session.frame.size.width == bar_macos.WIDE_WIDTH
 
     session.run(scenario)
 
@@ -523,11 +532,11 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
 @pytest.mark.parametrize(
     "chinese, expected_notice, expected_idle_status, expected_reply_status",
     [
-        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "等待指令", "等待回复"),
+        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "麦克风已关闭", "等待回复"),
         (
             False,
             f"Max {MAX_TEXT_CHARACTERS:,} characters",
-            "Ready",
+            "Mic is off",
             "Waiting for your reply",
         ),
     ],
@@ -563,6 +572,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         session.controls.begin_editing()
         field.setStringValue_(overlong_text)
         session.controls.finish_editing()
+        session.settle()
         assert session.panel.editing is False
         assert str(field.stringValue()) == overlong_text
         assert str(status_button.attributedTitle().string()) == expected_notice
@@ -638,7 +648,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
             "步骤 1 · ✓ 点击 Notes",
             "等待确认",
             "已取消： 点击 Delete",
-            "等待指令",
+            "麦克风已关闭",
         ),
         (
             False,
@@ -646,7 +656,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
             "Step 1 · ✓ click Notes",
             "Waiting for your confirmation",
             "Cancelled: click Delete",
-            "Ready",
+            "Mic is off",
         ),
     ],
 )
@@ -748,5 +758,202 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
         )
         session.tick()
         assert str(status_button.attributedTitle().string()) == expected_idle_status
+
+    session.run(scenario)
+
+
+def test_the_microphone_button_mutes_and_leads_back_from_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar()
+    task = [
+        {"type": "task", "route": "look"},
+        {"type": "action", "step": 0, "action": {"action": "click", "target": "Send"}},
+    ]
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        capsule = session.content.subviews()[1]
+        parts = capsule.subviews()
+        field = next(
+            part
+            for part in parts
+            if isinstance(part, AppKit.NSTextField) and part.isEditable()
+        )
+        text, microphone, action, end = (
+            part for part in parts if isinstance(part, bar_macos.ControlButton)
+        )
+
+        def shown() -> str:
+            return str(text.attributedTitle().string())
+
+        def sent() -> list[str]:
+            commands = [
+                call.args[0].get("command")
+                for call in bar_macos.send_message.call_args_list
+            ]
+            bar_macos.send_message.reset_mock()
+            return commands
+
+        assert shown() == "Mic is off"
+        session.event({"type": "mic_state", "active": False, "pending": True})
+        assert shown() == "Starting mic…" and not microphone.isEnabled()
+        session.event({"type": "mic_state", "active": True})
+        assert shown() == "Listening" and action.isHidden() and not end.isHidden()
+
+        # Speech alone is nothing to stop; muting drops it.
+        session.event({"type": "speech_started"})
+        assert action.isHidden()
+        session.event({"type": "speech_stopped"})
+
+        # While a task runs, the microphone and the stop button are two buttons.
+        for event in (*task, {"type": "speech_started"}):
+            session.event(event)
+            assert not action.isHidden()
+        stop_end = action.frame().origin.x + action.frame().size.width
+        assert end.frame().origin.x - stop_end == bar_macos.END_GAP
+        session.controls.useMicrophone_(microphone)
+        assert sent() == ["toggle_mic"]
+        session.controls.performAction_(action)
+        assert sent() == ["stop"]
+        session.event({"type": "stopped", "reason": "bar"})
+        assert shown() == "Stopped" and action.isHidden()
+        session.now += bar_macos.STOPPED_SECONDS
+        session.tick()
+        assert shown() == "Listening"
+
+        # From typing it leads back to speech, and turns a muted microphone on.
+        for active, commands in (
+            (True, ["compose", "cancel_compose"]),
+            (False, ["compose", "cancel_compose", "toggle_mic"]),
+        ):
+            session.event({"type": "mic_state", "active": active})
+            session.controls.begin_editing()
+            assert end.isHidden() and not action.isHidden()
+            frame = field.frame()
+            assert frame.size.height == field.cell().cellSize().height
+            assert frame.origin.y + frame.size.height / 2 == bar_macos.BAR_HEIGHT / 2
+            session.controls.useMicrophone_(microphone)
+            assert not session.panel.editing and field.isHidden()
+            assert sent() == commands
+
+    session.run(scenario)
+
+
+def test_the_width_changes_step_by_step_around_the_center(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    narrow, wide = bar_macos.WIDTH, bar_macos.WIDE_WIDTH
+
+    def play() -> list[float]:
+        widths = [session.frame.size.width]
+        for _ in range(16):
+            session.now += 1 / 60
+            session.refresh(None)
+            widths.append(session.frame.size.width)
+            middle = session.frame.origin.x + session.frame.size.width / 2
+            assert middle == 720
+            capsule = session.content.subviews()[1]
+            assert capsule.frame().size.width == session.frame.size.width
+        return widths
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.tick()
+        session.controls.begin_editing()
+        growing = play()
+        assert growing[0] == narrow and growing[-1] == wide
+        assert growing == sorted(growing) and len(set(growing)) > 8
+        session.controls.cancel_editing()
+        shrinking = play()
+        assert shrinking[0] == wide and shrinking[-1] == narrow
+        assert shrinking == sorted(shrinking, reverse=True)
+
+        # Turning back halfway starts from the width it has, without a jump.
+        session.controls.begin_editing()
+        session.now += bar_macos.WIDTH_SECONDS / 4
+        session.refresh(None)
+        halfway = session.frame.size.width
+        session.controls.cancel_editing()
+        assert narrow < halfway < wide and play()[0] == halfway
+
+        # A drag during the change stays where the user put it.
+        session.controls.begin_editing()
+        session.now += bar_macos.WIDTH_SECONDS / 4
+        session.refresh(None)
+        session.move((0, 300))
+        session.settle()
+        assert session.origin() == (0, 300) and session.frame.size.width == wide
+
+    session.run(scenario)
+
+
+def test_a_microphone_error_is_shown_whole_above_the_capsule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar()
+    message = (
+        "The microphone took too long to start. "
+        "Check its permission in System Settings and try again."
+    )
+    failed = {"type": "mic_state", "active": False, "message": message}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        card, capsule = session.content.subviews()
+        scroll = next(
+            part for part in card.subviews() if isinstance(part, AppKit.NSScrollView)
+        )
+        text = next(
+            part
+            for part in capsule.subviews()
+            if isinstance(part, bar_macos.StatusButton)
+        )
+        session.event(failed)
+        assert not card.isHidden()
+        assert scroll.documentView().string() == message
+        assert not scroll.hasVerticalScroller()
+        assert str(text.attributedTitle().string()) == "Mic is off"
+        # A confirmation takes its place.
+        session.event(
+            {"type": "confirm_request", "action": {"action": "click", "target": "Send"}}
+        )
+        assert scroll.documentView().string() == "click Send"
+        session.event({"type": "stopped", "reason": "bar"})
+        assert scroll.documentView().string() == message
+        session.now += bar_macos.MIC_ERROR_SECONDS
+        session.tick()
+        session.settle()
+        assert card.isHidden() and session.frame.size.height == bar_macos.BAR_HEIGHT
+
+        # Trying again takes it away at once.
+        for event, hidden in (
+            ({"type": "mic_state", "active": False, "pending": True}, True),
+            (failed, False),
+            ({"type": "mic_state", "active": True}, True),
+        ):
+            session.event(event)
+            assert card.isHidden() is hidden
+
+    session.run(scenario)
+
+
+def test_a_long_command_stays_on_one_line_while_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.controls.begin_editing()
+        field = next(
+            part
+            for part in session.content.subviews()[1].subviews()
+            if isinstance(part, AppKit.NSTextField) and part.isEditable()
+        )
+        assert field.cell().isScrollable() and not field.cell().wraps()
 
     session.run(scenario)

@@ -345,6 +345,15 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
+            if (
+                NATIVE_CLIENT
+                and gateway.native_controls_active
+                and settings.native_mic_on_start
+                and not settings.supervised
+            ):
+                await gateway.handle_bar_command("toggle_mic")
+            else:
+                pass
         gateway.start_front()
         while True:
             message = await socket.receive()
