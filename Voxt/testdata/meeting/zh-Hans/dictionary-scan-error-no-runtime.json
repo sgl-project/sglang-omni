@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "这个版本的 Voxt 还不能运行这个模型。",
+      "warning": "这个版本的 Voxt 还不能运行这个模型",
       "error_code": "no_runtime",
       "can_start": false,
       "stop_disabled": false

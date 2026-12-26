@@ -12,6 +12,8 @@ _BAD_REQUEST_MARKERS = (
     "Unsupported language:",
     "repetition_penalty must be in (0, 2]",
     "beam_width",
+    "keyterms cannot extend a prompt",
+    "return_word_timestamps",
     "beam_search_diversity_rate",
     "beam_search_diversity_mode",
     "beam_search_length_penalty",
@@ -55,6 +57,9 @@ _BAD_REQUEST_MARKERS = (
     "Audar-TTS top_p must be in (0, 1]",
     "Audar-TTS repetition_penalty must be positive",
     "Audar-TTS reference audio must be 5-15 seconds",
+    "Fun-CosyVoice3 reference audio must be at least 45 ms",
+    "CosyVoice3 reference audio exceeds 30 seconds",
+    "supported for speech token extraction",
     "exceeds the maximum allowed length",
     "sequence exceeds max_length",
     "multimodal_train_inputs",
@@ -84,6 +89,7 @@ _BAD_REQUEST_MARKERS = (
     "YuE2 request:",
     "Magenta RT3 request:",
     "GPT-SoVITS request:",
+    "Irodori-TTS request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",
@@ -111,6 +117,17 @@ _BAD_REQUEST_PATTERNS = (
     ),
     re.compile(r"^Qwen3-TTS task_type must be one of "),
     re.compile(r"^Unsupported Qwen3-TTS CustomVoice speaker "),
+    re.compile(
+        r"^voxcpm2? (?:ref_text requires reference audio|accepts at most one reference audio)$"
+    ),
+    re.compile(r"^ref_continuation requires VoxCPM2, reference audio and ref_text$"),
+    re.compile(r"^VoxCPM min_len must be >= 0 and below max_new_tokens$"),
+    re.compile(r"^VoxCPM inference_timesteps plus one must fit in int64$"),
+    re.compile(
+        r"^VoxCPM (?:temperature|cfg_value) must be non-negative and finite in FP32$"
+    ),
+    re.compile(r"^VoxCPM prompt is too long: \d+ > \d+$"),
+    re.compile(r"^VoxCPM prompt plus max_new_tokens exceeds model context: "),
 )
 
 

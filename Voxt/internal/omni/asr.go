@@ -146,6 +146,19 @@ func (a *ASR) Spec() Spec { return a.spec.clone() }
 // the model loads while the user speaks).
 func (a *ASR) Warm() { a.rt.Warm(a.spec, a.dir, a.draft) }
 
+// Load is Warm that waits, and says why the model does not load. Another model that
+// took its place meanwhile is no failure.
+func (a *ASR) Load(ctx context.Context) error {
+	s, err := a.rt.serverFor(a.spec, a.dir, a.draft)
+	if err != nil {
+		return err
+	}
+	if err := s.load(ctx); err != nil && !s.isRetired() {
+		return err
+	}
+	return nil
+}
+
 // Hold keeps this model's server loaded until release (meeting capture).
 func (a *ASR) Hold(ctx context.Context) (func(), error) {
 	return a.rt.Hold(ctx, HoldTarget{Spec: a.spec, Dir: a.dir, Draft: a.draft})
@@ -156,26 +169,27 @@ func (a *ASR) Hold(ctx context.Context) (func(), error) {
 // prompt.
 func (a *ASR) Caps() asr.Caps {
 	context := a.spec.ASR.ContextTerms > 0
-	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
+	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context, Start: a.rt.cfg.StartTimeout}
 }
 
-// withoutSpeechOnly returns a shallow copy with Whisper's SpeechOnly gate
-// turned off when the caller explicitly disabled voice activity gating.
-// MOSS keeps its built-in SpeechOnly gate regardless, matching main.
-func (a *ASR) withoutSpeechOnly() *ASR {
-	if a.spec.Kind != kindWhisper || !a.spec.ASR.SpeechOnly {
-		return a
-	}
+// keepingSilence is a copy for a caller that explicitly disabled voice
+// activity gating (KeepSilence): Whisper's SpeechOnly and Qwen3-ASR's
+// SkipSpeechFree are off. MOSS keeps its built-in SpeechOnly gate
+// regardless, matching main.
+func (a *ASR) keepingSilence() *ASR {
 	c := *a
 	c.spec = a.spec.clone()
-	c.spec.ASR.SpeechOnly = false
+	c.spec.ASR.SkipSpeechFree = false
+	if a.spec.Kind == kindWhisper {
+		c.spec.ASR.SpeechOnly = false
+	}
 	return &c
 }
 
 // Transcribe is a Final over a whole recording.
 func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	pcm, err := filePCM(req)
 	if err != nil {
@@ -219,9 +233,6 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	if err != nil {
 		return asr.Result{}, err
 	}
-	if r.length {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "speaker diarization reached the token limit", Retryable: true}
-	}
 	// The tags are in the segments' times and speakers; a text the server
 	// could not split into segments still carries them.
 	res := asr.Result{Text: stripTags(r.text), Lang: r.language, Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}
@@ -230,6 +241,16 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Start: time.Duration(seg.Start * float64(time.Second)), End: time.Duration(seg.End * float64(time.Second)),
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
+	}
+	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+		// Timestamps and speaker labels alone, up to the budget or until the
+		// server stops the loop: MOSS counts them over sound that is not
+		// speech (a notification chime in an otherwise silent track).
+		// Nothing was said, at any length of piece.
+		return asr.Result{Duration: res.Duration, Model: res.Model, Latency: res.Latency}, nil
+	}
+	if r.length { // with what it wrote before the budget ended it
+		return res, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}
 	return res, nil
 }
@@ -298,6 +319,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	if len(chunks) > 1 {
 		known.text = "" // the text is of all the chunks: none of them is all of it
 		known.guessAutoLanguage = false
+		known.heard = false
 	}
 	var parts []string
 	firstDetected := ""
@@ -331,6 +353,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		chunks = chunks[1:]
 		start := known
 		known = prior{}
+		if t.SkipSpeechFree && !start.heard && a.speechFree(ctx, c.pcm) {
+			continue
+		}
 		requestID := nextOfflineRequestID()
 		chunkPCM := c.pcm
 		if !speechFiltered {
@@ -414,7 +439,7 @@ func (a *ASR) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, erro
 		return nil, &asr.Error{Kind: asr.KindAudio, Provider: Provider, Detail: fmt.Sprintf("audio must be 16 kHz, not %d Hz", req.SampleRate)}
 	}
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	if a.spec.ASR.SpeechOnly && a.vad != nil {
 		// Start Silero in parallel with the ASR server so live gating does not

@@ -30,7 +30,8 @@ func TestSpeechPresets(t *testing.T) {
 				t.Errorf("%s %s: %v", pr.ID, model, err)
 				continue
 			}
-			if caps := c.Caps(); caps.Stream != pr.Streams(model) || caps.File == pr.Streams(model) {
+			wantFile := !pr.Streams(model) || pr.ID == "muse"
+			if caps := c.Caps(); caps.Stream != pr.Streams(model) || caps.File != wantFile {
 				t.Errorf("%s %s: caps %+v", pr.ID, model, caps)
 			}
 			bad := "http://example.com/x"

@@ -148,14 +148,14 @@ func (a *app) checkModels() {
 		n = &core.Notification{Title: i18n.T("No models"), Body: i18n.T("To start, install a speech model, then set up a language model.")}
 	case !asrOK:
 		code = "asr"
-		n = &core.Notification{Title: i18n.T("No speech model"), Body: i18n.T("Transcribe, Translate and Rewrite need one to hear you.")}
+		n = &core.Notification{Title: i18n.T("No speech model"), Body: i18n.T("Transcribe, Translate and Ask need one to hear you.")}
 		if p, missing, ok := a.pendingSetup(local.ASR); ok { // remote_link.go: a speech service set up but for its key
 			code, link = "asr/"+p.ID+"/"+missing, linkCompleteSetup+string(local.ASR)+"/"+p.ID
 			n.Body = setupNeedsText(local.ASR, p, missing)
 		}
 	case !llmOK:
 		code, link = "llm", remotePath
-		n = &core.Notification{Title: i18n.T("No language model"), Body: i18n.T("Translate and Rewrite need one. Without it, Transcribe types the text as recognised.")}
+		n = &core.Notification{Title: i18n.T("No language model"), Body: i18n.T("Translate and Ask need one. Without it, Transcribe types the text as recognised.")}
 		if p, missing, ok := a.pendingSetup(local.LLM); ok {
 			code, link = "llm/"+p.ID+"/"+missing, linkCompleteSetup+string(local.LLM)+"/"+p.ID
 			n.Body = setupNeedsText(local.LLM, p, missing)

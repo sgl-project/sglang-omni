@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "远程服务拒绝了这个 API Key。",
+      "warning": "远程服务拒绝了这个 API Key",
       "error_code": "llm.auth",
       "can_start": false,
       "stop_disabled": false

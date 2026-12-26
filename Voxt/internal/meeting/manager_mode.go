@@ -24,10 +24,25 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
 	}
+	var chat TranslationChat
+	if mode == ModeCaptions && !m.snap.Presenting {
+		// Open the model before changing tracks so a failure leaves capture intact.
+		runCtx := m.runCtx
+		m.mu.Unlock()
+		var err error
+		chat, err = m.captionChat(runCtx)
+		if err != nil {
+			return err
+		}
+		m.mu.Lock()
+		if m.id != id || (m.state != StateRecording && m.state != StatePaused) {
+			m.mu.Unlock()
+			return ErrNoMeeting
+		}
+	}
 	old, next := m.mode.Sources(), mode.Sources()
 	if m.state == StatePaused { // nothing records: Resume starts the new mode's tracks
-		m.mode = mode
-		m.snap.Mode = mode
+		m.commitModeLocked(mode, chat)
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
@@ -56,8 +71,7 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		// starts the new mode's, as when SetMode found it paused.
 		m.dropTracksLocked(added) // lets go of mu while they stop
 		if m.id == id && m.state == StatePaused {
-			m.mode = mode
-			m.snap.Mode = mode
+			m.commitModeLocked(mode, chat)
 			s := m.snap
 			m.mu.Unlock()
 			m.notify(s)
@@ -72,8 +86,7 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		return fmt.Errorf("meeting: not active")
 	}
 	changeSpeakers := m.mode.Diarize() != mode.Diarize()
-	m.mode = mode
-	m.snap.Mode = mode
+	m.commitModeLocked(mode, chat)
 	if changeSpeakers {
 		m.switchSpeakerModeLocked()
 	}
@@ -111,6 +124,16 @@ func (m *Manager) dropTracksLocked(sources []Source) {
 		}
 		delete(m.trackFails, src)
 	}
+}
+
+// pauseTracksLocked drops the tracks for a pause and reports whether the
+// meeting still records: it lets go of mu while they stop, and an End that
+// comes meanwhile owns the meeting (Finish).
+func (m *Manager) pauseTracksLocked(id string) bool {
+	// Dropped, not only stopped: a track whose stop timed out must not write
+	// its audio from before the pause into the period Resume starts.
+	m.dropTracksLocked(m.openSourcesLocked())
+	return m.id == id && m.state == StateRecording
 }
 
 // sourcesToAdd are the sources of new that old lacks.

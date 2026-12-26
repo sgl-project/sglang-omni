@@ -36,6 +36,9 @@ class ServedModel {
 public:
   virtual ~ServedModel() = default;
   virtual void ReleaseIdleMemory();
+  // Runs once after the load: on Windows a transcription of 8 s, so a first
+  // request does not wait for MLX's CUDA kernels (NVRTC, a minute cold).
+  virtual void WarmKernels();
   // Binds one request's form fields to its samples; throws
   // std::invalid_argument for a field it does not accept.
   virtual Transcription Prepare(std::vector<float> samples,

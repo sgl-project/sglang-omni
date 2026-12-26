@@ -12,11 +12,12 @@ var taskSystemApplications = "/Applications"
 func (a *app) tasksShown() {
 	a.tasks.checkID++
 	id := a.tasks.checkID
+	model := a.prefs.Features.TaskModel
 	recheckSpace := a.tasks.setup.err == errSetupDisk
 	a.async(func() {
 		bin, err := a.harnessBinary()
 		spaceAvailable := recheckSpace && taskInstallFits(a.taskInstallDir(err), bin)
-		noKey := err == nil && a.taskKey() == ""
+		noKey := err == nil && a.taskKey(model) == ""
 		a.post(func() {
 			if a.tasks.checkID == id {
 				a.recordTaskRuntime(err, noKey)

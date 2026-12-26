@@ -152,6 +152,41 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000
+```
+
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, decodes synchronously, serves no DFlash draft, and uses the `intel_amx` attention backend. The ASR stage defaults to 4 running requests, and the engine caps the KV pool at one full 131,072-token context for each: 524,288 tokens, or 56 GiB of host RAM, where the uncapped pool would be sized from free host RAM. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts match the checkpoint's own transformers implementation, every response format and streaming work unchanged, and a 10 minute four-speaker meeting excerpt transcribes in one request.
+
+That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the encoder worker and request-build pool started after it inherit that mask, so the command above does not report ready within 10 minutes. The validation started the server in the background and widened every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+Widen only those threads: resetting every thread's mask also moves the engine's other threads onto node 0 and slows decode about tenfold.
+
 ### Ascend NPU
 
 ```bash
@@ -229,11 +264,50 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 | `response_format` | string | `json` | `json`, `verbose_json`, or `text` |
 | `temperature` | float | model default (`0.0`) | Sampling temperature. A negative value returns HTTP 422 |
 | `max_new_tokens` | int | duration scaled | Max generated tokens. With the stock config, omitted requests use `max(512, 10 * audio seconds)`; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context |
-| `prompt` | string | unset | Optional instruction override; omit to use the built-in transcribe+diarize prompt |
+| `prompt` | string | unset | Optional instruction override that replaces the built-in transcribe+diarize prompt rather than appending to it; omit to use the built-in prompt. `keyterms` still appends hotwords when `prompt` is set. See [OpenMOSS prompt recipes](https://github.com/OpenMOSS/MOSS-Transcribe-Diarize/blob/main/examples/prompts.md) for custom instructions |
+| `keyterms` | JSON string array | unset | Hotwords such as names and product terms, at most 20 of at most 30 characters each; more, or malformed JSON, returns HTTP 400. Repeated `keyterms[]` fields, which the OpenAI SDK sends for `extra_body={"keyterms": [...]}`, work too; a request may not send both forms. The server appends them to the instruction (`prompt`, or the built-in one) as `热词提示：a, b` when the instruction has Chinese characters, otherwise ` Hotwords: a, b`. `json` and `verbose_json` responses then report `applied_keyterms`, the number of terms applied |
 
 `verbose_json` parses the model markup into OpenAI-style `segments` with
 `start`, `end`, and speaker-prefixed `text` (for example `[S01]...`).
 `json` / `text` return the full transcript string without segment parsing.
+
+Pass hotwords with `keyterms`:
+
+```bash
+curl -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F model=OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  -F file=@docs/_static/audio/gaokao-listening.wav \
+  -F response_format=verbose_json \
+  -F 'keyterms=["David", "photosynthesis"]'
+```
+
+```python
+import json
+import requests
+
+hotwords = ["David", "photosynthesis"]
+
+with open("docs/_static/audio/gaokao-listening.wav", "rb") as f:
+    resp = requests.post(
+        "http://localhost:8000/v1/audio/transcriptions",
+        data={
+            "model": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
+            "response_format": "verbose_json",
+            "keyterms": json.dumps(hotwords),
+        },
+        files={"file": ("gaokao-listening.wav", f, "audio/wav")},
+        timeout=300,
+    )
+
+resp.raise_for_status()
+payload = resp.json()
+print("applied_keyterms:", payload.get("applied_keyterms"))
+print(payload["text"])
+for segment in payload.get("segments", []):
+    print(
+        f"[{segment['start']:.2f}-{segment['end']:.2f}] {segment['text']}"
+    )
+```
 
 ### Speculative Decoding
 
@@ -268,7 +342,7 @@ The notes below apply to both drafts:
 - **Sampling.** `repetition_penalty` applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every `movies800times` clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with `frequency_penalty`, `presence_penalty` or `min_p` are rejected, because the draft worker applies those penalties once per verify block and drops `min_p`. Logprobs come from the verify rows, computed as decoding without the draft computes them.
 - **Scheduling.** By default each verify round overlaps with host work (speculative overlap), and the scheduler processes every prefill's result before it chooses the next batch, so a new request's first token does not wait for the verify round launched after its prefill. Decode rounds still overlap. Add `--asr.factory.enable_async_decode false` to run the synchronous verify loop instead; plain fallback always runs it. `--asr.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and 0 never drains. It applies only with the draft and overlap; otherwise the scheduler ignores it without a warning. On one H200 with the DFlash draft on streamed `movies800times`, the default ran at 1.10x to 1.17x the synchronous verify loop's throughput from 1 to 32 requests, with first output p95 0.0 to 1.2 ms later than synchronous and 3.7 to 3.9 ms earlier than the server without a draft at 16 requests. Overlap without the drain (N = 0) had up to 4% more throughput, but its first output p95 was 2.8 to 3.0 ms later than the default at 16 requests. Async prefill stays off under the draft. Setting `enable_mixed_chunk` is rejected.
 
-Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (`python -m benchmarks.eval.speculative_sweep`). Each draft ran on its own GPU of one node, against its own server without a draft. `movies800times` is the mean of 3 passes per load and `aishell4_long` one pass over its first 8 recordings (`--max-samples 8`):
+Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (`python -m benchmarks ab`). Each draft ran on its own GPU of one node, against its own server without a draft. `movies800times` is the mean of 3 passes per load and `aishell4_long` one pass over its first 8 recordings (`--max-samples 8`):
 
 | Dataset | Draft | Scheduling | Concurrency 1 | 4 | 16 | 64 |
 |---|---|---|---:|---:|---:|---:|

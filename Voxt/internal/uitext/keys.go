@@ -29,6 +29,32 @@ func HotkeyTextFor(translator *i18n.Translator, keys string) string {
 	if err != nil {
 		return strings.TrimSpace(keys)
 	}
+	parts := hotkeyParts(translator, c)
+	// Glyphs run together, and a key's name follows them (⌃⌥⇧⌘V,
+	// ⌥Space, as macOS writes them); other words keep a space around them
+	// (fn F5, Right ⌘, ⌥ Mouse button 4).
+	var b strings.Builder
+	for i, p := range parts {
+		key := i == len(parts)-1 && c.Key != "" && !c.Mouse()
+		if i > 0 && (len([]rune(p)) > 1 && !key || len([]rune(parts[i-1])) > 1) {
+			b.WriteString(" ")
+		}
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
+// HotkeyParts are a shortcut's keys one by one, a side with its key
+// (Right ⌥), the modifiers in macOS's order.
+func HotkeyParts(keys string) []string {
+	c, err := hotkey.Parse(keys)
+	if err != nil {
+		return strings.Fields(keys)
+	}
+	return hotkeyParts(i18n.CurrentTranslator(), c)
+}
+
+func hotkeyParts(translator *i18n.Translator, c hotkey.Chord) []string {
 	glyph := map[string]string{proto.ModControl: "⌃", proto.ModOption: "⌥", proto.ModShift: "⇧", proto.ModCommand: "⌘"}
 	if runtime.GOOS == "windows" {
 		glyph = map[string]string{proto.ModControl: "Ctrl", proto.ModOption: "Alt", proto.ModShift: "Shift", proto.ModCommand: "Win"}
@@ -54,18 +80,7 @@ func HotkeyTextFor(translator *i18n.Translator, keys string) string {
 	if c.Key != "" {
 		parts = append(parts, keyGlyphFor(translator, c.Key))
 	}
-	// Glyphs run together, and a key's name follows them (⌃⌥⇧⌘V,
-	// ⌥Space, as macOS writes them); other words keep a space around them
-	// (fn F5, Right ⌘, ⌥ Mouse button 4).
-	var b strings.Builder
-	for i, p := range parts {
-		key := i == len(parts)-1 && c.Key != "" && !c.Mouse()
-		if i > 0 && (len([]rune(p)) > 1 && !key || len([]rune(parts[i-1])) > 1) {
-			b.WriteString(" ")
-		}
-		b.WriteString(p)
-	}
-	return b.String()
+	return parts
 }
 
 // keyGlyphFor is a key as macOS shows it; the keys whose glyphs few people
@@ -222,7 +237,7 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Translate:
 		return translator.T("Translate")
 	case hotkey.Rewrite:
-		return translator.T("Rewrite")
+		return translator.X("voice feature", "Ask")
 	case hotkey.PasteLast:
 		return translator.T("Paste the last result")
 	case hotkey.CancelID:
@@ -231,6 +246,8 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 		return translator.T("Notes")
 	case hotkey.Task:
 		return translator.T("Tasks")
+	case hotkey.SGLive:
+		return "SGLive"
 	case hotkey.Meeting:
 		return translator.T("Meetings")
 	}

@@ -643,6 +643,30 @@ class ComponentGraphConfig(BaseModel):
             }
         )
 
+    def apply_session(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
+        """Merge a realtime session's update; a session sets only the options a node's component lists in session_fields."""
+        explicit = update.get("nodes") or {}
+        if not isinstance(explicit, dict):
+            raise ValueError("nodes must map node names to options")
+        else:
+            pass
+        kinds = {node.name: node.component.kind for node in self.nodes}
+        for name, options in explicit.items():
+            if name not in kinds:
+                raise ValueError(f"unknown node {name!r}")
+            elif not isinstance(options, dict):
+                raise ValueError(f"options of node {name!r} must be an object")
+            else:
+                allowed = COMPONENTS.kind(kinds[name]).config_cls.session_fields
+                refused = sorted(set(options) - allowed)
+                if refused:
+                    raise ValueError(
+                        f"a session cannot set {refused} of node {name!r}; it may set {sorted(allowed)}"
+                    )
+                else:
+                    pass
+        return self.apply(update)
+
     def standard_options(
         self, update: Mapping[str, object]
     ) -> list[tuple[str, dict[str, object]]]:
@@ -712,6 +736,7 @@ class ComponentGraphConfig(BaseModel):
             unit_ms=unit_ms,
             controls=controls,
             hot_settings=hot_settings,
+            settings_check=self.apply_session,
             sampling_parameters=(
                 tuple(SAMPLING_FIELDS) if "sampling" in hot_settings else ()
             ),

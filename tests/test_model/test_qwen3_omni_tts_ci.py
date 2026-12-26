@@ -20,13 +20,13 @@ import pytest
 import requests
 
 from benchmarks.dataset.prepare import DATASETS, download_dataset
-from benchmarks.eval.benchmark_omni_seedtts import (
-    OmniSeedttsBenchmarkConfig,
-    run_omni_seedtts_benchmark,
-)
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.omni_seedtts import (
+    OmniSeedttsBenchmarkConfig,
+    run_omni_seedtts_benchmark,
+)
 from tests.test_model.omni_ci_config import OmniCiModelPreset
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,
@@ -122,7 +122,7 @@ def run_wer_transcribe(
     device: str = "cuda:0",
 ) -> dict:
     """Transcribe saved audio and compute WER via Qwen3-ASR router."""
-    from benchmarks.eval.benchmark_omni_seedtts import (
+    from benchmarks.tasks.omni_seedtts import (
         OmniSeedttsBenchmarkConfig,
         evaluate_generated_audio,
     )
@@ -164,25 +164,23 @@ def run_wer_transcribe(
 
 
 def run_similarity(
-    omni_ci_model: OmniCiModelPreset,
-    meta: str,
     output_dir: str,
     checkpoint_path: str | None,
     *,
     device: str = "cuda:0",
 ) -> dict:
     """Compute SeedTTS speaker similarity in CI (mirrors WER subprocess pattern)."""
+    # note (wilsonzheng0327): the dataset and model come from the speed_results.json this pass saved.
     cmd = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_seedtts",
-        "--similarity-only",
-        "--meta",
-        meta,
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        omni_ci_model.name,
+        "--benchmark",
+        "omni/seedtts-en",
+        "--metrics",
+        "similarity",
         "--device",
         device,
     ]
@@ -246,20 +244,17 @@ def assert_similarity_results(
         checks.assert_all()
 
 
-def run_utmos(
-    omni_ci_model: OmniCiModelPreset, output_dir: str, *, device: str = "cuda:0"
-) -> dict:
+def run_utmos(output_dir: str, *, device: str = "cuda:0") -> dict:
     cmd = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_seedtts",
-        "--utmos-only",
-        "--meta",
-        DATASETS["seedtts-50"],
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        omni_ci_model.name,
+        "--benchmark",
+        "omni/seedtts-en",
+        "--metrics",
+        "utmos",
         "--device",
         device,
     ]
@@ -492,16 +487,10 @@ def test_voice_cloning_wer(
 def test_voice_cloning_similarity(
     omni_ci_model: OmniCiModelPreset,
     wer_audio_dir: str,
-    dataset_repo: str,
     similarity_checkpoint: str | None,
 ) -> None:
     """Score saved audio; Qwen3-Omni's similarity gate remains disabled by #483."""
-    results = run_similarity(
-        omni_ci_model,
-        dataset_repo,
-        wer_audio_dir,
-        similarity_checkpoint,
-    )
+    results = run_similarity(wer_audio_dir, similarity_checkpoint)
     summary = results.get("summary", {})
     thresholds = omni_ci_model.thresholds["tts"]
     checks = MetricCheckCollector(f"{omni_ci_model.name} speaker similarity structure")
@@ -527,7 +516,7 @@ def test_voice_cloning_similarity(
 def test_voice_cloning_utmos(
     omni_ci_model: OmniCiModelPreset, wer_audio_dir: str
 ) -> None:
-    results = run_utmos(omni_ci_model, wer_audio_dir)
+    results = run_utmos(wer_audio_dir)
     thresholds = omni_ci_model.thresholds["tts"]
     checks = MetricCheckCollector(f"{omni_ci_model.name} voice-cloning UTMOS")
     assert_utmos_results(

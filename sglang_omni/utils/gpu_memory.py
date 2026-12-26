@@ -431,5 +431,5 @@ def decode_nvml_string(value: str | bytes) -> str:
 def shutdown_nvml(pynvml: ModuleType) -> None:
     try:
         pynvml.nvmlShutdown()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"NVML shutdown failed: {exc}")
