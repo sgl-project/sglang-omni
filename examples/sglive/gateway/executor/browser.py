@@ -71,9 +71,9 @@ PAGE_KEYS = {
 }
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
-EDITS_TEXT = (
-    "(window === top || document.hasFocus()) && "
-    "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))"
+EDITS_TEXT_OR_FRAME = (
+    "(e=>e?.matches('iframe,frame')?e:"
+    "!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))"
     f"(({INNERMOST_JS})([]))"
 )
 # The kind of the field that has the focus, and the order of day and month in the dates the browser shows.
@@ -181,14 +181,22 @@ async def page_move(page: Page, shortcut: str) -> str | None:
     if not move or "arrow" not in name:
         return move
     else:
-        try:
-            async with asyncio.timeout(1):
-                editing = await asyncio.gather(
-                    *(frame.evaluate(EDITS_TEXT) for frame in page.frames)
-                )
-        except TimeoutError:
-            raise PlaywrightError("The frame did not answer") from None
-        return None if any(editing) else move
+        frame = page.main_frame
+    try:
+        async with asyncio.timeout(1):
+            while frame is not None:
+                handle = await frame.evaluate_handle(EDITS_TEXT_OR_FRAME)
+                try:
+                    element = handle.as_element()
+                    if element is None:
+                        return None if await handle.json_value() else move
+                    else:
+                        frame = await element.content_frame()
+                finally:
+                    await handle.dispose()
+    except TimeoutError:
+        raise PlaywrightError("The frame did not answer") from None
+    raise PlaywrightError("The focused frame is no longer available")
 
 
 async def has_page(page: Page, move: str) -> bool:
