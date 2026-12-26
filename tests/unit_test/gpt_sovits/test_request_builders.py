@@ -19,6 +19,7 @@ from sglang_omni.models.gpt_sovits.config import GPTSoVITSPipelineConfig
 from sglang_omni.models.gpt_sovits.encoders.reference import (
     ReferenceEncoder,
     ReferenceFeatures,
+    normalize_timbre_audio,
 )
 from sglang_omni.models.gpt_sovits.frontend.text_frontend import (
     FrontendLanguage,
@@ -411,6 +412,39 @@ class RecordingReferenceEncoder:
             speaker_embedding=torch.zeros(1, 20480),
             reference_mel=self.reference_mel,
         )
+
+
+@pytest.mark.parametrize("boost", [False, True])
+def test_reference_gain_preserves_silence_normal_speech_and_peak_limit(
+    boost: bool,
+) -> None:
+    for level in (0.0, 0.1, 0.75, 1.5):
+        audio = torch.tensor([[level, -level]])
+        actual = normalize_timbre_audio(audio, boost_quiet=boost)
+        torch.testing.assert_close(actual, audio.clamp(-1, 1))
+
+
+def test_quiet_timbre_gain_is_bounded_and_does_not_modify_input() -> None:
+    audio = torch.zeros(1, 16000)
+    audio[0, 0] = 0.4
+    before = audio.clone()
+    torch.testing.assert_close(normalize_timbre_audio(audio, boost_quiet=False), before)
+    torch.testing.assert_close(
+        normalize_timbre_audio(audio, boost_quiet=True), before / 0.4
+    )
+    torch.testing.assert_close(audio, before)
+    quiet = audio * 0.01
+    torch.testing.assert_close(
+        normalize_timbre_audio(quiet, boost_quiet=True), quiet * 4
+    )
+
+
+@pytest.mark.parametrize("level,gain", [(0.031, 4.0), (0.032, 1.0)])
+def test_timbre_gain_uses_reference_power(level: float, gain: float) -> None:
+    audio = torch.tensor([[level, -level]])
+    torch.testing.assert_close(
+        normalize_timbre_audio(audio, boost_quiet=True), audio * gain
+    )
 
 
 def test_only_hubert_gets_ten_milliseconds_of_reference_padding() -> None:
