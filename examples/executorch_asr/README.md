@@ -34,14 +34,22 @@ python replay.py programs/moss-transcribe-diarize
 
 Close other programs that use the GPU first. Each run takes about two minutes and prints a table to paste into the pull request.
 
+If importing or loading fails, check two things that testers ran into: the Python of a Conda environment brings its own, often older `libstdc++`, which the environment above avoids, and WSL2 must use the driver from Windows, not Ubuntu's `libnvidia-compute` package.
+
 ### What it measures
 
 `replay.py` plays 56 English, Chinese and mixed clips of 2 to 77 seconds as if someone were dictating them, or all 448 with `--every 1`. After every second of new audio it transcribes everything heard so far, which is the preview that the user sees. When the clip ends, it asks for the final text.
 
-- **Final latency** is the time from the end of the clip to the last token of the final text. If a preview is still running when the clip ends, the rest of it counts too.
+- **Final latency** is the time from the end of the clip to the last token of the final text. If a preview is still running when the clip ends, it stops after the current decoding round, and that wait counts too.
 - **The preview speeds up the final text.** Audio that has not changed keeps its encoder output and its rows in the decoder's cache, and the preview's tokens are checked all at once instead of being generated again. The final text is still what the model says about the whole clip.
 - **Without previews** is the time for the whole clip from scratch, measured right after it.
 - **The clips play 8 times faster than they were spoken**, to save time. Only the pauses between previews become shorter. A preview still takes as much of the clip as it would at normal speed, so a slow GPU does not fall behind more than it would in real use. `--speed 1` plays them at normal speed.
+
+### Fixed lengths
+
+A CUDA graph starts all kernels of a program at once, but only if the program always gets inputs of the same length. So the prefill and the encoder also exist for a few fixed lengths, and a shorter input is filled up to the next one. That saves about 1 ms per call on an H100 and costs the work on the filler, which a slow GPU feels more. Therefore the scripts time both kinds while they load and use a fixed length only where it is faster on your GPU. The Qwen3-ASR encoder for a single window needs no filler, so it always uses its graph. The last line that `replay.py` prints says how often that was the case. `--no-fixed-lengths` turns them off, so that you can compare.
+
+### Times from scratch
 
 `benchmark.py` takes the same folder. It times only transcription from scratch, three times for each of the 448 clips, and splits it into encoder, prefill and decoding.
 
@@ -61,7 +69,7 @@ hf download XXXXRT/executorch-asr-cuda --include "windows/*" --local-dir program
 python replay.py programs/windows/qwen3-asr-0.6b
 ```
 
-With ExecuTorch 1.6 the programs crashed on Windows while they loaded, because of the CUDA graph that starts the kernels of a draft round together. Version 1.7 should have fixed that, but nobody has confirmed it on Windows yet. If it still crashes, add `--no-cuda-graph`, which makes decoding slower, and please report it.
+With ExecuTorch 1.6 the programs crashed on Windows while they loaded a CUDA graph. Version 1.7 fixed that, which testers confirmed on RTX 30, RTX 40 and RTX 50 cards. At the end it prints `Failed to remove temporary shared library`, which does no harm.
 
 ## Export the programs
 

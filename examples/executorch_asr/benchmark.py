@@ -30,6 +30,8 @@ from transformers.audio_utils import mel_filter_bank
 SAMPLE_RATE = 16000
 MAX_PROPOSED_TOKENS = 32
 GUESS_SEARCH_TOKENS = 16
+PREFILL_STEP_ROWS = 32
+SHORT_ENCODER_STEP_FRAMES = 40
 CORPUS = "XXXXRT/qwen3-asr-test-corpus"
 CORPUS_REVISION = "f9feac766b68130358bc889d97d61cfb58fa3702"
 LENGTH_BUCKETS_SECONDS = ((0, 5), (5, 10), (10, 20), (20, 32), (32, 100))
@@ -62,13 +64,18 @@ class Transcription:
 class ThinnedWindow:
     """What MossShortEncoder needs to know about a 30 s window, by where its silence starts."""
 
+    encoder: Method
+    is_fixed: bool
+    dense_frames: int
     samples: int
     sources: torch.Tensor
     positions: torch.Tensor
     log_counts: torch.Tensor
 
     @classmethod
-    def with_silence_after(cls, dense_frames: int) -> "ThinnedWindow":
+    def with_silence_after(
+        cls, dense_frames: int, encoder: Method, is_fixed: bool = False
+    ) -> "ThinnedWindow":
         """Keep the first dense_frames of 1500 frames and one of every eight after them."""
         starts = [*range(dense_frames), *range(dense_frames, 1500, 8)]
         ends = [*starts[1:], 1500]
@@ -77,11 +84,22 @@ class ThinnedWindow:
         # note (XXXXRT): silence differs from frame to frame only in its position, so 40 frames of it are enough.
         computed_frames = dense_frames + 40
         return cls(
+            encoder=encoder,
+            is_fixed=is_fixed,
+            dense_frames=dense_frames,
             samples=computed_frames * 320,
             sources=torch.tensor(positions).clamp(max=computed_frames - 2).cuda(),
             positions=torch.tensor(positions).cuda(),
             log_counts=torch.tensor(log_counts, dtype=torch.bfloat16).cuda(),
         )
+
+
+@dataclass(kw_only=True)
+class FixedPrefill:
+    """A prefill for one number of rows, whose kernels a CUDA graph starts together."""
+
+    rows: int
+    method: Method
 
 
 class Guesses:
@@ -151,17 +169,31 @@ def load_windows_backend() -> None:
 class Recognizer:
     """Greedy transcription with the encode, prefill and round programs of one exported folder."""
 
-    def __init__(self, folder: Path, uses_cuda_graph: bool = True) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        uses_cuda_graph: bool = True,
+        uses_fixed_lengths: bool = True,
+    ) -> None:
         settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
         self.is_moss = settings["model"] == "moss-transcribe-diarize"
         self.cache_length: int = settings["cache_length"]
         self.encoder_windows: int = settings["encoder_windows"]
         if sys.platform == "win32":
             load_windows_backend()
+        # note (XXXXRT): only a CUDA graph makes a fixed length faster than the exact one. Older programs have no fixed lengths.
+        fixed_rows: list[int] = []
+        fixed_frames: list[int] = []
+        if uses_cuda_graph and uses_fixed_lengths:
+            fixed_rows = settings.get("fixed_rows", [])
+            fixed_frames = settings.get("fixed_frames", [])
+        graph_methods = ["round", *(["encode_one"] if fixed_rows else [])]
+        graph_methods += [f"prefill_{rows}" for rows in fixed_rows]
+        graph_methods += [f"encode_short_{frames}" for frames in fixed_frames]
         runtime = Runtime.get()
         options: list[dict[str, bool | str]] = [{"weight_sharing_across_methods": True}]
         if uses_cuda_graph:
-            options.append({"enable_cuda_graph_for_method": "round"})
+            options.append({"enable_cuda_graph_for_method": ",".join(graph_methods)})
         for option in options:
             runtime.backend_registry.set_option("CudaBackend", option)
         # note (XXXXRT): a method does not keep the program it came from alive.
@@ -172,16 +204,24 @@ class Recognizer:
             for name in ("encoder", "decoder")
         ]
         self.encoder = self.programs[0].load_method("encode")
-        # note (XXXXRT): programs exported before encode_short was added do not have this setting.
-        self.short_rows: int = settings.get("short_rows", 0)
-        if self.short_rows:
-            self.short_encoder = self.programs[0].load_method("encode_short")
-            self.thinned_windows = {
-                dense_frames: ThinnedWindow.with_silence_after(dense_frames)
-                for dense_frames in range(40, 4 * self.short_rows + 52, 40)
-            }
+        self.one_window_encoder = self.encoder
+        if fixed_rows:
+            self.one_window_encoder = self.programs[0].load_method("encode_one")
         self.prefill = self.programs[1].load_method("prefill")
         self.round = self.programs[1].load_method("round")
+        self.positions = torch.arange(self.cache_length, device="cuda")
+        # note (XXXXRT): the programs expect 16-byte aligned inputs, so each position is stored twice.
+        self.aligned_positions = self.positions.repeat_interleave(2)
+        self.fixed_prefills: dict[int, FixedPrefill] = {}
+        self.fixed_output_rows = 0
+        if fixed_rows:
+            self.fixed_output_rows = settings["fixed_output_rows"]
+            self.choose_prefills(fixed_rows, settings["hidden_size"])
+        # note (XXXXRT): programs exported before encode_short was added do not have this setting.
+        self.short_rows: int = settings.get("short_rows", 0)
+        self.thinned_windows: dict[int, ThinnedWindow] = {}
+        if self.short_rows:
+            self.choose_thinned_windows(fixed_frames)
 
         self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
         self.stop_token_ids = {
@@ -199,9 +239,78 @@ class Recognizer:
         )
         self.log_mel = LogMel(80 if self.is_moss else 128)
         self.forget()
-        self.positions = torch.arange(self.cache_length, device="cuda")
-        # note (XXXXRT): the programs expect 16-byte aligned inputs, so each position is stored twice.
-        self.aligned_positions = self.positions.repeat_interleave(2)
+
+    def choose_prefills(self, fixed_rows: list[int], hidden_size: int) -> None:
+        """Find the numbers of rows for which this GPU runs a fixed length faster than the exact one."""
+        longest = fixed_rows[-1]
+        token_ids = torch.zeros(1, longest, dtype=torch.long, device="cuda")
+        audio = torch.zeros(longest, hidden_size, dtype=torch.bfloat16, device="cuda")
+        audio_rows = torch.full((longest,), -1, device="cuda")
+
+        def shortest_ms(method: Method, rows: int, output_rows: int) -> float:
+            return self.shortest_ms(
+                method,
+                token_ids[:, :rows],
+                audio[:rows],
+                audio_rows[:rows],
+                self.positions[:rows],
+                self.positions[:output_rows],
+            )
+
+        steps = range(PREFILL_STEP_ROWS, longest + 1, PREFILL_STEP_ROWS)
+        # note (XXXXRT): twice, because an idle GPU needs some work before it runs at full speed.
+        for _ in range(2):
+            exact_ms = {rows: shortest_ms(self.prefill, rows, 1) for rows in steps}
+        shorter = 0
+        for fixed in fixed_rows:
+            method = self.programs[1].load_method(f"prefill_{fixed}")
+            fixed_ms = shortest_ms(method, fixed, self.fixed_output_rows)
+            for rows in range(
+                shorter + PREFILL_STEP_ROWS, fixed + 1, PREFILL_STEP_ROWS
+            ):
+                if fixed_ms < exact_ms[rows]:
+                    self.fixed_prefills[rows] = FixedPrefill(rows=fixed, method=method)
+            shorter = fixed
+
+    def choose_thinned_windows(self, fixed_frames: list[int]) -> None:
+        """Find the fastest encoder on this GPU for every place where the silence of a window can start."""
+        fixed_windows = [
+            ThinnedWindow.with_silence_after(
+                frames, self.programs[0].load_method(f"encode_short_{frames}"), True
+            )
+            for frames in fixed_frames
+        ]
+        fixed_ms = [self.window_ms(window) for window in fixed_windows]
+        encoder = self.programs[0].load_method("encode_short")
+        step = SHORT_ENCODER_STEP_FRAMES
+        for frames in range(step, 4 * self.short_rows + 12 + step, step):
+            window = ThinnedWindow.with_silence_after(frames, encoder)
+            longer = [i for i, x in enumerate(fixed_frames) if x >= frames]
+            if longer and fixed_ms[longer[0]] < self.window_ms(window):
+                window = fixed_windows[longer[0]]
+            self.thinned_windows[frames] = window
+
+    def window_ms(self, window: ThinnedWindow) -> float:
+        mel_frames = window.samples // 160
+        return self.shortest_ms(
+            window.encoder,
+            torch.zeros(1, 80, mel_frames, dtype=torch.bfloat16, device="cuda"),
+            window.sources,
+            window.positions,
+            window.log_counts,
+            self.positions[: window.dense_frames - 12],
+        )
+
+    def shortest_ms(self, method: Method, *inputs: torch.Tensor) -> float:
+        """The shortest of six calls; a CUDA graph is ready after the third."""
+        calls_ms = []
+        for _ in range(6):
+            torch.cuda.synchronize()
+            started = time.perf_counter()
+            self.run(method, *inputs)
+            torch.cuda.synchronize()
+            calls_ms.append(1e3 * (time.perf_counter() - started))
+        return min(calls_ms)
 
     def forget(self) -> None:
         """Reuse nothing of the previous recording."""
@@ -215,24 +324,31 @@ class Recognizer:
         """Run a program; its next call reuses the memory of the output."""
         return method.execute(list(inputs), clone_outputs=False)[0]
 
+    def encode_windows(self, *inputs: torch.Tensor) -> torch.Tensor:
+        is_one = len(inputs[0]) == 1
+        return self.run(self.one_window_encoder if is_one else self.encoder, *inputs)
+
     def last_moss_window(self, samples: torch.Tensor) -> torch.Tensor:
         """Audio rows of the last 30 s window, whose silence is left out where that is faster."""
         rows = max(2, -(-len(samples) // 1280))
         if rows > self.short_rows:
             padded = F.pad(samples, (0, 30 * SAMPLE_RATE - len(samples)))
-            return self.run(self.encoder, self.log_mel(padded[None]))[:rows]
+            return self.encode_windows(self.log_mel(padded[None]))[:rows]
         audio_frames = 4 * rows
+        step = SHORT_ENCODER_STEP_FRAMES
         # note (XXXXRT): at least 12 frames, 0.24 s, of the silence are kept in full.
-        window = self.thinned_windows[-(-(audio_frames + 12) // 40) * 40]
+        window = self.thinned_windows[-(-(audio_frames + 12) // step) * step]
+        if window.is_fixed:
+            audio_frames = window.dense_frames - 12
         padded = F.pad(samples, (0, window.samples - len(samples)))
         return self.run(
-            self.short_encoder,
+            window.encoder,
             self.log_mel(padded[None]),
             window.sources,
             window.positions,
             window.log_counts,
             self.positions[:audio_frames],
-        )
+        )[:rows]
 
     def encode_moss(self, samples: torch.Tensor) -> tuple[torch.Tensor, int]:
         """Audio rows of a recording, and how many of them the previous recording had too."""
@@ -242,7 +358,7 @@ class Recognizer:
         held = self.hold(windows)
         for first in range(held, whole, self.encoder_windows):
             mel = self.log_mel(windows[first : first + self.encoder_windows])
-            self.held_audio.append(self.run(self.encoder, mel).clone())
+            self.held_audio.append(self.encode_windows(mel).clone())
         last = self.last_moss_window(samples[whole * size :])
         return torch.cat((*self.held_audio, last)), held * 375
 
@@ -261,8 +377,7 @@ class Recognizer:
         if last_frames:
             row_counts[-1] = last_rows
         encoded = [
-            self.run(
-                self.encoder,
+            self.encode_windows(
                 mel[first : first + self.encoder_windows].clone(),
                 row_counts[first : first + self.encoder_windows].clone(),
             ).clone()
@@ -307,21 +422,52 @@ class Recognizer:
     ) -> list[int]:
         """Store token_ids from position start on and return the token after each of the last outputs ones."""
         end = len(token_ids)
-        inputs = torch.tensor([token_ids, audio_rows]).cuda()
+        first_output = end - outputs
+        fixed = self.fixed_prefills.get(
+            -(-end // PREFILL_STEP_ROWS) * PREFILL_STEP_ROWS
+        )
+        if (
+            fixed is None
+            or outputs > self.fixed_output_rows
+            or start + fixed.rows > self.cache_length
+        ):
+            inputs = torch.tensor([token_ids, audio_rows]).cuda()
+            return self.run(
+                self.prefill,
+                inputs[:1].contiguous(),
+                audio,
+                inputs[1].clone(),
+                self.positions[start : start + end].clone(),
+                self.positions[first_output:end].clone(),
+            ).tolist()
+        # note (XXXXRT): the rows after the end are filler, which later calls overwrite before anything reads it.
+        filler = fixed.rows - end
+        first_audio = next((row for row in audio_rows if row >= 0), 0)
+        moved_rows = [row - first_audio if row >= 0 else -1 for row in audio_rows]
+        inputs = torch.tensor(
+            [token_ids + [0] * filler, moved_rows + [-1] * filler]
+        ).cuda()
+        audio = audio[first_audio : first_audio + fixed.rows]
+        output_rows = self.positions[
+            first_output : first_output + self.fixed_output_rows
+        ]
         return self.run(
-            self.prefill,
+            fixed.method,
             inputs[:1].contiguous(),
-            audio,
+            F.pad(audio, (0, 0, 0, fixed.rows - len(audio))),
             inputs[1].clone(),
-            self.positions[start : start + end].clone(),
-            self.positions[end - outputs : end].clone(),
-        ).tolist()
+            self.positions[start : start + fixed.rows].clone(),
+            output_rows.clamp(max=fixed.rows - 1),
+        ).tolist()[:outputs]
 
     @torch.no_grad()
     def transcribe(
-        self, samples: np.ndarray, guess: Sequence[int] = ()
+        self,
+        samples: np.ndarray,
+        guess: Sequence[int] = (),
+        time_limit_ms: float = math.inf,
     ) -> Transcription:
-        """Transcribe a recording; guess holds the tokens of an earlier transcription of its beginning."""
+        """Transcribe a recording, or as much of it as the time limit allows; guess holds the tokens of an earlier transcription of its beginning."""
         started = time.perf_counter()
         waveform = torch.from_numpy(samples).cuda()
         encode = self.encode_moss if self.is_moss else self.encode_qwen
@@ -348,6 +494,8 @@ class Recognizer:
         limit = min(expected, self.cache_length - prompt_length - 9)
         rounds = 0
         while tokens[-1] not in self.stop_token_ids and len(tokens) < limit:
+            if 1e3 * (time.perf_counter() - started) > time_limit_ms:
+                break
             position = prompt_length + len(tokens) - 1
             proposed = guesses.propose(tokens, self.cache_length - position - 1)
             if proposed:

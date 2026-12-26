@@ -51,7 +51,11 @@ CACHE_LENGTH = 2048
 MAX_WINDOWS = 2
 MAX_AUDIO_ROWS = 1500
 # note (XXXXRT): 18 s, above which leaving out silence made the encoder slower on an H100.
-MAX_SHORT_ROWS = 225
+MAX_SHORT_ROWS = 227
+# note (XXXXRT): lengths that also get a program of their own, because a CUDA graph needs fixed ones.
+FIXED_ROWS = (128, 256)
+FIXED_OUTPUT_ROWS = 64
+FIXED_FRAMES = (240, 480, 920)
 # note (XXXXRT): a kernel on an RTX 30, 40 or 50 has 99 KiB of shared memory, less than on an H100.
 RTX_SHARED_MEMORY_BYTES = 101376
 
@@ -245,6 +249,25 @@ def export_short_encoder(encoder: MossEncoder) -> ExportedProgram:
     )
 
 
+def export_fixed_short_encoder(
+    encoder: MossEncoder, dense_frames: int
+) -> ExportedProgram:
+    kept = dense_frames + len(range(dense_frames, 1500, 8))
+    numbers = torch.arange(kept, device="cuda")
+    mel_frames = 2 * dense_frames + 80
+    return export(
+        MossShortEncoder(encoder),
+        (
+            torch.zeros(1, 80, mel_frames, dtype=torch.bfloat16, device="cuda"),
+            numbers.clamp(max=dense_frames),
+            numbers.clone(),
+            torch.zeros(kept, dtype=torch.bfloat16, device="cuda"),
+            numbers[: dense_frames - 12].clone(),
+        ),
+        strict=True,
+    )
+
+
 @torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -274,16 +297,20 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     tokenizer = Qwen2TokenizerFast.from_pretrained(checkpoint)
     tokenizer.backend_tokenizer.save(str(output / "tokenizer.json"))
+    encoder, decoder = load_checkpoint(checkpoint, CACHE_LENGTH)
+    hidden_size = decoder.embed_tokens.embedding_dim
     settings = {
         "model": arguments.model,
         "cache_length": CACHE_LENGTH,
         "encoder_windows": MAX_WINDOWS,
+        "hidden_size": hidden_size,
+        "fixed_rows": FIXED_ROWS,
+        "fixed_output_rows": FIXED_OUTPUT_ROWS,
     }
-    if arguments.model == "moss-transcribe-diarize":
-        settings["short_rows"] = MAX_SHORT_ROWS
+    if isinstance(encoder, MossEncoder):
+        settings |= {"short_rows": MAX_SHORT_ROWS, "fixed_frames": FIXED_FRAMES}
     (output / "settings.json").write_text(json.dumps(settings))
 
-    encoder, decoder = load_checkpoint(checkpoint, CACHE_LENGTH)
     encoder.cuda()
     windows = Dim("windows", min=1, max=MAX_WINDOWS)
     if isinstance(encoder, QwenEncoder):
@@ -299,9 +326,16 @@ def main() -> None:
         dynamic_shapes=tuple({0: windows} for _ in encoder_inputs),
         strict=True,
     )
-    encoder_programs = {"encode": encode}
+    one_window = tuple(x[:1].clone() for x in encoder_inputs)
+    encoder_programs = {
+        "encode": encode,
+        "encode_one": export(encoder, one_window, strict=True),
+    }
     if isinstance(encoder, MossEncoder):
         encoder_programs["encode_short"] = export_short_encoder(encoder)
+        for frames in FIXED_FRAMES:
+            program = export_fixed_short_encoder(encoder, frames)
+            encoder_programs[f"encode_short_{frames}"] = program
     # note (XXXXRT): Triton only has a kernel for two-dimensional convolutions.
     encoder_programs = {
         name: program.run_decompositions(
@@ -320,7 +354,6 @@ def main() -> None:
     rows = Dim("rows", min=2, max=CACHE_LENGTH - 1)
     audio_rows = Dim("audio_rows", min=2, max=MAX_AUDIO_ROWS)
     output_rows = Dim("output_rows", min=1, max=CACHE_LENGTH - 1)
-    hidden_size = decoder.embed_tokens.embedding_dim
     prefill = export(
         Prefill(decoder, draft),
         (
@@ -341,9 +374,21 @@ def main() -> None:
     )
     one = torch.zeros(1, dtype=torch.long, device="cuda")
     draft_round = export(Round(decoder, draft), (one, one.clone()), strict=True)
-    lower(
-        {"round": draft_round, "prefill": prefill}, "decoder", output, arguments.windows
-    )
+    decoder_programs = {"round": draft_round, "prefill": prefill}
+    for fixed in FIXED_ROWS:
+        numbers = torch.arange(fixed, device="cuda")
+        decoder_programs[f"prefill_{fixed}"] = export(
+            Prefill(decoder, draft),
+            (
+                torch.zeros(1, fixed, dtype=torch.long, device="cuda"),
+                torch.zeros(fixed, hidden_size, dtype=torch.bfloat16, device="cuda"),
+                torch.zeros(fixed, dtype=torch.long, device="cuda"),
+                numbers,
+                numbers[:FIXED_OUTPUT_ROWS].clone(),
+            ),
+            strict=True,
+        )
+    lower(decoder_programs, "decoder", output, arguments.windows)
 
 
 if __name__ == "__main__":

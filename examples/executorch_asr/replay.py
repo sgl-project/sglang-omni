@@ -43,14 +43,17 @@ def dictate(
     while next_preview < end:
         time.sleep((next_preview - now) / speed)
         heard = samples[: int(next_preview * SAMPLE_RATE)]
-        preview = recognizer.transcribe(heard, guess)
-        guess = [x for x in preview.tokens if x not in recognizer.stop_token_ids]
+        # note (XXXXRT): the end of the recording stops a preview, which could otherwise delay the final text by seconds if the model repeats itself.
+        preview = recognizer.transcribe(heard, guess, 1e3 * (end - next_preview))
+        tokens = [x for x in preview.tokens if x not in recognizer.stop_token_ids]
+        was_stopped = len(tokens) == len(preview.tokens)
+        guess = tokens + guess[len(tokens) :] if was_stopped else tokens
         preview_ms.append(preview.total_ms)
         now = next_preview + preview.total_ms / 1e3
         next_preview = max(now, next_preview + interval)
     time.sleep(max(0.0, end - now) / speed)
     final = recognizer.transcribe(samples, guess)
-    # note (XXXXRT): a preview that is still running when the recording ends delays the final text.
+    # note (XXXXRT): a preview only stops between two decoding rounds, and the final text waits for that.
     waited_ms = 1e3 * max(0.0, now - end)
     return Dictation(
         final=final,
@@ -65,6 +68,11 @@ def main() -> None:
     parser.add_argument(
         "--no-cuda-graph", action="store_true", help="start every kernel separately"
     )
+    parser.add_argument(
+        "--no-fixed-lengths",
+        action="store_true",
+        help="run every program at the exact length",
+    )
     parser.add_argument("--every", type=int, default=8, help="use every n-th clip")
     parser.add_argument(
         "--speed", type=float, default=8, help="how much faster to play the clips"
@@ -77,7 +85,9 @@ def main() -> None:
 
     clips = load_clips(arguments.every)
     free_before, _ = torch.cuda.mem_get_info()
-    recognizer = Recognizer(arguments.folder, not arguments.no_cuda_graph)
+    recognizer = Recognizer(
+        arguments.folder, not arguments.no_cuda_graph, not arguments.no_fixed_lengths
+    )
     for clip in spread_by_length(clips):
         dictate(recognizer, clip.samples, arguments.interval, speed=1e3)
 
@@ -119,6 +129,12 @@ def main() -> None:
         f"Error rate: {whole_errors:.2f}% without previews, {final_errors:.2f}% with. "
         f"GPU memory: {(free_before - free_after) / 2**20:.0f} MiB."
     )
+    fixed_uses = f"{len(recognizer.fixed_prefills)} steps of the prefill"
+    if recognizer.is_moss:
+        windows = recognizer.thinned_windows.values()
+        fixed_steps = sum(window.is_fixed for window in windows)
+        fixed_uses += f" and {fixed_steps} of {len(windows)} of the encoder"
+    print(f"Fixed lengths in use: {fixed_uses}.")
 
 
 if __name__ == "__main__":
