@@ -95,6 +95,8 @@ class SGLangARRequestData(ARRequestData):
     # Note (Junnan Li): Set by SessionPrefillAdder on each admission attempt of a session unit or a session's answer.
     kv_admission_refused: bool = False
     is_session_answer: bool = False
+    # note (Yanchuan): Whether the answer started on its session's own KV. It is then never prefilled from its first token, because it may lack the embeddings for that.
+    is_sharing_history: bool = False
     synced: bool = False
     generation_steps: int = 0
     # Output tokens already handed to the runner and stream builder under

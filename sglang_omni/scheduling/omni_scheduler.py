@@ -1904,7 +1904,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def process_input_requests(self, recv_reqs: list[StagePayload]) -> None:
         """Convert incoming payloads to SGLang Reqs and enqueue."""
         if self.answering_bridge is not None:
-            # note (Yanchuan): Answers start ahead of this pass's inputs, because a session's next unit extends the history they copy.
+            # note (Yanchuan): Answers start ahead of this pass's inputs, so a session's next unit finds its history already handed to the answer.
             for (
                 answer_payload,
                 answer_request_data,
@@ -1912,10 +1912,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.enqueue_built_request(answer_payload, False, answer_request_data)
                 answer_request = answer_request_data.req
                 if answer_request.owner_list is None:
-                    # note (Yanchuan): The queue refused it. When it was aborted before it started, only this abort tells its session.
+                    # note (Yanchuan): The queue refused it. An abort frees only requests in the queue or a batch, and an answer that reads its session's history holds a row and a state slot already.
                     self.abort(answer_request.rid)
+                    self.release_request_kv_cache(answer_request)
                 else:
-                    # note (Yanchuan): Without it the limit on waiting requests passes the answer over.
+                    # note (Yanchuan): Without it the limit on waiting requests passes the answer over, and it may already hold a row and a state slot.
                     answer_request.time_stats.set_wait_queue_entry_time()
         else:
             pass
@@ -5830,8 +5831,32 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         return bool(engine_paused and self.last_pause_mode == "retract")
 
+    def _drop_unadmitted_match(  # noqa: leading-underscore  # upstream spelling
+        self, req: Req
+    ) -> None:
+        if self.answering_bridge is not None and self.answering_bridge.is_borrowing(
+            req.rid
+        ):
+            # note (Yanchuan): The state slot was filled when the answer started, not by this match, and the session's state has moved on since. From a new slot the answer would write fluent but wrong text.
+            pass
+        else:
+            _Upstream._drop_unadmitted_match(  # noqa: leading-underscore  # upstream spelling
+                self, req
+            )
+
     def _add_request_to_queue(self, req: Req, is_retracted: bool = False) -> None:
         if req.is_retracted:
+            if (
+                self.answering_bridge is not None
+                and req.omni_data.is_sharing_history
+                and not self.answering_bridge.is_borrowing(req.rid)
+            ):
+                # note (Yanchuan): Its loan ended with its KV, and it has no embeddings to prefill the history again. It joins the queue only for the abort to find it there.
+                move([req], self.waiting_queue)
+                self.answering_bridge.end_answer_out_of_room(req.rid)
+                return
+            else:
+                pass
             compact_decode_input_history(
                 req.omni_data
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

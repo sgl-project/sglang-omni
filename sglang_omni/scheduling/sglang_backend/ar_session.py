@@ -22,6 +22,7 @@ from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
+from sglang.srt.session.streaming_session import StreamingSession
 from sglang.srt.utils.common import ceil_align
 
 from sglang_omni.admission import (
@@ -73,6 +74,8 @@ class SessionKV(RetainedKV, Protocol):
 
 
 class SessionTreeCache(SessionRows, Protocol):
+    session: StreamingSession
+
     def session_records(self) -> Mapping[str, SessionKV]:
         pass
 
@@ -261,7 +264,7 @@ class ARSessionAdapter:
     ) -> SGLangARRequestData | None:
         """The request that answers a finished unit beside the session's next units, or None for no answer.
 
-        It is an ordinary request named after the unit's request id plus -answer, over its own copy of the unit's token ids: the session extends those arrays in place. history_spans is the session's own list, which goes on changing: it embeds the history up to and with the unit, and the answer, which computes that history again, copies it.
+        It is an ordinary request named after the unit's request id plus -answer, over its own copy of the unit's token ids: the session extends those arrays in place. history_spans is the session's own list, which goes on changing: it embeds the history up to and with the unit, and an answer that computes the history again copies it. An answer that reads the session's KV in place prefills only the token the unit sampled last and needs none of them.
         """
         return None
 
@@ -1072,6 +1075,18 @@ class ARSessionBridge:
                 capacity_message = None
         return capacity_message
 
+    def reuses_row(self, queued_request: Req, records: Mapping[str, SessionKV]) -> bool:
+        """Whether a queued request takes a row it already has, instead of a free one."""
+        session = queued_request.session
+        if session is not None and session.streaming:
+            record = records.get(session.session_id)
+        else:
+            record = None
+        # note (Junnan Li): An aborted unit does not take its slot's row.
+        return (
+            record is not None and record.holds_kv and queued_request.to_finish is None
+        )
+
     def count_row_reusing_requests(
         self, waiting_queue: IndexedReqList, free_request_rows: int
     ) -> int:
@@ -1080,17 +1095,7 @@ class ARSessionBridge:
         fresh_request_count = 0
         row_reusing_request_count = 0
         for queued_request in waiting_queue:
-            session = queued_request.session
-            if session is not None and session.streaming:
-                record = records.get(session.session_id)
-            else:
-                record = None
-            # note (Junnan Li): An aborted unit does not take its slot's row.
-            if (
-                record is not None
-                and record.holds_kv
-                and queued_request.to_finish is None
-            ):
+            if self.reuses_row(queued_request, records):
                 row_reusing_request_count += 1
             elif fresh_request_count < free_request_rows:
                 fresh_request_count += 1

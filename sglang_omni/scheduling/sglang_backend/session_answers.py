@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
+
+from sglang.srt.managers.schedule_batch import Req
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -18,11 +20,15 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     BridgeScheduler,
     BridgeSession,
     SessionAnswer,
+    SessionKV,
     SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import (
     FINISH_LENGTH_KIND,
     SGLangARRequestData,
+)
+from sglang_omni.scheduling.sglang_backend.shared_session_history import (
+    SharedSessionHistory,
 )
 from sglang_omni.scheduling.types import RequestOutput
 
@@ -42,6 +48,19 @@ class AnsweringSessionBridge(ARSessionBridge):
         self.unanswered_units: list[SessionUnit] = []
         # note (Yanchuan): A unit can sample its tokens and still end in an error, and then nothing answers it.
         self.failed_unit_ids: set[str] = set()
+        streaming_sessions = bridge_scheduler.tree_cache.session
+        # note (Yanchuan): None unless the engine was built to lend a session's history to its answers.
+        self.shared_history: SharedSessionHistory | None = (
+            streaming_sessions
+            if isinstance(streaming_sessions, SharedSessionHistory)
+            else None
+        )
+
+    def is_borrowing(self, request_id: str) -> bool:
+        """Whether the request is an answer that reads its session's history in place."""
+        return self.shared_history is not None and self.shared_history.is_borrowing(
+            request_id
+        )
 
     def apply_operation(
         self, payload: StagePayload, operation: SessionOperation
@@ -76,8 +95,35 @@ class AnsweringSessionBridge(ARSessionBridge):
             pass
         return super().apply_operation(payload, operation)
 
+    def prepare_unit(self, unit: SessionUnit, payload: StagePayload) -> bool:
+        session_id = unit.session_identity.id
+        if (
+            unit.is_prepared
+            or session_id in self.bridge_scheduler.tree_cache.session_records()
+        ):
+            pass
+        else:
+            # note (Yanchuan): After a failed unit the session has let go of its history. This one starts another, so the answers on the old one end here.
+            self.end_answers_on_archived_history(session_id)
+        return super().prepare_unit(unit, payload)
+
+    def release_streaming_session(self, session_id: str) -> None:
+        # note (Yanchuan): The engine has room for two histories of a session, the one released here and the next one.
+        self.end_answers_on_archived_history(session_id)
+        super().release_streaming_session(session_id)
+
+    def end_answers_on_archived_history(self, session_id: str) -> None:
+        """End the answers that read a history the session has let go of before."""
+        if self.shared_history is None:
+            pass
+        else:
+            for request_id in self.shared_history.borrowers_of_archived_history(
+                session_id
+            ):
+                self.cancel_answer(request_id, "capacity")
+
     def start_answers(self) -> list[tuple[StagePayload, SGLangARRequestData]]:
-        """Open the answers to the units that finished since the last call, as payloads and requests to enqueue; a session at its limit first gives up its oldest answer."""
+        """Open the answers to the units that finished since the last call, as payloads and requests to enqueue; a session at its limit first gives up its oldest answer. A lent history is already held by the answers returned."""
         answers: list[tuple[StagePayload, SGLangARRequestData]] = []
         unanswered_units, self.unanswered_units = self.unanswered_units, []
         for unit in unanswered_units:
@@ -128,6 +174,22 @@ class AnsweringSessionBridge(ARSessionBridge):
                 stages=unit.stages,
                 request_data=request_data,
             )
+            if self.shared_history is not None:
+                # note (Yanchuan): Only here is the session's state still the one its unit left, because the next unit rewrites it in place. The evicted answer went first, because the engine has a row and a state slot for the running answers only.
+                try:
+                    request_data.is_sharing_history = self.shared_history.lend(
+                        session.session_identity.id, request_data.req
+                    )
+                except Exception as error:
+                    self.fail_answer(request_id, error)
+                    continue
+                if not request_data.is_sharing_history:
+                    self.cancel_answer(request_id, "capacity")
+                    continue
+                else:
+                    pass
+            else:
+                pass
             answers.append(
                 (StagePayload(request_id, OmniRequest(None), None), request_data)
             )
@@ -352,6 +414,12 @@ class AnsweringSessionBridge(ARSessionBridge):
         else:
             self.bridge_scheduler.dirty_deferred_request_ids.discard(request_id)
             return self.bridge_scheduler.deferred_request_payloads.pop(request_id, None)
+
+    def reuses_row(self, queued_request: Req, records: Mapping[str, SessionKV]) -> bool:
+        """An answer that reads its session's history in place got a row with it."""
+        return self.is_borrowing(queued_request.rid) or super().reuses_row(
+            queued_request, records
+        )
 
     def close_streaming_session(self, session: BridgeSession) -> None:
         end_of_input = self.take_end_of_input(session)

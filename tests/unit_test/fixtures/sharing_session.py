@@ -10,6 +10,9 @@ import pytest
 import torch
 
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.shared_session_history import (
+    install_shared_session_history,
+)
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestOutput,
@@ -54,12 +57,16 @@ class HybridModelRunner:
 
 @contextmanager
 def hybrid_answering_scheduler(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, answer_history: str
 ) -> Iterator[OmniScheduler]:
     """A scheduler with four rows and state slots, which one session and three answers fill; everything has to be free once the sessions close."""
     with hybrid_session_pools(
         kv_slot_count=256, state_slot_count=4, request_row_count=4, context_length=128
     ) as pools:
+        if answer_history == "shared":
+            install_shared_session_history(pools.tree_cache)
+        else:
+            pass
         with session_scheduler_over_pools(
             monkeypatch,
             AnsweringAdapter(target_kv=Mock()),
