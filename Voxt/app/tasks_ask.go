@@ -354,3 +354,21 @@ func (item *taskItem) needsTaskReply(id string) bool {
 	check := item.pathChecks[id]
 	return check == nil || check.ready && !check.answered
 }
+
+// Do not redirect attention or voice input during a file check or while
+// waiting for the SDK to reflect a decision. The real request stays intact.
+func (item *taskItem) visibleSnapshot() harness.Snapshot {
+	s := item.snap
+	if s.State != harness.Asking || len(s.Asks) != 1 {
+		return s
+	}
+	id := s.Asks[0].ID
+	if !item.needsTaskReply(id) {
+		s.State = harness.Working
+		// An open card can still show the file check in progress.
+		if check := item.pathChecks[id]; check == nil || check.ready {
+			s.Asks = nil
+		}
+	}
+	return s
+}

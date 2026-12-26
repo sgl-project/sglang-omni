@@ -37,7 +37,7 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 		chips = append(chips, chip)
 	}
 	for _, item := range a.panelTasks() {
-		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
+		_, tone := taskStatus(i18n.CurrentTranslator(), item.visibleSnapshot())
 		add(item.id, item.title(), tone, item.name != "")
 	}
 	if a.panel.draft && a.tasks.to == "" {

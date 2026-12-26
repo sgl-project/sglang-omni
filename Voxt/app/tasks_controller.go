@@ -502,7 +502,7 @@ func (a *app) removeTask(id string) {
 func (a *app) tasksAsking() int {
 	n := 0
 	for _, item := range a.tasks.items {
-		if item.snap.State == harness.Asking {
+		if item.visibleSnapshot().State == harness.Asking {
 			n++
 		}
 	}
@@ -515,7 +515,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.visibleSnapshot(), FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
