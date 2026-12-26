@@ -81,7 +81,7 @@ func (a *app) allowSGLiveHearing() {
 func (a *app) sgliveSettingsChanged(old, new settings.Settings) {
 	if old.Features.SGLive.On != new.Features.SGLive.On {
 		a.buildMenu() // its page is in Go
-		a.leaveSGLivePage()
+		a.leaveHiddenPage()
 	}
 	if old.Features.SGLive != new.Features.SGLive || old.Features.Transcribe.ASR != new.Features.Transcribe.ASR || !reflect.DeepEqual(old.Providers, new.Providers) {
 		a.sgliveChanged()

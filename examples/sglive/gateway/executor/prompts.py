@@ -50,7 +50,7 @@ enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
-key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
+key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
@@ -348,12 +348,6 @@ def app_note(active_window: str) -> str:
         for name, note in APP_NOTES.items()
         if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)
     )
-
-
-def uses_pixel_coordinates(model: str) -> bool:
-    """Claude, DeepSeek and Kimi K3 place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith(("claude-", "deepseek", "kimi-k3"))
 
 
 def pixel_coords_sentence(image_size: tuple[int, int]) -> str:

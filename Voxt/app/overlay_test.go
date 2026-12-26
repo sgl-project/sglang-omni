@@ -355,6 +355,9 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-live-lines-long-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-90 * time.Second), Levels: wave(),
 			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
 			func() { a.prefs.Overlay.LiveLines = true }, nil},
+		{"overlay-live-lines-working-zh", session.Snapshot{State: session.Recognizing,
+			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
+			func() { a.prefs.Overlay.LiveLines = true }, nil},
 		{"overlay-recording-scene", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-5 * time.Second), Levels: wave(),
 			Target: proto.App{Name: "Slack"}, Scene: sceneMatch("Team chat", appctx.SourceApp, "")}, nil, nil},
 		{"overlay-working-scene", session.Snapshot{State: session.Composing, Target: proto.App{Name: "Google Chrome"},
@@ -574,7 +577,7 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 	if a.ov.mode != ovWorking || !a.ov.shown {
 		t.Fatalf("composing: %s, shown %v", a.ov.mode, a.ov.shown)
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three."})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three.", Pasting: true})
 	if a.ov.shown {
 		t.Fatalf("delivering: still shown (%s)", a.ov.mode)
 	}
@@ -619,7 +622,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if !a.ov.visible {
 		t.Fatal("recording: not on screen")
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true})
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Hello.", Inserted: true})
 	gone("inserted")
 	// Escape.

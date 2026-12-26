@@ -82,7 +82,7 @@ func browserAnswers(t *testing.T) {
 			return err
 		}
 		go func() {
-			resp, err := http.Get(q.Query().Get("redirect_uri") + "?code=c1&state=" + q.Query().Get("state"))
+			resp, err := http.Get(q.Query().Get("redirect_uri") + "?code=c1&state=" + q.Query().Get("state") + "&client_id=oaiapp_test_1")
 			if err == nil {
 				resp.Body.Close()
 			}
@@ -134,7 +134,7 @@ func TestChatGPTSignIn(t *testing.T) {
 			t.Errorf("settings hold %q", s)
 		}
 	}
-	if m, ok := a.featureModel(local.LLM, hotkey.Rewrite); !ok || m.ID != "codex" || m.Name != "ChatGPT (Codex)" {
+	if m, ok := a.featureModel(local.LLM, hotkey.Rewrite); !ok || m.ID != "codex" || m.Name != "ChatGPT (OpenAI)" {
 		t.Fatalf("Rewrite's model %+v %v", m, ok)
 	}
 	click(t, tt, "Sign out")
@@ -235,7 +235,16 @@ func mockCodex(t *testing.T, answer string, status int, body string) (*httptest.
 
 func signedInItem(t *testing.T) string {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]string{"r": testRefresh, "a": "acct-9", "e": "me@example.com"})
+	raw, _ := json.Marshal(map[string]any{
+		"v":   2,
+		"m":   codexauth.ModeSIWC,
+		"r":   testRefresh,
+		"a":   "acct-9",
+		"e":   "me@example.com",
+		"cid": "oaiapp_test_1",
+		"res": codexauth.SIWCResource,
+		"tu":  chatgptEndpoints.Token,
+	})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -245,7 +254,7 @@ func chatgptRun(t *testing.T, keys *memKeys, srv *httptest.Server) *sessionApp {
 	return newSessionApp(t, helpertest.Opt("selection", "Good morning, team.")+","+ev, func(s *settings.Settings) {
 		s.Features.Translate.Target = "zh-Hans"
 		s.Features.Translate.LLM = providers.ChatGPT
-		s.Providers.LLM = []settings.Provider{{ID: providers.ChatGPT, Endpoint: srv.URL + "/backend-api/codex"}}
+		s.Providers.LLM = []settings.Provider{{ID: providers.ChatGPT, Endpoint: srv.URL + "/v1"}}
 	}, local.NotInstalled{})
 }
 
@@ -262,7 +271,7 @@ func TestChatGPTSessionEndToEnd(t *testing.T) {
 		t.Fatalf("end %+v", end)
 	}
 	got := requests()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "/backend-api/codex/responses Bearer "+testAccess+" acct-9 codex_cli_rs ") ||
+	if len(got) != 1 || !strings.HasPrefix(got[0], "/v1/responses Bearer "+testAccess+"   ") ||
 		!strings.Contains(got[0], `"store":false`) || !strings.Contains(got[0], `"stream":true`) || strings.Contains(got[0], "max_output_tokens") {
 		t.Fatalf("requests %q", got)
 	}

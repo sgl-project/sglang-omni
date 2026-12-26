@@ -44,7 +44,6 @@
 package compose
 
 import (
-	"embed"
 	"errors"
 	"fmt"
 	"maps"
@@ -99,14 +98,17 @@ type Input struct {
 	// Transcribe).
 	Cleanup   bool
 	Structure bool
+	// OnDevice: the clean-up model runs on the phone. It keeps the shorter rules it was measured with; the shared
+	// ones, written for remote models, made the 4B's answers fail the meaning guard more than twice as often.
+	OnDevice bool
 	// TaskPrompt is the user's addition to the task's rules
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
 	// KeepVariables leaves {{TARGET_LANGUAGE}} and the user's languages as
-	// written, for the built-in rules Lab lets the user edit.
+	// written, for the built-in rules Settings lets the user edit.
 	KeepVariables bool
 	// NoRules leaves the feature's own rules out, the user's and the
-	// built-in ones: Lab's test without them.
+	// built-in ones: the test without them.
 	NoRules bool
 	// Scene is the matched app enhancement group; nil for none.
 	Scene *Scene
@@ -223,17 +225,6 @@ func (o Output) Profile() string {
 	return task + ":" + strings.Join(caps, "+")
 }
 
-//go:embed templates
-var templates embed.FS
-
-func template(set, name string) string {
-	b, err := templates.ReadFile("templates/" + set + "/" + name + ".txt")
-	if err != nil {
-		panic(fmt.Sprintf("compose: no template %s/%s", set, name))
-	}
-	return strings.TrimRight(string(b), "\n")
-}
-
 // TemplateSet is the set of rules for a main language: Chinese for
 // Chinese and Cantonese, English for every other language.
 func TemplateSet(mainLanguage string) string {
@@ -308,7 +299,7 @@ func Build(in Input) (Output, error) {
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
 		maps.Copy(x, extra)
-		return Render(template(set, name), vars, x)
+		return Render(in.template(set, name), vars, x)
 	}
 
 	if full := strings.TrimSpace(in.TaskPrompt); full != "" || in.NoRules {
@@ -366,9 +357,6 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
 	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
@@ -383,6 +371,9 @@ func Build(in Input) (Output, error) {
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	switch {
 	case in.Task == Rewrite && in.Answer:

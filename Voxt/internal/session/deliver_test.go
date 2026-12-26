@@ -225,7 +225,7 @@ func TestDeliverUnconfirmed(t *testing.T) {
 			if !tc.inserted {
 				want = "card"
 			}
-			if end.Inserted != tc.inserted || end.Card == tc.inserted || end.Delivery != tc.reason || es[0].Delivery != want {
+			if end.Inserted != tc.inserted || !end.Pasting || end.Card == tc.inserted || end.Delivery != tc.reason || es[0].Delivery != want {
 				t.Errorf("end inserted %v card %v delivery %q, entry %q", end.Inserted, end.Card, end.Delivery, es[0].Delivery)
 			}
 			h.mu.Lock()
@@ -256,7 +256,7 @@ func TestCardSwitch(t *testing.T) {
 		if on {
 			reason = deliver.ReasonCard
 		}
-		if end.State != Done || end.Inserted || !end.Card || end.Delivery != reason || end.Result == "" ||
+		if end.State != Done || end.Inserted || end.Pasting || !end.Card || end.Delivery != reason || end.Result == "" ||
 			len(h.text.pastes()) != 0 || len(es) != 1 || es[0].Delivery != "card" {
 			t.Errorf("card on %v: end %+v, entries %+v", on, end, es)
 		}

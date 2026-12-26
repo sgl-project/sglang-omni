@@ -38,16 +38,16 @@
     "notice": {
       "text": "Speech recognition failed: The speech model answered something Voxt does not understand.",
       "action": "models",
-      "action_label": "Open AI and speech",
+      "action_label": "Open Models",
       "tone": "error"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     }

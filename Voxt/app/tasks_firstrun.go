@@ -65,7 +65,7 @@ func (a *app) fixTask(id, action string) {
 		a.tasks.problem = nil
 		a.chooseTasksFolder()
 	case taskFixStorage:
-		openExternal(storageSettingsURL)
+		openExternal(systemSettingsURL(storageSettingsURL))
 	case taskFixTopUp:
 		openExternal(deepseekTopUpURL)
 	case taskFixContinue:

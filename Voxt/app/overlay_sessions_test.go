@@ -74,6 +74,13 @@ func sameTop(f, g mygo.Rectangle) bool {
 	return f.Y == g.Y && d >= -1 && d <= 1
 }
 
+// sameBottom is sameTop for the bottom edges, which stay where a panel near
+// the bottom of the screen opens up.
+func sameBottom(f, g mygo.Rectangle) bool {
+	f.Y, g.Y = f.Y+f.Height, g.Y+g.Height
+	return sameTop(f, g)
+}
+
 // TestOverlaySessionsStartSmall: the overlay's state machine, step by
 // step, the window's frame at each: a session starts as the pill
 // (150×48) with no text, grows with live text about its anchor (the

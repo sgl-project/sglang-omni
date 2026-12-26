@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 type meetingDemoStep struct {
@@ -35,7 +37,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "continue", fixture: "en/detail-interrupted", steps: steps("Continue processing"), want: []string{"continueMeeting detail-1"}},
 		{name: "reprocess", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Reprocess with the speech model", menu: true}}, want: []string{"meetingReprocess detail-1"}},
 		{name: "correct", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Correct with the language model", menu: true}}, want: []string{"meetingCorrect detail-1"}},
-		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Show in Finder", menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
+		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: i18n.Platform("Show in Finder", "Show in File Explorer"), menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
 		{name: "regenerate", fixture: "en/detail-normal", steps: moreSteps("Regenerate summary"), want: []string{"regenerateMeetingSummary detail-1"}},
 		{name: "follow up", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) { host.pageUI.detail = &meetingDetailLocalUI{question: "What happened?"} }, steps: steps("Send question"), want: []string{`askMeetingFollowUp detail-1 "What happened?"`}},
 		{name: "language models", fixture: "en/detail-empty-no-llm", steps: steps("Set up…"), want: []string{"openMeetingLanguageModels"}},

@@ -11,6 +11,7 @@
       "title": "Transcribe",
       "working_label": "Transcribing",
       "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
+      "locked_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
       "elapsed_text": "0:00",
       "thinking_label": "Thinking level: Off",
       "levels": [
@@ -110,10 +111,10 @@
   "session_ui": {
     "menu": "pill-thinking",
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     },

@@ -114,7 +114,7 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "AI and speech", "Transcribe", "About"), want: []string{
+		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
 			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
 			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
 		}},
@@ -129,6 +129,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
 		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "125%", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
 		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: historySteps("Serif"), want: []string{"setFont serif"}},
+		{name: "notes off", fixture: "en/settings-appearance-normal", scroll: "Features in the sidebar", steps: historySteps("Notes"), want: []string{"setNotesOn false"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
 		{name: "required permissions", fixture: "en/settings-permissions-state-not-determined", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
 		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Allow…"), want: []string{"requestPermission systemAudio"}},

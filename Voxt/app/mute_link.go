@@ -249,7 +249,7 @@ func (a *app) clearPillNote(id, text string) {
 	}
 	a.pillNote.id, a.pillNote.text = "", ""
 	if a.ov.live.id == id {
-		a.ov.live.w = 0
+		a.ov.live.w, a.ov.live.h = 0, 0
 	}
 	a.overlaySync()
 }

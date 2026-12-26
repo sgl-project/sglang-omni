@@ -105,34 +105,34 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font str
 	bodyWidth := float32(width - 2*layout.CardPadX)
 	switch block.Kind {
 	case sessionCardProblem:
-		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, "", 0}, ovSized{}, ovSized{}
 	case sessionCardProblemMore:
-		return ovSized{block.Text, 12, 0, bodyWidth, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 12, 0, bodyWidth, "", 0}, ovSized{}, ovSized{}
 	case sessionCardSource:
-		return ovSized{block.Text, 13, 0, bodyWidth, font}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 13, 0, bodyWidth, font, 0}, ovSized{}, ovSized{}
 	case sessionCardBubble:
 		inner := float32(width - (layout.AnswerW - layout.BubbleW) - 2*layout.BubblePadX)
-		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font}
+		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font, 0}
 		if block.Long {
 			text.size = layout.CardLongSize
 		}
 		if block.Title != "" {
-			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
+			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, "", 0}
 			if !dark && !block.User {
 				// note (luojiaxuan): The light face's answer has a title, not a label.
 				title.size, title.weight = layout.CardTitleSize, 700
 			}
 		}
 		if block.Quote != "" {
-			quote = ovSized{block.Quote, quoteSize, 0, inner, font}
+			quote = ovSized{block.Quote, quoteSize, 0, inner, font, 0}
 		}
 		return text, title, quote
 	default:
 		if block.Long {
 			// CardLongPadX and CardLongPadR rather than the card's own.
-			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font}, ovSized{}, ovSized{}
+			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font, 0}, ovSized{}, ovSized{}
 		}
-		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font, 0}, ovSized{}, ovSized{}
 	}
 }
 

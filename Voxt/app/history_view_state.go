@@ -132,7 +132,7 @@ type historyViewStateInput struct {
 }
 
 func historyTabsFor(translator *i18n.Translator) []string {
-	return []string{translator.T("All"), translator.T("Transcribe"), translator.T("Translate"), translator.X("voice feature", "Ask")}
+	return []string{translator.T("All"), translator.T("Transcribe"), translator.T("Translate"), translator.T("Rewrite")}
 }
 
 func historyKindName(translator *i18n.Translator, kind store.Kind) string {
@@ -333,16 +333,16 @@ func buildHistoryEmptyViewState(translator *i18n.Translator, kind store.Kind, qu
 	switch kind {
 	case "":
 		state.Title = translator.T("No history yet")
-		state.Body = translator.T("Transcriptions, translations and answers show up here")
+		state.Body = translator.T("Transcriptions, translations and rewrites show up here")
 		state.ActionLabel = translator.T("Set up Transcribe")
 	case store.KindTranslate:
 		state.Title = translator.T("No translations yet")
 		state.Body = translator.T("Translations show up here with their source")
 		state.ActionLabel = translator.T("Set up Translate")
 	case store.KindRewrite:
-		state.Title = translator.T("No answers yet")
+		state.Title = translator.T("No rewrites yet")
 		state.Body = translator.T("Answers show up here with your instruction")
-		state.ActionLabel = translator.T("Set up Ask")
+		state.ActionLabel = translator.T("Set up Rewrite")
 	default:
 		state.Title = translator.T("No transcriptions yet")
 		state.Body = translator.T("Each result shows up here")

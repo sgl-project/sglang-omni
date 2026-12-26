@@ -893,6 +893,7 @@ ws.onmessage = (message) => {
       pendingSpeech = false;
       showText($("voiceState"), () => texts.waitingForCommand);
     }
+    if (e.offer) { setResult(() => e.text); return; }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");

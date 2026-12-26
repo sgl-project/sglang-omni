@@ -18,7 +18,8 @@ import (
 var paperEase = ui.CubicBezier(0.22, 1, 0.36, 1)
 
 // sheetFace is a card's face between two sizes. The window has the larger
-// one at once; the face goes there inside it, its top and left edges still.
+// one at once; the face goes there inside it, its left edge still and its top
+// one, or the bottom one where it opens up.
 type sheetFace struct {
 	session  string // whose card it is
 	pillFor  string // the session the pill last showed for: its card rises from there
@@ -29,6 +30,7 @@ type sheetFace struct {
 	paperAt  time.Time // when the card took the pill's place; zero: it was there
 	unrolls  bool      // it came long
 	foldAt   time.Time // when it began to close
+	up       bool      // it opens up
 }
 
 // step moves the face towards w by h, session's card, and says whether it
@@ -78,7 +80,11 @@ func (f *sheetFace) folded(now time.Time) float32 {
 func (f *sheetFace) material(style mygo.VibrancyStyle, w, h int) mygo.VibrancyStyle {
 	if f.h > 0 && (!f.at.IsZero() || !f.foldAt.IsZero()) {
 		style.Right += max(0, float64(float32(w)-f.w))
-		style.Bottom += max(0, float64(float32(h)-f.h))
+		if rest := max(0, float64(float32(h)-f.h)); f.up {
+			style.Top += rest
+		} else {
+			style.Bottom += rest
+		}
 	}
 	return style
 }

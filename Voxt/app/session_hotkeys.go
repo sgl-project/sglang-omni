@@ -67,18 +67,13 @@ func (a *app) strictFeature() string {
 // cardHotkeyGeneration numbers each visible answer-card incarnation. An
 // event acts only on the card that was visible when the helper read its id.
 func (a *app) cardHotkeyGeneration() uint64 {
-	// Hover alone must not intercept letters typed in the meeting chat.
-	if a.protectChat() {
-		a.hotkeyCardIdentity = ""
-		return 0
-	}
 	identity := ""
 	// A title being typed takes c and r, a session's empty card has
 	// nothing for them to act on, and the Rewrite card's input takes them.
 	mode := a.overlayModeNow()
 	// The pointer over the card: bound whenever it showed, c and r were
 	// taken from the app the user types in (wall 146).
-	if mode == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) && !a.renaming && !a.answer.ui.editing && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	if mode == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn()) && !a.renaming && !a.answer.ui.editing && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"
@@ -97,6 +92,10 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	}
 	return a.hotkeyCardGeneration
 }
+
+// cardLetterKeys: the pointer on the card binds its letters, but hover alone
+// must not take letters typed in a meeting's chat.
+func (a *app) cardLetterKeys() bool { return a.ov.cardHover && !a.protectChat() }
 
 // cardAwaitsReturn says a finished result waits to replace a selection.
 // Return is the card's then wherever the pointer is, while the app it goes
@@ -188,7 +187,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if generation == 0 || generation != a.cardHotkeyGeneration() {
 			return
 		}
-		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn())) {
+		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn())) {
 			a.panelLetter(action)
 			return
 		}
@@ -374,9 +373,9 @@ func (a *app) syncHotkeys() {
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
 		bindings := hotkey.CardBindings(cardGeneration, plan.Cancel)
-		if a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) {
+		if a.overlayModeNow() == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn()) {
 			actions := []string{hotkey.CardInsert}
-			if a.ov.cardHover {
+			if a.cardLetterKeys() {
 				actions = append(actions, hotkey.CardCopy)
 				if a.canFollowUp() {
 					actions = append(actions, hotkey.CardRewrite)

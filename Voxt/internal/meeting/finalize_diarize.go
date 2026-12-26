@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -200,4 +201,27 @@ func sameWords(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// DiarizeAudio runs the meeting 2-minute chunked diarizer with cross-chunk
+// speaker anchoring over a single mono PCM16 track (no desktop store coupling).
+// Uses pure-Go energy VAD when speech regions are not pre-computed.
+func DiarizeAudio(ctx context.Context, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte) ([]Segment, error) {
+	if d == nil {
+		return nil, fmt.Errorf("meeting: no diarizer")
+	}
+	if rate <= 0 {
+		rate = asr.SampleRate
+	}
+	if len(pcm) < 2 {
+		return nil, nil
+	}
+	speech := vad.Analyze(pcm, rate, vad.Defaults()).Segments
+	if len(speech) == 0 {
+		// Still allow diarizer to inspect short/quiet audio without silently dropping it.
+		speech = []vad.Segment{{Start: 0, End: len(pcm) / 2}}
+	}
+	req.Format = "pcm"
+	req.SampleRate = rate
+	return diarizeTrack(ctx, SourceMic, d, req, rate, pcm, speech, nil)
 }

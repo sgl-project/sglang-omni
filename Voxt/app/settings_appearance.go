@@ -16,6 +16,8 @@ type settingsAppearanceLocalUI struct {
 	scale        int
 	font         int
 	reduceMotion bool
+	notes        bool
+	meetings     bool
 
 	colorPalette    ui.Color // the picker's colour
 	colorPaletteOf  string   // the saved palette colorPalette was last set from
@@ -50,6 +52,23 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 		settingRow(c, "scale", i18n.T("Interface size"), "", func() {
 			if segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
 				actions.setInterfaceScale(state.ScaleValues[local.scale])
+			}
+		})
+	})
+}
+
+// sidebarSettings turns off the features that are pages of the sidebar.
+// Tasks and SGLive have switches of their own.
+func sidebarSettings(c *ui.Context, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+	settingGroup(c, i18n.T("Features in the sidebar"), func() {
+		settingRow(c, "feature-notes", i18n.T("Notes"), i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."), func() {
+			if toggle(c.Key("feature-notes-switch"), &local.notes).Label(i18n.T("Notes")).Changed() {
+				actions.setNotesOn(local.notes)
+			}
+		})
+		settingRow(c, "feature-meetings", i18n.T("Meetings"), i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept."), func() {
+			if toggle(c.Key("feature-meetings-switch"), &local.meetings).Label(i18n.T("Meetings")).Changed() {
+				actions.setMeetingsOn(local.meetings)
 			}
 		})
 	})

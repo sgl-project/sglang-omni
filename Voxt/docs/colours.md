@@ -1,6 +1,6 @@
 # Colours
 
-The colours of the main window, Lab, the menus and every overlay are one set, taken from the design as they are. Do not adjust a value for contrast: descriptions at 50% and group names at 40% are the design's hierarchy. `TestColoursAreTheDesign` checks them.
+The colours of the main window, the menus and every overlay are one set, taken from the design as they are. Do not adjust a value for contrast: descriptions at 50% and group names at 40% are the design's hierarchy. `TestColoursAreTheDesign` checks them.
 
 Tokens are in `app/ui_tokens.go` (`makeTokens`), the greens in `app/ui_palette.go`. A view asks `tok(theme)` for a token, `k.Ink(a)` for the ink at an opacity, `k.Shade(a)` for a shadow. No view names a grey of its own.
 
@@ -11,12 +11,12 @@ Tokens are in `app/ui_tokens.go` (`makeTokens`), the greens in `app/ui_palette.g
 | `Ink(a)` | rgb(14, 28, 25) | rgb(227, 240, 237) | text, fills, lines, always at an opacity |
 | `Shade(a)` | rgb(10, 40, 34), a × .45 | black, a | shadows |
 | `Bg` | `#F3F7F5` | `#0F1A19` | the window |
-| `Sidebar` | rgba(226, 236, 232, .9) | rgba(14, 27, 25, .9) | the sidebar, Lab's too |
+| `Sidebar` | rgba(226, 236, 232, .9) | rgba(14, 27, 25, .9) | the sidebar |
 | `Pop` | rgba(255, 255, 255, .97) | rgba(22, 38, 36, .97) | overlays and cards |
 | `PopWindow` | rgb(255, 255, 255) | rgb(22, 38, 36) | `Pop` for menus, popovers and sheets in the window: the design blurs what is behind them, which the window cannot |
 | `Raised` | `#FFFFFF` | `#182A28` | lifted cards |
 
-A group of rows, a Lab step and an instruction layer (`cardFace`) are white with a .5 px ring outside on light; on dark they are 3.5% ink (a step 4%) with a .5 px line inside.
+A group of rows and an instruction layer (`cardFace`) are white with a .5 px ring outside on light; on dark they are 3.5% ink with a .5 px line inside.
 
 ## Text
 
@@ -54,4 +54,4 @@ A colour chosen in Settings → Appearance replaces the first seven rows and not
 
 ## Overlays
 
-They have no colours of their own. Settings → Overlay style → Opacity scales `Pop`: the default 80% draws the design's .97 (`layout.FaceAlpha`).
+They have no colours of their own. Settings → Overlay style → Opacity is how opaque `Pop` is drawn, 80% by default (`layout.FaceAlpha`).

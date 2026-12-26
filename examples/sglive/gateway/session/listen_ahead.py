@@ -157,6 +157,7 @@ class ListenAhead:
         if self.job and not self.job.done():
             self.pending_partial = text
             return
+        gateway.close_screen()
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
@@ -164,6 +165,7 @@ class ListenAhead:
         return not (
             gateway.dictating
             or gateway.held_progress is not None
+            or gateway.locked_task() is not None
             or phrases.match_dictation_start(text)
             or instant(text) is not None
             or (gateway.pending_confirm and not gateway.pending_confirm.done())

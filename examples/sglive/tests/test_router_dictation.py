@@ -13,7 +13,6 @@ from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_parameters
 from patching import patch_all
-from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -147,40 +146,123 @@ def test_stop_is_offered_only_while_a_task_runs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
+    ("content", "verdict"),
+    [
+        ("change", "change"),
+        ("Stop.", "stop"),
+        ("other: this is not a change", "other"),
+        ('{"tool": "ignore"}', "ignore"),
+        ("<think>a change?</think>progress", "progress"),
+        ("", "ignore"),
+        ("I cannot tell.", "ignore"),
+        ("It is not a change, so ignore.", "ignore"),
+        ("The words are a change.", "change"),
+        ("resume", "ignore"),
+    ],
 )
-def test_progress_is_available_only_for_the_current_task(words: str, xml: bool) -> None:
-    """A progress question could replace the task when its wording was unfamiliar."""
+def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
+    """The router saw the last events only, and read ignore written as text as a new request, which ended the task."""
+    sent: list[dict] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        tools = tool_parameters(body["tools"])
-        assert ("progress:" in body["messages"][0]["content"]) == ("progress" in tools)
-        assert not tools.get("progress")
-        message: dict[str, JsonValue]
-        if xml:
-            message = {"content": "<function=progress></function>"}
-        else:
-            message = {
-                "tool_calls": [{"function": {"name": "progress", "arguments": "{}"}}]
-            }
-        return httpx.Response(200, json={"choices": [{"message": message}]})
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
 
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
-            request = http, "http://model/v1", "model", words
-            route = await router.route_request(
-                *request, [], "", "", allow_progress=True
+            heard = await router.judge_for_task(
+                http,
+                "http://model/v1",
+                "model",
+                "改成周六的",
+                ["查周五的机票", "只要直飞的"],
+                [f"click {row}" for row in range(30)],
+                "Front window: Safari",
+                "",
             )
-            assert route == {"action": "progress"}
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(*request, [], "", "")
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(
-                    *request, [], "", "", is_dictation_mode=True, allow_progress=True
-                )
-            with pytest.raises(ValueError, match="Invalid function call for progress"):
-                await router.route_request(*request, TYPED, "", "", allow_progress=True)
+            assert heard == verdict
+
+    asyncio.run(run())
+    (body,) = sent
+    asked = body["messages"][1]["content"]
+    assert "tools" not in body
+    assert "resume" not in body["messages"][0]["content"]
+    assert (
+        asked.index("查周五的机票")
+        < asked.index("只要直飞的")
+        < asked.index("改成周六的")
+    )
+    assert "Steps so far: 30" in asked and "click 25" not in asked
+
+
+@pytest.mark.parametrize(
+    ("words", "content", "finish_reason", "verdict"),
+    [
+        ("continue", "resume", "stop", "resume"),
+        ("yeah", "<think>yes</think>Resume.", "stop", "resume"),
+        ("继续吧", '{"tool": "resume"}', "stop", "resume"),
+        ("never mind", "stop", "stop", "stop"),
+        ("actually, for two", "change", "stop", "change"),
+        ("thanks", "ignore", "stop", "ignore"),
+        ("maybe", "resume or stop", "stop", "ignore"),
+        ("wait", "Do not resume.", "stop", "ignore"),
+        ("go on", "resume", "length", "ignore"),
+    ],
+)
+def test_only_a_clear_answer_can_resume_a_paused_task(
+    words: str, content: str, finish_reason: str, verdict: str
+) -> None:
+    """The judge needs the open question to recognize a short answer as permission to resume."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        assert "resume" in messages[0]["content"]
+        assert "paused" in messages[0]["content"]
+        assert words in messages[1]["content"]
+        choice = {"finish_reason": finish_reason, "message": {"content": content}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            heard = await router.judge_for_task(
+                http,
+                "http://model/v1",
+                "model",
+                words,
+                ["Book a flight to Osaka"],
+                [],
+                "",
+                "",
+                resume_question=True,
+            )
+            assert heard == verdict
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("content", "action"),
+    [
+        ("ignore", "ignore"),
+        (' {"tool": "ignore"}\n', "ignore"),
+        ("Do not ignore the form.", "look"),
+        ("", "look"),
+    ],
+)
+def test_an_ignore_written_as_text_starts_no_task(content: str, action: str) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            route = await router.route_request(
+                http, "http://model/v1", "model", "他说明天来", [], "", ""
+            )
+            assert route == {"action": action}
 
     asyncio.run(run())
 

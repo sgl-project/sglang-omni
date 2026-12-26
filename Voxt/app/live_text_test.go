@@ -268,11 +268,11 @@ func TestLiveLinesFromStart(t *testing.T) {
 		t.Errorf("the first words: %+v, was %+v; not as wide, taller", f, start)
 	}
 	moveVoice(a, -200, -100)
-	top := a.ov.frame.Y
+	bottom := a.ov.frame.Y + a.ov.frame.Height
 	a.sess.Partial = strings.Repeat("and then the meeting moves to Thursday ", 12)
 	a.overlaySync()
 	anchored := layout.Frame(a.ov.area, a.prefs.Overlay, a.ov.w, a.ov.h)
-	if f := a.ov.frame; f.X != anchored.X-200 || f.Y != top || f.Height <= start.Height {
+	if f := a.ov.frame; f.X != anchored.X-200 || f.Y+f.Height != bottom || f.Height <= start.Height {
 		t.Errorf("dragged, then grown: %+v; anchored %+v", f, anchored)
 	}
 	a.sess = session.Snapshot{ID: "s2", State: session.Recognizing}
@@ -311,14 +311,14 @@ func TestFirstCardKeepsLiveDrag(t *testing.T) {
 				a.showNotice(sessionNotice{text: "Recording finished."})
 				a.closeNotice()
 			} else {
-				a.sess = session.Snapshot{ID: "s1", State: session.Delivering}
+				a.sess = session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true}
 				a.overlaySync()
 				a.sess = session.Snapshot{}
 			}
 			a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
 			a.overlaySync()
-			if frame := a.ov.frame; !sameTop(frame, moved) {
-				t.Errorf("the first card lost the recording drag: %+v, want its top at %+v", frame, moved)
+			if frame := a.ov.frame; !sameBottom(frame, moved) {
+				t.Errorf("the first card lost the recording drag: %+v, want its bottom at %+v", frame, moved)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -86,7 +87,7 @@ func TestEntryMenuItems(t *testing.T) {
 	}{
 		// Done, the recognised text differs from the result, a recording.
 		{"Let's move the design review to Thursday afternoon.",
-			[]string{"Copy", "Copy recognised text", "Show details", "Show recording in Finder", "Transcribe again", "-", "Delete"}},
+			[]string{"Copy", "Copy recognised text", "Show details", i18n.Platform("Show recording in Finder", "Show recording in File Explorer"), "Transcribe again", "-", "Delete"}},
 		// Done, the result is the recognised text: one Copy.
 		{"Buy milk and eggs.", []string{"Copy", "Show details", "-", "Delete"}},
 		// Failed after recognition: Copy copies the recognised text.
@@ -138,7 +139,7 @@ func TestEntryMenuActions(t *testing.T) {
 	}
 	fallback := keptInFallbackFolder(t, a, histInserted+".wav")
 	openMenu(t, tt, row)
-	choose(t, tt, "Show recording in Finder")
+	choose(t, tt, i18n.Platform("Show recording in Finder", "Show recording in File Explorer"))
 	if want := fallback; len(revealed) != 1 || revealed[0] != want {
 		t.Errorf("revealed %v, want %s", revealed, want)
 	}

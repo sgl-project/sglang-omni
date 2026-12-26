@@ -18,6 +18,8 @@ type settingsAppearanceViewState struct {
 	FontOptions  []string  `json:"font_options"`
 	FontValues   []string  `json:"font_values"`
 	ReduceMotion bool      `json:"reduce_motion"`
+	Notes        bool      `json:"notes"` // the feature is on
+	Meetings     bool      `json:"meetings"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
 	Palette        string `json:"palette"`
@@ -29,7 +31,7 @@ var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.Th
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 
-func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance) settingsAppearanceViewState {
+func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
 		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Translucent")},
@@ -40,6 +42,8 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
 		FontValues:   slices.Clone(settings.FontPresets),
 		ReduceMotion: appearance.ReduceMotion,
+		Notes:        !features.IsHidden(settings.HideNotes),
+		Meetings:     !features.IsHidden(settings.HideMeetings),
 		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
 }

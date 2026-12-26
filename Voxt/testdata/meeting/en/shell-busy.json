@@ -12,13 +12,6 @@
     "nav": {
       "footer": [
         {
-          "path": "/lab",
-          "title": "Lab",
-          "keys": "⌘6",
-          "changed": true,
-          "selected": false
-        },
-        {
           "path": "/settings",
           "title": "Settings",
           "keys": "⌘,",
@@ -34,19 +27,19 @@
               "title": "Home",
               "keys": "⌘1",
               "selected": true
-            }
-          ]
-        },
-        {
-          "id": "Saved",
-          "title": "Saved",
-          "pages": [
+            },
             {
               "path": "/history",
               "title": "History",
               "keys": "⌘2",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Features",
+          "title": "Features",
+          "pages": [
             {
               "path": "/notes",
               "title": "Notes",
@@ -63,7 +56,7 @@
         },
         {
           "id": "Resources",
-          "title": "Yours",
+          "title": "Across features",
           "pages": [
             {
               "path": "/dictionary",
@@ -101,10 +94,6 @@
         {
           "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/lab",
-          "num": 6
         }
       ],
       "settings": {

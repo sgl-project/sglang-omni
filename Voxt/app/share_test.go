@@ -113,7 +113,7 @@ func TestShareCardShortcutsOnHome(t *testing.T) {
 	if got := a.tryPlace(store.KindRewrite, *selfFront()); got == placeShare {
 		t.Error("the card, not shown off Home, takes the Rewrite shortcut")
 	}
-	a.navigate("/lab-rewrite")
+	a.navigate("/settings/rewrite")
 	if got := a.tryPlace(store.KindRewrite, *selfFront()); got != placeNone {
 		t.Errorf("Rewrite's page with the card left open: %v, want a normal session", got)
 	}

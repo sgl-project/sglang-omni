@@ -24,6 +24,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
 				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
+				notes: appearance.Notes, meetings: appearance.Meetings,
 			}
 		}
 		if privacy := state.Privacy; privacy != nil {
@@ -66,6 +67,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{dialog: &host.remoteDialogUI},
 		Feature: func(string) *featureUI { return &host.feature.local }, Meeting: &host.settingsMeetingUI,
+		Lab: &host.lab, Test: &host.labTest.llmDebugUI, AppRules: &host.appEnhancementUI,
 	}
 }
 
@@ -92,6 +94,8 @@ func (host *meetingDemoHost) setDock(on bool)    { host.record("setDock %t", on)
 func (host *meetingDemoHost) setOpenAtLogin(on bool)  { host.record("setOpenAtLogin %t", on) }
 func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s", theme) }
 func (host *meetingDemoHost) setReduceMotion(on bool) { host.record("setReduceMotion %t", on) }
+func (host *meetingDemoHost) setNotesOn(on bool)      { host.record("setNotesOn %t", on) }
+func (host *meetingDemoHost) setMeetingsOn(on bool)   { host.record("setMeetingsOn %t", on) }
 func (host *meetingDemoHost) setInterfaceScale(scale float64) {
 	host.record("setInterfaceScale %g", scale)
 }
@@ -139,7 +143,6 @@ func (host *meetingDemoHost) openShortcutPermissions() { host.record("openShortc
 func (host *meetingDemoHost) setTaskModel(id string) { host.record("setTaskModel %s", id) }
 
 func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
-func (host *meetingDemoHost) setTaskAsk(on bool)         { host.record("setTaskAsk %t", on) }
 func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
@@ -154,6 +157,15 @@ func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGL
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
 }
+func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
+func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
+func (host *meetingDemoHost) setTaskExtension(on bool)           { host.record("setTaskExtension %t", on) }
+func (host *meetingDemoHost) setTaskRememberMail(on bool)        { host.record("setTaskRememberMail %t", on) }
+func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
+func (host *meetingDemoHost) setTaskPermission(mode string) {
+	host.record("setTaskPermission %s", mode)
+}
+func (host *meetingDemoHost) revokeTaskPermissions() { host.record("revokeTaskPermissions") }
 
 func (host *meetingDemoHost) setSessionsOn(on bool)  { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setKeepHistory(on bool) { host.record("setKeepHistory %t", on) }
@@ -196,6 +208,7 @@ func (host *meetingDemoHost) openReport()               { host.record("openRepor
 func (host *meetingDemoHost) closeReport()              { host.record("closeReport") }
 func (host *meetingDemoHost) reportBug(_ aboutServices) { host.record("reportBug") }
 func (host *meetingDemoHost) navigate(path string)      { host.record("navigate %s", path) }
+func (host *meetingDemoHost) openPersonalDictionary()   { host.record("openPersonalDictionary") }
 func (host *meetingDemoHost) chooseDevice(id string)    { host.record("chooseDevice %s", id) }
 
 func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {
