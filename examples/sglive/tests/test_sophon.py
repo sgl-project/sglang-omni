@@ -476,6 +476,30 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(task, reply), 2)
         self.assertEqual(self.results()["c2"]["say"], "名字已经填好了。")
 
+    async def test_an_approval_in_a_pause_cannot_confirm_the_next_action(self) -> None:
+        """A delayed yes to Send used to approve Delete after the page declined Send."""
+        first = asyncio.create_task(
+            self.gateway.ask_confirm({"action": "click", "label": "Send"})
+        )
+        await asyncio.sleep(0)
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        await self.gateway.on_mic(bytes(4096))
+        reply = await self.call("c1", "answer_confirmation", {"approve": True})
+        self.gateway.pending_confirm.set_result(False)
+        self.assertFalse(await asyncio.wait_for(first, 2))
+        second = asyncio.create_task(
+            self.gateway.ask_confirm({"action": "click", "label": "Delete"})
+        )
+        self.addCleanup(second.cancel)
+        await asyncio.sleep(0)
+        for _ in range(5):
+            await self.gateway.on_mic(bytes(4096))
+        await asyncio.wait_for(reply, 2)
+        self.assertEqual(self.results()["c1"]["output"], sophon.NO_CONFIRMATION)
+        self.assertFalse(second.done())
+        self.gateway.pending_confirm.set_result(True)
+        self.assertTrue(await asyncio.wait_for(second, 2))
+
     async def test_only_a_real_true_confirms(self) -> None:
         task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
         for value in ("false", "no", "true", 1, None):
