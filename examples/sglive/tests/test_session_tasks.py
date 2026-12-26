@@ -1238,6 +1238,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     [
         ("开始听写", ""),
         ("开始听写：.gitignore", ".gitignore"),
+        ("开始听写：../src/main.py", "../src/main.py"),
         ("开始听写吧", ""),
         ("开始听写吧，今天下午三点开会", "今天下午三点开会"),
         ("请开始听写啊。", ""),
@@ -1266,10 +1267,15 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
         ("Start dictation: .gitignore", ".gitignore"),
+        ("Start dictation: ./notes.txt", "./notes.txt"),
+        ("Start dictation. ../../notes.txt", "../../notes.txt"),
+        (r"Start dictation: .\notes.txt", r".\notes.txt"),
+        (r"Start dictation: ..\src\main.py", r"..\src\main.py"),
         ("Start dictation. .NET 10 is available.", ".NET 10 is available."),
         ("Start dictation, please. .5 percent.", ".5 percent."),
         ("Start dictation. .now", ".now"),
         ("Start dictation...Hello", "Hello"),
+        ("Start dictation. ...Hello", "Hello"),
         ("Start dictation: Please, call me.", "Please, call me."),
         ("Start dictation, thanks.", ""),
         ("Start dictation, thank you.", ""),
@@ -1486,16 +1492,17 @@ def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) ->
     asyncio.run(run())
 
 
-def test_english_dictation_keeps_a_leading_decimal_point() -> None:
-    """The gateway used to type .5 percent as 5 percent in the focused field."""
+@pytest.mark.parametrize("text", [".5 percent.", "./notes.txt.", "../src/main.py."])
+def test_english_dictation_keeps_leading_dots(text: str) -> None:
+    """Preserve the leading dots of decimals and relative paths in the focused field."""
 
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
             await page.focus("input")
-            await ask(gateway, "Start dictation. .5 percent. Stop dictation.")
+            await ask(gateway, f"Start dictation. {text} Stop dictation.")
             assert [event["on"] for event in client.of("dictation")] == [True, False]
             assert not gateway.dictating
-            assert await page.locator("input").input_value() == ".5 percent."
+            assert await page.locator("input").input_value() == text
 
     asyncio.run(run())
 

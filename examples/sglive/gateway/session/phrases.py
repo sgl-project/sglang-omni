@@ -67,7 +67,9 @@ DICTATION_THANKS = r"(?:谢谢|多谢|感谢|谢了|谢啦)"
 DICTATION_LEAD_WORDS = r"(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 # note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
-DICTATION_START_PUNCTUATION = r"(?!(?<=[^\w.])\.[A-Za-z0-9_])[，,。.!！:：;；]"
+DICTATION_START_PUNCTUATION = (
+    r"(?!(?<=[^\w.])\.(?:[A-Za-z0-9_]|\.?[/\\]))[，,。.!！:：;；]"
+)
 DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
