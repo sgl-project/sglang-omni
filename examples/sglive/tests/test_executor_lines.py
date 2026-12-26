@@ -2863,6 +2863,7 @@ def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatc
     )
     assert "If no visible change was expected" in prompts[1]
     assert "Do not retry again" in prompts[2]
+    assert "write done and report" in prompts[2].splitlines()[-1]
     assert prompts[2].count("retry once") == 1
     assert "NO EFFECT" not in prompts[1]
     assert acts_of(page) == ["click"] * 3

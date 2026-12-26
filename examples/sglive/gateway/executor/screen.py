@@ -100,7 +100,7 @@ UNCHANGED_CLICK = (
 )
 RETRIED_CLICK = (
     "NO VISIBLE CHANGE after retrying. Do not retry again for the same missing result. "
-    "If the requested result is still absent, report what did not work"
+    "If the expected result is still missing, write done and report what did not happen"
 )
 UNCHANGED_NOTES = ("NO EFFECT:", UNCHANGED_CLICK, RETRIED_CLICK)
 
