@@ -298,8 +298,13 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
       arguments.host + ":" + std::to_string(arguments.port);
   // Note (Jiaxin Deng): each open WebSocket keeps a civetweb worker thread
   // and Voxt opens a VAD stream per stream ID: allow far more than it uses.
+  // note (XXXXRT): civetweb sends a WebSocket message's header and its text
+  // apart, and without tcp_nodelay Linux held the text back for 40 ms, longer
+  // than the audio of one VAD message lasts.
   const char *options[] = {"listening_ports",
                            listening.c_str(),
+                           "tcp_nodelay",
+                           "1",
                            "num_threads",
                            "64",
                            "request_timeout_ms",
