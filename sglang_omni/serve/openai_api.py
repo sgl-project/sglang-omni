@@ -2287,7 +2287,6 @@ async def speech_audio_response(
     chunk_stream = client.generate(gen_req, request_id=request_id)
     first_audio_bytes: bytes | None = None
     stream_completed = False
-    stream_closed = False
     disconnect_task = asyncio.create_task(wait_for_request_disconnect(request))
     next_chunk_task: asyncio.Task[GenerateChunk] | None = None
 
@@ -2299,12 +2298,6 @@ async def speech_audio_response(
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if disconnect_task in done:
-                if not next_chunk_task.done():
-                    await cancel_task_bounded(next_chunk_task)
-                else:
-                    pass
-                await abort_and_close_speech_stream(client, request_id, chunk_stream)
-                stream_closed = True
                 raise asyncio.CancelledError
             else:
                 pass
@@ -2332,10 +2325,12 @@ async def speech_audio_response(
         else:
             pass
     except asyncio.CancelledError:
-        if not stream_closed:
-            await abort_and_close_speech_stream(client, request_id, chunk_stream)
+        # Stop the in-flight read before closing its async generator.
+        if next_chunk_task is not None:
+            await cancel_task_bounded(next_chunk_task)
         else:
             pass
+        await abort_and_close_speech_stream(client, request_id, chunk_stream)
         raise
     except Exception:
         if not stream_completed:
@@ -2406,7 +2401,7 @@ async def speech_audio_response(
         "X-Bit-Depth": "16",
     }
     if stream_format == "sse":
-        return create_speech_sse_response(
+        response = create_speech_sse_response(
             _body(),
             stream_outcome=stream_outcome,
             sample_rate=audio_stream.sample_rate,
@@ -2416,9 +2411,11 @@ async def speech_audio_response(
         )
     else:
         headers["X-SGLang-Omni-Speech-Id"] = request_id
-        return _ClosableStreamingResponse(
+        response = _ClosableStreamingResponse(
             _body(), media_type=f"audio/{response_format}", headers=headers
         )
+    response.prefetched_stream = chunk_stream
+    return response
 
 
 async def await_speech_response(

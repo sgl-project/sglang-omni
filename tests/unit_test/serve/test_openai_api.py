@@ -53,7 +53,10 @@ from sglang_omni.serve.protocol import (
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
 from sglang_omni.serve.speech_streaming import SpeechAudioStream
-from sglang_omni.serve.speech_to_text import complete_speech_to_text_request
+from sglang_omni.serve.speech_to_text import (
+    complete_speech_to_text_request,
+    create_speech_to_text_streaming_response,
+)
 from sglang_omni.serve.transcription_adapters.whisper_asr import WhisperASRAdapter
 from sglang_omni.serve.transcription_chunking import ChunkPlan, ChunkSpan
 from sglang_omni.serve.transcriptions import (
@@ -2141,7 +2144,75 @@ def test_raw_audio_send_failure_aborts_inner_speech_stream(
     asyncio.run(drive())
 
 
-def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request() -> None:
+@pytest.mark.parametrize("stream_format", ["audio", "sse", "transcription"])
+def test_header_send_failure_releases_prefetched_speech(
+    stream_format: Literal["audio", "sse", "transcription"],
+) -> None:
+    """Headers can fail after admission but before the response body runs."""
+
+    async def drive() -> None:
+        client, coordinator, control_plane = streaming_client()
+        request_id = "prefetched"
+        request = GenerateRequest(model="test", prompt="hello", stream=True)
+        if stream_format == "transcription":
+            path = "/v1/audio/transcriptions"
+            start = create_speech_to_text_streaming_response(
+                request=ConnectedRequest(),
+                client=client,
+                gen_req=request,
+                request_id=request_id,
+                audio_bytes=b"",
+                architectures=None,
+                duration_s=1.0,
+            )
+            chunk = GenerateChunk(request_id=request_id, modality="text", text="hello")
+        else:
+            path = "/v1/audio/speech"
+            start = speech_audio_response(
+                request=ConnectedRequest(),
+                client=client,
+                gen_req=request,
+                request_id=request_id,
+                speed=1.0,
+                stream_format=stream_format,
+                speech_stream_outcomes=SpeechStreamOutcomes(max_entries=8),
+                enable_speech_sse_named_events=False,
+                return_spec_tokens_details=False,
+            )
+            chunk = GenerateChunk(
+                request_id=request_id,
+                modality="audio",
+                audio_data=bytes(4),
+                sample_rate=24000,
+            )
+        pending = asyncio.create_task(start)
+        for _ in range(100):
+            if request_id in coordinator.stream_queues:
+                break
+            await asyncio.sleep(0)
+        await coordinator.handle_stream(StreamMessage(request_id, "decode", chunk))
+        response = await asyncio.wait_for(pending, timeout=2)
+
+        async def send(message: Message) -> None:
+            assert message["type"] == "http.response.start"
+            assert request_id in coordinator.requests
+            raise RuntimeError("client disconnected during headers")
+
+        async def receive() -> Message:
+            return {"type": "http.disconnect"}
+
+        with pytest.raises(RuntimeError, match="client disconnected during headers"):
+            await response(http_scope(path=path, spec_version="2.4"), receive, send)
+        assert [msg.request_id for msg in control_plane.aborts] == [request_id]
+        assert not coordinator.request_id_is_reserved(request_id)
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize("cancel_handler", [False, True])
+def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request(
+    cancel_handler: bool,
+) -> None:
     async def drive() -> None:
         client = BlockingFirstAudioStreamingSpeechClient()
         request = DisconnectingRequest()
@@ -2160,7 +2231,10 @@ def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request() -> None
             )
         )
         await client.started.wait()
-        request.disconnected.set()
+        if cancel_handler:
+            task.cancel()
+        else:
+            request.disconnected.set()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert client.aborted == ["req-1"]
