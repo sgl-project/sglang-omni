@@ -1,3 +1,5 @@
+@preconcurrency import AVFoundation
+import CoreAudio
 @testable import VoxtNewHelperKit
 import XCTest
 
@@ -16,6 +18,81 @@ final class SystemCaptureTests: XCTestCase {
     func testTapNamesNoOutputOnMacOS15() {
         XCTAssertFalse(systemTapNamesOutput(macOS: 15), "a mono tap on one output does not record there (#4939)")
         XCTAssertTrue(systemTapNamesOutput(macOS: 26))
+    }
+
+    func testTapInputBufferIndexSkipsSubdeviceInputBuffers() {
+        func select(_ channels: [UInt32], subdevice: Int?, expected: UInt32 = 1) -> Int? {
+            selectSystemTapBufferIndex(
+                count: channels.count,
+                subdeviceInputBuffers: subdevice,
+                expectedChannels: expected,
+                channelsAt: { channels[$0] }
+            )
+        }
+        // Output-only device (e.g. MacBook speakers): only the tap's mono buffer.
+        XCTAssertEqual(select([1], subdevice: 0), 0)
+        // Duplex virtual output (e.g. BoomAudio 6-ch input + mono tap, #5336): skip buffer 0.
+        XCTAssertEqual(select([6, 1], subdevice: 1), 1)
+        // Multiple subdevice input streams ahead of the tap.
+        XCTAssertEqual(select([2, 2, 1], subdevice: 2), 2)
+        // Subdevice with a 1-channel input stream as well: subdeviceInputBuffers disambiguates.
+        XCTAssertEqual(select([1, 1], subdevice: 1), 1)
+        // Failed CoreAudio query (nil): accept 1-buffer output-only devices, reject ambiguous multi-buffer lists.
+        XCTAssertEqual(select([1], subdevice: nil), 0)
+        XCTAssertNil(select([2, 1], subdevice: nil))
+        XCTAssertNil(select([1, 1], subdevice: nil))
+        XCTAssertNil(select([6], subdevice: nil))
+        // Missing tap (count <= subdeviceInputBuffers) never selects a subdevice mic buffer.
+        XCTAssertNil(select([2, 1], subdevice: 2))
+        XCTAssertNil(select([1], subdevice: 1))
+        XCTAssertNil(select([6, 1], subdevice: 99))
+        XCTAssertNil(select([1, 6], subdevice: 0))
+        // Empty or channel-mismatched list returns nil.
+        XCTAssertNil(select([], subdevice: 0))
+        XCTAssertNil(select([6], subdevice: 1))
+    }
+
+    func testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let expectedTap: [Float] = [0.25, -0.5, 0.75, -0.125]
+        var silentSubdevice = [Float](repeating: 0, count: 6 * 4)
+        var tapSignal = expectedTap
+        let listPtr = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(listPtr.unsafeMutablePointer) }
+        try silentSubdevice.withUnsafeMutableBytes { silentRaw in
+            try tapSignal.withUnsafeMutableBytes { tapRaw in
+                listPtr[0] = AudioBuffer(
+                    mNumberChannels: 6,
+                    mDataByteSize: UInt32(silentRaw.count),
+                    mData: silentRaw.baseAddress
+                )
+                listPtr[1] = AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: UInt32(tapRaw.count),
+                    mData: tapRaw.baseAddress
+                )
+                let pcm = try XCTUnwrap(systemTapPCMBuffer(
+                    from: UnsafePointer(listPtr.unsafeMutablePointer),
+                    format: format,
+                    subdeviceInputBuffers: 1
+                ))
+                XCTAssertEqual(pcm.frameLength, 4)
+                let channel = try XCTUnwrap(pcm.floatChannelData?[0])
+                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)))
+                XCTAssertEqual(samples, expectedTap)
+                // Missing tap (count <= subdeviceInputBuffers) or unknown query (nil) rejects multi-buffer lists.
+                XCTAssertNil(systemTapPCMBuffer(
+                    from: UnsafePointer(listPtr.unsafeMutablePointer),
+                    format: format,
+                    subdeviceInputBuffers: 2
+                ))
+                XCTAssertNil(systemTapPCMBuffer(
+                    from: UnsafePointer(listPtr.unsafeMutablePointer),
+                    format: format,
+                    subdeviceInputBuffers: nil
+                ))
+            }
+        }
     }
 
     func testSelfTestTapsTheHelperAloneAndMuted() {

@@ -1,3 +1,5 @@
+@preconcurrency import AVFoundation
+import CoreAudio
 import Foundation
 
 // capture.system: the sound the Mac plays, through a Core Audio process
@@ -46,6 +48,54 @@ public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
 /// the output's stream 0 its sound is garbled with no error (a 997 Hz tone
 /// came back at 480 Hz, as stereo read as mono would).
 public func systemTapNamesOutput(macOS major: Int) -> Bool { major != 15 }
+
+/// Index of the process tap's AudioBuffer in an aggregate device's input
+/// AudioBufferList. When the output subdevice also exposes input streams
+/// (for example BoomAudio's 6 input channels, #5336), Core Audio places the
+/// subdevice's input buffers ahead of the tap's mono buffer. If the subdevice
+/// input count could not be queried (nil), only a 1-buffer list is accepted so
+/// a hardware microphone stream is never mistaken for the tap.
+func selectSystemTapBufferIndex(
+    count: Int,
+    subdeviceInputBuffers: Int?,
+    expectedChannels: UInt32,
+    channelsAt: (Int) -> UInt32
+) -> Int? {
+    guard count > 0 else { return nil }
+    guard let subdeviceInputBuffers else {
+        return count == 1 && channelsAt(0) == expectedChannels ? 0 : nil
+    }
+    guard count > subdeviceInputBuffers else { return nil }
+    let index = count - 1
+    return channelsAt(index) == expectedChannels ? index : nil
+}
+
+/// Extracts the process tap's mono audio from an aggregate device's IOProc
+/// input list into an AVAudioPCMBuffer matching format without copying sample
+/// data. When the output subdevice adds input buffers ahead of the tap (#5336),
+/// it wraps only the tap's trailing buffer so the subdevice's silent input is
+/// skipped with zero heap allocations on the audio callback path.
+public func systemTapPCMBuffer(
+    from input: UnsafePointer<AudioBufferList>,
+    format: AVAudioFormat,
+    subdeviceInputBuffers: Int?
+) -> AVAudioPCMBuffer? {
+    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+    let count = buffers.count
+    guard let index = selectSystemTapBufferIndex(
+        count: count,
+        subdeviceInputBuffers: subdeviceInputBuffers,
+        expectedChannels: format.channelCount,
+        channelsAt: { buffers[$0].mNumberChannels }
+    ) else { return nil }
+    if count == 1 {
+        return AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
+    }
+    let source = buffers[index]
+    guard source.mData != nil, source.mDataByteSize > 0 else { return nil }
+    var single = AudioBufferList(mNumberBuffers: 1, mBuffers: source)
+    return AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: &single, deallocator: nil)
+}
 
 /// The tap of the System Audio Recording self-test: the helper's sound
 /// alone, muted, so the tone it plays reaches the tap and not the speakers.
