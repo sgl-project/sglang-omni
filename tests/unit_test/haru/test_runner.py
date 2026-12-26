@@ -221,3 +221,36 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         assert len(session_adapter.codec_streams) == 1
     finally:
         session_adapter.prompt_builder.shutdown()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph replay")
+def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
+    from haru.config import HeadConfig
+    from haru.models.meanflow_head import MeanFlowHead
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    config = HeadConfig(hidden_size=64, num_layers=1)
+    runner = object.__new__(HaruModelRunner)
+    runner.model = SimpleNamespace(
+        config=config,
+        device=device,
+        dtype=torch.bfloat16,
+        head=MeanFlowHead(config).to(device, torch.bfloat16).eval(),
+        unscale_latents=lambda x: x.float() * 2 - 1,
+    )
+    runner.capture_audio_head(MAX_SESSIONS)
+    assert runner.audio_head_graphs
+    saved = []
+    for batch in (2, 1, 2, 3):
+        hidden = torch.randn(batch, config.hidden_size, device=device)
+        noise = torch.randn(
+            batch, config.latent_dim, device=device, dtype=torch.bfloat16
+        )
+        guidance = torch.linspace(1.0, 2.0, batch, device=device)
+        expected = runner.model.unscale_latents(
+            runner.model.head.sample(hidden, noise, guidance)
+        )
+        actual = runner.sample_audio(hidden, noise, guidance)
+        saved.append((actual, expected))
+    for actual, expected in saved:
+        assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
