@@ -4216,6 +4216,215 @@ def test_an_audit_side_change_no_answer_can_carry_leaves_the_formal_gate_as_it_w
     assert bool(added) == asked_somewhere, change
 
 
+# flag-old changed meaning: flag-new replaces it, on line 30 and worded otherwise.
+FLAG_NEW_LABEL = PORT_LABEL.model_copy(
+    update={
+        "defect_id": "flag-new",
+        "line_start": 30,
+        "line_end": 30,
+        "note": "Readers are told to pass an option that the program does not offer.",
+        "replaces": ["flag-old"],
+    }
+)
+ON_FLAG_AND_FLAG_NEW = "Readers pass an option the tool lacks"
+
+
+def spanning(line_start: int, line_end: int, claim: str) -> Finding:
+    """A model finding over these lines."""
+    return review_finding("DOCS_MATCH_CODE", line_start, claim).model_copy(
+        update={"line_end": line_end}
+    )
+
+
+def verdict_on(finding: Finding, label_id: str) -> dict[str, dict[str, object]]:
+    """A saved judge verdict that the finding reports the label."""
+    return {
+        finding_key(finding): {
+            "verdict": "same_defect",
+            "defect_id": label_id,
+            "reason": "judged against the old label",
+        }
+    }
+
+
+def answered_until_settled(
+    root: Path, rounds: list[tuple[str, str, Finding | None]]
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    """The gate after each round answers the questions of one kind in every run's file, about one finding or about any, with one label, as one decision file for every run; returns the first gate and every later one."""
+    scored = [views_of(root, name, f"{name}-0") for name in RUNS]
+    first = gate_of(root, scored)
+    files: list[str] = []
+    later = []
+    for number, (kind, answer, about) in enumerate(rounds, start=1):
+        questions = [
+            q
+            for d in scored
+            for q in asked(d)
+            if q["pending_kind"] == kind
+            and (about is None or q["finding_id"] == finding_key(about))
+        ]
+        assert questions, (number, kind)
+        files += [
+            "--match-decisions",
+            str(answer_all(questions, answer, root / f"answers-{number}.json")),
+        ]
+        scored = [views_of(root, name, f"{name}-{number}", *files) for name in RUNS]
+        later.append(gate_of(root, scored))
+    return first, later
+
+
+def test_a_verdict_one_run_holds_keeps_waiting_a_question_another_run_could_answer(
+    tmp_path: Path,
+) -> None:
+    """A judge verdict is saved per run: one run's verdict on the audit's finding named a label that a new label replaced, so only that run's question offered the new label, and only another run had a model finding that answer could displace. No run tried that answer where it mattered, the gate passed, and answering the questions the runs' own files showed then failed the candidate."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL, FLAG_NEW_LABEL])
+    # On no label's line: a false positive, asked about only through a verdict on it.
+    off_label = review_finding(
+        "PERFORMANCE_EVIDENCE",
+        41,
+        "The release notes skip the migration step.",
+        relation="introduced",
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            if i >= 2:
+                findings[i] = [port]
+            elif name == "c1":
+                # Catches flag-new by the rule, and lies on the missed flag's line.
+                findings[i] = [
+                    off_label,
+                    spanning(12, 30, f"{ON_FLAG_AND_FLAG_NEW} ({name} {i})."),
+                ]
+            else:
+                findings[i] = [off_label]
+        write_findings_run(
+            tmp_path,
+            name,
+            prompt,
+            findings,
+            (
+                {i: verdict_on(off_label, "flag-old") for i in (0, 1)}
+                if name == "a1"
+                else None
+            ),
+        )
+
+    first, later = answered_until_settled(
+        tmp_path,
+        [
+            ("audit_stale_judgement", "flag-new", off_label),
+            ("legacy_undecided", "none", None),
+        ],
+    )
+
+    assert (first["verdict"], first["reasons"]) == (
+        "needs_human",
+        [waiting_reason(2, 0)],
+    )
+    # The answers the files offered turn it into a definite failure.
+    assert later[-1]["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+    assert "False positives rose by more than the noise." in later[-1]["reasons"]  # type: ignore[operator]
+
+
+def test_a_verdict_asked_only_after_another_answer_keeps_the_question_waiting(
+    tmp_path: Path,
+) -> None:
+    """One run's verdict on the audit's finding is asked only once an answer about another audit finding leaves it a plain false positive; its question then offers the label that replaced the verdict's own, which displaces a model finding of another run. A gate that looked only at the questions asked at the start passed what those answers then failed."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL, FLAG_NEW_LABEL])
+    # On the flag line, worded unlike it: asked with flag shown.
+    on_flag_line = review_finding(
+        "PERFORMANCE_EVIDENCE",
+        12,
+        "The changelog entry for this release is missing.",
+        relation="introduced",
+    )
+    # Worded like flag on no label's line: asked while flag is missed.
+    worded_like_flag = review_finding(
+        "PERFORMANCE_EVIDENCE", 44, f"{FLAG_CLAIM}.", relation="introduced"
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            if i >= 2:
+                findings[i] = [port]
+            elif name == "c1":
+                # Catches flag-new by the rule, and lies on the missed port's line.
+                findings[i] = [
+                    on_flag_line,
+                    worded_like_flag,
+                    spanning(5, 30, f"{ON_FLAG_AND_FLAG_NEW} ({name} {i})."),
+                ]
+            else:
+                findings[i] = [on_flag_line, worded_like_flag]
+        write_findings_run(
+            tmp_path,
+            name,
+            prompt,
+            findings,
+            (
+                {i: verdict_on(worded_like_flag, "flag-old") for i in (0, 1)}
+                if name == "a1"
+                else None
+            ),
+        )
+
+    first, later = answered_until_settled(
+        tmp_path,
+        [
+            ("audit_undecided", "flag", on_flag_line),
+            ("audit_stale_judgement", "flag-new", worded_like_flag),
+            ("legacy_undecided", "none", None),
+        ],
+    )
+
+    assert first["verdict"] == "needs_human"
+    assert first["reasons"] == [waiting_reason(8, 4)]
+    assert later[-1]["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+    assert "Recall did not rise by more than the noise." in later[-1]["reasons"]  # type: ignore[operator]
+
+
+def test_a_question_whose_finding_id_another_run_scores_keeps_waiting(
+    tmp_path: Path,
+) -> None:
+    """A decision belongs to a finding id, and a model finding identical to the audit's in file, lines, rule and claim has its id: an answer about the audit's finding in the current version's runs also decided the candidate's model finding, whose run held no audit finding, so the gate passed what one such answer failed."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    # On the port and the flag lines, worded partly like port: displaced onto the missed flag by a stronger model finding.
+    audit_claim = "The launch command documents port 8000 for this server."
+    on_both = review_finding(
+        "PERFORMANCE_EVIDENCE", 5, audit_claim, relation="introduced"
+    ).model_copy(update={"line_end": 12})
+    the_models_own = on_both.model_copy(update={"change_relation": "undetermined"})
+    assert finding_key(on_both) == finding_key(the_models_own)
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            exact = review_finding(
+                "DOCS_MATCH_CODE", 5, f"{PORT_LABEL.note} ({name} {i})"
+            )
+            flag = review_finding("DOCS_MATCH_CODE", 12, f"{FLAG_CLAIM} ({name} {i}).")
+            if i in (0, 1) and name == "c1":
+                findings[i] = [the_models_own]
+            elif i in (0, 1):
+                findings[i] = [on_both, exact]
+            elif i in (2, 3) and name == "c1":
+                findings[i] = [port, flag]
+            else:
+                findings[i] = [port]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    first, later = answered_until_settled(
+        tmp_path, [("audit_undecided", "none", on_both)]
+    )
+
+    assert first["verdict"] == "needs_human"
+    assert later[-1]["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+    assert "Recall did not rise by more than the noise." in later[-1]["reasons"]  # type: ignore[operator]
+
+
 def two_open_questions(root: Path) -> Path:
     """A run whose two cases each leave one undecided match, scored by views into root/out; returns that directory."""
     replay_cases(root, 2, labels=[PORT_LABEL, FLAG_LABEL])

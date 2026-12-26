@@ -142,7 +142,7 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
 )
 # The kinds of a question about a finding model_only leaves out: an answer to one never moves its counts itself, so the gate lets it hold a verdict back only on a case where some run says answers to such questions could reach one of the view's findings.
 LEFT_OUT_KINDS: tuple[PendingKind, ...] = ("audit_undecided", "audit_stale_judgement")
-# The most sets of answers about left-out findings a case is scored with; a case that would need more is taken as one they reach.
+# The most sets of answers about left-out findings this implementation scores a case with; a case that would need more is taken as one they reach, so its questions keep waiting.
 MAXIMUM_ANSWER_SETS = 4096
 # Written beside views.json while anything waits: one question per waiting finding of model_only, as undecided.json asks them.
 MODEL_ONLY_QUESTIONS = "model_only_undecided.json"
@@ -528,7 +528,6 @@ def score_view_case(
             {*view_case.out_of_scope, *view_case.pending_scope},
             every_finding,
             view_case.waiting,
-            judgements or {},
             lambda answers: waiting_under(scored_with(answers)),
         )
     else:
@@ -542,12 +541,11 @@ def left_out_answers_reach_view(
     left_out: set[str],
     every_finding: CaseResult,
     waiting: list[PendingQuestion],
-    judgements: dict[str, Judgement],
     waiting_under: Callable[[dict[str, str]], list[PendingQuestion]],
 ) -> bool:
     """Whether answers about the findings model_only leaves out can make rescore ask about one of its own findings that does not wait yet, whose answer could then move its counts.
 
-    own are the ids of the view's findings, left_out those of the findings it leaves out, every_finding scores every finding of the report with the decisions given, and waiting_under says what waits with answers added to them. Each finding the view leaves out, the audit's or the model's under a process rule, that could take or give up a label is left as it is or given an answer its question would offer: no label, a label it is a candidate for, or one that replaced the label of its stale decision or of its saved verdict. The case is scored once per set of such answers, so a chain of answers through several of them is covered; a decision applies in every run that holds the finding, so the gate reads this from every compared run. A finding left out with the id of one of the view's own shares its decisions, so it reaches the view.
+    own are the ids of the view's findings, left_out those of the findings it leaves out, every_finding scores every finding of the report with the decisions given, and waiting_under says what waits with answers added to them. Each finding the view leaves out, the audit's or the model's under a process rule, that could take or give up a label is left as it is or given any answer a question about it could offer in any compared run: no label, a label it is a candidate for, or any label of the case that replaced a retired one, since another run may hold a saved verdict on it that this run does not. The case is scored once per set of such answers, so a chain of answers through several of them is covered; a decision applies in every run that holds the finding, so the gate reads this from every compared run, and itself checks the ids one run leaves out and another scores. A finding left out with the id of one of the view's own shares its decisions, so it reaches the view. Scoring every set is how this implementation keeps such dependencies waiting, bounded at MAXIMUM_ANSWER_SETS per case.
     """
     if own & left_out:
         return True
@@ -558,22 +556,21 @@ def left_out_answers_reach_view(
         for label in case.labeled_defects
         if label.kind in ("defect", "nit")
     }
+    # Another compared run may hold a saved verdict on the same finding that this run does not, and its question then offers the labels replacing that verdict's label: every label replacing a retired one is a possible answer in every run.
+    replacing = {
+        label_id
+        for label_ids in replaced_by.values()
+        for label_id in label_ids
+        if label_id in scored_labels
+    }
     choices: dict[str, list[str]] = {}
     for record in every_finding.match_records:
-        verdict = judgements.get(record.finding_id)
-        retired = [record.stale_decision or ""]
         if record.finding_id not in left_out or record.outcome == "ignored":
             continue
-        elif verdict is not None and verdict.verdict == "same_defect":
-            retired.append(verdict.defect_id or "")
         else:
-            pass
-        labels = {candidate.defect_id for candidate in record.candidates} | {
-            label_id
-            for retired_id in retired
-            for label_id in replaced_by.get(retired_id, [])
-            if label_id in scored_labels
-        }
+            labels = {
+                candidate.defect_id for candidate in record.candidates
+            } | replacing
         if labels or record.basis == "person" or record.stale_decision is not None:
             # Left as it is (the empty answer), or each answer its question would offer.
             choices[record.finding_id] = ["", NO_LABEL, *sorted(labels)]

@@ -99,6 +99,9 @@ class ScoredCase(BaseModel):
     left_out_pending_count: int = 0
     # Whether answers to such questions could make rescore ask about a finding model_only scores in this run; None where views did not say.
     left_out_reaches_view: bool | None = None
+    # The ids of the findings model_only leaves out, and of those it scores: a decision belongs to a finding id, so an id left out in one run and scored in another shares its decisions.
+    left_out_ids: list[str] = Field(default_factory=list)
+    scored_ids: list[str] = Field(default_factory=list)
 
     @property
     def pending_count(self) -> int:
@@ -495,6 +498,19 @@ def load_view_run(directory: Path) -> ScoredRun:
                         for kind in LEFT_OUT_KINDS
                     ),
                     "left_out_reaches_view": scored.get("left_out_reaches_view"),
+                    "left_out_ids": [
+                        *scored.get("out_of_scope", []),
+                        *scored.get("pending_scope", []),
+                    ],
+                    "scored_ids": [
+                        str(finding["finding_id"])
+                        for finding in row.get("findings", [])
+                        if finding["finding_id"]
+                        not in {
+                            *scored.get("out_of_scope", []),
+                            *scored.get("pending_scope", []),
+                        }
+                    ],
                 }
             # A case the view did not score has no counts; the gate never reads them.
             rows.append(
@@ -825,6 +841,9 @@ def decide_gate(
             )
             for run in runs
         )
+        # A finding one run leaves out with the id of a finding another run scores shares its decisions there.
+        or {finding_id for run in runs for finding_id in run.cases[i].left_out_ids}
+        & {finding_id for run in runs for finding_id in run.cases[i].scored_ids}
     }
 
     def waiting_in(group: list[ScoredRun]) -> int:

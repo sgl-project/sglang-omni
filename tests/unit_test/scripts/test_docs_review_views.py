@@ -1901,14 +1901,15 @@ def answers_of(question: PendingQuestion) -> list[str]:
 def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_can_reach_on_every_small_case(
     remembered_wording: None,
 ) -> None:
-    """Every question about a finding model_only leaves out held the gate back, also where no answer could carry to a model finding in any compared run; answered once, it changed nothing.
+    """Every question about a finding model_only leaves out held the gate back, also where no answer could carry to a model finding in any compared run; answered once, it changed nothing. A first rule that let such questions decide missed answers that only one run's saved verdict offers.
 
-    Exhaustive over two runs of one case that share up to two of the audit's findings, as the audit is deterministic, and hold up to one model finding each, under the gate's rule: what waits on the model's findings always holds back, and a question about a left-out finding only where some run marks left_out_reaches_view. A case that rule settles is followed through every sequence of up to three answers, each to a finding either run asks about, with no label or a label its question shows, and applied to both runs, as one decision file is: no reached state changes either run's counts. Some cases settle only because of the rule, and on every case some run marks, a reached state changes some run's counts or makes one of its findings wait.
+    Exhaustive over two runs of one case that share up to two of the audit's findings, as the audit is deterministic, and hold up to one model finding each and their own saved verdicts (each run holds, or does not hold, a verdict on the retired flag-old for every audit finding), under the gate's rule: what waits on the model's findings always holds back, and a question about a left-out finding only where some run marks left_out_reaches_view. A case that rule settles is followed through every sequence of up to three answers, each to a finding either run asks about, with no label or a label its question shows, and applied to both runs, as one decision file is: no reached state changes either run's counts. Some cases settle only because of the rule, and on some cases a run marks, a reached state changes some run's counts or makes one of its findings wait; on others the runs try answers that no question offers there, and the case waits all the same.
     """
     case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
-    model_pool = {
-        name: PENDING_FINDINGS[name] for name in ("caught", "on the flag line")
-    } | AUDIT_SHAPED_FINDINGS
+    model_pool = {"caught": PENDING_FINDINGS["caught"]} | {
+        name: AUDIT_SHAPED_FINDINGS[name]
+        for name in ("spanning port and flag", "spanning flag and flag-new")
+    }
     audit_findings = AUDIT_FINDINGS | CHAINED_AUDIT_FINDINGS
     ids = {name: finding_key(f) for name, f in (model_pool | audit_findings).items()}
     decided = {ids["audit decided as a retired label"]: "flag-old"}
@@ -1922,19 +1923,34 @@ def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_ca
     for audit_size in range(3):
         for audit in itertools.combinations(audit_findings, audit_size):
             shared = [audit_findings[name] for name in audit]
-            # The rule reads every run alike, so each pair of runs is taken once.
+            # A run: its model finding, if any, and whether it holds its own verdicts; the rule reads every run alike, so each pair of runs is taken once.
             for first, second in itertools.combinations_with_replacement(
-                [None, *model_pool], 2
+                list(itertools.product([None, *model_pool], (False, True))), 2
             ):
                 reports = [
-                    make_report([*shared, *([model_pool[name]] if name else [])])
-                    for name in (first, second)
+                    (
+                        make_report([*shared, *([model_pool[name]] if name else [])]),
+                        judgements
+                        | (
+                            {
+                                ids[audit_name]: Judgement(
+                                    verdict="same_defect",
+                                    defect_id="flag-old",
+                                    reason="judged before flag-new replaced it",
+                                )
+                                for audit_name in audit
+                            }
+                            if held
+                            else {}
+                        ),
+                    )
+                    for name, held in (first, second)
                 ]
 
                 def scored(decisions: dict[str, str]) -> list[ViewCase]:
                     return [
-                        model_only_counts(case, report, decisions, [], judgements)[1]
-                        for report in reports
+                        model_only_counts(case, report, decisions, [], verdicts)[1]
+                        for report, verdicts in reports
                     ]
 
                 def counts(runs: list[ViewCase]) -> list[tuple[int, int, int, int]]:
@@ -1993,13 +2009,18 @@ def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_ca
                             second,
                             decisions,
                         )
+                        # What any run's question about a finding offers: runs with their own verdicts offer different labels.
+                        offered: dict[str, set[str]] = {}
+                        for run in now:
+                            for q in run.waiting:
+                                offered.setdefault(q.finding_id, set()).update(
+                                    answers_of(q)
+                                )
                         if answer_count < 3:
                             following.extend(
-                                decisions | {q.finding_id: answer}
-                                for q in {
-                                    q.finding_id: q for run in now for q in run.waiting
-                                }.values()
-                                for answer in answers_of(q)
+                                decisions | {finding_id: answer}
+                                for finding_id, answers in offered.items()
+                                for answer in sorted(answers)
                             )
                         else:
                             pass
@@ -2007,11 +2028,10 @@ def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_ca
                 if settled:
                     outcome["settled only by the rule" if left_out else "settled"] += 1
                 else:
-                    # A marked case: some answers do reach the view.
-                    assert moved, (audit, first, second)
-                    outcome["marked"] += 1
+                    # Marked: some answers reach the view, or the runs try an answer no question offers yet, which keeps the case waiting.
+                    outcome["marked and reached" if moved else "marked"] += 1
     assert outcome["settled only by the rule"] > 0
-    assert outcome["marked"] > 0
+    assert outcome["marked and reached"] > 0
 
 
 def model_only_scoring(
