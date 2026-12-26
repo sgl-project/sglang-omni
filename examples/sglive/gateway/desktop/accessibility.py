@@ -569,6 +569,14 @@ def focus(pid: int) -> AXUIElementRef | None:
     return attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
 
 
+def hides_focus(pid: int) -> bool:
+    """Whether an app answers that it has no focused element, unlike one that is too slow to answer."""
+    error, _ = AX.AXUIElementCopyAttributeValue(
+        AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement", None
+    )
+    return error in (AX.kAXErrorNoValue, AX.kAXErrorAttributeUnsupported)
+
+
 def is_settable(element: AXUIElementRef, name: str) -> bool | None:
     error, writable = AX.AXUIElementIsAttributeSettable(element, name, None)
     return bool(writable) if error == AX.kAXErrorSuccess else None

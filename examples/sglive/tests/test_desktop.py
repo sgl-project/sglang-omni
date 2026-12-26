@@ -5498,6 +5498,86 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         assert events.count("key") == 1
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        (None, None),
+        ("no click", "No focused text target"),
+        ("key after the click", "No focused text target"),
+        ("input of the user", "No focused text target"),
+        ("listed control", "No focused text target"),
+        ("app does not answer", "No focused text target"),
+        ("Chromium", "No focused text target"),
+        ("routed text", "No focused text target"),
+        ("password entry", "Secure input"),
+        ("clipboard", "Clipboard changed"),
+        ("window during the paste", "Text focus changed"),
+    ],
+)
+def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str | None,
+    error: str | None,
+) -> None:
+    """WeChat shows the caret after a click but reports no focus, so every type failed and the click was repeated."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    paste.return_value.__enter__.return_value.owns_clipboard.return_value = (
+        change != "clipboard"
+    )
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: change == "Chromium")
+    monkeypatch.setattr(ax, "secure_input", lambda: change == "password entry")
+    code = (
+        ax.AX.kAXErrorCannotComplete
+        if change == "app does not answer"
+        else ax.AX.kAXErrorNoValue
+    )
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyAttributeValue", lambda element, name, out: (code, None)
+    )
+    if change == "window during the paste":
+        monkeypatch.setattr(ax, "hides_focus", Mock(side_effect=[True, False]))
+    else:
+        pass
+
+    async def click_and_type() -> None:
+        fence = target
+        if change != "no click":
+            control = {"role": "field"} if change == "listed control" else None
+            page.press_listed = AsyncMock(return_value=False)
+            page.typing_target = None
+            if change == "Chromium":
+                # The click itself would ask the page for an answer.
+                page.typing_target = target
+            else:
+                await page.act(target, {"action": "click", "x": 500, "y": 500}, control)
+        if change == "key after the click":
+            await page.act(target, {"action": "key", "key": "Tab"})
+        elif change == "input of the user":
+            page.monitor.generation = 1
+            fence = replace(target, generation=1)
+        else:
+            pass
+        events.clear()
+        kind = "type_text" if change == "routed text" else "type"
+        await page.act(
+            fence, {"action": kind, "text": "hello"}, expected_text_focus=None
+        )
+
+    # Without an error the paste is still uncertain, which ends the step before a Return in the same reply.
+    expected = PlaywrightError if error else macos.Unanswered
+    with pytest.raises(expected, match=error or "does not say"):
+        asyncio.run(click_and_type())
+    assert events.count("key") == (0 if error else 1)
+    if error is None:
+        paste.assert_called_once_with("hello")
+    else:
+        pass
+
+
 class RebuiltField:
     """A page whose rebuild replaces its text field with a new element, as React does when a key of the field changes."""
 
