@@ -394,10 +394,10 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
     )
     assert client.controlled == []
 
-    # Changed instructions after 1.5 units target the boundary at unit 1 (1000 ms).
+    # Changed instructions targeting unit 1 (1000 ms).
     await adapter.update_at_input(
         {**SESSION_CONFIG, "instructions": "Be brief."},
-        accepted_samples=UNIT_SAMPLES + UNIT_SAMPLES // 2,
+        accepted_samples=UNIT_SAMPLES,
     )
     assert len(client.controlled) == 1
     chunk, stages, _ = client.controlled[0]
@@ -405,7 +405,19 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
     assert chunk.payload == {
         "type": CONFIGURE,
         "instructions": "Be brief.",
-        APPLY_FROM_MS: UNIT_MS,
+        APPLY_FROM_MS: float(UNIT_MS),
+    }
+
+    # Cleared-buffer boundary at 500 ms is preserved verbatim without rounding up to 1000 ms.
+    await adapter.update_at_input(
+        {**SESSION_CONFIG, "instructions": "Be concise."},
+        accepted_samples=UNIT_SAMPLES // 2,
+    )
+    assert len(client.controlled) == 2
+    assert client.controlled[1][0].payload == {
+        "type": CONFIGURE,
+        "instructions": "Be concise.",
+        APPLY_FROM_MS: UNIT_MS / 2,
     }
 
     # Empty instructions reset back to DEFAULT_INSTRUCTIONS.
@@ -413,11 +425,11 @@ async def test_realtime_adapter_update_at_input_sends_configure_only_when_instru
         {**SESSION_CONFIG, "instructions": ""},
         accepted_samples=2 * UNIT_SAMPLES,
     )
-    assert len(client.controlled) == 2
-    assert client.controlled[1][0].payload == {
+    assert len(client.controlled) == 3
+    assert client.controlled[2][0].payload == {
         "type": CONFIGURE,
         "instructions": DEFAULT_INSTRUCTIONS,
-        APPLY_FROM_MS: 2 * UNIT_MS,
+        APPLY_FROM_MS: float(2 * UNIT_MS),
     }
 
     await adapter.close()
@@ -787,7 +799,7 @@ def test_replace_streaming_session_prefix_rejects_invalid_boundaries(
     # Ref audio span starts at prompt_len + 1; 15 < prompt_len? Adjust dynamically for span crossing.
     old_length = prompt_len + 2 if bad_old_length == 15 else bad_old_length
     with pytest.raises(ValueError):
-        bridge.replace_streaming_session_prefix(
+        bridge.stage_prefix_replacement(
             SESSION.id,
             PrefixReplacement(old_length=old_length, new_token_ids=(101, 102)),
         )
@@ -916,3 +928,160 @@ def test_empty_eos_chunk_does_not_trigger_prefix_replacement() -> None:
     assert prep.prefix_replacement is None
     assert prep.kept_token_count is None
     assert len(adapter.states[SESSION].pending_prompt_updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_instruction_update_after_clear_targets_buffered_unit_start() -> (
+    None
+):
+    class RuntimeFakeClient(FakeSessionClient):
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            del ready_timestamp_ns, ready_run_id
+            return await super().append_session(session_identity, chunk)
+
+    client = RuntimeFakeClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    runtime.start()
+    await runtime.update(
+        {**SESSION_CONFIG, "instructions": "Speak English."}, "ev-open"
+    )
+
+    half_unit_pcm = b"\0" * ((UNIT_SAMPLES // 2) * PCM16_BYTES_PER_SAMPLE)
+    # Append 500 ms, clear it, append 500 ms, then update instructions before completing the unit.
+    await runtime.append(half_unit_pcm, sequence=0, t_start_ms=0.0, event_id="ev-a0")
+    await runtime.clear("ev-clear")
+    await runtime.append(half_unit_pcm, sequence=1, t_start_ms=500.0, event_id="ev-a1")
+    await runtime.update({"instructions": "Speak Chinese."}, "ev-update")
+    await runtime.append(half_unit_pcm, sequence=2, t_start_ms=1000.0, event_id="ev-a2")
+    # Wait briefly for the pump to dispatch the completed 500..1500 ms unit.
+    for _ in range(50):
+        if client.appended:
+            break
+        await asyncio.sleep(0.01)
+    await runtime.close("client_close")
+
+    assert len(client.controlled) == 1
+    assert client.controlled[0][0].payload == {
+        "type": CONFIGURE,
+        "instructions": "Speak Chinese.",
+        APPLY_FROM_MS: 500.0,
+    }
+    assert len(client.appended) == 1
+    assert client.appended[0].t_start_ms == 500.0
+
+    # Verify ThinkerAdapter applies the update to that exact 500 ms unit, not one unit later.
+    adapter = make_thinker_adapter()
+    req = open_request("Speak English.")
+    adapter.open(SESSION, req)
+    adapter.control(SESSION, client.controlled[0][0])
+    plan = unit0_plan(adapter.tokenizer, "Speak English.", ref_len=3, audio_len=4)
+    unit_chunk = client.appended[0]
+    data = adapter.build(SESSION, unit_chunk, StagePayload("req-0", req, plan))
+    expected_ids = encode_system_prompt(adapter.tokenizer, "Speak Chinese.")
+    assert list(data.req.origin_input_ids[: len(expected_ids)]) == expected_ids
+
+
+@pytest.mark.parametrize("sliding_window_mode", ["off", "basic"])
+def test_oversized_instruction_update_is_rejected_without_releasing_kv(
+    sliding_window_mode: str,
+) -> None:
+    window = MiniCPMODuplexWindow(
+        sliding_window_mode=sliding_window_mode,
+        basic_window_high_tokens=8000,
+        basic_window_low_tokens=6000,
+    )
+    scheduler = FakeBridgeScheduler(max_req_len=8191)
+    adapter = make_thinker_adapter(window=window)
+    bridge = ARSessionBridge(scheduler, adapter)
+    req = open_request("Speak English.")
+    adapter.open(SESSION, req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    tokenizer = adapter.tokenizer
+
+    run_bridge_unit(
+        bridge,
+        adapter,
+        0,
+        unit0_plan(tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    run_bridge_unit(
+        bridge,
+        adapter,
+        1,
+        later_unit_plan(tokenizer, audio_len=4, fill=6.0),
+        [TTS_BOS_ID, 415, TURN_EOS_ID, CHUNK_EOS_ID],
+        req,
+    )
+    old_prompt_ids = encode_system_prompt(tokenizer, "Speak English.")
+    starts_before = list(adapter.states[SESSION].unit_starts)
+    spans_before = len(bridge.sessions[SESSION.id].embedding_spans)
+
+    # 8,500-char instruction exceeds the 8,192-token thinker context under DeterministicTokenizer.
+    oversized_instructions = "x" * 8500
+    adapter.control(
+        SESSION, configure_chunk(oversized_instructions, apply_from_ms=2000)
+    )
+    unit2, _ = run_bridge_unit(
+        bridge,
+        adapter,
+        2,
+        later_unit_plan(tokenizer, audio_len=4, fill=7.0),
+        [LISTEN_ID],
+        req,
+    )
+
+    # Existing KV was never released; session stayed alive with the old instructions and history intact.
+    assert len(scheduler.closed_sessions) == 0
+    full_ids_2 = list(unit2.session_request.origin_input_ids)
+    assert full_ids_2[: len(old_prompt_ids)] == old_prompt_ids
+    assert 415 in full_ids_2
+    assert adapter.states[SESSION].committed_prompt_ids == old_prompt_ids
+    assert adapter.states[SESSION].unit_starts[:2] == starts_before
+    assert len(bridge.sessions[SESSION.id].embedding_spans) == spans_before + 1
+
+    # A subsequent valid instruction update still succeeds cleanly on the same session.
+    adapter.control(SESSION, configure_chunk("Speak French.", apply_from_ms=3000))
+    unit3, _ = run_bridge_unit(
+        bridge,
+        adapter,
+        3,
+        later_unit_plan(tokenizer, audio_len=4, fill=8.0),
+        [LISTEN_ID],
+        req,
+    )
+    french_ids = encode_system_prompt(tokenizer, "Speak French.")
+    assert len(scheduler.closed_sessions) == 1
+    assert list(unit3.session_request.origin_input_ids[: len(french_ids)]) == french_ids
+    assert 415 in list(unit3.session_request.origin_input_ids)
+
+
+def test_oversized_pre_unit0_instruction_update_is_rejected_cleanly() -> None:
+    adapter = make_thinker_adapter()
+    req = open_request("Speak English.")
+    adapter.open(SESSION, req)
+    old_prompt_ids = encode_system_prompt(adapter.tokenizer, "Speak English.")
+
+    adapter.control(SESSION, configure_chunk("x" * 8500, apply_from_ms=0.0))
+    plan = unit0_plan(adapter.tokenizer, "Speak English.", ref_len=3, audio_len=4)
+    data = adapter.build(SESSION, audio_chunk(0), StagePayload("req-0", req, plan))
+
+    assert list(data.req.origin_input_ids[: len(old_prompt_ids)]) == old_prompt_ids
+    assert adapter.states[SESSION].committed_prompt_ids == old_prompt_ids

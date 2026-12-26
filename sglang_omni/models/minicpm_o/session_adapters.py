@@ -27,6 +27,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
 )
 from sglang_omni.models.minicpm_o.native_config import (
     MAX_DRAIN_UNITS,
+    THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
@@ -145,6 +146,7 @@ class ThinkerAdapter(ARSessionAdapter):
         rotary_embedding: RotaryEmbedding,
         random_seed: int,
         is_draft_enabled: bool,
+        max_context_tokens: int = THINKER_CONTEXT_LENGTH,
     ) -> None:
         assert (
             rotary_embedding.is_neox_style
@@ -156,6 +158,7 @@ class ThinkerAdapter(ARSessionAdapter):
         self.rotary_embedding: RotaryEmbedding = rotary_embedding
         self.random_seed: int = random_seed
         self.is_draft_enabled: bool = is_draft_enabled
+        self.max_context_tokens: int = max_context_tokens
         self.special: MiniCPMOSpecialTokenIds = resolve_special_token_ids(
             tokenizer, bad_token_ids=tuple(tokenizer.bad_token_ids)
         )
@@ -354,14 +357,8 @@ class ThinkerAdapter(ARSessionAdapter):
             new_prompt_ids = self.take_pending_prompt(state, chunk.t_start_ms)
             if new_prompt_ids is not None:
                 assert state.committed_prompt_ids is not None
-                old_length = len(state.committed_prompt_ids)
-                delta = len(new_prompt_ids) - old_length
-                state.committed_prompt_ids = list(new_prompt_ids)
-                state.unit_starts = [start + delta for start in state.unit_starts]
-                for reply_unit in state.reply_units:
-                    reply_unit.kept_token_count += delta
                 prefix_replacement = PrefixReplacement(
-                    old_length=old_length,
+                    old_length=len(state.committed_prompt_ids),
                     new_token_ids=tuple(new_prompt_ids),
                 )
             else:
@@ -372,6 +369,38 @@ class ThinkerAdapter(ARSessionAdapter):
             kept_token_count=kept_token_count,
             prefix_replacement=prefix_replacement,
         )
+
+    def can_fit_prefix_replacement(
+        self,
+        session_identity: SessionIdentity,
+        request_data: DuplexUnitRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+    ) -> bool:
+        del request_data, replacement
+        if rebuilt_history_length <= history_capacity:
+            return True
+        elif self.window.sliding_window_mode == "off":
+            return False
+        else:
+            state = self.states[session_identity]
+            droppable_tokens = (
+                state.unit_starts[-1] - state.unit_starts[0]
+                if len(state.unit_starts) >= 2
+                else 0
+            )
+            return rebuilt_history_length - droppable_tokens <= history_capacity
+
+    def on_prefix_replacement_committed(
+        self, session_identity: SessionIdentity, replacement: PrefixReplacement
+    ) -> None:
+        state = self.states[session_identity]
+        delta = len(replacement.new_token_ids) - replacement.old_length
+        state.committed_prompt_ids = list(replacement.new_token_ids)
+        state.unit_starts = [start + delta for start in state.unit_starts]
+        for reply_unit in state.reply_units:
+            reply_unit.kept_token_count += delta
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
@@ -460,17 +489,33 @@ class ThinkerAdapter(ARSessionAdapter):
         if new_prompt_ids is not None:
             assert state.committed_prompt_ids is not None
             old_length = len(state.committed_prompt_ids)
-            delta = len(new_prompt_ids) - old_length
-            plan_token_ids = [*new_prompt_ids, *plan["token_ids"][old_length:]]
-            plan_spans_at_zero = [
-                EmbeddingSpan(
-                    start=span.start + delta,
-                    end=span.end + delta,
-                    input_embeds=span.input_embeds,
+            rebuilt_unit0_tokens = (
+                len(new_prompt_ids)
+                + (len(plan["token_ids"]) - old_length)
+                + len(backend_token_ids)
+                + sampling.max_new_tokens_per_unit
+            )
+            if rebuilt_unit0_tokens > self.max_context_tokens + 1:
+                logger.warning(
+                    "Session %s: rejecting pre-unit-0 instruction update (%d tokens exceeds context %d); keeping existing instructions",
+                    session_identity.id,
+                    rebuilt_unit0_tokens,
+                    self.max_context_tokens,
                 )
-                for span in plan_embedding_spans(plan, 0)
-            ]
-            state.committed_prompt_ids = list(new_prompt_ids)
+                plan_token_ids = plan["token_ids"]
+                plan_spans_at_zero = plan_embedding_spans(plan, 0)
+            else:
+                delta = len(new_prompt_ids) - old_length
+                plan_token_ids = [*new_prompt_ids, *plan["token_ids"][old_length:]]
+                plan_spans_at_zero = [
+                    EmbeddingSpan(
+                        start=span.start + delta,
+                        end=span.end + delta,
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in plan_embedding_spans(plan, 0)
+                ]
+                state.committed_prompt_ids = list(new_prompt_ids)
         else:
             plan_token_ids = plan["token_ids"]
             plan_spans_at_zero = plan_embedding_spans(plan, 0)
@@ -1047,7 +1092,7 @@ class RealtimeAdapter(CoordinatorAdapter):
         instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
         if instructions != self.current_instructions:
             self.current_instructions = instructions
-            apply_from_ms = (accepted_samples // UNIT_SAMPLES) * UNIT_MS
+            apply_from_ms = samples_to_ms(accepted_samples, SAMPLE_RATE)
             await self.client.control_session(
                 self.session_identity,
                 TimedChunk(

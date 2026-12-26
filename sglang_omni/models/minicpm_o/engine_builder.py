@@ -142,6 +142,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             rotary_embedding=model.model.layers[0].self_attn.rotary_emb,
             random_seed=self.random_seed,
             is_draft_enabled=self.is_draft_enabled,
+            max_context_tokens=self.context_length,
         )
         return None, None
 

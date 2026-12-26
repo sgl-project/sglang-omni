@@ -164,6 +164,13 @@ class SessionRuntime:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
         return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
 
+    def next_update_unit_start_sample(self) -> int:
+        """Start sample of the first unit that will contain input received after now."""
+        unit_samples = self.unit_bytes // self.bytes_per_sample
+        uncut_samples = self.pending_samples + self.open_unit_samples
+        pending_start_sample = self.accepted_samples - uncut_samples
+        return pending_start_sample + (uncut_samples // unit_samples) * unit_samples
+
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
     ) -> None:
@@ -313,7 +320,9 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update_at_input(candidate, self.accepted_samples)
+                await self.adapter.update_at_input(
+                    candidate, self.next_update_unit_start_sample()
+                )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
