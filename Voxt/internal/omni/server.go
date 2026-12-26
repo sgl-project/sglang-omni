@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -21,6 +22,9 @@ type server struct {
 	// draft is the speculative draft's folder the process verifies, ""
 	// none; cleared once the server refused it (startProcess).
 	draft string
+	// cpuFallback reroutes Silero VAD from GPU silero_vad_server to
+	// cpu_asr_server after an asr.ErrNoGPU failure.
+	cpuFallback bool
 
 	mu      sync.Mutex
 	proc    *process // the ready process, nil when none runs
@@ -168,6 +172,13 @@ func (s *server) startProcess() (*process, error) {
 		s.draft = ""
 		p, err = s.spawnReady("")
 	}
+	if err != nil && !s.cpuFallback && s.spec.Kind == kindSileroVAD && errors.Is(err, asr.ErrNoGPU) {
+		if _, ok := resolveBinary(filepath.Dir(s.rt.cfg.Binary), filepath.Base(CPUBinary)); ok {
+			s.rt.logf("info", "%s has no usable GPU; falling back to %s", s.spec.ID, filepath.Base(CPUBinary))
+			s.cpuFallback = true
+			p, err = s.spawnReady("")
+		}
+	}
 	return p, err
 }
 
@@ -180,7 +191,11 @@ func (s *server) spawnReady(draft string) (*process, error) {
 			draft = ""
 		}
 	}
-	p, ready, err := spawn(s.rt.cfg, s.spec, s.dir, draft, s.rt.cacheLimit(s.spec))
+	spec := s.spec
+	if s.cpuFallback {
+		spec.Binary = filepath.Base(CPUBinary)
+	}
+	p, ready, err := spawn(s.rt.cfg, spec, s.dir, draft, s.rt.cacheLimit(spec))
 	if err != nil {
 		return nil, err
 	}

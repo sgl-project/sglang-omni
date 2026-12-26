@@ -260,6 +260,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8)",
+            "default": false,
+            "installed": false,
+            "size_text": "需下载 173.6 MB",
+            "status_text": "未下载",
+            "languages": "中文和英语",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "下载",
+                "accessibility_label": "下载 X-ASR Zipformer (int8)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {

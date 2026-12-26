@@ -46,10 +46,15 @@ func Main() {
 		fmt.Fprintln(os.Stderr, "unknown argument --draft-model-path")
 		os.Exit(2)
 	}
-	record(o, Record{Event: "launch", Args: args, Binary: strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")})
+	binName := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	record(o, Record{Event: "launch", Args: args, Binary: binName})
 	emit := func(v map[string]any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(os.Stdout, "%s\n", b)
+	}
+	if slices.Contains(o.NoGPUBinaries, binName) {
+		emit(map[string]any{"event": "failed", "reason": "model load failed: no usable NVIDIA GPU: none found"})
+		os.Exit(1)
 	}
 	switch o.Mode {
 	case ModeFail:

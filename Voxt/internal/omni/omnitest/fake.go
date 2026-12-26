@@ -94,6 +94,9 @@ type Opts struct {
 	// never reads again (a hung server). Accepted sockets get a small
 	// receive buffer, so the client's writer blocks on the socket.
 	LiveStall bool
+	// NoGPUBinaries names server executables (basename without .exe) that fail
+	// with ModeNoGPU even when Mode is ModeNormal.
+	NoGPUBinaries []string
 	// NoDraft is a server from before --draft-model-path: it refuses the
 	// flag as an unknown argument.
 	NoDraft bool
@@ -123,6 +126,7 @@ func Env(o Opts) []string {
 	v.Set("text", o.Text)
 	v.Set("noprompttext", o.NoPromptText)
 	v["windows"] = o.WindowTexts
+	v["nogpubins"] = o.NoGPUBinaries
 	v.Set("delay", o.Delay.String())
 	v.Set("load", o.Load.String())
 	v.Set("failfrom", strconv.Itoa(o.FailFrom))
@@ -148,7 +152,7 @@ func Enabled() bool { return os.Getenv(EnvFake) != "" }
 
 func opts() Opts {
 	v, _ := url.ParseQuery(os.Getenv(EnvFake))
-	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"]}
+	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"], NoGPUBinaries: v["nogpubins"]}
 	o.Delay, _ = time.ParseDuration(v.Get("delay"))
 	o.Load, _ = time.ParseDuration(v.Get("load"))
 	o.FailFrom, _ = strconv.Atoi(v.Get("failfrom"))

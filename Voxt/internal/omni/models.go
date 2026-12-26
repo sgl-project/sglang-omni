@@ -24,6 +24,7 @@ const (
 	ASRCohere       = "asr.cohere"        // Cohere Transcribe 03-2026
 	ASRNemotron     = "asr.nemotron"      // Nemotron 3.5 ASR streaming 0.6B 8-bit
 	ASRMoss         = "asr.moss"          // MOSS-Transcribe-Diarize
+	ASRXASR         = "asr.xasr"          // X-ASR Zipformer int8 (pure CPU)
 )
 
 // Server kinds (--model-kind): qwen3_asr_server serves the first two; the
@@ -31,6 +32,7 @@ const (
 const (
 	kindQwen3ASR   = "qwen3_asr"
 	kindSileroVAD  = "silero_vad"
+	kindXASR       = "xasr"
 	kindWhisper    = "whisper"
 	kindParakeet   = "parakeet"
 	kindSenseVoice = "sensevoice"
@@ -67,6 +69,12 @@ type Spec struct {
 // servedByQwen says whether qwen3_asr_server serves kind, so that a
 // runtime without Binary may run it there.
 func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kindSileroVAD }
+
+// servedByCPU reports whether cpu_asr_server serves kind directly.
+func servedByCPU(binaryName, kind string) bool {
+	return (binaryName == "cpu_asr_server" || binaryName == "cpu_asr_server.exe") &&
+		(kind == kindSileroVAD || kind == kindXASR)
+}
 
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
@@ -286,6 +294,10 @@ var specs = []Spec{
 			t.SpeechOnly = true
 			return t
 		}(),
+	},
+	{
+		ID: ASRXASR, Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
+		Kind: kindXASR, Binary: "cpu_asr_server", Languages: []string{"zh", "en"}, ASR: batchTuning(60, 0),
 	},
 	{
 		ID: VADSilero, Repo: "mlx-community/silero-vad-v6", Revision: "2ebf4a5e10726a2e78ddd4d70eedfb6f1c33eb06",
