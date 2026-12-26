@@ -19,22 +19,6 @@ CONTROL_TEXT = (
     "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
     f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
 )
-DESCRIBE_JS = (
-    f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
-    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
-    f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
-)
-SNAP_JS = (
-    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
-    "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
-    f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
-    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
-    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
-    "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
-    # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
-    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
-    "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
-)
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
 CONTROL_JS = (
@@ -84,6 +68,32 @@ CONTROL_JS = (
     "const mark=e=>{const r=rowOf(e);if(r&&!row.has(r))row.set(r,said(r));"
     "return [e.childElementCount?'':own(e)+(e.currentSrc||e.src||''),r?row.get(r):'',"
     "e.checkVisibility({opacityProperty:true,visibilityProperty:true}),e.childElementCount?'':e.textContent]};"
+)
+DESCRIBE_JS = (
+    f"([x,y,kind])=>{{{CONTROL_JS}"
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches&&e.matches(s))return e;return null};"
+    "const e=under(x,y).at(-1);if(!e||e.matches('iframe,frame'))return null;"
+    f"const c=up(e,'{CONTROLS}')||e;"
+    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!up(e,kind),"
+    f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
+)
+SNAP_JS = (
+    f"([x,y,words,radius,kind])=>{{{CONTROL_JS}"
+    "const e=under(x,y).at(-1);if(!e||e.matches('iframe,frame'))return null;"
+    "const local=[e.ownerDocument];for(const root of local)for(const node of root.querySelectorAll('*'))"
+    "if(node.shadowRoot)local.push(node.shadowRoot);"
+    f"let best=null,bs=1e9;for(const root of local)for(const c of root.querySelectorAll(kind||'{CONTROLS}')){{"
+    "if(c.matches('label')&&!c.control&&!c.onclick&&"
+    "!c.matches('[role=button],[role=tab],[role=checkbox],[role=radio],[role=switch],[tabindex]'))continue;"
+    "const r=rect(c);if(!r.width||!r.height)continue;"
+    f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
+    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
+    "if(d>radius||!open(c,r))continue;"
+    # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
+    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
+    "if(sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 # Only controls with a name and kind participate in dispatch context comparisons.
 ACTIONABLE_JS = (

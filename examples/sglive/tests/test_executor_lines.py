@@ -4156,3 +4156,102 @@ def test_no_command_logs_claude_stop_reason(
         "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
         "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
     ]
+
+
+@pytest.mark.parametrize(
+    ("page_html", "aim_px", "element_name", "expected_hit"),
+    [
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:40px;top:40px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (60, 60),
+            "Apply",
+            "button inner",
+        ),
+        (
+            "<button id='outer' style='position:fixed;left:50px;top:30px;width:80px;height:30px'>Apply</button>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:70px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<div id="inside" style="position:fixed;left:0;top:0;width:200px;height:100px">Blank</div>\'></iframe>',
+            (80, 90),
+            "Apply",
+            "div inside",
+        ),
+        (
+            "<div id='outside' style='position:fixed;left:40px;top:20px;width:120px;height:40px'>Blank</div>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:65px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:10px;top:5px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (80, 45),
+            "Apply",
+            "div outside",
+        ),
+        (
+            "<div id='host' style='position:fixed;left:40px;top:40px;width:200px;height:100px'></div>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="shadow_apply" style="position:fixed;left:60px;top:70px;width:80px;height:30px">Apply</button>\';</script>',
+            (65, 50),
+            "Apply",
+            "button shadow_apply",
+        ),
+        (
+            "<label id='dead' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<div id='picker' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>2026-06-18</div>",
+            (140, 148),
+            "Departure Date",
+            "div picker",
+        ),
+        (
+            "<label id='linked' for='box' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<input id='box' type='checkbox' style='position:fixed;left:260px;top:100px'>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>",
+            (140, 148),
+            "Departure Date",
+            "label linked",
+        ),
+    ],
+)
+def test_snap_stays_within_the_hit_frame_and_skips_unlinked_labels(
+    page_html: str,
+    aim_px: tuple[int, int],
+    element_name: str,
+    expected_hit: str,
+) -> None:
+    async def run() -> str:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(page_html)
+            runner = Executor("", "local", Tabs([page]), None, None)
+            width, height = runner.image_size
+            action = {
+                "action": "click",
+                "element": element_name,
+                "x": round(aim_px[0] * 1000 / width),
+                "y": round(aim_px[1] * 1000 / height),
+            }
+            await runner.snap(action)
+            land_x, land_y = runner.pixel(action)
+            hit = await page.evaluate(
+                """([x, y]) => {
+                    let root = document, element = null;
+                    while (root) {
+                        const next = root.elementFromPoint(x, y);
+                        if (!next || next === element) break;
+                        element = next;
+                        if (element.contentDocument) {
+                            const rect = element.getBoundingClientRect();
+                            x -= rect.x + element.clientLeft;
+                            y -= rect.y + element.clientTop;
+                        }
+                        root = element.shadowRoot || element.contentDocument;
+                    }
+                    return element.tagName.toLowerCase() + ' ' + element.id;
+                }""",
+                [land_x, land_y],
+            )
+            await browser.close()
+            return hit
+
+    assert asyncio.run(run()) == expected_hit
