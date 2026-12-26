@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 
@@ -12,6 +13,8 @@ from playwright.async_api import Page, Request
 
 # A request that takes longer than this is no answer to the last click, such as one that waits for news.
 ANSWER_S = 1.0
+# A page that is loading or hangs answers late or never, and the router and the model work without its title.
+TITLE_TIMEOUT_S = 0.2
 
 
 @dataclass
@@ -31,6 +34,8 @@ class Tabs:
     posted: set[Page] = field(default_factory=set, init=False)
     # When each request that has no answer yet was sent.
     requests: dict[Request, float] = field(default_factory=dict, init=False)
+    # The tabs that have not said their title in time, until they do.
+    unanswered: set[Page] = field(default_factory=set, init=False)
 
     @property
     def page(self) -> Page:
@@ -129,8 +134,30 @@ class Tabs:
         if front is not previous:
             self.generation += 1
 
+    async def title(self, page: Page) -> str:
+        """The title of a tab, or its address while it has none or does not answer. A tab is not waited for again until it has answered."""
+        if page in self.unanswered:
+            return page.url
+        else:
+            asking = asyncio.ensure_future(page.title())
+
+        def end(asking: asyncio.Future[str]) -> BaseException | None:
+            self.unanswered.discard(page)
+            # A tab that closes raises, and by then nobody may be waiting.
+            return None if asking.cancelled() else asking.exception()
+
+        asking.add_done_callback(end)
+        await asyncio.wait([asking], timeout=TITLE_TIMEOUT_S)
+        if not asking.done():
+            self.unanswered.add(page)
+            return page.url
+        elif asking.exception():
+            return page.url
+        else:
+            return asking.result() or page.url
+
     async def titles(self) -> list[str]:
-        return [await page.title() or page.url for page in self.pages]
+        return await asyncio.gather(*(self.title(page) for page in self.pages))
 
     async def describe_for_executor(self) -> str:
         if CLIENT:

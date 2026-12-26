@@ -68,6 +68,35 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
         await browser.close()
 
 
+def test_a_tab_that_never_answers_does_not_hold_up_the_others() -> None:
+    """A second tab that was busy in a script for good kept every later request waiting for its title."""
+
+    async def scenario() -> None:
+        answer, asked = asyncio.Event(), []
+
+        async def late() -> str:
+            asked.append("busy")
+            await answer.wait()
+            return "busy"
+
+        tabs = Tabs(
+            [
+                AsyncMock(url="/old", title=AsyncMock(return_value="old")),
+                AsyncMock(url="/busy", title=late),
+            ]
+        )
+        for _ in range(3):
+            assert await asyncio.wait_for(tabs.titles(), timeout=5) == ["old", "/busy"]
+        # Each wait would hold up a step.
+        assert asked == ["busy"]
+        answer.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert await tabs.titles() == ["old", "busy"]
+
+    asyncio.run(scenario())
+
+
 def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, gateway, start):
