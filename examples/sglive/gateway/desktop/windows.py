@@ -739,12 +739,16 @@ class DesktopMouse:
             finally:
                 bar.unlock_pointer(pointer_id)
 
-    def move(self, x: float, y: float) -> None:
-        self.check_guard()
-        self.controller.position = (
+    def point(self, x: float, y: float) -> tuple[int, int]:
+        """The pixel of the screen at this point of the picture that the model sees."""
+        return (
             int(x / VIEWPORT["width"] * self.size[0]),
             int(y / VIEWPORT["height"] * self.size[1]),
         )
+
+    def move(self, x: float, y: float) -> None:
+        self.check_guard()
+        self.controller.position = self.point(x, y)
 
     def hold(self) -> None:
         self.is_held = True

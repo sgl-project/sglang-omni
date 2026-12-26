@@ -97,6 +97,30 @@ def test_a_click_reaches_the_button_that_is_drawn_under_it() -> None:
     assert control_at(BUTTON_LEFT + 3, 5, HEIGHT) is None
 
 
+class FakeWindow:
+    """One of the windows beside the pointer."""
+
+    def __init__(self, handle: int) -> None:
+        self.tk = MagicMock(winfo_id=lambda: handle)
+        self.handlers: dict[str, Callable[[SimpleNamespace], None]] = {}
+        self.tk.bind.side_effect = self.handlers.__setitem__
+        self.style = 0
+        self.is_shown = True
+        self.frame = 0, 0, 0, 0
+        self.picture = b""
+
+    def mouse(self, name: str, x: float, y: float) -> None:
+        """At a point of the screen."""
+        left, top, *_ = self.frame
+        self.handlers[name](SimpleNamespace(x=x - left, y=y - top, x_root=x, y_root=y))
+
+    def pull(self, *points: tuple[float, float]) -> None:
+        self.mouse("<ButtonPress-1>", *points[0])
+        for point in points[1:]:
+            self.mouse("<B1-Motion>", *point)
+        self.mouse("<ButtonRelease-1>", *points[-1])
+
+
 class FakeWindows:
     """The bar's program on a Tk without a window: the test sends views and mouse events, and reads what the bar writes."""
 
@@ -120,11 +144,17 @@ class FakeWindows:
         self.style = 0
         self.places: list[tuple[int, int]] = []
         self.handlers: dict[str, Callable[[SimpleNamespace], None]] = {}
+        # The windows beside the pointer, made in this order.
+        self.reply, self.step = FakeWindow(2), FakeWindow(3)
+        self.toplevels = [self.reply, self.step]
+        self.user.ShowWindow.side_effect = self.show_window
         self.polls: list[Callable[[], None]] = []
         self.views: queue.Queue[BarView | None] = queue.Queue()
         self.output = io.StringIO()
         self.buffers: list[ctypes.Array[ctypes.c_char]] = []
-        self.user.GetWindowLongW.side_effect = lambda window, index: self.style
+        self.user.GetWindowLongW.side_effect = lambda window, index: (
+            self.window(window) or self
+        ).style
         self.user.SetWindowLongW.side_effect = self.set_style
         self.user.SystemParametersInfoW.side_effect = self.set_work_area
         self.user.GetWindowDisplayAffinity.side_effect = lambda window, affinity: (
@@ -135,7 +165,7 @@ class FakeWindows:
             x._obj, "value", 96
         )
         gdi.CreateDIBSection.side_effect = self.create_bitmap
-        self.root = MagicMock()
+        self.root = MagicMock(winfo_id=lambda: 1)
         self.root.bind.side_effect = self.handlers.__setitem__
         self.root.after.side_effect = lambda delay, poll: self.polls.append(poll)
         self.field = MagicMock(is_open=False)
@@ -144,6 +174,9 @@ class FakeWindows:
             monkeypatch.setattr(
                 self.module, "TextField", lambda root, scale: self.field
             )
+            monkeypatch.setattr(
+                self.module.tkinter, "Toplevel", lambda root: self.toplevels.pop(0).tk
+            )
         else:
             pass
         monkeypatch.setattr(self.module, "load_font", lambda names, size: FONTS.body)
@@ -151,16 +184,35 @@ class FakeWindows:
         monkeypatch.setattr(sys, "argv", ["windows", "--controls"])
         monkeypatch.setattr(sys, "stdout", self.output)
 
+    def window(self, handle: int) -> FakeWindow | None:
+        return {2: self.reply, 3: self.step}.get(handle)
+
     def set_style(self, window: int, index: int, style: int) -> None:
-        self.style = style
+        shown = self.window(window)
+        if shown is None:
+            self.style = style
+        else:
+            shown.style = style
+
+    def show_window(self, window: int, command: int) -> None:
+        shown = self.window(window)
+        if shown is not None:
+            shown.is_shown = command != 0
+        else:
+            pass
 
     def set_work_area(
         self, action: int, unused: int, area: ctypes.c_void_p, flags: int
     ) -> None:
         area._obj.right, area._obj.bottom = 1280, 800
 
-    def place(self, window: int, screen: int, corner: ctypes.c_void_p, *_: int) -> None:
-        self.places.append((corner._obj.x, corner._obj.y))
+    def place(self, window: int, screen: int, corner, size, *_: int) -> None:
+        shown = self.window(window)
+        if shown is None:
+            self.places.append((corner._obj.x, corner._obj.y))
+        else:
+            shown.frame = corner._obj.x, corner._obj.y, size._obj.cx, size._obj.cy
+            shown.picture = self.buffers[-1].raw
 
     def create_bitmap(
         self, memory: int, header: ctypes.c_void_p, kind: int, pixels, *_: int | None
@@ -171,6 +223,8 @@ class FakeWindows:
         return 100 + len(self.buffers)
 
     def run(self, script: Callable[[], None]) -> None:
+        self.user.GetAncestor.side_effect = lambda window, kind: window
+
         def mainloop() -> None:
             script()
             self.views.put(None)

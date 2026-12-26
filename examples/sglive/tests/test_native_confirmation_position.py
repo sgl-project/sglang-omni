@@ -11,13 +11,20 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar.state import BOX_HEIGHT, MAX_TEXT_CHARACTERS, Bar, BoxContent
+from gateway.bar.state import (
+    BOX_HEIGHT,
+    BOX_WIDTH,
+    MAX_TEXT_CHARACTERS,
+    Bar,
+    BoxContent,
+)
 
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import box as bar_box
     from gateway.bar import macos as bar_macos
-    from gateway.bar.box import BOX_WIDTH, TaskBox, box_origin
+    from gateway.bar import pointer as bar_pointer
+    from gateway.bar.box import TaskBox, box_origin
     from gateway.bar.confirmation import ConfirmationContent
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
@@ -42,7 +49,8 @@ class NativePanelSession:
         self.views = queue.Queue()
         self.bar = Bar(chinese=True)
         self.panel = Mock(editing=False)
-        self.box = Mock()
+        self.box, self.reply = Mock(is_shown=False), Mock(is_shown=False)
+        self.step = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
         self.content = AppKit.NSView.alloc().initWithFrame_(self.frame)
@@ -76,7 +84,17 @@ class NativePanelSession:
         appkit = NativeAppKit(**replacements)
         monkeypatch.setattr(bar_macos, "AppKit", appkit)
         monkeypatch.setattr(bar_macos, "FloatingPanel", self.factory)
-        monkeypatch.setattr(bar_macos, "TaskBox", Mock(return_value=self.box))
+        monkeypatch.setattr(
+            bar_macos, "TaskBox", Mock(side_effect=(self.box, self.reply))
+        )
+        monkeypatch.setattr(bar_macos, "StepLine", Mock(return_value=self.step))
+        monkeypatch.setattr(
+            bar_macos,
+            "marker_location",
+            lambda point, is_usable: (
+                (point, self.screen_frame) if point[0] < 1440 else None
+            ),
+        )
         monkeypatch.setattr(bar_macos, "screen_in_use", lambda: self.screen)
         monkeypatch.setattr(bar_macos, "start_reading", lambda **kwargs: self.views)
         monkeypatch.setattr(
@@ -648,6 +666,75 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
     session.run(scenario)
 
 
+def test_the_native_reply_and_step_are_beside_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def act(x: float) -> dict[str, object]:
+        action = {"action": "click", "target": "发送"}
+        return {"type": "action", "step": 0, "action": action, "desktop_point": [x, 9]}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "整理报告", "route": "look"})
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
+        )
+        assert session.step.show.call_args.args[0] == ""
+        session.event(act(500))
+        text, point, capsule, others = session.step.show.call_args.args
+        assert (text, point) == ("步骤 1 · ✓ 点击 发送", (500, 9))
+        assert capsule == (*session.origin(), 220, 44) and others == ()
+        session.reply.show.assert_not_called()
+        session.event({"type": "done", "answer": "报告好了。"})
+        assert session.step.show.call_args.args[0] == ""
+        content, revision, can_close, _, screen, point, _ = (
+            session.reply.show.call_args.args
+        )
+        assert (content.title, content.text) == ("整理报告", "报告好了。")
+        assert can_close and point == (500, 9) and screen == (0, 0, 1440, 900)
+        assert session.box.show.call_args.args[0].text == "甲：好了"
+        # The pointer lock takes the reply away, and it comes back in its place.
+        session.reply.revision = revision
+        displays = [Mock(), Mock()]
+        for display, left in zip(displays, (0, 1440)):
+            display.frame.return_value = AppKit.NSMakeRect(left, 0, 1440, 900)
+            display.visibleFrame.return_value = AppKit.NSMakeRect(left, 0, 1440, 875)
+        monkeypatch.setattr(
+            bar_macos.AppKit,
+            "NSScreen",
+            Mock(screens=lambda: displays, mainScreen=lambda: session.screen),
+        )
+        session.reply.display_mark.return_value = 1300, 100, 340, 240
+        for kind, method in (("lock", "hide"), ("unlock", "show")):
+            getattr(session.reply, method).reset_mock()
+            session.event({"type": f"pointer_{kind}", "id": 1})
+            getattr(session.reply, method).assert_called()
+        assert session.reply.show.call_args.args[4] == (1440, 0, 1440, 875)
+        # The display it opened on is gone, but the user had moved it from there.
+        with monkeypatch.context() as patch:
+            patch.setattr(bar_macos, "marker_location", lambda *_: None)
+            session.reply.hide.reset_mock()
+            session.tick()
+            session.reply.hide.assert_not_called()
+            assert session.box.show.call_args.args[0].text == "甲：好了"
+        session.controls.dismiss_reply()
+        session.reply.show.reset_mock()
+        session.tick()
+        session.reply.show.assert_not_called()
+        # Closing the reply leaves the lines of the task.
+        assert session.box.show.call_args.args[0].text == "甲：好了"
+        # A pointer on a display that is gone has nothing beside it.
+        session.event({"type": "task", "text": "查天气", "route": "look"})
+        session.event(act(5000))
+        session.event({"type": "done", "answer": "今天晴。"})
+        session.reply.show.assert_not_called()
+        assert session.box.show.call_args.args[0].text == "今天晴。"
+
+    session.run(scenario)
+
+
 def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -761,7 +848,10 @@ class NativeBox:
     """The box on real views, in a window that is never shown."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, capsule: tuple[float, ...]
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsule: tuple[float, ...],
+        is_free: bool = False,
     ) -> None:
         AppKit.NSApplication.sharedApplication()
         self.capsule = capsule
@@ -770,6 +860,12 @@ class NativeBox:
         factory = Mock()
         panel = factory.alloc.return_value
         self.panel = panel.initWithContentRect_styleMask_backing_defer_.return_value
+        self.panel.frame.side_effect = lambda: AppKit.NSMakeRect(
+            *(value for pair in self.frame for value in pair)
+        )
+        self.panel.setFrame_display_.side_effect = lambda frame, display: setattr(
+            self, "frame", frame
+        )
         appkit = NativeAppKit(
             NSEvent=Mock(mouseLocation=lambda: self.pointer),
             NSCursor=self.cursor,
@@ -784,17 +880,24 @@ class NativeBox:
         self.content = ConfirmationContent(
             view, AppKit.NSFont.systemFontOfSize_(13.5), white, white
         )
-        self.box = TaskBox(0, glass, button, self.content)
+        self.box = TaskBox(0, glass, button, self.content, is_free)
 
-    def show(self, text: str, revision: int = 1) -> tuple[float, float, float, float]:
+    def show(
+        self,
+        text: str,
+        revision: int = 1,
+        point: tuple[float, float] | None = None,
+        screen: tuple[float, float, float, float] = (0, 0, 1440, 900),
+    ) -> tuple[float, float, float, float]:
         content = BoxContent(title="任务", text=text, reply_start=0, needs="")
-        self.box.show(content, revision, True, self.capsule, (0, 0, 1440, 900))
-        origin, size = self.panel.setFrame_display_.call_args.args[0]
+        self.box.show(content, revision, True, self.capsule, screen, point)
+        origin, size = self.frame
         return *origin, *size
 
     def mouse(self, kind: int, x: float, y: float) -> bool:
         self.pointer = AppKit.NSMakePoint(x, y)
-        return self.box.resize(SimpleNamespace(type=lambda: kind))
+        event = SimpleNamespace(type=lambda: kind, locationInWindow=lambda: (x, y))
+        return self.box.resize(event)
 
     def pull(self, *points: tuple[float, float]) -> None:
         assert self.mouse(AppKit.NSEventTypeLeftMouseDown, *points[0])
@@ -824,6 +927,83 @@ def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
     box.box.hide()
     assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 502, 200)
     assert box.show(long_text, 4) == (500, 64, 440, 340)
+
+
+def test_the_native_reply_stays_and_is_moved_and_resized_by_hand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
+    text = "很长的回复 " * 600
+    assert box.show(text, 1, (500, 600)) == (518, 342, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text, 1, (90, 90)) == (518, 342, BOX_WIDTH, BOX_HEIGHT)
+    box.pull((600, 400), (650, 380), (700, 300))
+    assert box.show(text) == (618, 242, BOX_WIDTH, BOX_HEIGHT)
+    # Hidden for a click of the agent, it comes back where the user put it.
+    box.box.hide()
+    assert box.show(text) == (618, 242, BOX_WIDTH, BOX_HEIGHT)
+    # The lower left corner: the right side and the top stay.
+    box.pull((620, 244), (560, 204))
+    assert box.show(text) == (558, 202, 400, 280)
+    box.pull((956, 300), (986, 300))
+    assert box.show(text) == (558, 202, 430, 280)
+    # The cross closes and drags nothing.
+    box.panel.contentView.return_value.hitTest_.return_value = box.box.close_button
+    assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 970, 465)
+    assert box.show(text, 2, (1400, 600)) == (952, 302, 430, 280)
+    assert box.show(text, 3, (720, 20))[1] >= 56
+
+
+def test_the_native_reply_stays_whole_on_the_display_it_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
+    text = "很长的回复 " * 600
+    box.show(text, 1, (500, 600))
+    box.pull((530, 400), (1439, 890))
+    assert box.box.display_mark() == (1438.5, 889.5, 1, 1)
+    assert box.show(text) == (1100, 660, BOX_WIDTH, BOX_HEIGHT)
+    # The pointer takes it to the next display.
+    box.pull((1112, 700), (2000, 300))
+    assert box.show(text, screen=(1440, 0, 1440, 900))[:2] == (1988, 260)
+    assert box.box.display_mark() == (1988, 260, BOX_WIDTH, BOX_HEIGHT)
+    # That display goes away, and macOS has moved the window by itself.
+    box.frame = (900, 700), (BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (900, 660, BOX_WIDTH, BOX_HEIGHT)
+    assert box.box.placed == box.frame
+    # Otherwise it is brought back here, and is no larger than this display.
+    box.frame = (1988, 260), (BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text, screen=(0, 0, 1440, 200)) == (1100, 0, BOX_WIDTH, 200)
+
+
+def test_the_native_step_lets_clicks_through_and_is_no_window_of_the_pointer_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    AppKit.NSApplication.sharedApplication()
+    line = bar_pointer.StepLine(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces)
+    monkeypatch.setattr(
+        bar_pointer,
+        "marker_location",
+        lambda point, is_usable: (point, (0, 0, 1440, 900)),
+    )
+    monkeypatch.setattr(line.panel, "orderFrontRegardless", Mock())
+    monkeypatch.setattr(line.panel, "orderOut_", Mock())
+    capsule = 610, 12, 220, 44
+    try:
+        assert line.panel.ignoresMouseEvents() and not line.panel.canBecomeKeyWindow()
+        # window_frames and panel_is_on_screen leave out windows of this name.
+        assert line.panel.title() == bar_macos.OVERLAY_WINDOW_NAME
+        line.show("点击 发送", (500, 600), capsule, ())
+        short = line.panel.frame()
+        assert (short.origin.x, short.origin.y) == (518, 550)
+        line.show("点击 " + "很长的名字" * 40, (700, 600), capsule, ())
+        long = line.panel.frame()
+        assert long.origin.x == 718 and short.size.width < long.size.width <= 320
+        line.panel.orderFrontRegardless.assert_called_once()
+        line.show("", (700, 600), capsule, ())
+        line.show("点击", None, capsule, ())
+        line.panel.orderOut_.assert_called_once_with(None)
+    finally:
+        line.panel.close()
 
 
 def test_the_cursor_shows_which_edge_of_the_native_box_can_be_dragged(

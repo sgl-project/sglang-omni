@@ -1264,26 +1264,33 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         action_id += 1
                         pixel = self.pixel(action) if "x" in action else None
-                        desktop_point = (
-                            fence.point(action["x"], action["y"])
-                            if MACOS
-                            and pixel is not None
-                            and all(0 <= action[axis] <= 1000 for axis in ("x", "y"))
-                            else None
-                        )
+                        if pixel is None or not all(
+                            0 <= action[axis] <= 1000 for axis in ("x", "y")
+                        ):
+                            desktop_point = None
+                        elif MACOS:
+                            desktop_point = fence.point(action["x"], action["y"])
+                        elif DESKTOP and not CLIENT:
+                            desktop_point = self.page.mouse.point(*pixel)
+                        else:
+                            desktop_point = None
                         pixel_end = None
                         desktop_end_point = None
                         if action["action"] == "drag":
                             pixel_end = self.pixel(
                                 {"x": action["to_x"], "y": action["to_y"]}
                             )
-                            if MACOS and all(
+                            if not all(
                                 0 <= action[axis] <= 1000 for axis in ("to_x", "to_y")
                             ):
+                                pass
+                            elif MACOS:
                                 desktop_end_point = fence.point(
                                     action["to_x"], action["to_y"]
                                 )
                                 pixel_end = fence.image_point(desktop_end_point)
+                            elif DESKTOP and not CLIENT:
+                                desktop_end_point = self.page.mouse.point(*pixel_end)
                             else:
                                 pass
                         else:

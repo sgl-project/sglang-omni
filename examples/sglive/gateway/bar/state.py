@@ -11,7 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
@@ -28,6 +28,11 @@ WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
 # The box over the capsule scrolls instead of growing past this height until the user drags its edge, and the screen shows through both.
 BOX_HEIGHT, GLASS_OPACITY = 240, 0.8
 BOX_MIN_HEIGHT = 120
+# The width of the box on macOS, and of the reply beside the pointer.
+BOX_WIDTH = 340
+# The line beside the pointer is at most this wide.
+STEP_WIDTH, STEP_HEIGHT = 320, 32
+POINTER_GAP, SCREEN_MARGIN = 18, 8
 BOX_EDGE, BOX_CORNER = 6, 12
 PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
 WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
@@ -35,6 +40,7 @@ WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
 GLASS, TEXT, MUTED, VOICE_COLOR = "#1c1c1e", "#f5f5f7", "#a1a1aa", "#22d3ee"
 
 
+Rectangle = tuple[float, float, float, float]
 # A progress line starts with the name of its thing, so "甲：已提交" takes the place of "甲：检查中".
 ROW_NAME = re.compile(r"(.{1,40}?)(?:：|: )")
 
@@ -88,6 +94,14 @@ class BarView:
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
     chinese: bool = False
+    # What the line beside the pointer says, and where the pointer was when the reply came.
+    step: str = ""
+    reply_point: tuple[float, float] | None = None
+
+    @property
+    def box_revision(self) -> int:
+        """A reply beside the pointer is nothing new for the box over the capsule."""
+        return self.assistant_revision - (self.reply_point is not None)
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -101,31 +115,109 @@ class BoxContent:
 
 def box_content(view: BarView) -> BoxContent | None:
     """What the box over the capsule says. A confirmation has the place to itself."""
-    if view.confirming or not (view.rows or view.assistant_text):
+    reply = view.assistant_text if view.reply_point is None else ""
+    if view.confirming or not (view.rows or reply):
         return None
     else:
         rows = "\n".join(view.rows)
-    if view.rows and view.assistant_text:
+    if view.rows and reply:
         rows += "\n\n"
     else:
         pass
     return BoxContent(
         title=view.box_task,
-        text=rows + view.assistant_text,
-        reply_start=len(rows) if view.assistant_text else 0,
+        text=rows + reply,
+        reply_start=len(rows) if reply else 0,
         needs=reply_hint(view) if view.question_id is not None else "",
     )
+
+
+def reply_view(view: BarView) -> BarView | None:
+    """The view of the box beside the pointer, which has the reply alone."""
+    if view.reply_point is None or not view.connected:
+        return None
+    else:
+        return replace(view, rows=(), reply_point=None)
+
+
+def overlap_area(first: Rectangle, second: Rectangle) -> float:
+    width = min(first[0] + first[2], second[0] + second[2]) - max(first[0], second[0])
+    height = min(first[1] + first[3], second[1] + second[3]) - max(first[1], second[1])
+    return max(0, width) * max(0, height)
+
+
+def inside_screen(
+    origin: tuple[float, float], size: tuple[float, float], screen: Rectangle
+) -> tuple[float, float]:
+    x, y = (
+        max(start, min(wanted, start + room - length))
+        for wanted, length, start, room in zip(origin, size, screen[:2], screen[2:])
+    )
+    return x, y
+
+
+def clear_height(screen: Rectangle, capsule: Rectangle) -> float:
+    """How high a box can be on the higher of the two parts of the screen over and under the capsule."""
+    under = capsule[1] - screen[1]
+    over = screen[1] + screen[3] - capsule[1] - capsule[3]
+    return min(screen[3], max(under, over)) - 2 * SCREEN_MARGIN
+
+
+def beside_pointer(
+    point: tuple[float, float],
+    size: tuple[float, float],
+    screen: Rectangle,
+    capsule: Rectangle | None,
+    others: tuple[Rectangle, ...] = (),
+    is_y_down: bool = False,
+) -> tuple[float, float]:
+    """Where a box starts: under the pointer, or on another side near an edge. It is never over the capsule, and only without room over the pointer or the other boxes."""
+    x, y = point
+    left, start, width, height = screen
+    before = y - size[1] - POINTER_GAP
+    after = y + POINTER_GAP
+    ranked = []
+    for rank, (wanted_x, wanted_y) in enumerate(
+        (wanted_x, wanted_y)
+        for wanted_y in ((after, before) if is_y_down else (before, after))
+        for wanted_x in (x + POINTER_GAP, x - size[0] - POINTER_GAP)
+    ):
+        last_x = left + width - SCREEN_MARGIN - size[0]
+        last_y = start + height - SCREEN_MARGIN - size[1]
+        origin = (
+            max(left + SCREEN_MARGIN, min(wanted_x, last_x)),
+            max(start + SCREEN_MARGIN, min(wanted_y, last_y)),
+        )
+        box = *origin, *size
+        score = (
+            overlap_area(box, capsule) if capsule is not None else 0,
+            overlap_area(box, (x - 5, y - 5, 10, 10)),
+            sum(overlap_area(box, other) for other in others),
+            math.dist(origin, (wanted_x, wanted_y)),
+            rank,
+        )
+        ranked.append((score, origin))
+    (covered, *_), origin = min(ranked)
+    if covered:
+        under = capsule[1] - start
+        over_start = capsule[1] + capsule[3]
+        over = start + height - over_start
+        part = (left, start, width, under)
+        part = part if under > over else (left, over_start, width, over)
+        return beside_pointer(point, size, part, None, others, is_y_down)
+    else:
+        return origin
 
 
 def box_edges(
     point: tuple[float, float], size: tuple[float, float], far: int, scale: float = 1
 ) -> tuple[int, int] | None:
-    """The sides of the box at this point of it, each as -1 or 1 for the way it faces. far is the side away from the capsule, whose own side stays where it is."""
+    """The sides of the box at this point of it, each as -1 or 1 for the way it faces. far is the side away from the capsule, whose own side stays where it is, or 0 for a box with four free sides."""
     x, y = point
     if not (0 <= x <= size[0] and 0 <= y <= size[1]):
         return None
     else:
-        pass
+        far = far or (1 if y > size[1] / 2 else -1)
     from_side = min(x, size[0] - x)
     from_far = size[1] - y if far > 0 else y
     is_corner = max(from_side, from_far) < BOX_CORNER * scale
@@ -140,14 +232,14 @@ def box_edges(
 
 @dataclass(kw_only=True, frozen=True)
 class BoxDrag:
-    """Edges of the box in the hand of the user, over a capsule with its middle at center. Frames start at their lowest x and y, whichever way y goes."""
+    """Edges of a box in the hand of the user: over a capsule with its middle at center, or free without one. Frames start at their lowest x and y, whichever way y goes."""
 
     # Note (Jiaxin Deng): the size chosen before, as the frame of a short text is lower than that.
     size: tuple[float, float]
     frame: tuple[float, float, float, float]
     edges: tuple[int, int]
     pointer: tuple[float, float]
-    center: float
+    center: float | None
     screen: tuple[float, float, float, float]
     minimum_width: float
 
@@ -164,7 +256,10 @@ class BoxDrag:
             own, opposite = limits[::side][::-1]
             edge = left + shown_width if side > 0 else left
             step = pointer[0] - self.pointer[0]
-            if abs(edge - own) < 1:
+            if self.center is None:
+                moved = max(limits[0], min(edge + step, limits[1]))
+                width = shown_width + side * (moved - edge)
+            elif abs(edge - own) < 1:
                 # Note (Jiaxin Deng): already at the edge of the screen, so only the other side can move.
                 width = shown_width + side * step
             else:
@@ -183,6 +278,24 @@ class BoxDrag:
         else:
             pass
         return width, height
+
+    def origin_at(
+        self,
+        pointer: tuple[float, float],
+        size: tuple[float, float],
+        is_y_down: bool = False,
+    ) -> tuple[float, float]:
+        """Where a free box of this size starts. Sides that are not in the hand stay, and without an edge in the hand the whole box moves."""
+        left, start, width, height = self.frame
+        side, far = self.edges
+        if self.edges == (0, 0):
+            left += pointer[0] - self.pointer[0]
+            start += pointer[1] - self.pointer[1]
+        else:
+            left += width - size[0] if side < 0 else 0
+            keeps_start = far > 0 or (not far and is_y_down)
+            start += 0 if keeps_start else height - size[1]
+        return left, start
 
 
 def reply_hint(view: BarView) -> str:
@@ -205,12 +318,12 @@ def idle_status(view: BarView) -> str:
 
 
 def capsule_lines(view: BarView, status: str) -> tuple[str, str]:
-    """The task and the step it is at, or the status alone while there is no task."""
+    """The task and the step it is at, unless that is beside the pointer, or the status alone while there is no task."""
     if view.is_status_reply and status == view.status:
         status = "✓ 已完成" if view.chinese else "✓ Done"
     else:
         pass
-    return (view.task, status) if view.task else (status, "")
+    return (view.task, "" if view.step else status) if view.task else (status, "")
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -442,12 +555,16 @@ class Bar:
         self.pointer_lock_id: int | None = None
         self.last_pointer_lock_id = -1
         self.cursor_point: tuple[float, float] | None = None
+        # Whether the task has put the pointer anywhere, as it can have a place from before.
+        self.has_acted = False
+        self.reply_point: tuple[float, float] | None = None
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
         if self.is_box_over:
             self.is_box_over = False
             self.rows, self.assistant_text, self.assistant_kind = {}, "", None
+            self.reply_point = None
             self.assistant_revision += 1
         else:
             pass
@@ -529,7 +646,8 @@ class Bar:
             if self.connected and not was_connected:
                 self.cursor_point = desktop_action_point(event.get("desktop_point"))
             if not self.connected:
-                self.cursor_point = None
+                self.cursor_point = self.reply_point = None
+                self.has_acted = False
                 self.pointer_lock_id = None
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
@@ -554,6 +672,7 @@ class Bar:
             self.is_hearing = False
         elif kind == "task":
             self.task = one_line(str(event.get("text") or ""))
+            self.has_acted = False
             self.is_looking = event["route"] == "look"
             self.phase = Phase.WORKING
             self.status = (
@@ -602,7 +721,7 @@ class Bar:
                         desktop_action_point(event.get("desktop_end_point")) or point
                     )
                 if point is not None:
-                    self.cursor_point = point
+                    self.cursor_point, self.has_acted = point, True
                     if action["action"] in ("click", "double_click"):
                         press_count = 2 if action["action"] == "double_click" else 1
             description = describe(event["action"], chinese)
@@ -754,6 +873,7 @@ class Bar:
                     self.box_task = self.task
                 self.assistant_text = answer.encode("utf-8", "ignore").decode()
                 self.assistant_kind = "progress"
+                self.reply_point = self.cursor_point if self.has_acted else None
                 self.assistant_revision += 1
                 self.is_box_over = True
         return self.view(pointer_press_count=press_count)
@@ -795,6 +915,15 @@ class Bar:
             cursor_point=self.cursor_point,
             pointer_press_count=pointer_press_count,
             chinese=self.chinese,
+            step=(
+                status
+                if self.task
+                and self.has_acted
+                and phase is Phase.WORKING
+                and self.question_id is None
+                else ""
+            ),
+            reply_point=self.reply_point,
         )
 
 

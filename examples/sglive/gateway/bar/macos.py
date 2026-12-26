@@ -8,27 +8,32 @@ import os
 import queue
 import sys
 import time
+from dataclasses import replace
 from typing import Protocol
 
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import BOX_WIDTH, TaskBox
+from gateway.bar.box import TaskBox
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
-from gateway.bar.pointer import AgentPointerOverlay
+from gateway.bar.pointer import AgentPointerOverlay, StepLine, marker_location
 from gateway.bar.state import (
     BOX_HEIGHT,
+    BOX_WIDTH,
     GLASS_OPACITY,
     MAX_TEXT_CHARACTERS,
     READY,
     BarView,
     Phase,
+    Rectangle,
     box_content,
     capsule_lines,
     idle_status,
+    overlap_area,
     panel_anchor,
     panel_origin,
+    reply_view,
     start_reading,
 )
 
@@ -301,6 +306,7 @@ class DecorationView(AppKit.NSView):
 class BarControls(AppKit.NSObject):
     primary_action: PanelCallback
     dismiss_box: PanelCallback
+    dismiss_reply: PanelCallback
     begin_editing: PanelCallback
     finish_editing: PanelCallback
     cancel_editing: PanelCallback
@@ -323,6 +329,10 @@ class BarControls(AppKit.NSObject):
     @objc.IBAction
     def dismissBox_(self, sender: ControlButton) -> None:
         self.dismiss_box()
+
+    @objc.IBAction
+    def dismissReply_(self, sender: ControlButton) -> None:
+        self.dismiss_reply()
 
     @objc.typedSelector(b"Z@:@@:")
     def control_textView_doCommandBySelector_(
@@ -646,7 +656,7 @@ def main() -> None:
     panel.setDelegate_(controls)
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
-    dismissed_revision = -1
+    dismissed_revision = dismissed_reply = -1
     step_text = ""
     editing_question_id: int | None = None
 
@@ -679,7 +689,11 @@ def main() -> None:
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
-        dismissed_revision = current_view.assistant_revision
+        dismissed_revision = current_view.box_revision
+
+    def dismiss_reply() -> None:
+        nonlocal dismissed_reply
+        dismissed_reply = current_view.assistant_revision
 
     def resize_capsule(
         capsule_width: float, target_screen: AppKit.NSScreen | None = None
@@ -912,6 +926,7 @@ def main() -> None:
         refresh_action()
 
     controls.dismiss_box = dismiss_box
+    controls.dismiss_reply = dismiss_reply
     controls.begin_editing = begin_editing
     controls.finish_editing = lambda: end_editing(True)
     controls.cancel_editing = lambda: end_editing(False)
@@ -942,26 +957,47 @@ def main() -> None:
         if "--cursor" in sys.argv
         else None
     )
-    if has_controls:
+
+    def make_box(close_action: str, is_free: bool) -> TaskBox:
         box_glass = glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
         close_box_button = button(
             ((0, 0), (CLOSE_SIZE, CLOSE_SIZE)),
             controls,
-            "dismissBox:",
+            close_action,
             "×",
             CONTROL_BACKGROUND,
         )
         close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
-        task_box = TaskBox(
+        return TaskBox(
             panel.collectionBehavior(),
             box_glass,
             close_box_button,
             ConfirmationContent(
                 box_glass, body, text_color(FOREGROUND), text_color(SECONDARY)
             ),
+            is_free,
         )
+
+    if has_controls:
+        task_box = make_box("dismissBox:", False)
+        reply_box = make_box("dismissReply:", True)
+        step_line = StepLine(panel.collectionBehavior())
     else:
-        task_box = None
+        task_box = reply_box = step_line = None
+
+    def reply_screen() -> Rectangle:
+        """The usable part of the display that an open reply is on now."""
+        mark = reply_box.display_mark()
+
+        def overlap(screen: AppKit.NSScreen) -> float:
+            origin, size = screen.frame().origin, screen.frame().size
+            return overlap_area(mark, (origin.x, origin.y, size.width, size.height))
+
+        own_screen = max(AppKit.NSScreen.screens(), key=overlap, default=None)
+        return visible_frame(own_screen) if own_screen else reply_box.screen
+
+    def shown_frames(*boxes: TaskBox) -> tuple[Rectangle, ...]:
+        return tuple((*box.placed[0], *box.placed[1]) for box in boxes if box.is_shown)
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
@@ -1057,10 +1093,11 @@ def main() -> None:
             ack_gate.set_visible(panel_visible)
             schedule_ack_flush()
             chinese = current_view.chinese
-            close_box_button.setToolTip_("关闭" if chinese else "Close")
-            close_box_button.setAccessibilityLabel_(
-                "关闭进展和回复" if chinese else "Close the progress and the reply"
-            )
+            for box in (task_box, reply_box):
+                box.close_button.setToolTip_("关闭" if chinese else "Close")
+                box.close_button.setAccessibilityLabel_(
+                    "关闭进展和回复" if chinese else "Close the progress and the reply"
+                )
             end_button.setEnabled_(current_view.connected)
             end_button.setToolTip_("结束会话" if chinese else "End session")
             end_button.setAccessibilityLabel_(
@@ -1094,27 +1131,68 @@ def main() -> None:
         if pointer is not None:
             pointer.refresh()
         if task_box is not None:
+            frame = panel.frame()
+            capsule = (
+                frame.origin.x,
+                frame.origin.y,
+                # Without the room the window keeps for the end button.
+                frame.size.width - CLOSE_OVERHANG,
+                BAR_HEIGHT,
+            )
+            reply = reply_view(current_view) if current_view.interactive else None
+            if reply is not None and reply.assistant_revision == dismissed_reply:
+                reply = None
+            else:
+                pass
+            if reply is None:
+                place = None
+            elif reply.assistant_revision == reply_box.revision:
+                # Once open it stays, even when the display it opened on is gone.
+                place = current_view.reply_point, reply_screen()
+            else:
+                place = marker_location(current_view.reply_point, True)
+            if reply is not None and place is None:
+                # The display it belongs to is gone, so the reply goes over the capsule.
+                current_view = replace(current_view, reply_point=None)
+            else:
+                pass
             content = box_content(current_view) if current_view.interactive else None
             is_question = current_view.question_id is not None
             if content is not None and (
-                is_question or current_view.assistant_revision != dismissed_revision
+                is_question or current_view.box_revision != dismissed_revision
             ):
-                frame = panel.frame()
                 task_box.show(
                     content,
-                    current_view.assistant_revision,
+                    current_view.box_revision,
                     not is_question,
-                    (
-                        frame.origin.x,
-                        frame.origin.y,
-                        # Without the room the window keeps for the end button.
-                        frame.size.width - CLOSE_OVERHANG,
-                        BAR_HEIGHT,
-                    ),
+                    capsule,
                     visible_frame(panel.screen() or AppKit.NSScreen.mainScreen()),
                 )
             else:
                 task_box.hide()
+            if place is not None:
+                point, reply_area = place
+                reply_box.show(
+                    box_content(reply),
+                    reply.assistant_revision,
+                    True,
+                    capsule,
+                    reply_area,
+                    point,
+                    shown_frames(task_box),
+                )
+            else:
+                reply_box.hide()
+            step_line.show(
+                current_view.step,
+                (
+                    pointer.shown_cursor_point
+                    if pointer is not None
+                    else current_view.cursor_point
+                ),
+                capsule,
+                shown_frames(task_box, reply_box),
+            )
 
     AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
         POINTER_POLL_SECONDS if pointer is not None else POLL_SECONDS, True, refresh

@@ -22,21 +22,30 @@ from gateway.bar.image import (
     box_layout,
     control_at,
     draw_base,
+    draw_step,
     draw_wave,
 )
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
+    BOX_WIDTH,
     CARD_HEIGHT,
     GAP,
     GLASS,
+    SCREEN_MARGIN,
     TEXT,
     WIDTH,
     BarView,
     BoxDrag,
     Phase,
+    Rectangle,
+    beside_pointer,
+    box_content,
     box_edges,
     button_command,
+    clear_height,
+    inside_screen,
+    reply_view,
     start_reading,
 )
 from PIL import Image, ImageFont
@@ -67,8 +76,11 @@ EDGE_CURSORS = {
     (-1, 0): "size_we",
     (1, 0): "size_we",
     (0, -1): "size_ns",
+    (0, 1): "size_ns",
     (-1, -1): "size_nw_se",
+    (1, 1): "size_nw_se",
     (1, -1): "size_ne_sw",
+    (-1, 1): "size_ne_sw",
 }
 
 
@@ -124,7 +136,6 @@ user32.GetWindowDisplayAffinity.argtypes = [
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.GetDC.restype, user32.GetDC.argtypes = wintypes.HDC, [wintypes.HWND]
 gdi32.CreateCompatibleDC.restype = wintypes.HDC
 gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
 gdi32.CreateDIBSection.restype = wintypes.HBITMAP
@@ -140,7 +151,6 @@ gdi32.SelectObject.restype = wintypes.HGDIOBJ
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.DeleteDC.argtypes = [wintypes.HDC]
-user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.UpdateLayeredWindow.argtypes = [
     wintypes.HWND,
     wintypes.HDC,
@@ -193,6 +203,190 @@ def line_with(layout: BoxLayout, character: int) -> int:
         else:
             pass
     return layout.last_first_line
+
+
+class PictureWindow:
+    """A window over every other one that shows a picture, with an opacity of its own for every pixel, and never takes the keyboard."""
+
+    # Note (Yanchuan Tang): the window only holds the place and runs the loop. Its own canvas cannot draw a smooth edge or a half-opaque pixel, so the bar is a picture handed to the window as a whole.
+    def __init__(
+        self, window: tkinter.Tk | tkinter.Toplevel, geometry: str, is_shown: bool
+    ) -> None:
+        self.window = window
+        window.overrideredirect(True)
+        window.attributes("-topmost", True)
+        window.geometry(geometry)
+        window.update_idletasks()
+        self.handle = user32.GetAncestor(window.winfo_id(), GA_ROOT)
+        self.is_shown = is_shown
+        if not is_shown:
+            # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
+            user32.ShowWindow(self.handle, SW_HIDE)
+        else:
+            pass
+        user32.SetWindowLongW(
+            self.handle,
+            GWL_EXSTYLE,
+            user32.GetWindowLongW(self.handle, GWL_EXSTYLE) | BAR_STYLE,
+        )
+        self.is_excluded = is_hidden_from_capture(self.handle)
+        self.memory = gdi32.CreateCompatibleDC(None)
+        self.pixels = ctypes.c_void_p()
+        self.bitmap = self.original_bitmap = None
+        self.size: tuple[int, int] | None = None
+
+    def show(self, picture: Image.Image, left: int, top: int) -> None:
+        width, height = picture.size
+        if self.size != picture.size:
+            # A negative height puts the first row at the top, as in the picture.
+            header = BITMAPINFOHEADER(
+                biSize=ctypes.sizeof(BITMAPINFOHEADER),
+                biWidth=width,
+                biHeight=-height,
+                biPlanes=1,
+                biBitCount=32,
+            )
+            replacement = gdi32.CreateDIBSection(
+                self.memory, ctypes.byref(header), 0, ctypes.byref(self.pixels), None, 0
+            )
+            if not replacement:
+                raise ctypes.WinError()
+            previous = gdi32.SelectObject(self.memory, replacement)
+            if not previous or previous == ctypes.c_void_p(-1).value:
+                gdi32.DeleteObject(replacement)
+                raise ctypes.WinError()
+            if self.bitmap is None:
+                self.original_bitmap = previous
+            else:
+                gdi32.DeleteObject(self.bitmap)
+            self.bitmap = replacement
+            self.size = picture.size
+        self.window.geometry(f"{width}x{height}+{left}+{top}")
+        # Windows wants blue first, and every color already multiplied by its opacity.
+        data = picture.convert("RGBa").tobytes("raw", "BGRa")
+        ctypes.memmove(self.pixels, data, len(data))
+        user32.UpdateLayeredWindow(
+            self.handle,
+            None,
+            ctypes.byref(wintypes.POINT(left, top)),
+            ctypes.byref(wintypes.SIZE(width, height)),
+            self.memory,
+            ctypes.byref(wintypes.POINT(0, 0)),
+            0,
+            ctypes.byref(BLENDFUNCTION(0, 0, 255, AC_SRC_ALPHA)),
+            ULW_ALPHA,
+        )
+
+    def set_visible(self, is_shown: bool) -> None:
+        if is_shown != self.is_shown:
+            self.is_shown = is_shown
+            user32.ShowWindow(self.handle, SW_SHOWNOACTIVATE if is_shown else SW_HIDE)
+        else:
+            pass
+
+    def set_click_through(self, is_through: bool) -> None:
+        style = user32.GetWindowLongW(self.handle, GWL_EXSTYLE)
+        wanted = style | CLICK_THROUGH if is_through else style & ~CLICK_THROUGH
+        if wanted != style:
+            user32.SetWindowLongW(self.handle, GWL_EXSTYLE, wanted)
+        else:
+            pass
+
+    def close(self) -> None:
+        if self.bitmap is not None:
+            gdi32.SelectObject(self.memory, self.original_bitmap)
+            gdi32.DeleteObject(self.bitmap)
+        else:
+            pass
+        gdi32.DeleteDC(self.memory)
+
+
+class TextBox:
+    """A text that the user scrolls, resizes and closes: over the capsule, or free beside the pointer."""
+
+    def __init__(
+        self, scale: float, fonts: BarFonts, width: float, is_free: bool = False
+    ) -> None:
+        self.scale = scale
+        self.fonts = fonts
+        self.minimum_width = width
+        self.is_free = is_free
+        self.size: tuple[float, float] = width, BOX_HEIGHT
+        self.room: tuple[float, float] = self.size
+        self.layout: BoxLayout | None = None
+        self.first_line = 0
+        self.shown_revision, self.closed_revision = 0, -1
+        self.drag: BoxDrag | None = None
+        # Note (Jiaxin Deng): a reader keeps the text they were at while a resize changes its lines.
+        self.kept_character: int | None = None
+
+    def lay_out(self, view: BarView) -> BarView:
+        """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
+        layout = self.layout
+        was_at_end = layout is None or self.first_line >= layout.last_first_line
+        if view.box_revision == self.closed_revision and view.question_id is None:
+            view = replace(view, rows=(), assistant_text="")
+        else:
+            pass
+        self.layout = layout = box_layout(
+            view, self.scale, self.fonts, None, self.shown_size()
+        )
+        if layout is None:
+            self.first_line = 0
+        elif view.box_revision != self.shown_revision:
+            self.first_line = layout.reply_line
+            self.kept_character = None
+        elif self.drag is not None and self.kept_character is not None:
+            self.first_line = line_with(layout, self.kept_character)
+        elif was_at_end:
+            self.first_line = layout.last_first_line
+        else:
+            pass
+        self.shown_revision = view.box_revision
+        if layout is not None:
+            self.first_line = min(self.first_line, layout.last_first_line)
+        else:
+            pass
+        return view
+
+    def shown_size(self) -> tuple[float, float]:
+        return min(self.size[0], self.room[0]), min(self.size[1], self.room[1])
+
+    def scroll(self, delta: int) -> None:
+        wanted = self.first_line - round(delta / WHEEL_DELTA * WHEEL_LINES)
+        self.first_line = max(0, min(wanted, self.layout.last_first_line))
+
+    def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
+        if self.layout is None:
+            return None
+        else:
+            return box_edges(
+                (event.x, event.y),
+                (self.layout.width, self.layout.height),
+                0 if self.is_free else -1,
+                self.scale,
+            )
+
+    def hold(
+        self,
+        edges: tuple[int, int],
+        pointer: tuple[float, float],
+        origin: tuple[float, float],
+        screen: Rectangle,
+        center: float | None = None,
+    ) -> None:
+        """Begins a drag, with all lengths in points."""
+        self.kept_character = sum(map(len, self.layout.lines[: self.first_line]))
+        size = self.layout.width / self.scale, self.layout.height / self.scale
+        self.drag = BoxDrag(
+            size=self.shown_size(),
+            frame=(*origin, *size),
+            edges=edges,
+            pointer=pointer,
+            center=center,
+            screen=screen,
+            minimum_width=self.minimum_width,
+        )
 
 
 class TextField:
@@ -293,22 +487,11 @@ def main() -> None:
         label=load_font(LABEL_FONTS, round(11 * scale)),
         body=load_font(BODY_FONTS, round(13.5 * scale)),
     )
-    # Note (Yanchuan Tang): the window only holds the place and runs the loop. Its own canvas cannot draw a smooth edge or a half-opaque pixel, so the bar is a picture handed to the window as a whole.
     root = tkinter.Tk()
-    root.overrideredirect(True)
-    root.attributes("-topmost", True)
-    root.geometry(f"{width}x{height}+{left}+{top}")
-    root.update_idletasks()
-    window = user32.GetAncestor(root.winfo_id(), GA_ROOT)
-    if has_controls:
-        # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
-        user32.ShowWindow(window, SW_HIDE)
-    else:
-        pass
-    user32.SetWindowLongW(
-        window, GWL_EXSTYLE, user32.GetWindowLongW(window, GWL_EXSTYLE) | BAR_STYLE
+    panel = PictureWindow(
+        root, f"{width}x{height}+{left}+{top}", is_shown=not has_controls
     )
-    if not is_hidden_from_capture(window):
+    if not panel.is_excluded:
         # Note (Yanchuan Tang): an older Windows would capture the bar, as itself or as a black box, and the model would act on what it sees. No bar is the safe way out.
         sys.exit(
             "The status bar needs Windows 10 version 2004 or later; running without it."
@@ -318,12 +501,14 @@ def main() -> None:
     field = TextField(root, scale) if has_controls else None
     # How far the user has dragged the bar from its place.
     moved_x = moved_y = 0
-    screen = user32.GetDC(None)
-    memory = gdi32.CreateCompatibleDC(screen)
-    pixels = ctypes.c_void_p()
-    bitmap = original_bitmap = None
-    bitmap_size = None
-    opacity = BLENDFUNCTION(0, 0, 255, AC_SRC_ALPHA)
+    if has_controls:
+        reply_panel, step_panel = (
+            PictureWindow(tkinter.Toplevel(root), f"1x1+{left}+{top}", is_shown=False)
+            for _ in range(2)
+        )
+        panels = panel, reply_panel, step_panel
+    else:
+        panels = (panel,)
 
     def place() -> None:
         """Puts the bar where the user left it, inside the work area. A wider box has its middle over the capsule as far as it fits."""
@@ -335,96 +520,44 @@ def main() -> None:
         over_capsule = capsule_left - (width - capsule_width) // 2
         left = max(work_area.left, min(over_capsule, work_area.right - width))
         top = max(work_area.top, min(lowest + moved_y, work_area.bottom - height))
-        root.geometry(f"{width}x{height}+{left}+{top}")
 
     def show(picture: Image.Image) -> None:
-        nonlocal bitmap, original_bitmap, bitmap_size, width, height
-        if bitmap_size != picture.size:
+        nonlocal width, height
+        if picture.size != panel.size:
             width, height = picture.size
-            # A negative height puts the first row at the top, as in the picture.
-            header = BITMAPINFOHEADER(
-                biSize=ctypes.sizeof(BITMAPINFOHEADER),
-                biWidth=width,
-                biHeight=-height,
-                biPlanes=1,
-                biBitCount=32,
-            )
-            replacement = gdi32.CreateDIBSection(
-                memory, ctypes.byref(header), 0, ctypes.byref(pixels), None, 0
-            )
-            if not replacement:
-                raise ctypes.WinError()
-            previous = gdi32.SelectObject(memory, replacement)
-            if not previous or previous == ctypes.c_void_p(-1).value:
-                gdi32.DeleteObject(replacement)
-                raise ctypes.WinError()
-            if bitmap is None:
-                original_bitmap = previous
-            else:
-                gdi32.DeleteObject(bitmap)
-            bitmap = replacement
-            bitmap_size = picture.size
             place()
-        # Windows wants blue first, and every color already multiplied by its opacity.
-        data = picture.convert("RGBa").tobytes("raw", "BGRa")
-        ctypes.memmove(pixels, data, len(data))
-        user32.UpdateLayeredWindow(
-            window,
-            screen,
-            ctypes.byref(wintypes.POINT(left, top)),
-            ctypes.byref(wintypes.SIZE(width, height)),
-            memory,
-            ctypes.byref(wintypes.POINT(0, 0)),
-            0,
-            ctypes.byref(opacity),
-            ULW_ALPHA,
-        )
+        else:
+            pass
+        panel.show(picture, left, top)
+
+    def points(*pixels: float) -> tuple[float, ...]:
+        return tuple(value / scale for value in pixels)
 
     phase = Phase.IDLE
     base: Image.Image | None = None
     current: BarView | None = None
-    is_shown = not has_controls
-    layout: BoxLayout | None = None
-    first_line = 0
-    shown_revision, closed_revision = 0, -1
     max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
+    screen = points(
+        work_area.left,
+        work_area.top,
+        work_area.right - work_area.left,
+        work_area.bottom - work_area.top,
+    )
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
-    # Note (Jiaxin Deng): a reader keeps the text they were at while a resize changes its lines.
-    box_size: tuple[float, float] = (WIDTH, BOX_HEIGHT)
-    resizing: BoxDrag | None = None
-    kept_character: int | None = None
+    box = TextBox(scale, fonts, WIDTH)
+    box.room = screen[2], max_height / scale - GAP - BAR_HEIGHT
+    reply = TextBox(scale, fonts, BOX_WIDTH, is_free=True)
+    reply_left = reply_top = 0
+    reply_picture: Image.Image | None = None
+    # The reply whose cross the last press was on.
+    pressed_cross: int | None = None
     drawn_capsule = 0.0
 
     def redraw() -> None:
-        """Draws the view again. A new reply starts at its first line, and new lines are followed only from the end."""
-        nonlocal base, layout, first_line, shown_revision, width
-        nonlocal kept_character, drawn_capsule
-        view = current
-        if view.assistant_revision == closed_revision and view.question_id is None:
-            view = replace(view, rows=(), assistant_text="")
-        else:
-            pass
-        was_at_end = layout is None or first_line >= layout.last_first_line
-        layout = (
-            box_layout(view, scale, fonts, max_height, box_size)
-            if has_controls
-            else None
-        )
-        if layout is None:
-            first_line = 0
-        elif view.assistant_revision != shown_revision:
-            first_line = layout.reply_line
-            kept_character = None
-        elif resizing is not None and kept_character is not None:
-            first_line = line_with(layout, kept_character)
-        elif was_at_end:
-            first_line = layout.last_first_line
-        else:
-            pass
-        shown_revision = view.assistant_revision
-        first_line = min(first_line, layout.last_first_line) if layout else 0
-        width = layout.width if layout is not None else capsule_width
+        nonlocal base, width, drawn_capsule
+        view = box.lay_out(current) if has_controls else current
+        width = box.layout.width if box.layout is not None else capsule_width
         place()
         drawn_capsule = (capsule_left - left) / scale
         base = draw_base(
@@ -433,8 +566,8 @@ def main() -> None:
             fonts,
             max_height=max_height,
             controls=has_controls,
-            first_line=first_line,
-            box=layout,
+            first_line=box.first_line,
+            box=box.layout,
             capsule_left=drawn_capsule,
         )
         show_wave()
@@ -442,68 +575,173 @@ def main() -> None:
     def show_wave() -> None:
         show(draw_wave(base, phase, time.monotonic(), scale, drawn_capsule))
 
+    def capsule_frame() -> Rectangle:
+        capsule_height = round(BAR_HEIGHT * scale)
+        return points(
+            capsule_left, top + height - capsule_height, capsule_width, capsule_height
+        )
+
+    def bar_frame() -> Rectangle:
+        return points(left, top, width, height)
+
+    def reply_frame() -> Rectangle:
+        return points(reply_left, reply_top, *reply_panel.size)
+
+    def redraw_reply() -> None:
+        nonlocal reply_picture
+        # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
+        reply_picture = draw_base(
+            reply_view(current),
+            scale,
+            fonts,
+            controls=True,
+            first_line=reply.first_line,
+            box=reply.layout,
+        ).crop((0, 0, reply.layout.width, round(reply.layout.height)))
+        reply_panel.show(reply_picture, reply_left, reply_top)
+
+    def open_reply(view: BarView) -> None:
+        nonlocal reply_left, reply_top
+        reply.room = (
+            screen[2] - 2 * SCREEN_MARGIN,
+            clear_height(screen, capsule_frame()),
+        )
+        reply.lay_out(view)
+        reply_left, reply_top = (
+            round(value * scale)
+            for value in beside_pointer(
+                points(*current.reply_point),
+                points(reply.layout.width, reply.layout.height),
+                screen,
+                capsule_frame(),
+                (bar_frame(),),
+                is_y_down=True,
+            )
+        )
+        redraw_reply()
+        reply_panel.set_visible(True)
+
+    def show_step() -> None:
+        picture = draw_step(current.step, scale, fonts)
+        others = (
+            (bar_frame(), reply_frame()) if reply_panel.is_shown else (bar_frame(),)
+        )
+        place_left, place_top = beside_pointer(
+            points(*current.cursor_point),
+            points(*picture.size),
+            screen,
+            capsule_frame(),
+            others,
+            is_y_down=True,
+        )
+        step_panel.show(picture, round(place_left * scale), round(place_top * scale))
+        step_panel.set_visible(True)
+
     def scroll(event: tkinter.Event) -> None:
-        nonlocal first_line
-        if layout is not None:
-            wanted = first_line - round(event.delta / WHEEL_DELTA * WHEEL_LINES)
-            first_line = max(0, min(wanted, layout.last_first_line))
+        if box.layout is not None:
+            box.scroll(event.delta)
             redraw()
         else:
             pass
 
-    def set_click_through(is_through: bool) -> None:
-        style = user32.GetWindowLongW(window, GWL_EXSTYLE)
-        wanted = style | CLICK_THROUGH if is_through else style & ~CLICK_THROUGH
-        if wanted != style:
-            user32.SetWindowLongW(window, GWL_EXSTYLE, wanted)
+    def scroll_reply(event: tkinter.Event) -> None:
+        if reply_panel.is_shown:
+            reply.scroll(event.delta)
+            redraw_reply()
         else:
             pass
 
-    def edges_at(event: tkinter.Event) -> tuple[int, int] | None:
-        if layout is None or not current.interactive:
-            return None
-        else:
-            return box_edges(
-                (event.x, event.y), (layout.width, layout.height), -1, scale
-            )
+    def edges_at(target: TextBox, event: tkinter.Event) -> tuple[int, int] | None:
+        return target.edges_at(event) if current and current.interactive else None
 
-    def hover(event: tkinter.Event) -> None:
-        root.configure(cursor=EDGE_CURSORS.get(edges_at(event), ""))
+    def hover(shown: PictureWindow, target: TextBox, event: tkinter.Event) -> None:
+        shown.window.configure(cursor=EDGE_CURSORS.get(edges_at(target, event), ""))
+
+    def is_on_cross(event: tkinter.Event) -> bool:
+        x, y, box_width = points(event.x, event.y, reply.layout.width)
+        control = control_at(x, y, y, reply_view(current), width=box_width)
+        return control is Control.DISMISS
+
+    def press_reply(event: tkinter.Event) -> None:
+        nonlocal pressed_cross
+        pressed_cross = None
+        if not reply_panel.is_shown or not current.interactive:
+            return
+        else:
+            edges = edges_at(reply, event)
+        if edges is None and is_on_cross(event):
+            pressed_cross = reply.shown_revision
+            return
+        else:
+            reply.hold(
+                edges or (0, 0),
+                points(event.x_root, event.y_root),
+                points(reply_left, reply_top),
+                screen,
+            )
+        if edges is not None:
+            # What the capsule left no room for ends with the first drag of an edge.
+            reply.size, reply.room = reply.shown_size(), screen[2:]
+        else:
+            pass
+
+    def drag_reply(event: tkinter.Event) -> None:
+        nonlocal reply_left, reply_top
+        if reply.drag is None:
+            return
+        else:
+            pointer = points(event.x_root, event.y_root)
+        if reply.drag.edges != (0, 0):
+            reply.size = reply.drag.size_at(pointer)
+            reply.lay_out(reply_view(current))
+        else:
+            pass
+        size = points(reply.layout.width, round(reply.layout.height))
+        wanted = reply.drag.origin_at(pointer, size, is_y_down=True)
+        reply_left, reply_top = (
+            round(value * scale) for value in inside_screen(wanted, size, screen)
+        )
+        if reply.drag.edges != (0, 0):
+            redraw_reply()
+        else:
+            reply_panel.show(reply_picture, reply_left, reply_top)
+
+    def release_reply(event: tkinter.Event) -> None:
+        if reply.drag is not None:
+            reply.drag = None
+        elif (
+            reply_panel.is_shown
+            and current.interactive
+            and pressed_cross == reply.shown_revision
+            and is_on_cross(event)
+        ):
+            reply_panel.set_visible(False)
+        else:
+            pass
 
     def press(event: tkinter.Event) -> None:
-        nonlocal pressed_at, drag_from, resizing, kept_character
+        nonlocal pressed_at, drag_from
         pressed_at, drag_from = (event.x_root, event.y_root), None
-        edges = edges_at(event)
+        edges = edges_at(box, event)
         if edges is not None:
-            kept_character = sum(map(len, layout.lines[:first_line]))
-            resizing = BoxDrag(
-                size=box_size,
-                frame=points(left, top, layout.width, layout.height),
-                edges=edges,
-                pointer=points(*pressed_at),
-                center=(capsule_left + capsule_width / 2) / scale,
-                screen=points(
-                    work_area.left,
-                    work_area.top,
-                    work_area.right - work_area.left,
-                    work_area.bottom - work_area.top,
-                ),
-                minimum_width=WIDTH,
+            box.hold(
+                edges,
+                points(*pressed_at),
+                points(left, top),
+                screen,
+                (capsule_left + capsule_width / 2) / scale,
             )
         else:
             pass
 
-    def points(*pixels: float) -> tuple[float, ...]:
-        return tuple(value / scale for value in pixels)
-
     def drag(event: tkinter.Event) -> None:
-        nonlocal moved_x, moved_y, drag_from, box_size
+        nonlocal moved_x, moved_y, drag_from
         if pressed_at is None:
             return
-        elif resizing is not None:
-            chosen = resizing.size_at(points(event.x_root, event.y_root))
-            if chosen != box_size:
-                box_size = chosen
+        elif box.drag is not None:
+            chosen = box.drag.size_at(points(event.x_root, event.y_root))
+            if chosen != box.size:
+                box.size = chosen
                 redraw()
             else:
                 pass
@@ -535,11 +773,11 @@ def main() -> None:
             show_wave()
 
     def release(event: tkinter.Event) -> None:
-        nonlocal pressed_at, resizing
-        was_pressed = pressed_at is not None and drag_from is None and resizing is None
-        pressed_at = resizing = None
+        nonlocal pressed_at
+        was_pressed = pressed_at is not None and drag_from is None and box.drag is None
+        pressed_at = box.drag = None
         if was_pressed and current is not None and current.interactive:
-            view = current if layout is not None else None
+            view = current if box.layout is not None else None
             x, y, picture_height, picture_width = points(
                 event.x, event.y, height, width
             )
@@ -557,9 +795,8 @@ def main() -> None:
             pass
 
     def click(control: Control | None) -> None:
-        nonlocal closed_revision
         if control is Control.DISMISS:
-            closed_revision = current.assistant_revision
+            box.closed_revision = current.box_revision
             redraw()
         elif control is Control.CLOSE:
             field.close(submit=False)
@@ -586,9 +823,15 @@ def main() -> None:
         send_message({"type": "bar_process", "id": os.getpid()})
         root.bind("<ButtonPress-1>", press)
         root.bind("<B1-Motion>", drag)
-        root.bind("<Motion>", hover)
+        root.bind("<Motion>", lambda event: hover(panel, box, event))
         root.bind("<ButtonRelease-1>", release)
         root.bind("<MouseWheel>", scroll)
+        reply_window = reply_panel.window
+        reply_window.bind("<ButtonPress-1>", press_reply)
+        reply_window.bind("<B1-Motion>", drag_reply)
+        reply_window.bind("<Motion>", lambda event: hover(reply_panel, reply, event))
+        reply_window.bind("<ButtonRelease-1>", release_reply)
+        reply_window.bind("<MouseWheel>", scroll_reply)
     else:
         pass
 
@@ -601,7 +844,7 @@ def main() -> None:
             pass
         # Note (Yanchuan Tang): the first window of a new process comes up in front and takes the keyboard, whatever its styles say, so it is handed back to the window that had it.
         in_front = user32.GetForegroundWindow()
-        if in_front == window:
+        if in_front in [shown.handle for shown in panels]:
             user32.SetForegroundWindow(in_use)
         else:
             in_use = in_front
@@ -610,8 +853,24 @@ def main() -> None:
     for moment in ("<Map>", "<FocusIn>"):
         root.bind(moment, lambda event: hand_back())
 
+    def show_beside_pointer() -> None:
+        view = reply_view(current)
+        if view is None:
+            reply.drag = None
+            reply_panel.set_visible(False)
+        elif view.box_revision != reply.shown_revision:
+            reply.drag = None
+            open_reply(view)
+        else:
+            # It stays where the user has it, or closed.
+            pass
+        if current.step:
+            show_step()
+        else:
+            step_panel.set_visible(False)
+
     def refresh() -> None:
-        nonlocal phase, current, is_shown, pressed_at, resizing
+        nonlocal phase, current, pressed_at
         hand_back()
         latest = None
         ack_ids = []
@@ -633,21 +892,19 @@ def main() -> None:
         else:
             pass
         if latest is not None and has_controls:
-            set_click_through(not latest.interactive)
+            for shown in (panel, reply_panel):
+                shown.set_click_through(not latest.interactive)
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
-            if latest.connected != is_shown:
-                is_shown = latest.connected
-                user32.ShowWindow(window, SW_SHOWNOACTIVATE if is_shown else SW_HIDE)
-            else:
-                pass
+            panel.set_visible(latest.connected)
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)
-                if resizing is not None:
-                    pressed_at = resizing = None
+                if box.drag is not None:
+                    pressed_at = box.drag = None
                 else:
                     pass
+                reply.drag = None
             else:
                 pass
         else:
@@ -655,6 +912,10 @@ def main() -> None:
         # An idle wave stands still, so the window is left alone until the view changes.
         if latest is not None:
             redraw()
+            if has_controls:
+                show_beside_pointer()
+            else:
+                pass
         elif base is not None and phase is not Phase.IDLE:
             show_wave()
         else:
@@ -665,11 +926,8 @@ def main() -> None:
         refresh()
         root.mainloop()
     finally:
-        if bitmap is not None:
-            gdi32.SelectObject(memory, original_bitmap)
-            gdi32.DeleteObject(bitmap)
-        gdi32.DeleteDC(memory)
-        user32.ReleaseDC(None, screen)
+        for shown in panels:
+            shown.close()
 
 
 if __name__ == "__main__":

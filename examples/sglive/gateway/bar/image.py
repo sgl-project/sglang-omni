@@ -21,6 +21,8 @@ from gateway.bar.state import (
     PILL_HEIGHT,
     PILL_WIDTH,
     READY,
+    STEP_HEIGHT,
+    STEP_WIDTH,
     TEXT,
     VOICE_COLOR,
     VOICE_TITLE,
@@ -600,6 +602,27 @@ def draw_base(
     else:
         pass
     return base
+
+
+def draw_step(text: str, scale: float, fonts: BarFonts) -> Image.Image:
+    """The line beside the pointer: the current step, cut to one short line."""
+    padding = PADDING * scale
+    text = fit(drawable(text), fonts.body, STEP_WIDTH * scale - 2 * padding)
+    width = math.ceil(fonts.body.getlength(text) + 2 * padding)
+    height = round(STEP_HEIGHT * scale)
+    large = Image.new("RGBA", (width * OVERSAMPLING, height * OVERSAMPLING), CLEAR)
+    ImageDraw.Draw(large).rounded_rectangle(
+        (0, 0, large.width - 1, large.height - 1),
+        large.height / 2,
+        fill=GLASS + f"{round(255 * GLASS_OPACITY):02x}",
+        outline=blend(PHASE_COLORS[Phase.WORKING], 0.72),
+        width=round(1.4 * scale * OVERSAMPLING),
+    )
+    picture = scaled_down(large)
+    ImageDraw.Draw(picture).text(
+        (padding, height / 2), text, font=fonts.body, fill=TEXT, anchor="lm"
+    )
+    return picture
 
 
 def draw_wave(

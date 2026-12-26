@@ -1,0 +1,519 @@
+"""Beside the agent's pointer: one line with the current step, and then the reply, which stays where it opened."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import sys
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from gateway.bar.image import BarFonts, draw_step
+from gateway.bar.state import (
+    BOX_HEIGHT,
+    BOX_WIDTH,
+    STEP_WIDTH,
+    Bar,
+    BarView,
+    BoxDrag,
+    beside_pointer,
+    box_content,
+    box_edges,
+    capsule_lines,
+    clear_height,
+    overlap_area,
+    reply_view,
+)
+from gateway.executor import browser
+from gateway.executor.executor import Executor
+from gateway.executor.options import VIEWPORT
+from gateway.executor.tabs import Tabs
+from patching import patch_all
+from PIL import Image, ImageFont
+from test_windows_bar import FakeWindows
+
+FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
+SCREEN = (0, 0, 1280, 800)
+CAPSULE = (360, 740, 560, 48)
+TASK = {"type": "task", "text": "整理报告", "route": "look"}
+PROGRESS = {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
+QUESTION = {"type": "assistant_message", "kind": "question", "id": 1, "text": "哪份？"}
+LONG = "这一句话很长，需要换行。" * 120
+
+
+def click(x: float, y: float) -> dict[str, object]:
+    action = {"action": "click", "element": "发送"}
+    return {"type": "action", "step": 0, "action": action, "desktop_point": [x, y]}
+
+
+def done(answer: str) -> dict[str, object]:
+    return {"type": "done", "answer": answer}
+
+
+class Session:
+    def __init__(self, **connection: object) -> None:
+        self.bar = Bar(chinese=True)
+        self.view = self.bar.apply(
+            {"type": "session_state", "connected": True, **connection}
+        )
+
+    def follow(self, *events: dict[str, object]) -> BarView:
+        for event in events:
+            self.view = self.bar.apply(event)
+        return self.view
+
+
+def test_the_step_is_beside_the_pointer_and_the_capsule_names_the_task() -> None:
+    session = Session()
+    view = session.follow(TASK)
+    assert view.step == ""
+    assert capsule_lines(view, view.status) == ("整理报告", "正在观察屏幕…")
+    view = session.follow(click(500, 300))
+    assert view.step == "步骤 1 · ✓ 点击 发送" and view.cursor_point == (500, 300)
+    assert capsule_lines(view, view.status) == ("整理报告", "")
+    for event in (
+        {"type": "speech_started"},
+        {"type": "confirm_request", "action": {"action": "click", "target": "发送"}},
+        QUESTION,
+        done("好了。"),
+        {"type": "stopped", "reason": "key"},
+    ):
+        session = Session()
+        view = session.follow(TASK, click(500, 300), event)
+        assert view.step == "", event
+        assert capsule_lines(view, view.status) != ("整理报告", ""), event
+
+
+def test_speech_without_a_task_shows_no_step_beside_the_pointer() -> None:
+    session = Session()
+    session.follow(TASK, click(500, 300), done("好了。"))
+    for event in (
+        {"type": "speech_started"},
+        {"type": "speech_stopped"},
+        {"type": "phase", "phase": "recognizing"},
+        {"type": "phase", "phase": "routing"},
+        {"type": "ignored"},
+    ):
+        assert session.follow(event).step == "", event
+    assert session.view.reply_point == (500, 300)
+
+
+def test_the_reply_beside_the_pointer_is_not_in_the_box_too() -> None:
+    session = Session()
+    before = session.follow(TASK, PROGRESS, click(500, 300))
+    view = session.follow(done("报告好了。"))
+    assert view.reply_point == (500, 300)
+    assert box_content(view) == box_content(before)
+    # A box that the user closed, or scrolled, stays as it is.
+    assert view.box_revision == before.box_revision
+    reply = box_content(reply_view(view))
+    assert (reply.title, reply.text) == ("整理报告", "报告好了。")
+    # It stays while the next task moves the pointer, and goes with the first line of that task.
+    view = session.follow({**TASK, "text": "下一个"}, click(20, 20))
+    assert view.reply_point == (500, 300)
+    assert box_content(reply_view(view)) == reply
+    view = session.follow(PROGRESS)
+    assert reply_view(view) is None and view.box_revision > before.box_revision
+    assert reply_view(session.follow(done("都好了。"))).assistant_text == "都好了。"
+    view = session.follow({"type": "session_state", "connected": False})
+    assert reply_view(view) is None and view.step == ""
+
+
+@pytest.mark.parametrize("connection", [{}, {"desktop_point": [90, 90]}])
+def test_a_reply_without_an_action_opens_over_the_capsule(
+    connection: dict[str, object],
+) -> None:
+    """macOS puts the pointer somewhere at the start, but nothing was done there."""
+    session = Session(**connection)
+    view = session.follow(TASK, done("今天晴。"))
+    assert reply_view(view) is None and box_content(view).text == "今天晴。"
+    # It does not jump to the pointer of the next task.
+    view = session.follow(TASK, click(500, 300))
+    assert reply_view(view) is None and box_content(view).text == "今天晴。"
+    # An action of an earlier task is no place for this one.
+    view = session.follow(done("好了。"), TASK)
+    assert view.step == "" and capsule_lines(view, view.status)[1]
+    view = session.follow(done("五点。"))
+    assert reply_view(view) is None and box_content(view).text == "五点。"
+
+
+def test_an_answered_status_question_and_a_question_stay_over_the_capsule() -> None:
+    session = Session()
+    view = session.follow(TASK, click(5, 5), {**PROGRESS, "requested": True})
+    assert reply_view(view) is None and box_content(view).text == "甲：好了"
+    view = session.follow(QUESTION)
+    assert reply_view(view) is None and box_content(view).text == "哪份？"
+
+
+@pytest.mark.parametrize("is_y_down", [True, False])
+@pytest.mark.parametrize("size", [(340, 240), (900, 700), (120, 32)])
+def test_what_opens_beside_the_pointer_is_on_the_screen_and_off_the_capsule(
+    size: tuple[float, float], is_y_down: bool
+) -> None:
+    for capsule in (CAPSULE, (360, 12, 560, 48), (100, 376, 560, 48)):
+        width = size[0]
+        height = min(size[1], clear_height(SCREEN, capsule))
+        for x in range(0, 1281, 80):
+            for y in range(0, 801, 40):
+                left, start = beside_pointer(
+                    (x, y), (width, height), SCREEN, capsule, (), is_y_down
+                )
+                box = left, start, width, height
+                assert 0 <= left <= 1280 - width and 0 <= start <= 800 - height
+                assert not overlap_area(box, capsule), (x, y, capsule)
+                if size != (900, 700):
+                    assert not overlap_area(box, (x - 5, y - 5, 10, 10)), (x, y)
+                else:
+                    pass
+
+
+def test_the_reply_changes_sides_near_an_edge_and_leaves_other_boxes_free() -> None:
+    def place(x: float, y: float, *others: tuple[float, ...]) -> tuple[float, float]:
+        return beside_pointer((x, y), (340, 240), SCREEN, CAPSULE, others, True)
+
+    assert place(400, 300) == (418, 318)
+    assert place(1200, 300) == (842, 318)
+    assert place(400, 700) == (418, 442)
+    assert place(1200, 700) == (842, 442)
+    assert place(400, 300, (420, 400, 100, 100)) == (42, 318)
+    # AppKit counts from the bottom, and there too the place under the pointer comes first.
+    assert beside_pointer((400, 500), (340, 240), SCREEN, None) == (418, 242)
+
+
+@pytest.mark.parametrize(
+    "point, edges",
+    [
+        ((2, 100), (-1, 0)),
+        ((338, 100), (1, 0)),
+        ((170, 2), (0, -1)),
+        ((170, 238), (0, 1)),
+        ((335, 235), (1, 1)),
+        ((170, 100), None),
+    ],
+)
+def test_all_four_sides_of_the_reply_can_be_dragged(
+    point: tuple[float, float], edges: tuple[int, int] | None
+) -> None:
+    assert box_edges(point, (340, 240), 0) == edges
+
+
+@pytest.mark.parametrize(
+    "edges, moved, size, down, up",
+    [
+        ((1, 0), (60, 9), (400, 240), (300, 200), (300, 200)),
+        ((-1, 0), (-60, 9), (400, 240), (240, 200), (240, 200)),
+        ((0, -1), (9, -40), (340, 280), (300, 160), (300, 160)),
+        ((1, 1), (60, 40), (400, 280), (300, 200), (300, 200)),
+        ((-1, -1), (900, 900), (340, 120), (300, 320), (300, 320)),
+        ((1, 0), (9000, 0), (980, 240), (300, 200), (300, 200)),
+        ((0, 0), (30, -20), (340, 240), (330, 180), (330, 180)),
+    ],
+)
+def test_the_sides_of_the_reply_that_are_not_dragged_stay(
+    edges: tuple[int, int],
+    moved: tuple[float, float],
+    size: tuple[float, float],
+    down: tuple[float, float],
+    up: tuple[float, float],
+) -> None:
+    drag = BoxDrag(
+        size=(340, 240),
+        frame=(300, 200, 340, 240),
+        edges=edges,
+        pointer=(500, 300),
+        center=None,
+        screen=SCREEN,
+        minimum_width=340,
+    )
+    pointer = 500 + moved[0], 300 + moved[1]
+    assert drag.size_at(pointer) == size
+    assert drag.origin_at(pointer, size, True) == down
+    assert drag.origin_at(pointer, size) == up
+    if edges == (1, 0):
+        # A wider text has fewer lines, and its first one stays where it is.
+        assert drag.origin_at(pointer, (size[0], 200), True) == (300, 200)
+        assert drag.origin_at(pointer, (size[0], 200)) == (300, 240)
+    else:
+        pass
+
+
+def test_the_step_is_one_short_line() -> None:
+    short = draw_step("点击 发送", 1.5, FONTS)
+    long = draw_step("点击 " + "很长的名字" * 40, 1.5, FONTS)
+    assert short.height == long.height
+    assert short.width < long.width <= STEP_WIDTH * 1.5
+
+
+def test_the_windows_reply_stays_where_it_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    reply, step = windows.reply, windows.step
+    through = windows.module.CLICK_THROUGH
+
+    def show(*events: dict[str, object]) -> None:
+        for event in events:
+            windows.show(session.follow(event))
+
+    def script() -> None:
+        assert not reply.is_shown and not step.is_shown
+        windows.show(session.view)
+        show(TASK)
+        assert not step.is_shown
+        show(click(400, 300))
+        assert step.is_shown and step.frame[:2] == (418, 318)
+        assert step.style & through
+        show(click(200, 100))
+        assert step.frame[:2] == (218, 118)
+        # The pointer lock is for windows that take clicks, and the line never does.
+        show({"type": "pointer_lock", "id": 1}, {"type": "pointer_unlock", "id": 1})
+        assert step.is_shown and step.style & through
+        show(done(LONG))
+        assert not step.is_shown and reply.is_shown
+        assert reply.frame[:3] == (218, 118, BOX_WIDTH)
+        assert BOX_HEIGHT - 20 <= reply.frame[3] <= BOX_HEIGHT
+        assert not reply.style & through
+        first = reply.picture
+        reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": -120}))
+        assert reply.picture != first
+        opened = reply.frame
+        show({**TASK, "text": "下一个"}, click(900, 500))
+        assert reply.frame == opened and step.is_shown
+        show({"type": "pointer_lock", "id": 2})
+        assert reply.style & through
+        reply.pull((300, 200), (400, 300))
+        assert reply.frame == opened
+        show({"type": "pointer_unlock", "id": 2})
+        assert not reply.style & through and reply.frame == opened
+
+    windows.run(script)
+
+
+def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    reply = windows.reply
+
+    def show(*events: dict[str, object]) -> None:
+        for event in events:
+            windows.show(session.follow(event))
+
+    def script() -> None:
+        windows.show(session.view)
+        show(TASK, click(1200, 300), done(LONG))
+        left, top, width, height = reply.frame
+        assert (left, top) == (842, 318)
+        windows.sent()
+        reply.pull((left + 100, top + 100), (left, top + 50))
+        assert reply.frame == (left - 100, top - 50, width, height)
+        reply.pull((left, top + 50), (left + 9000, top + 9000))
+        assert reply.frame == (1280 - width, 800 - height, width, height)
+        reply.pull((1100, 700), (700, 300))
+        left, top, *_ = reply.frame
+        reply.mouse("<Motion>", left + width - 2, top + height - 2)
+        assert reply.tk.configure.call_args.kwargs == {"cursor": "size_nw_se"}
+        reply.pull(
+            (left + width - 2, top + height - 2), (left + width + 98, top + height + 58)
+        )
+        assert reply.frame == (left, top, width + 100, height + 60)
+        reply.pull((left + 2, top + 100), (left - 58, top + 100))
+        assert reply.frame == (left - 60, top, width + 160, height + 60)
+        # Nothing done to the reply reaches the capsule or the gateway.
+        assert windows.sent() == [] and not windows.field.close.called
+        placed = reply.frame
+        show({**TASK, "text": "下一个"})
+        assert reply.frame == placed
+        right = placed[0] + placed[2]
+        reply.pull((right - 16, top + 16), (right - 16, top + 16))
+        assert not reply.is_shown
+        show(click(300, 200))
+        assert not reply.is_shown
+        # The next reply is beside the pointer again and has the chosen size.
+        show(done(LONG))
+        assert reply.is_shown
+        assert reply.frame == (318, 218, width + 160, height + 60)
+        # A drag that is still going on ends with the reply.
+        reply.mouse("<ButtonPress-1>", 400, 300)
+        show(TASK, PROGRESS)
+        assert not reply.is_shown
+        reply.mouse("<B1-Motion>", 500, 400)
+        reply.mouse("<ButtonRelease-1>", 500, 400)
+        assert not reply.is_shown
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("edge_offset", [-2, -60])
+def test_a_drag_that_the_agent_interrupts_does_not_close_the_windows_reply(
+    monkeypatch: pytest.MonkeyPatch, edge_offset: int
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    reply = windows.reply
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(300, 200), done(LONG)))
+        left, top, width, _ = reply.frame
+        right = left + width
+        reply.mouse("<ButtonPress-1>", right + edge_offset, top + 18)
+        reply.mouse("<B1-Motion>", right + edge_offset + 1, top + 18)
+        for kind in ("pointer_lock", "pointer_unlock"):
+            windows.show(session.follow({"type": kind, "id": 1}))
+        left, top, width, _ = reply.frame
+        cross = left + width - 16, top + 16
+        reply.mouse("<ButtonRelease-1>", *cross)
+        assert reply.is_shown
+        # Nor does a press on the cross of the reply before.
+        reply.mouse("<ButtonPress-1>", *cross)
+        windows.show(session.follow(TASK, click(300, 200), done(LONG * 2)))
+        left, top, width, _ = reply.frame
+        cross = left + width - 16, top + 16
+        reply.mouse("<ButtonRelease-1>", *cross)
+        assert reply.is_shown
+        reply.pull(cross, cross)
+        assert not reply.is_shown
+
+    windows.run(script)
+
+
+def test_resizing_the_windows_reply_wraps_its_text_once_for_each_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    layouts = Mock(side_effect=windows.module.box_layout)
+    monkeypatch.setattr(windows.module, "box_layout", layouts)
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(300, 200), done(LONG)))
+        left, top, width, height = windows.reply.frame
+        layouts.reset_mock()
+        corner = left + width - 2, top + height - 2
+        windows.reply.pull(corner, (corner[0] + 40, corner[1]), (corner[0] + 80, 500))
+        assert windows.reply.frame[2] == width + 80
+        assert layouts.call_count == 2
+
+    windows.run(script)
+
+
+def test_a_capsule_in_the_middle_makes_only_the_first_reply_lower(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+
+    def script() -> None:
+        windows.show(session.view)
+        # 800 points high are left for no reply here, and 370 are.
+        windows.show(session.follow(TASK, click(300, 200), done(LONG * 4)))
+        left, top, width, height = windows.reply.frame
+        windows.reply.pull((left + 100, top + height - 1), (left + 100, 799))
+        tall = windows.reply.frame[3]
+        assert tall > 500
+        x, y = windows.places[-1]
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", 300, 90 - 350)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
+        windows.show(session.follow(TASK, click(300, 200), done(LONG * 5)))
+        assert windows.reply.frame[3] < 420
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", 300, 90 + 350)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
+        assert windows.places[-1] == (x, y)
+        windows.show(session.follow(TASK, click(300, 200), done(LONG * 6)))
+        assert windows.reply.frame[3] == tall
+
+    windows.run(script)
+
+
+def test_the_windows_box_leaves_the_reply_to_the_window_beside_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    texts: list[str] = []
+    original = windows.module.box_layout
+
+    def lay_out(view: BarView, *args: object) -> object:
+        content = box_content(view)
+        texts.append(content.text if content is not None else "")
+        return original(view, *args)
+
+    monkeypatch.setattr(windows.module, "box_layout", lay_out)
+
+    def script() -> None:
+        windows.show(session.follow(TASK, PROGRESS, click(300, 200)))
+        assert texts == ["甲：好了"]
+        texts.clear()
+        windows.show(session.follow(done("报告好了。")))
+        assert texts[0] == "甲：好了" and set(texts[1:]) == {"报告好了。"}
+        # A question is over the capsule only.
+        windows.show(session.follow(TASK, QUESTION))
+        assert not windows.reply.is_shown and texts[-1] == "哪份？"
+        windows.show(replace(session.view, connected=False))
+        assert not windows.reply.is_shown
+
+    windows.run(script)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_the_bar_hears_where_the_agent_puts_the_windows_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.desktop import windows as desktop
+
+    controller = Mock()
+    monkeypatch.setattr(desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(desktop.ImageGrab, "grab", lambda: Mock(size=(2560, 1600)))
+    for name, value in (("DESKTOP", True), ("MACOS", False), ("CLIENT", False)):
+        patch_all(monkeypatch, "executor", name, value)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    shot = io.BytesIO()
+    Image.new("RGB", (VIEWPORT["width"], VIEWPORT["height"]), "white").save(
+        shot, "JPEG"
+    )
+    page = Mock(
+        mouse=desktop.DesktopMouse(),
+        foreground=Mock(return_value=1),
+        screenshot=AsyncMock(return_value=shot.getvalue()),
+        page_ready=AsyncMock(return_value=False),
+        elements=AsyncMock(return_value=[]),
+    )
+    emit = AsyncMock()
+    agent = Executor("", "test", Tabs([page]), emit, AsyncMock(return_value=True))
+    agent.allowed = AsyncMock(return_value=True)
+    agent.screen_note = AsyncMock(return_value="")
+    agent.execute = AsyncMock(return_value=None)
+    actions = iter(
+        [
+            {"action": "drag", "x": 100, "y": 200, "to_x": 800, "to_y": 900},
+            {"action": "scroll", "dy": 30},
+            {"action": "done", "answer": "finished"},
+        ]
+    )
+
+    async def ask_model(*args: object):
+        action = next(actions)
+        yield action, action["action"]
+
+    monkeypatch.setattr(agent, "ask_model", ask_model)
+    agent.may_act.set()
+    asyncio.run(agent.run("Drag and scroll"))
+    points = [
+        (event["desktop_point"], event["desktop_end_point"])
+        for event in (call.args[0] for call in emit.await_args_list)
+        if event["type"] == "action"
+    ]
+    assert points == [((256, 320), (2048, 1440)), (None, None)]
+    page.mouse.move(VIEWPORT["width"] / 10, VIEWPORT["height"] / 5)
+    assert controller.position == points[0][0]

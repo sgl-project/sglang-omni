@@ -3298,7 +3298,9 @@ def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_c
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.foreground = Mock(return_value=10)
     page.leave_system_prompts = Mock()
-    page.mouse = types.SimpleNamespace(size=(1280, 800), click=AsyncMock())
+    page.mouse = types.SimpleNamespace(
+        size=(1280, 800), click=AsyncMock(), point=Mock(return_value=(221, 775))
+    )
     page.click_taskbar_button = AsyncMock(return_value=(222, 775))
     page.title = AsyncMock(return_value="Example window")
     button = {
@@ -4876,6 +4878,7 @@ def test_a_select_line_on_the_windows_desktop_fails_the_step(
     patch_all(monkeypatch, "executor", "MACOS", False)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     page = Mock(spec=windows_desktop.DesktopPage)
+    page.mouse = Mock()
     page.foreground.return_value = 7
     page.title = AsyncMock(return_value="Editor")
     page.elements = AsyncMock(return_value=[])
