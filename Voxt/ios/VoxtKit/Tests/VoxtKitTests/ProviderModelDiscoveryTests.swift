@@ -750,4 +750,197 @@ import Testing
         let (doubaoAcct, _) = model.createProviderAccount(for: doubaoEntry, apiKey: "sk-db")
         #expect(model.suggestedSpeechModels(for: doubaoAcct).contains("volc.seedasr.sauc.duration"))
     }
+
+    @Test func parseModelsWithMetadataExtractsRealAPICapabilities() {
+        // OpenRouter architecture.input_modalities / output_modalities
+        let openRouterJSON = #"""
+        {"data":[
+          {"id":"google/gemini-2.5-flash","architecture":{"input_modalities":["text","audio"],"output_modalities":["text"]}},
+          {"id":"openai/whisper-large","architecture":{"input_modalities":["audio"],"output_modalities":["text"]}},
+          {"id":"anthropic/claude-sonnet-4","architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
+          {"id":"openai/text-embedding-3-small","architecture":{"input_modalities":["text"],"output_modalities":["embeddings"]}}
+        ]}
+        """#.data(using: .utf8)!
+        let openRouterParsed = ProviderModelDiscovery.parseModelsWithMetadata(openRouterJSON)
+        let orMap = Dictionary(uniqueKeysWithValues: openRouterParsed.map { ($0.id, $0.capability) })
+        #expect(orMap["google/gemini-2.5-flash"] == .both)
+        #expect(orMap["openai/whisper-large"] == .speech)
+        #expect(orMap["anthropic/claude-sonnet-4"] == .language)
+        #expect(orMap["openai/text-embedding-3-small"] == .other)
+
+        // SiliconFlow / Together type / sub_type
+        let sfJSON = #"""
+        {"data":[
+          {"id":"FunAudioLLM/SenseVoiceSmall","type":"audio","sub_type":"speech-to-text"},
+          {"id":"deepseek-ai/DeepSeek-V3","type":"chat","sub_type":"chat"},
+          {"id":"BAAI/bge-m3","type":"embedding","sub_type":"embedding"},
+          {"id":"FunAudioLLM/CosyVoice2","type":"audio","sub_type":"text-to-speech"},
+          {"id":"vendor/generic-audio","type":"audio"}
+        ]}
+        """#.data(using: .utf8)!
+        let sfParsed = ProviderModelDiscovery.parseModelsWithMetadata(sfJSON)
+        let sfMap = Dictionary(uniqueKeysWithValues: sfParsed.map { ($0.id, $0.capability) })
+        #expect(sfMap["FunAudioLLM/SenseVoiceSmall"] == .speech)
+        #expect(sfMap["deepseek-ai/DeepSeek-V3"] == .language)
+        #expect(sfMap["BAAI/bge-m3"] == .other)
+        #expect(sfMap["FunAudioLLM/CosyVoice2"] == .other)
+        #expect(sfMap["vendor/generic-audio"] == .unclassified)
+
+        // Gemini name + supportedGenerationMethods
+        let geminiJSON = #"""
+        {"models":[
+          {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+          {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]}
+        ]}
+        """#.data(using: .utf8)!
+        let geminiParsed = ProviderModelDiscovery.parseModelsWithMetadata(geminiJSON)
+        let gMap = Dictionary(uniqueKeysWithValues: geminiParsed.map { ($0.id, $0.capability) })
+        #expect(gMap["gemini-2.5-flash"] == .language)
+        #expect(gMap["text-embedding-004"] == .other)
+
+        // Bare OpenAI / MOSS payload must stay .unclassified (never guess from ID strings)
+        let bareJSON = #"""
+        {"data":[
+          {"id":"moss-transcribe-diarize-pro","object":"model","created":1,"owned_by":"moss"},
+          {"id":"moss-speech","object":"model","created":1,"owned_by":"moss"}
+        ]}
+        """#.data(using: .utf8)!
+        let bareParsed = ProviderModelDiscovery.parseModelsWithMetadata(bareJSON)
+        #expect(bareParsed.count == 2)
+        #expect(bareParsed.allSatisfy { $0.capability == .unclassified })
+
+        // Backward-compatible decoding of legacy cache JSON without capabilities field
+        let suite = "voxt.legacycache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            ProviderModelDiscovery.clearInMemoryCache(for: defaults)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let legacyCache = #"{"https://api.example.com/v1/models":{"models":["m-1","m-2"],"fetchedAt":0}}"#.data(using: .utf8)!
+        defaults.set(legacyCache, forKey: "voxt.providerModelDiscoveryCache.v1")
+        ProviderModelDiscovery.clearInMemoryCache(for: defaults)
+        #expect(ProviderModelDiscovery.cachedModels(for: "https://api.example.com/v1", defaults: defaults) == ["m-1", "m-2"])
+        #expect(ProviderModelDiscovery.cachedModelCapabilities(for: "https://api.example.com/v1", defaults: defaults).isEmpty)
+    }
+
+    @MainActor
+    @Test func mossSpeechDiscoveryShowsAll18ModelsTransparentlyAndAllowsEnablingUnclassified() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-moss-18-\(UUID().uuidString)")
+        let suite = "voxt.moss18.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            ProviderModelDiscovery.clearInMemoryCache(for: defaults)
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            MockModelsURLProtocol.handler = nil
+        }
+
+        let core = SpeechFallbackTestCore(
+            presetList: [
+                Preset(id: "openai", name: "OpenAI", baseURL: "https://api.meta-test.example/v1", models: ["gpt-test"], defaultModel: "gpt-test"),
+            ],
+            speechPresetList: [
+                SpeechPreset(
+                    id: "moss",
+                    name: "MOSS",
+                    endpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+                    restEndpoint: "https://api.mosi.cn/v1",
+                    models: ["moss-transcribe-diarize-pro"],
+                    defaultModel: "moss-transcribe-diarize-pro"
+                ),
+            ],
+            failSpeechFor: { _ in nil }
+        )
+        let model = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, defaults: defaults, microphoneAllowed: { true })
+        await model.loadCatalogues()
+
+        let mossEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "moss" }))
+        let (mossAcct, _) = model.createProviderAccount(for: mossEntry, apiKey: "sk-moss")
+
+        let all18 = [
+            "moss-transcribe-diarize-flash-2026-09-02",
+            "moss-transcribe-diarize-pro",
+            "moss-speech",
+            "moss-speech-enhance",
+            "moss-tts",
+            "moss-tts-realtime",
+            "moss-ttsd",
+            "moss-voice-generator",
+            "moss-tts-delay",
+            "moss-tts-local",
+            "moss-tts-nano",
+            "kimi-k3",
+            "kimi-k3-thinking",
+            "nex-n2.6",
+            "nex-n2.6-mini",
+            "moss-vl-pro",
+            "moss-vl-flash",
+            "moss-image-prompt-enhancer-1.0",
+        ]
+        #expect(all18.count == 18)
+
+        MockModelsURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let items = all18.map { #"{"id":"\#($0)","object":"model","created":1,"owned_by":"moss"}"# }.joined(separator: ",")
+            return (resp, #"{"data":[\#(items)]}"#.data(using: .utf8)!)
+        }
+
+        let found = try await model.discoverModelsForAccount(accountID: mossAcct.id, session: mockSession())
+        #expect(found.count == 18)
+
+        let updated = try #require(model.configuredProviderAccounts.first(where: { $0.id == mossAcct.id }))
+        let verifiedSpeech = model.suggestedSpeechModels(for: updated)
+        #expect(verifiedSpeech.count == 2)
+        #expect(verifiedSpeech.contains("moss-transcribe-diarize-pro"))
+        #expect(verifiedSpeech.contains("moss-transcribe-diarize-flash-2026-09-02"))
+
+        let unclassified = model.unclassifiedModels(for: updated)
+        #expect(unclassified.count == 16)
+        #expect(unclassified.contains("moss-speech"))
+        #expect(unclassified.contains("kimi-k3"))
+
+        #expect(model.totalCatalogModelCount(for: updated) == 2)
+        #expect(model.totalVisibleCatalogModelCount(for: updated) == 18)
+        #expect(model.enabledModelCount(for: updated) == 2)
+
+        let summary = model.discoverySummaryMessage(for: updated, rawDiscoveredCount: 18)
+        #expect(summary.contains("18"))
+        #expect(summary.contains("2"))
+        #expect(summary.contains("16"))
+
+        model.setModelEnabled(true, modelID: "moss-speech", accountID: updated.id)
+        let refreshed = try #require(model.configuredProviderAccounts.first(where: { $0.id == updated.id }))
+        #expect(model.enabledSpeechModels(for: refreshed).contains("moss-speech"))
+        #expect(model.enabledModelCount(for: refreshed) == 3)
+
+        model.setModelEnabled(false, modelID: "moss-speech", accountID: refreshed.id)
+        let afterOff = try #require(model.configuredProviderAccounts.first(where: { $0.id == refreshed.id }))
+        #expect(!model.enabledSpeechModels(for: afterOff).contains("moss-speech"))
+        #expect(model.enabledModelCount(for: afterOff) == 2)
+
+        // Metadata-first beats string heuristics on a language-only provider
+        let metaAcct = model.createCustomOpenAICompatibleAccount(
+            label: "Meta Test",
+            llmBaseURL: "https://api.meta-test.example/v1",
+            speechEndpoint: "",
+            apiKey: "sk-meta",
+            supportsSpeech: false,
+            supportsLanguage: true
+        ).account
+        MockModelsURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"""
+            {"data":[
+              {"id":"custom-audio-model","type":"chat","sub_type":"chat"},
+              {"id":"plain-name-embed","type":"embedding"}
+            ]}
+            """#.data(using: .utf8)!
+            return (resp, body)
+        }
+        _ = try await model.discoverModelsForAccount(accountID: metaAcct.id, session: mockSession())
+        let metaUpdated = try #require(model.configuredProviderAccounts.first(where: { $0.id == metaAcct.id }))
+        #expect(model.suggestedLanguageModels(for: metaUpdated).contains("custom-audio-model"))
+        #expect(!model.suggestedLanguageModels(for: metaUpdated).contains("plain-name-embed"))
+        #expect(model.unclassifiedModels(for: metaUpdated).contains("plain-name-embed"))
+    }
 }

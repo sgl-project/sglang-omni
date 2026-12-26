@@ -374,11 +374,13 @@ public final class AppModel: ObservableObject {
     struct AccountCatalogSnapshot {
         let speechModels: [String]
         let languageModels: [String]
+        let unclassifiedModels: [String]
         let enabledSpeechModels: [String]
         let enabledLanguageModels: [String]
         let enabledIDSet: Set<String>
         let enabledCount: Int
         let totalCatalogCount: Int
+        let totalVisibleCatalogCount: Int
     }
 
     var accountCatalogCache: [String: (key: AccountCatalogCacheKey, value: AccountCatalogSnapshot)] = [:]

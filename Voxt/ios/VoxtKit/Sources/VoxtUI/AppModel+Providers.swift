@@ -146,6 +146,50 @@ extension AppModel {
         return ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
     }
 
+    private static func isVerifiedSpeechCandidate(
+        _ modelID: String,
+        for account: ProviderAccount,
+        canonical: String,
+        capability: ProviderModelDiscovery.DiscoveredModelCapability?
+    ) -> Bool {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let capability {
+            switch capability {
+            case .speech, .both:
+                if canonical == "aliyun" || canonical == "dashscope" {
+                    return ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+                }
+                return true
+            case .language, .other:
+                return false
+            case .unclassified:
+                break
+            }
+        }
+        return isSpeechModelCandidate(trimmed, for: account, canonical: canonical)
+    }
+
+    private static func isVerifiedLanguageCandidate(
+        _ modelID: String,
+        for account: ProviderAccount,
+        capability: ProviderModelDiscovery.DiscoveredModelCapability?
+    ) -> Bool {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let capability {
+            switch capability {
+            case .language, .both:
+                return true
+            case .speech, .other:
+                return false
+            case .unclassified:
+                break
+            }
+        }
+        return !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
+    }
+
     /// Configured accounts ready for remote Speech recognition.
     public var configuredSpeechAccounts: [ProviderAccount] {
         configuredProviderAccounts.filter { account in
@@ -586,6 +630,9 @@ extension AppModel {
         let cachedModels = cachedBase.isEmpty
             ? nil
             : ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults)
+        let cachedCapabilities = cachedBase.isEmpty
+            ? [:]
+            : ProviderModelDiscovery.cachedModelCapabilities(for: cachedBase, defaults: defaults)
 
         let speechModels: [String] = {
             guard let canonical = speechCanonical else { return [] }
@@ -596,7 +643,7 @@ extension AppModel {
                 var seenLive = Set<String>()
                 var out: [String] = []
                 for m in cachedModels where !m.isEmpty && seenLive.insert(m).inserted {
-                    if Self.isSpeechModelCandidate(m, for: account, canonical: canonical) {
+                    if Self.isVerifiedSpeechCandidate(m, for: account, canonical: canonical, capability: cachedCapabilities[m]) {
                         out.append(m)
                     }
                 }
@@ -607,13 +654,13 @@ extension AppModel {
                 var list = liveSpeechModels
                 var seen = liveSpeechSet
                 if !savedSpeechModel.isEmpty,
-                   Self.isSpeechModelCandidate(savedSpeechModel, for: account, canonical: canonical),
+                   Self.isVerifiedSpeechCandidate(savedSpeechModel, for: account, canonical: canonical, capability: cachedCapabilities[savedSpeechModel]),
                    (!presetSpeechSet.contains(savedSpeechModel) || liveSpeechSet.contains(savedSpeechModel)),
                    seen.insert(savedSpeechModel).inserted {
                     list.insert(savedSpeechModel, at: 0)
                 }
                 for custom in account.customModelIDs where !custom.isEmpty && !presetSpeechSet.contains(custom) && seen.insert(custom).inserted {
-                    if Self.isSpeechModelCandidate(custom, for: account, canonical: canonical) {
+                    if Self.isVerifiedSpeechCandidate(custom, for: account, canonical: canonical, capability: cachedCapabilities[custom]) {
                         list.append(custom)
                     }
                 }
@@ -623,12 +670,12 @@ extension AppModel {
             var list = presetList
             var seen = Set(list)
             if !savedSpeechModel.isEmpty,
-               Self.isSpeechModelCandidate(savedSpeechModel, for: account, canonical: canonical),
+               Self.isVerifiedSpeechCandidate(savedSpeechModel, for: account, canonical: canonical, capability: cachedCapabilities[savedSpeechModel]),
                seen.insert(savedSpeechModel).inserted {
                 list.insert(savedSpeechModel, at: 0)
             }
             for custom in account.customModelIDs where !custom.isEmpty && seen.insert(custom).inserted {
-                if Self.isSpeechModelCandidate(custom, for: account, canonical: canonical) {
+                if Self.isVerifiedSpeechCandidate(custom, for: account, canonical: canonical, capability: cachedCapabilities[custom]) {
                     list.append(custom)
                 }
             }
@@ -644,7 +691,7 @@ extension AppModel {
                 var seenLive = Set<String>()
                 var out: [String] = []
                 for m in cachedModels where !m.isEmpty && seenLive.insert(m).inserted {
-                    if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(m) {
+                    if Self.isVerifiedLanguageCandidate(m, for: account, capability: cachedCapabilities[m]) {
                         out.append(m)
                     }
                 }
@@ -660,7 +707,7 @@ extension AppModel {
                     list.insert(savedLanguageModel, at: 0)
                 }
                 for custom in account.customModelIDs where !custom.isEmpty && !presetLanguageSet.contains(custom) && seen.insert(custom).inserted {
-                    if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(custom) {
+                    if Self.isVerifiedLanguageCandidate(custom, for: account, capability: cachedCapabilities[custom]) {
                         list.append(custom)
                     }
                 }
@@ -673,12 +720,24 @@ extension AppModel {
                 list.insert(savedLanguageModel, at: 0)
             }
             for custom in account.customModelIDs where !custom.isEmpty && seen.insert(custom).inserted {
-                if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(custom) {
+                if Self.isVerifiedLanguageCandidate(custom, for: account, capability: cachedCapabilities[custom]) {
                     list.append(custom)
                 }
             }
             return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: llmPreset?.defaultModel)
         }()
+
+        let verifiedSet = Set(speechModels).union(languageModels)
+        var unclassifiedList: [String] = []
+        var seenUnclassified = Set<String>()
+        for raw in (cachedModels ?? []) + account.customModelIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !verifiedSet.contains(trimmed),
+                  seenUnclassified.insert(trimmed).inserted else { continue }
+            unclassifiedList.append(trimmed)
+        }
+        let unclassifiedSet = seenUnclassified
 
         let enabledSpeech: [String]
         let enabledLanguage: [String]
@@ -697,16 +756,26 @@ extension AppModel {
             for raw in account.enabledModels {
                 let m = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !m.isEmpty else { continue }
-                if account.supportsSpeech,
-                   let speechCanonical,
-                   !enabledS.contains(m),
-                   Self.isSpeechModelCandidate(m, for: account, canonical: speechCanonical) {
-                    enabledS.append(m)
-                }
-                if account.supportsLanguage,
-                   !enabledL.contains(m),
-                   (!account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(m)) {
-                    enabledL.append(m)
+                if unclassifiedSet.contains(m) {
+                    // Explicitly confirmed unclassified models pass through so the user's choice is never silently dropped.
+                    if account.supportsSpeech, !enabledS.contains(m) {
+                        enabledS.append(m)
+                    }
+                    if account.supportsLanguage, !enabledL.contains(m) {
+                        enabledL.append(m)
+                    }
+                } else {
+                    if account.supportsSpeech,
+                       let speechCanonical,
+                       !enabledS.contains(m),
+                       Self.isVerifiedSpeechCandidate(m, for: account, canonical: speechCanonical, capability: cachedCapabilities[m]) {
+                        enabledS.append(m)
+                    }
+                    if account.supportsLanguage,
+                       !enabledL.contains(m),
+                       Self.isVerifiedLanguageCandidate(m, for: account, capability: cachedCapabilities[m]) {
+                        enabledL.append(m)
+                    }
                 }
             }
             enabledSpeech = enabledS
@@ -723,15 +792,18 @@ extension AppModel {
         if account.supportsSpeech { uniqueCatalog.formUnion(speechModels) }
         if account.supportsLanguage { uniqueCatalog.formUnion(languageModels) }
         let totalCatalogCount = uniqueCatalog.count
+        let totalVisibleCatalogCount = uniqueCatalog.union(unclassifiedList).count
 
         let snapshot = AccountCatalogSnapshot(
             speechModels: speechModels,
             languageModels: languageModels,
+            unclassifiedModels: unclassifiedList,
             enabledSpeechModels: enabledSpeech,
             enabledLanguageModels: enabledLanguage,
             enabledIDSet: enabledIDSet,
             enabledCount: enabledCount,
-            totalCatalogCount: totalCatalogCount
+            totalCatalogCount: totalCatalogCount,
+            totalVisibleCatalogCount: totalVisibleCatalogCount
         )
         if accountCatalogCache.count >= 64 {
             accountCatalogCache.removeAll(keepingCapacity: true)
@@ -788,9 +860,31 @@ extension AppModel {
         resolvedAccountCatalog(for: account).enabledCount
     }
 
+    /// Discovered/custom models whose usage the provider did not declare as speech or language.
+    public func unclassifiedModels(for account: ProviderAccount) -> [String] {
+        resolvedAccountCatalog(for: account).unclassifiedModels
+    }
+
     /// Total selectable catalog models (live discovered list when available, otherwise fallback presets).
     public func totalCatalogModelCount(for account: ProviderAccount) -> Int {
         resolvedAccountCatalog(for: account).totalCatalogCount
+    }
+
+    /// Total catalog models visible in `Manage models` (verified models plus unclassified provider models).
+    public func totalVisibleCatalogModelCount(for account: ProviderAccount) -> Int {
+        resolvedAccountCatalog(for: account).totalVisibleCatalogCount
+    }
+
+    /// Single source of truth status text matching the `Manage models` row counts.
+    public func discoverySummaryMessage(for account: ProviderAccount, rawDiscoveredCount: Int? = nil) -> String {
+        let snap = resolvedAccountCatalog(for: account)
+        let verifiedCount = snap.totalCatalogCount
+        let unclassifiedCount = snap.unclassifiedModels.count
+        let total = max(rawDiscoveredCount ?? snap.totalVisibleCatalogCount, snap.totalVisibleCatalogCount)
+        if unclassifiedCount > 0 {
+            return L("Found %d models (%d verified, %d uncategorized)", total, verifiedCount, unclassifiedCount)
+        }
+        return L("Found %d models", total)
     }
 
     /// Precomputes the effective enabled model ID set once so large catalogs perform O(1) lookups per row.
@@ -891,6 +985,10 @@ extension AppModel {
         }) {
             return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if let firstEnabledAny = enabledLanguageModels(for: account).first?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstEnabledAny.isEmpty {
+            return firstEnabledAny
+        }
         if let firstCustom = account.customModelIDs.first(where: {
             let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
             return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
@@ -913,8 +1011,9 @@ extension AppModel {
             .first(where: { $0.id == speechSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !savedModel.isEmpty,
-           Self.isSpeechModelCandidate(savedModel, for: account, canonical: canonical),
-           account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
+           (account.enabledModels.isEmpty
+               ? Self.isSpeechModelCandidate(savedModel, for: account, canonical: canonical)
+               : isModelEnabled(savedModel, on: account)) {
             return savedModel
         }
         if let firstEnabled = enabledSpeechModels(for: account).first?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1146,9 +1245,9 @@ extension AppModel {
             let existing = accountKey(for: account)
             return existing.isEmpty ? nil : existing
         }()
-        let discovered: [String]
+        let discoveredInfos: [ProviderModelDiscovery.DiscoveredModelInfo]
         do {
-            discovered = try await ProviderModelDiscovery.fetchModels(
+            discoveredInfos = try await ProviderModelDiscovery.fetchModelsWithMetadata(
                 baseURL: base,
                 bearerToken: token,
                 presetID: canonical,
@@ -1160,21 +1259,26 @@ extension AppModel {
             }
             throw error
         }
+        let discovered = discoveredInfos.map(\.id)
+        let capabilities = Dictionary(
+            discoveredInfos.map { ($0.id, $0.capability) },
+            uniquingKeysWith: { first, _ in first }
+        )
         guard !discovered.isEmpty else {
             return ProviderModelDiscovery.cachedModels(for: base, defaults: defaults) ?? []
         }
-        ProviderModelDiscovery.saveCachedModels(discovered, for: base, defaults: defaults)
+        ProviderModelDiscovery.saveCachedModels(discovered, capabilities: capabilities, for: base, defaults: defaults)
         modelDiscoveryRevision &+= 1
 
         var updated = configuredProviderAccounts.first(where: { $0.id == accountID }) ?? account
         let liveLangList: [String] = updated.supportsLanguage
-            ? discovered.filter { !updated.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel($0) }
+            ? discovered.filter { Self.isVerifiedLanguageCandidate($0, for: updated, capability: capabilities[$0]) }
             : []
         let liveLangSet = Set(liveLangList)
         let liveSpeechList: [String] = {
             guard updated.supportsSpeech, let speechSlot else { return [] }
             let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-            return discovered.filter { ProviderModelDiscovery.isSupportedSpeechModel($0, forProvider: speechCanonical) }
+            return discovered.filter { Self.isVerifiedSpeechCandidate($0, for: updated, canonical: speechCanonical, capability: capabilities[$0]) }
         }()
         let liveSpeechSet = Set(liveSpeechList)
         let presetLangSet = Set(llmSlot.flatMap { slot in

@@ -9,9 +9,34 @@ public enum ProviderModelDiscovery {
     private static let cacheDefaultsKey = "voxt.providerModelDiscoveryCache.v1"
     private static let maxCachedEndpoints = 40
 
+    public enum DiscoveredModelCapability: String, Codable, Equatable, Sendable {
+        case speech
+        case language
+        case both
+        case other
+        case unclassified
+    }
+
+    public struct DiscoveredModelInfo: Codable, Equatable, Sendable {
+        public let id: String
+        public let capability: DiscoveredModelCapability
+
+        public init(id: String, capability: DiscoveredModelCapability) {
+            self.id = id
+            self.capability = capability
+        }
+    }
+
     private struct CachedEntry: Codable {
         let models: [String]
         let fetchedAt: Date
+        let capabilities: [String: DiscoveredModelCapability]?
+
+        init(models: [String], fetchedAt: Date, capabilities: [String: DiscoveredModelCapability]? = nil) {
+            self.models = models
+            self.fetchedAt = fetchedAt
+            self.capabilities = capabilities
+        }
     }
 
     private final class WeakCacheBox {
@@ -105,6 +130,18 @@ public enum ProviderModelDiscovery {
         return entry.models
     }
 
+    /// Returns cached provider-declared model capabilities, if available (empty for legacy cache entries).
+    public static func cachedModelCapabilities(
+        for baseURL: String,
+        defaults: UserDefaults = .standard
+    ) -> [String: DiscoveredModelCapability] {
+        guard let key = normalizedCacheKey(for: baseURL),
+              let entry = loadCache(defaults: defaults)[key] else {
+            return [:]
+        }
+        return entry.capabilities ?? [:]
+    }
+
     public static func isCacheFresh(
         for baseURL: String,
         ttl: TimeInterval = defaultCacheTTL,
@@ -122,14 +159,20 @@ public enum ProviderModelDiscovery {
     /// Persists discovered models locally; ignores empty arrays so failures never wipe valid cache.
     public static func saveCachedModels(
         _ models: [String],
+        capabilities: [String: DiscoveredModelCapability]? = nil,
         for baseURL: String,
         now: Date = Date(),
         defaults: UserDefaults = .standard
     ) {
         let cleaned = Array(models.prefix(maxDiscoveredModels))
         guard !cleaned.isEmpty, let key = normalizedCacheKey(for: baseURL) else { return }
+        let keepIDs = Set(cleaned)
+        let filteredCapabilities: [String: DiscoveredModelCapability]? = capabilities.flatMap { raw in
+            let filtered = raw.filter { keepIDs.contains($0.key) }
+            return filtered.isEmpty ? nil : filtered
+        }
         var cache = loadCache(defaults: defaults)
-        cache[key] = CachedEntry(models: cleaned, fetchedAt: now)
+        cache[key] = CachedEntry(models: cleaned, fetchedAt: now, capabilities: filteredCapabilities)
         if cache.count > maxCachedEndpoints {
             let trimmedKeys = cache.sorted { $0.value.fetchedAt > $1.value.fetchedAt }
                 .prefix(maxCachedEndpoints)
@@ -276,31 +319,116 @@ public enum ProviderModelDiscovery {
         return (out, output.total)
     }
 
-    public static func parseModelsResponse(_ data: Data) -> [String] {
-        struct ModelItem: Decodable { let id: String }
+    public static func parseModelsWithMetadata(_ data: Data) -> [DiscoveredModelInfo] {
+        struct Architecture: Decodable {
+            let input_modalities: [String]?
+            let output_modalities: [String]?
+            let modality: String?
+        }
+        struct ModelItem: Decodable {
+            let id: String?
+            let name: String?
+            let type: String?
+            let sub_type: String?
+            let architecture: Architecture?
+            let supportedGenerationMethods: [String]?
+        }
         struct Envelope: Decodable {
             let data: [ModelItem]?
             let models: [ModelItem]?
         }
+
+        func classify(_ item: ModelItem) -> DiscoveredModelCapability {
+            // 1. OpenRouter architecture.input_modalities / output_modalities
+            if let arch = item.architecture {
+                let inputs = Set((arch.input_modalities ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                let outputs = Set((arch.output_modalities ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                if !inputs.isEmpty || !outputs.isEmpty {
+                    let hasTextOut = outputs.contains("text")
+                    let hasAudioIn = inputs.contains("audio")
+                    let hasTextIn = inputs.contains("text")
+                    if hasTextOut && hasAudioIn && hasTextIn {
+                        return .both
+                    }
+                    if hasTextOut && hasAudioIn {
+                        return .speech
+                    }
+                    if hasTextOut && hasTextIn {
+                        return .language
+                    }
+                    return .other
+                }
+            }
+
+            // 2. SiliconFlow / Together sub_type / type
+            let subType = item.sub_type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !subType.isEmpty {
+                switch subType {
+                case "speech-to-text", "asr", "transcription", "stt":
+                    return .speech
+                case "text-to-speech", "tts", "embedding", "embeddings", "image", "image-generation", "video", "rerank", "moderation":
+                    return .other
+                case "chat", "language", "code", "vlm", "vision":
+                    return .language
+                default:
+                    break
+                }
+            }
+
+            let type = item.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !type.isEmpty {
+                switch type {
+                case "asr", "transcription", "stt", "speech-to-text":
+                    return .speech
+                case "chat", "language", "code":
+                    return .language
+                case "embedding", "embeddings", "image", "video", "rerank", "moderation", "tts":
+                    return .other
+                case "audio":
+                    // Ambiguous without sub_type (could be TTS or ASR); never guess.
+                    return .unclassified
+                default:
+                    break
+                }
+            }
+
+            // 3. Gemini supportedGenerationMethods
+            if let methods = item.supportedGenerationMethods, !methods.isEmpty {
+                let normalized = Set(methods.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                if normalized.contains("generatecontent") || normalized.contains("streamgeneratecontent") {
+                    return .language
+                }
+                return .other
+            }
+
+            // 4. Never guess capabilities from model ID strings.
+            return .unclassified
+        }
+
         var seen: Set<String> = []
-        var out: [String] = []
+        var out: [DiscoveredModelInfo] = []
         if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
             let items = decoded.data ?? decoded.models ?? []
             for item in items {
-                let id = stripModelsPrefix(item.id)
+                let rawID = item.id ?? item.name ?? ""
+                let id = stripModelsPrefix(rawID)
                 guard !id.isEmpty, seen.insert(id).inserted else { continue }
-                out.append(id)
+                out.append(DiscoveredModelInfo(id: id, capability: classify(item)))
                 if out.count >= maxDiscoveredModels { break }
             }
         }
         if out.isEmpty {
             let native = parseDashScopePage(data).models
             for id in native where seen.insert(id).inserted {
-                out.append(id)
+                out.append(DiscoveredModelInfo(id: id, capability: .unclassified))
                 if out.count >= maxDiscoveredModels { break }
             }
         }
         return out
+    }
+
+    public static func parseModelsResponse(_ data: Data) -> [String] {
+        parseModelsWithMetadata(data).map(\.id)
     }
 
     public static func stripModelsPrefix(_ modelID: String) -> String {
@@ -396,12 +524,12 @@ public enum ProviderModelDiscovery {
         return allowAnyFallback ? models.first : nil
     }
 
-    public static func fetchModels(
+    public static func fetchModelsWithMetadata(
         baseURL: String,
         bearerToken: String?,
         presetID: String? = nil,
         session: URLSession = .shared
-    ) async throws -> [String] {
+    ) async throws -> [DiscoveredModelInfo] {
         guard let url = modelsEndpointURL(from: baseURL) else {
             throw URLError(.badURL)
         }
@@ -425,7 +553,7 @@ public enum ProviderModelDiscovery {
                 userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"]
             )
         }
-        let primary = parseModelsResponse(data)
+        let primary = parseModelsWithMetadata(data)
         guard dashScopeNativeModelsEndpointURL(from: baseURL) != nil else {
             return primary
         }
@@ -455,20 +583,35 @@ public enum ProviderModelDiscovery {
         }
         guard !nativeAll.isEmpty else { return primary }
         // Keep supported DashScope ASR models ahead of LLM bulk items so capping never drops them.
-        var merged: [String] = []
+        let primaryCaps = Dictionary(primary.map { ($0.id, $0.capability) }, uniquingKeysWith: { first, _ in first })
+        var merged: [DiscoveredModelInfo] = []
         var seen = Set<String>()
         for id in nativeAll where isSupportedSpeechModel(id, forProvider: "aliyun") && seen.insert(id).inserted {
-            merged.append(id)
+            merged.append(DiscoveredModelInfo(id: id, capability: primaryCaps[id] ?? .unclassified))
         }
-        for id in primary where isSupportedSpeechModel(id, forProvider: "aliyun") && seen.insert(id).inserted {
-            merged.append(id)
+        for info in primary where isSupportedSpeechModel(info.id, forProvider: "aliyun") && seen.insert(info.id).inserted {
+            merged.append(info)
         }
-        for id in primary where seen.insert(id).inserted {
-            merged.append(id)
+        for info in primary where seen.insert(info.id).inserted {
+            merged.append(info)
         }
         for id in nativeAll where seen.insert(id).inserted {
-            merged.append(id)
+            merged.append(DiscoveredModelInfo(id: id, capability: primaryCaps[id] ?? .unclassified))
         }
         return Array(merged.prefix(maxDiscoveredModels))
+    }
+
+    public static func fetchModels(
+        baseURL: String,
+        bearerToken: String?,
+        presetID: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [String] {
+        try await fetchModelsWithMetadata(
+            baseURL: baseURL,
+            bearerToken: bearerToken,
+            presetID: presetID,
+            session: session
+        ).map(\.id)
     }
 }
