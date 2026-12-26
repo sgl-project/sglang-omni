@@ -33,6 +33,7 @@ from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleSch
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
+from .amx_linear import pack_linear_layers
 from .checkpoint import load_torch_state, resolve_checkpoint
 from .chunking import ChunkWindow, crop_sample_bounds, overlap_mel_length
 from .constants import (
@@ -331,6 +332,11 @@ class MiniMaxMusic3AcousticDecoder:
         self.dit.load_state_dict(state, strict=True, assign=True)
         del state
         self.dit = self.dit.to(device=self.device, dtype=self.dtype).eval()
+        # Only the block matmuls round to bf16, which moves the float32 latent by 0.18%, less than TF32 does on CUDA.
+        packed_layers = pack_linear_layers(
+            self.dit.diffusion_transformer.transformer.layers
+        )
+        logger.info(f"MiniMax Music 3 DIT AMX packed layers={packed_layers}")
         if self.cache_dit:
             self.dit.enable_cache_dit(
                 num_steps=self.dit_steps,
