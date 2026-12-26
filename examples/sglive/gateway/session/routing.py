@@ -689,6 +689,21 @@ class Routing:
                 or self.task is None
                 or self.task.done()
             )
+            if (
+                is_recognizing
+                and is_over
+                and self.pending is asyncio.current_task()
+                and self.front_delegate_ready
+                and self.front is not None
+                and not self.dictating
+                and not (self.pending_confirm and not self.pending_confirm.done())
+                and self.pending_question is None
+                and self.consumed_speech_reason is not None
+            ):
+                # Local ASR only ran to clear the post-stop/post-confirm guard; a transient ASR error must not lock out future delegates.
+                self.clear_consumed_speech()
+            else:
+                pass
             if self.task is asyncio.current_task():
                 await self.hooks.on_task_error(message)
             else:
