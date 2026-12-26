@@ -300,6 +300,42 @@ def test_utilization_sampler_summarizes_cpu_and_gpu(
     assert summary.to_dict()["samples"] == summary.samples
 
 
+@pytest.mark.parametrize(
+    ("nvidia", "inventory", "expected"),
+    [
+        (
+            None,
+            """{
+                "card0": {"Card Series": "K500", "vram Total Memory (MiB)": "65520"},
+                "card1": {"Card Series": "K500"},
+                "card2": {"Card Series": "K500", "vram Total Memory (MiB)": "65520"}
+            }""",
+            "0, Hygon K500, N/A, 65520 MiB\n2, Hygon K500, N/A, 65520 MiB",
+        ),
+        (None, "warning before JSON", None),
+        ("existing NVIDIA row", None, "existing NVIDIA row"),
+    ],
+    ids=["hygon", "invalid-json", "nvidia-first"],
+)
+def test_environment_fingerprint_gpu_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+    nvidia: str | None,
+    inventory: str | None,
+    expected: str | None,
+) -> None:
+    """A missing NVIDIA query used to leave Hygon clients without a GPU inventory."""
+
+    def run_command(command: list[str]) -> str | None:
+        if command[0] == "hy-smi":
+            assert nvidia is None
+            return inventory
+        else:
+            return nvidia if command[0] == "nvidia-smi" else None
+
+    monkeypatch.setattr(fingerprint, "_run_command", run_command)
+    assert collect_environment_fingerprint()["gpus"] == expected
+
+
 def test_environment_fingerprint_is_best_effort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
