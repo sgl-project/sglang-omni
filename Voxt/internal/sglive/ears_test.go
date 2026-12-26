@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // speech is the request that the gateway sends (Speech.transcribe in
@@ -110,4 +111,23 @@ func TestEarsAreCancelled(t *testing.T) {
 		t.Error("a dropped request was answered")
 	}
 	<-stopped
+}
+
+// TestEarsTimeOutOnce: the gateway sends speech again after a 503, but not after
+// a 504, so a recognizer that hangs is waited for once.
+func TestEarsTimeOutOnce(t *testing.T) {
+	limit := earsLimit
+	earsLimit = 20 * time.Millisecond
+	t.Cleanup(func() { earsLimit = limit })
+	ears, err := Listen(func(ctx context.Context, _ []byte, _ string) (string, error) {
+		<-ctx.Done()
+		return "", errors.New("no answer") // a recognizer need not pass on the cause
+	}, func(_, _ string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ears.Close)
+	if status, answer := ask(t, speech(t, t.Context(), ears.Address, "long")); status != http.StatusGatewayTimeout {
+		t.Errorf("answered %d %s", status, answer)
+	}
 }

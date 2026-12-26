@@ -64,6 +64,8 @@ def run_script(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    # Some tests change the page at every look, and a draft looks once more.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -561,8 +563,74 @@ def test_type_replaces_and_append_adds_at_the_end(
 
 
 @pytest.mark.parametrize(
+    "field,command",
+    [
+        ("<input maxlength=3 value=Old>", 'type_json "A😀B"'),
+        ("<input maxlength=2 value=Old>", 'type_json "A\\r\\nB"'),
+        ("<input maxlength=4 value=Old>", 'append_json "😀"'),
+        ("<input maxlength=3 value=Old>", 'append_json "\\ud83d"'),
+        ("<textarea maxlength=4>Old</textarea>", "append AB"),
+        ("<input maxlength=0 value=Old>", "type A"),
+    ],
+)
+def test_maxlength_stops_typing_before_selection_and_the_next_key(
+    monkeypatch: pytest.MonkeyPatch, field: str, command: str
+) -> None:
+    content = (
+        field
+        + """<input><script>
+    document.querySelector('input,textarea').focus();
+    window.keys = [];
+    document.onkeydown = event => keys.push(event.key);
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("input,textarea").first.input_value() == "Old"
+        assert await page.evaluate("keys") == []
+        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
+        assert "key Tab" not in texts[1] and "Old" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("command", ["type abcd", 'append_json "abcd"'])
+def test_maxlength_leaves_one_character_boxes_to_the_page(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Checking a code against one box blocked forms that capitalize and advance it."""
+    fields = "<input maxlength=1>" * 4
+    content = f"""<fieldset>{fields}</fieldset><button>Next</button>
+    <script>
+    for (const field of document.querySelectorAll('input')) field.oninput = () => {{
+        field.value = field.value.toUpperCase();
+        field.nextElementSibling?.focus();
+    }};
+    document.querySelector('input').focus();
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["A", "B", "C", "D"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
     ("field", "command", "expected"),
     [
+        ("<input maxlength=4 value=A>", 'append_json "😀B"', "A😀B"),
+        ("<input maxlength=4 value=A>", 'append_json "B\\r\\nC\\n"', "AB C"),
+        ("<textarea maxlength=4>A</textarea>", 'append_json "B\\r\\nC"', "AB\nC"),
+        ("<input type=number maxlength=2 value=1>", "append 23", "123"),
         ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
         ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
         ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
@@ -589,6 +657,32 @@ def test_append_uses_the_logical_end_of_the_field(
         assert await page.evaluate("window.edited") == expected
 
     run_script(monkeypatch, [command, "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "root", ["document.body", 'document.body.attachShadow({mode:"open"})']
+)
+def test_append_follows_the_last_paragraph_in_a_rich_text_editor(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """ArrowRight put the new text before the first right-to-left paragraph."""
+    content = f"""<body><script>
+    const note = document.createElement("div");
+    note.contentEditable = "true";
+    note.dir = "rtl";
+    note.innerHTML = "<p>שלום</p><p><b>مرحبا</b></p>";
+    {root}.append(note);
+    note.focus();
+    note.oninput = () => window.edited = note.textContent;
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("p").all_text_contents() == ["שלום", "مرحبا!"]
+        assert await page.evaluate("window.edited") == "שלוםمرحبا!"
+
+    run_script(monkeypatch, ["append !", "done"], check, content)
 
 
 def test_role_words_name_a_kind() -> None:
@@ -820,6 +914,37 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
 
     click = "click 156 25 Search box\n"
     run_script(monkeypatch, [click, click, "done"], check, form)
+
+
+CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
+<input style="top:240px" type=range min=10 max=50 value=30>
+<div style="top:320px" role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9></div>
+<div style="top:400px" role=slider tabindex=0 aria-valuenow="7&#10;done"></div>
+<button style="top:480px">Save</button>"""
+
+
+@pytest.mark.parametrize(
+    "y,note",
+    [
+        (325, "that is a slider, now at 30 (10 to 50)"),
+        (425, "that is a slider, now at 7 (0 to 9)"),
+        (525, "that is a slider, now at NaN (0 to 100)"),
+        (625, "NO EFFECT: the screen did not change"),
+    ],
+    ids=["slider", "drawn slider", "words", "button"],
+)
+def test_a_click_on_a_slider_says_where_it_stands(
+    monkeypatch: pytest.MonkeyPatch, y: int, note: str
+) -> None:
+    """The model was told that a slider is a text field, which it should submit."""
+
+    async def check(page, runner, answer, texts) -> None:
+        action, feedback = texts[2].splitlines()[-1].split("   ")
+        assert action == f"click 156 {y}" and feedback.startswith("NO EFFECT: ")
+        assert feedback.split("; ")[-1].endswith(note)
+
+    click = f"click 156 {y}\n"
+    run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
 
 
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
@@ -2232,6 +2357,37 @@ def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
     )
 
 
+@pytest.mark.parametrize("wanted", [6, 16])
+def test_scrolling_until_the_page_changes_is_not_stuck(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    """Three scrolls without effect ended a task that waited for a guest to knock."""
+    html = """<h1 id=guest></h1>
+    <script>setTimeout(() => guest.textContent = "Grace is waiting", 2000)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Grace is here"
+        assert any("NO EFFECT" in text for text in texts)
+        assert await page.locator("#guest").inner_text() == "Grace is waiting"
+
+    replies = ["scroll 1"] * wanted + ["done Grace is here"]
+    run_script(monkeypatch, replies, check, html, reply_s=2.5 / wanted)
+
+
+def test_scrolling_on_a_page_that_stays_the_same_is_stuck_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert 3 < len(runner.metrics) < 30
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Stuck: 'scroll 1' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr("gateway.executor.executor.SCROLL_WAIT_S", 1.5)
+    replies = ["scroll 1"] * 30
+    run_script(monkeypatch, replies, check, "<p>Hi", reply_s=0.25, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -2346,7 +2502,7 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Submitting a search could show the old input to the model again."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
@@ -2370,7 +2526,7 @@ def test_key_enter_ends_the_step_and_settles_like_enter(
     monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """The lines after Enter were planned on a screenshot the key press may have replaced."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 

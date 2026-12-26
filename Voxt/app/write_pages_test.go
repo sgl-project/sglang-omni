@@ -29,7 +29,7 @@ func TestTranslatePage(t *testing.T) {
 	for _, s := range []string{
 		"Translate", "Translate can’t hear you yet",
 		"Translate needs an AI service", "Translate into", "Automatic (now: Simplified Chinese)",
-		"Instructions, words and app rules",
+		"Rules for Translate",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -69,7 +69,7 @@ func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
 		"Ask", "Ask needs a speech model", "Ask needs an AI service",
-		"Instructions, words and app rules",
+		"Rules for Ask",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -189,9 +189,9 @@ func TestSessionBlocker(t *testing.T) {
 	}
 }
 
-// Lab's Tasks page has the switch for asking, on by default.
+// Tasks' section of Settings has the switch for asking, on by default.
 func TestTasksAskSwitch(t *testing.T) {
-	a, tt := pageTester(t, labTasksPath)
+	a, tt := pageTester(t, tasksSettingsPath)
 	for _, on := range []bool{false, true} {
 		clickControl(t, tt, "Ask before changing other files")
 		if a.prefs.Features.TaskAsk != on {

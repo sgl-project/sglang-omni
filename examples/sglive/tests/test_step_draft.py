@@ -55,6 +55,9 @@ class Reply(httpx.AsyncByteStream):
             await asyncio.Event().wait()
         elif self.end == "cut":
             raise httpx.ReadError("cut")
+        elif self.end == "late cut":
+            await asyncio.sleep(0.6)
+            raise httpx.ReadError("cut")
         for data in ENDS[self.end]:
             yield data
 
@@ -69,6 +72,7 @@ class Run:
         self, replies: list, *, draft=None, moving: bool = False, tabs: int = 1
     ) -> None:
         self.bodies: list[dict] = []
+        self.methods: list[str] = []
         self.streams: list[Reply] = []
         self.replies, self.draft, self.settling = replies, draft, False
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
@@ -92,10 +96,11 @@ class Run:
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
-    async def settle(self, *args) -> None:
+    async def settle(self, *args) -> bytes | None:
         self.settling = True
-        await self.real_settle(*args)
+        shot = await self.real_settle(*args)
         self.settling = False
+        return shot
 
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg(next(self.shades))
@@ -107,6 +112,7 @@ class Run:
         return ["", False, False] if reads_target else None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        self.methods.append(request.method)
         if request.method == "GET":
             return httpx.Response(404)
         self.bodies.append(json.loads(request.content))
@@ -276,6 +282,33 @@ def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
     asyncio.run(check())
 
 
+def test_a_line_of_a_draft_runs_while_the_next_one_is_written() -> None:
+    """A step that waited for the whole draft would hang here, as this one never ends."""
+
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\nclick 80", "hang")])
+        task = asyncio.create_task(run.answer())
+        async with asyncio.timeout(5):
+            while run.clicks < 2:
+                await asyncio.sleep(0.01)
+        assert len(run.bodies) == 2
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+
+    asyncio.run(check())
+
+
+def test_a_draft_that_breaks_after_its_first_line_does_not_repeat_it() -> None:
+    """The line has been done by then, so another reply to the same screen would do it twice."""
+    run = Run([FIRST, Reply("click 90 90 next\nclick 80", "late cut"), "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 2
+    assert "next" in run.bodies[-1]["messages"][1]["content"][1]["text"]
+
+
 def test_stop_during_settle_closes_the_draft() -> None:
     async def check() -> None:
         run = Run([FIRST, Reply("click 90 90 next\n", "hang")])
@@ -311,18 +344,47 @@ def test_title_change_after_the_claim_drops_the_draft(
     assert "Inbox" in text[1] and "Sent" in text[2]
 
 
-@pytest.mark.parametrize(
-    ("draft_steps", "base_url"),
-    [(False, "http://127.0.0.1:1/v1"), (True, "https://example.org/v1")],
-    ids=["off", "hosted"],
-)
-def test_no_draft_when_off_or_at_a_hosted_endpoint(
-    monkeypatch: pytest.MonkeyPatch, draft_steps: bool, base_url: str
-) -> None:
-    """A hosted endpoint may charge for a draft that is thrown away."""
-    monkeypatch.setattr(browser, "DRAFT_STEPS", draft_steps)
+def test_no_draft_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "DRAFT_STEPS", False)
     run = Run([FIRST, "done ok"])
-    run.agent.base_url = base_url
     assert asyncio.run(run.answer()) == "ok"
     assert len(run.bodies) == 2
     assert "drafted" not in run.actions[0]
+
+
+@pytest.mark.parametrize(
+    ("after_click", "is_loading", "drafted", "requests"),
+    [
+        ([90], False, True, 2),
+        ([200], False, False, 2),
+        ([90, 90, 60], False, False, 3),
+        ([90, 80, 70, 60], False, False, 2),
+        ([90], True, False, 2),
+    ],
+    ids=["answered", "unchanged", "changes later", "keeps moving", "loading"],
+)
+def test_hosted_endpoint_gets_one_draft_of_a_still_page(
+    after_click: list[int], is_loading: bool, drafted: bool, requests: int
+) -> None:
+    """A hosted endpoint may charge for a draft that is thrown away, so a page that has not answered yet or still moves gets none."""
+    run = Run([FIRST, "done drafted"], draft="done drafted" if drafted else "done old")
+    if not drafted:
+        run.replies[1] = "done fresh"
+    else:
+        pass
+    # The last shade stays.
+    shades = iter(after_click)
+    last = 200
+
+    async def screenshot(**kwargs: str | int) -> bytes:
+        nonlocal last
+        last = next(shades, last) if run.clicks else last
+        return jpeg(last)
+
+    run.page.screenshot.side_effect = screenshot
+    run.agent.base_url = "https://example.org/v1"
+    run.agent.tabs.is_loading = lambda: is_loading
+    assert asyncio.run(run.answer()) == ("drafted" if drafted else "fresh")
+    assert len(run.bodies) == requests
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+    assert "GET" not in run.methods

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 
 import anthropic
 import httpx
@@ -51,6 +51,7 @@ from gateway.executor.requests import (
     sse_payload,
     with_reasoning,
 )
+from gateway.executor.speculation import Speculation, Usage
 from gateway.tool_calls import ToolCall, ToolCallDelta
 from playwright.async_api import Error as PlaywrightError
 
@@ -154,6 +155,38 @@ class ModelCalls:
     last_reasoning: str = ""
     last_tool_calls: str = ""
     stop_reason: str = ""
+    speculation: Speculation | None = None
+    speculative_usage: Usage | None = None
+
+    @asynccontextmanager
+    async def visual_request(self):
+        async with screen_upload(self.emit):
+            run = self.speculation
+            if run is None or run.outcome:
+                yield
+                return
+            run.totals["requests_started"] += 1
+            usage = self.speculative_usage = Usage()
+            result = "closed"
+            try:
+                yield
+            except GeneratorExit:
+                usage.consumer_closed = True
+                raise
+            except asyncio.CancelledError:
+                result = "cancelled"
+                raise
+            except Exception:
+                result = "failed"
+                raise
+            finally:
+                self.speculative_usage = None
+                run.finish(usage, result)
+
+    def observe_usage(self, data: dict) -> None:
+        self.usage = data.get("usage") or self.usage
+        if self.speculative_usage is not None:
+            self.speculative_usage.observe(data)
 
     async def until_lost(
         self, response: AsyncIterator[tuple[dict, str | dict]]
@@ -304,7 +337,7 @@ class ModelCalls:
         pending: dict[int, ToolCall] = {}
         calls_finished = False
         async with (
-            screen_upload(self.emit),
+            self.visual_request(),
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -324,7 +357,7 @@ class ModelCalls:
                 if data.get("error"):
                     raise ValueError("Model returned an error in the tool call stream")
                 else:
-                    self.usage = data.get("usage") or self.usage
+                    self.observe_usage(data)
                     choices = data.get("choices", [])
                 if calls_finished or not choices or choices[0].get("index", 0) != 0:
                     continue
@@ -728,13 +761,28 @@ class ModelCalls:
                 started = False
                 try:
                     async with (
-                        screen_upload(self.emit),
+                        self.visual_request(),
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
                             started = True
                             yield delta
                         final = await stream.get_final_message()
+                        usage = getattr(final, "usage", None)
+                        if self.speculative_usage is not None and usage is not None:
+                            self.speculative_usage.observe(
+                                {
+                                    "choices": [],
+                                    "usage": {
+                                        "prompt_tokens": getattr(
+                                            usage, "input_tokens", None
+                                        ),
+                                        "completion_tokens": getattr(
+                                            usage, "output_tokens", None
+                                        ),
+                                    },
+                                }
+                            )
                         self.stop_reason = final.stop_reason or ""
                         self.cut_off = self.stop_reason == "max_tokens"
                     return
@@ -746,14 +794,17 @@ class ModelCalls:
         body = self.request(line_body(self.model, image, text, system, max_tokens))
         if self.prefill:
             draft = self.prefill.take(body)
-            self.used_draft = bool(draft)
-            for raw in draft:
-                for content in self.read_chunk(raw):
-                    yield content
-            if draft:
+            self.used_draft = draft is not None
+            if draft is not None:
+                async with aclosing(draft.read()) as lines:
+                    async for raw in lines:
+                        for content in self.read_chunk(raw):
+                            yield content
                 return
+            else:
+                pass
         async with (
-            screen_upload(self.emit),
+            self.visual_request(),
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -794,7 +845,7 @@ class ModelCalls:
             raise ValueError("Model returned an error in the action stream")
         else:
             pass
-        self.usage = data.get("usage") or self.usage
+        self.observe_usage(data)
         choices = data.get("choices", [])
         contents: list[str] = []
         for choice in choices:

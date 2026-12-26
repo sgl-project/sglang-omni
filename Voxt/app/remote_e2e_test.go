@@ -66,6 +66,10 @@ func mockOpenAI(t *testing.T, answer string) (*httptest.Server, func() []string)
 		mu.Lock()
 		got = append(got, r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(raw))
 		mu.Unlock()
+		if body["stream"] != true {
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": answer}, "finish_reason": "stop"}}})
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, part := range strings.SplitAfter(answer, "，") {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)

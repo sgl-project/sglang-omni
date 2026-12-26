@@ -458,6 +458,50 @@ def test_graph_replay_reads_updated_request_seeds_and_positions() -> None:
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
+def test_low_temperature_preserves_noise_between_tied_drafts(
+    device: str, compiled: bool
+) -> None:
+    """Rounded scores favored the first tied token even on a sampled row."""
+    sample_block = compiled_sample_draft_block if compiled else sample_draft_block
+    logits = torch.tensor(
+        [32.0, 32.0, -torch.inf], dtype=torch.bfloat16, device=device
+    ).expand(3, 2, 3)
+    temperatures = torch.tensor([1e-5, 1e-5, 0.0], device=device)
+    noise = torch.ones(logits.shape, device=device)
+    noise[:, 0, 1] = 0.9375
+    noise[:, 1, 0] = 0.9375
+
+    drafts, corrected = sample_block(
+        logits,
+        torch.zeros(3, dtype=torch.long, device=device),
+        torch.eye(3, dtype=logits.dtype, device=device),
+        torch.zeros(3, 3, dtype=logits.dtype, device=device),
+        temperatures,
+        noise,
+    )
+
+    torch.testing.assert_close(corrected, logits, rtol=0, atol=0)
+    assert drafts.tolist() == [[1, 0], [1, 0], [0, 0]]
+
+    # Each proposal has acceptance probability 1/2 and leaves two equally likely alternatives.
+    target = torch.tensor(
+        [[0.625, 0.25, 0.125], [0.25, 0.625, 0.125], [0.0, 0.0, 1.0]],
+        device=device,
+    )
+    accepted, bonus = verify_draft_block(
+        target.expand(2, 3, 3),
+        corrected[:2],
+        drafts[:2],
+        temperatures[:2],
+        torch.tensor([[0.75, 0.75], [0.25, 0.75]], device=device),
+        torch.tensor([[1.0, 0.125, 0.5], [0.125, 0.5, 1.0]], device=device),
+    )
+    assert accepted.tolist() == [0, 1]
+    assert bonus.tolist() == [2, 1]
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_compiled_proposal_samples_rounded_bfloat16_logits(device: str) -> None:
     # Before rounding, token 1 leads by 1/512. After rounding the logits tie
     # and the slightly smaller noise selects token 0.

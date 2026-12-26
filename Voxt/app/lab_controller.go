@@ -9,7 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// labState is Lab's cached view state and its dialogs.
+// labState is the instructions' cached view state and their dialogs.
 type labState struct {
 	view    labViewState
 	viewKey string
@@ -29,15 +29,10 @@ func (a *app) labModel() *labViewState {
 	names[settings.HideMeetings] = names[hotkey.Meeting]
 	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: taskModelLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)
-	automatic := a.prefs
-	automatic.Features.Transcribe.ASR, automatic.Features.Transcribe.LLM = "", ""
-	asr, _ := chooseFeatureModel(automatic, a.installed(local.ASR), local.ASR, hotkey.Transcribe)
-	llm, _ := chooseFeatureModel(automatic, a.installed(local.LLM), local.LLM, hotkey.Transcribe)
-	byDefault := labModels{ASR: asr.Name, LLM: llm.Name}
 	unused := a.speechContextUnused()
-	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, byDefault, folder)
+	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, folder)
 	if a.lab.viewKey != key || len(a.aeRules.Groups) == 0 {
-		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Default: byDefault, Words: len(a.glossaryTerms), Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
+		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Words: len(a.glossaryTerms), Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
 		a.lab.viewKey = key
 	}
 	return &a.lab.view
@@ -54,25 +49,3 @@ func (a *app) revertLabChange(id string) {
 	}
 	a.toast(i18n.T("Back to Voxt’s default"))
 }
-
-// openLabLayer goes from Settings to a layer of feature's instructions, and
-// lights it up; the way back is to the same page of Settings.
-func (a *app) openLabLayer(feature, layer string) {
-	from := a.shownPath()
-	a.lab.ui.goTo(feature, stepPolish)
-	a.navigate("/lab-" + feature)
-	a.lab.ui.flash = layer
-	a.fromSettings = settingsReturn{at: a.router.Path(), path: from}
-}
-
-// settingsReturn is the page a link in Settings led to, and the one it was on.
-type settingsReturn struct{ at, path string }
-
-// labFeatureActions are a feature's Lab page's actions.
-type labFeatureActions struct {
-	featureActions
-	lab *app
-}
-
-func (actions labFeatureActions) revertLabChange(id string) { actions.lab.revertLabChange(id) }
-func (actions labFeatureActions) runLabTest(feature string) { actions.lab.runLabTest(feature) }

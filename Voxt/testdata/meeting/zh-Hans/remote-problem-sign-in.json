@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.sign_in",
       "text": "失败",
-      "long_text": "ChatGPT 的登录已失效，请在“设置 › AI 与语音”里重新登录",
-      "tooltip": "ChatGPT 的登录已失效，请在“设置 › AI 与语音”里重新登录\n\nredacted fixture detail",
-      "long_tooltip": "ChatGPT 的登录已失效，请在“设置 › AI 与语音”里重新登录\n\nredacted fixture detail"
+      "long_text": "ChatGPT 的登录已失效，请在“设置 › 模型”里重新登录",
+      "tooltip": "ChatGPT 的登录已失效，请在“设置 › 模型”里重新登录\n\nredacted fixture detail",
+      "long_tooltip": "ChatGPT 的登录已失效，请在“设置 › 模型”里重新登录\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

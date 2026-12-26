@@ -125,9 +125,9 @@ func (a *app) pressKeys(keys string, known bool) {
 		a.saveKeys(feature, index, "")
 		return
 	case hotkey.Refused(chord) && !cancel:
-		refusal = i18n.T("Add ⌃, ⌥, ⇧ or ⌘")
+		refusal = i18n.Platform("Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win")
 	case hotkey.SystemShortcut(chord) != "":
-		refusal = i18n.X("shortcut", "Used by %s", "macOS")
+		refusal = i18n.X("shortcut", "Used by %s", uitext.SystemName())
 	default:
 		if other := hotkey.TakenBy(a.prefs.Features, feature, index, chord); other != "" {
 			refusal = i18n.X("shortcut", "Used by %s", uitext.FeatureTitleFor(i18n.CurrentTranslator(), other))

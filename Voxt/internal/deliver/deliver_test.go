@@ -273,3 +273,24 @@ func TestDiagNotPasted(t *testing.T) {
 		t.Errorf("diag %q", d)
 	}
 }
+
+// TestInsertSaysItPastes: Pasting comes before a paste into an element sure
+// to take text or trusted to, not one that only might.
+func TestInsertSaysItPastes(t *testing.T) {
+	for _, tc := range []struct {
+		focus proto.FocusResult
+		says  bool
+	}{
+		{proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}, true},
+		{proto.FocusResult{PID: 812, Role: "AXWebArea"}, true},
+		{proto.FocusResult{PID: 812, Role: "AXGroup"}, false},
+		{proto.FocusResult{PID: 812, Error: "no answer"}, false},
+		{proto.FocusResult{PID: 812, Role: "AXButton"}, false},
+	} {
+		io, said := &fakeIO{focus: []proto.FocusResult{tc.focus}, paste: proto.PasteResult{Posted: true}}, false
+		Insert(context.Background(), io, Request{Text: "x", Target: slack, Pasting: func() { said = len(io.pasted) == 0 }})
+		if said != tc.says {
+			t.Errorf("%+v: said %v", tc.focus, said)
+		}
+	}
+}

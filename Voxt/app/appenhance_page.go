@@ -1,6 +1,6 @@
 package main
 
-// The App enhancement page (/app-enhancement): the switch, groups, the
+// The App rules section (/settings/app-enhancement): the groups, the
 // selected group's editor, and dialogs. Controllers own every
 // rule, setting, helper, and store change; this file only renders view state.
 
@@ -37,56 +37,46 @@ type appEnhancementLocalUI struct {
 	delAsk bool
 }
 
-// aeDetailW is the width of the chosen rule beside the list.
-const aeDetailW = 380
-
-func appEnhancementPage(c *ui.Context, state *appEnhancementViewState, actions appEnhancementActions, local *appEnhancementLocalUI, pageWidth float32, iconSource appEnhancementIconSource) {
-	t := c.Theme()
-	topBar(c, i18n.T("App rules"), i18n.T("Write differently in the apps you choose"), func() {
-		if state.Detail == nil {
-			return // the empty page has it
-		}
-		if primaryButton(c.Key("ae-new"), i18n.T("New rule…")).Clicked() {
-			actions.addAppEnhancementGroup()
-		}
-	})
-	pageScroll(c, "ae-main").Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(px(t, 900+2*pagePadX)).AlignSelf(ui.Center).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Gap(px(t, groupGap)).Children(func() {
-			if !state.Enabled {
-				pageNotice(c, "ae-off", noticeInfo, i18n.T("App rules are off"), i18n.T("Every app uses the features’ own instructions. Put them back in Lab, How it works"), nil)
+func appEnhancementSection(c *ui.Context, state *appEnhancementViewState, actions appEnhancementActions, local *appEnhancementLocalUI) {
+	if settingsSearchQuery == "" {
+		appEnhancementRules(c, state, actions, local)
+	}
+	settingGroup(c, "", func() {
+		settingRowNote(c, "ae-browsers-row", i18n.T("Browsers for website rules"), i18n.T("Safari, Chrome, Arc, Edge and yours"), func() {
+			if ui.Button(c.Key("ae-browsers"), i18n.T("Edit…")).Label(i18n.T("Browsers")).Clicked() {
+				actions.openAppEnhancementBrowsers()
 			}
-			if state.Error != "" {
-				pageNotice(c, "ae-err", noticeError, i18n.T("Voxt can’t read your app rules"), state.Error, nil)
-			}
-			if state.Detail == nil {
-				appEnhancementEmpty(c, actions, local)
-			} else {
-				split := ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Start).Shrink(0)
-				if pageWidth < px(t, 640) {
-					split.Column().AlignItems(ui.Stretch)
-				}
-				split.Children(func() {
-					list := groupCard(c.Key("ae-groups")).Padding(px(t, sp1)).Label(i18n.T("Rules"))
-					if pageWidth >= px(t, 640) {
-						list.Grow(1).Basis(0).MinWidth(0)
-					}
-					list.Children(func() { appEnhancementGroupList(c, state, local) })
-					detail := groupCard(c.Key("ae-detail")).Padding(px(t, 14), px(t, sp4)).Gap(px(t, sp3)).Shrink(0)
-					if pageWidth >= px(t, 640) {
-						detail.Width(min(px(t, aeDetailW), pageWidth*0.46))
-					}
-					detail.Children(func() { appEnhancementSummary(c, state.Detail, actions, local) })
-				})
-			}
-			settingGroup(c, "", func() {
-				settingRowNote(c, "ae-browsers-row", i18n.T("Browsers for website rules"), i18n.T("Safari, Chrome, Arc, Edge and yours"), func() {
-					if ui.Button(c.Key("ae-browsers"), i18n.T("Edit…")).Label(i18n.T("Browsers")).Clicked() {
-						actions.openAppEnhancementBrowsers()
-					}
-				})
-			})
 		})
 	})
+}
+
+func appEnhancementRules(c *ui.Context, state *appEnhancementViewState, actions appEnhancementActions, local *appEnhancementLocalUI) {
+	t := c.Theme()
+	if !state.Enabled {
+		pageNotice(c, "ae-off", noticeInfo, i18n.T("App rules are off"), i18n.T("Every app uses the features’ own instructions. Put them back in Settings, How it works"), nil)
+	}
+	if state.Error != "" {
+		pageNotice(c, "ae-err", noticeError, i18n.T("Voxt can’t read your app rules"), state.Error, nil)
+	}
+	if state.Detail == nil {
+		appEnhancementEmpty(c, actions, local)
+		return
+	}
+	ui.Column(c).Shrink(0).Children(func() {
+		groupTitle(c, i18n.T("Rules"), func() {
+			if primaryButton(c.Key("ae-new"), i18n.T("New rule…")).Clicked() {
+				actions.addAppEnhancementGroup()
+			}
+		})
+		ui.Column(c).Gap(px(t, sp3)).Shrink(0).Children(func() {
+			groupCard(c.Key("ae-groups")).Padding(px(t, sp1)).Label(i18n.T("Rules")).Children(func() { appEnhancementGroupList(c, state, local) })
+			groupCard(c.Key("ae-detail")).Padding(px(t, 14), px(t, sp4)).Gap(px(t, sp3)).Shrink(0).Children(func() { appEnhancementSummary(c, state.Detail, actions, local) })
+		})
+	})
+}
+
+// appEnhancementDialogs are the section's dialogs, over all of Settings.
+func appEnhancementDialogs(c *ui.Context, state *appEnhancementViewState, actions appEnhancementActions, local *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
 	appEnhancementEditor(c, state.Editor, actions, local)
 	appEnhancementAppsDialogView(c, state.Apps, state.Editor, actions, local, iconSource)
 	appEnhancementBrowsersDialogView(c, state.Browsers, actions, local, iconSource)

@@ -463,6 +463,33 @@ def test_draft_block_draws_each_step_from_the_logits_it_returns() -> None:
     assert (draft_tokens[0, :2] != VOCAB_SIZE).all()
 
 
+def test_low_temperature_breaks_a_penalty_tie_after_stop_suppression() -> None:
+    """A repeated token won a tie despite worse noise after the repetition penalty."""
+    logits = torch.zeros(1, 1, TOTAL_VOCAB_SIZE)
+    logits[0, 0, [0, 1, VOCAB_SIZE]] = torch.tensor([40.0, 32.0, 50.0])
+    presence = torch.zeros(1, TOTAL_VOCAB_SIZE, dtype=torch.bool)
+    presence[0, 0] = True
+    noise = torch.ones_like(logits)
+    noise[0, 0, 1] = 0.5
+    markov = torch.zeros(TOTAL_VOCAB_SIZE, 1)
+
+    tokens, _ = sample_draft_block(
+        logits,
+        torch.tensor([0]),
+        noise,
+        markov,
+        markov,
+        presence_mask=presence,
+        repetition_penalties=torch.tensor([1.25]),
+        output_lengths=torch.tensor([1]),
+        min_new_tokens=torch.tensor([2]),
+        temperatures=torch.tensor([1e-6]),
+        greedy=torch.tensor([False]),
+    )
+
+    assert tokens.item() == 1
+
+
 def test_exact_accept_verifies_each_row_with_the_drafts_before_it() -> None:
     torch.manual_seed(0)
     batch, drafts = 2, 3

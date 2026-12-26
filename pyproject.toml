@@ -218,6 +218,7 @@ markers = [
 ]
 
 [tool.ruff.lint]
+external = ["OMNI"]
 exclude = ["tests/**"]
 select = [
     "ANN401",   # Disallow Any in function annotations

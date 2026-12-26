@@ -11,13 +11,12 @@ import (
 	"time"
 )
 
-const (
-	// earsLimit is a little less than the gateway waits (ModelClient of
-	// gateway/session/gateway.py), so that it gets an answer.
-	earsLimit = 55 * time.Second
-	// mostSpeech is far more than one utterance: 16 MB are 8 minutes.
-	mostSpeech = 16 << 20
-)
+// mostSpeech is far more than one utterance: 16 MB are 8 minutes.
+const mostSpeech = 16 << 20
+
+// earsLimit is a little less than the gateway waits (ModelClient of
+// gateway/session/gateway.py), so that it gets an answer. Tests replace it.
+var earsLimit = 55 * time.Second
 
 // Recognize turns the WAV file of an utterance into its text; "" when nobody
 // speaks. words are what the gateway wants to be spelled right.
@@ -52,7 +51,11 @@ func Listen(recognize Recognize, log func(level, message string)) (*Ears, error)
 		case r.Context().Err() != nil: // the gateway does not want it any more
 		case err != nil:
 			log("warning", "speech for SGLive was not recognized: "+err.Error())
-			http.Error(w, "not recognized", http.StatusServiceUnavailable)
+			status := http.StatusServiceUnavailable
+			if ctx.Err() != nil {
+				status = http.StatusGatewayTimeout // the gateway sends any other 5xx twice more
+			}
+			http.Error(w, "not recognized", status)
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"text": text}) // the gateway can be gone
