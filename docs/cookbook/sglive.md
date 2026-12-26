@@ -15,6 +15,8 @@ Each stage is a separate OpenAI-compatible endpoint, so any stage can be swapped
 
 The code is in [`examples/sglive`](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive).
 
+For MUSA, see the [SGLive MUSA recipe](../other_platforms/installation_musa.md#sglive): the default Qwen3-ASR-1.7B and Qwen3.8-27B cascade uses one 80 GiB MTT S5000 per model.
+
 ## Serve the models
 
 On one GPU box, from a checkout of this repository:
