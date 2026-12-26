@@ -70,7 +70,7 @@ export function program({ app, action, element, value }, lastRead) {
     return begin + 'inspect(await (' + act.toString() + ')(target,' + controlPath.toString() + ',' + args.join(',') + '))';
 }
 
-export async function connect(ctx, command, browserLabels) {
+export async function connect(ctx, command, browserLabels, turn = {}) {
     const load = (name) =>
         import(
             pathToFileURL(
@@ -81,7 +81,7 @@ export async function connect(ctx, command, browserLabels) {
     const { scopeTarget } = await load('scope');
     let endBrowser;
     try {
-        endBrowser = (await import('./browser.mjs')).registerBrowser(ctx, defineTool, scopeTarget, undefined, browserLabels);
+        endBrowser = (await import('./browser.mjs')).registerBrowser(ctx, defineTool, scopeTarget, undefined, browserLabels, turn);
     } catch {
         console.error('Optional task browser unavailable');
     }

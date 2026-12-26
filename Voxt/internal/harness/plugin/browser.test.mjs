@@ -64,6 +64,7 @@ test('ending a task closes its private browser exactly once and invalidates the 
 });
 
 test('mailbox clicks review live drafts independently of button language', async () => {
+    const turn = {};
     let tool, draft, reason;
     const browser = {
         preview: async () => draft,
@@ -77,18 +78,20 @@ test('mailbox clicks review live drafts independently of button language', async
             reason = request.reason;
             return 'allowed-once';
         },
-    }, x => x, x => x, async () => browser);
+    }, x => x, x => x, async () => browser, undefined, turn);
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
     for (const url of ['https://mail.google.com/', 'https://outlook.office.com/mail/']) {
         await tool.execute({ action: 'open', url }, exec);
         const click = label => tool.execute({ action: 'click', url, element: '1', label }, exec);
-        draft = JSON.stringify({ to: 'test@example.invalid', body: 'test' });
+        draft = JSON.stringify({ from: 'sender@example.invalid', to: 'test@example.invalid', body: 'test' });
         for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
-            assert.equal(await click(label), draft);
+            turn.sendAttempted = false; // One approved click per user turn.
+            assert.match(await click(label), /Delivery unconfirmed/);
             assert.equal(reason, 'voxt-mail-send:' + draft);
         }
+        turn.sendAttempted = false;
         draft = undefined;
-        await assert.rejects(click('送信'), /verify the recipients/);
+        await assert.rejects(click('送信'), /verify the sender/);
         assert.equal(await click('Inbox'), 'ok');
         assert.equal(reason, 'voxt-browser-action');
     }

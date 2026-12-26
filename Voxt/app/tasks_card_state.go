@@ -191,6 +191,10 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
+	if (s.State == harness.Failed || s.State == harness.Stopped || s.State == taskInterrupted) && s.NeedsReview() {
+		in.NoRepeat = true
+		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Check what already happened and give new instructions to avoid submitting twice."))
+	}
 	if in.NoRepeat {
 		task.CanContinue = false
 		if task.Problem != nil && task.Problem.Action == taskFixContinue {
@@ -419,6 +423,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		return problem
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
+	case harness.ReasonFollowUp:
+		return fix(translator.T("Voxt could not confirm whether the task received your follow-up."), "", "")
 	case harness.ReasonStop:
 		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:

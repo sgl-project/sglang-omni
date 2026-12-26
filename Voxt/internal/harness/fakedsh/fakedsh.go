@@ -336,6 +336,11 @@ func (a *agent) serve(l net.Listener) {
 			_ = json.NewDecoder(c).Decode(&m)
 			a.mu.Lock()
 			defer a.mu.Unlock()
+			if m.Method == "steer" && quoted(m.Text) == "lose acknowledgement" {
+				a.heard = append(a.heard, m.Text)
+				a.end("completed", 0)
+				return // accepted, then disconnected before replying
+			}
 			if a.deaf {
 				return
 			}

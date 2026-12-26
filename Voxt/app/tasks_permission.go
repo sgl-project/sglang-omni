@@ -367,7 +367,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 			v.Confirm = translator.T("I’ve signed in")
 		}
 	} else if m := ask.Mail; m != nil {
-		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
+		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")
 		v.Warning = ""
 		v.Impact = ""

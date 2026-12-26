@@ -272,9 +272,15 @@ func (s *Session) used(sessionID, id, tool, input string, own bool) {
 	if own {
 		s.idle = false
 	}
+	step := Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()}
+	if tool == "voxt_browser" || tool == "voxt_computer" {
+		var args struct{ Action string }
+		step.Passive = json.Unmarshal([]byte(input), &args) == nil &&
+			(args.Action == "read" || tool == "voxt_browser" && args.Action == "open")
+	}
 	s.update(func(now *Snapshot) {
 		now.Retrying = false
-		now.Steps = append(now.Steps, Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
+		now.Steps = append(now.Steps, step)
 	})
 }
 

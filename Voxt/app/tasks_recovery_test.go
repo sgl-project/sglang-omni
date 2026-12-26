@@ -111,6 +111,32 @@ func TestTaskRecoveryBeforeFirstStep(t *testing.T) {
 	}
 }
 
+func TestTaskRecoveryAfterSubmission(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "send the report")
+	for _, snap := range []harness.Snapshot{
+		{State: harness.Failed, Reason: harness.ReasonFollowUp},
+		{State: harness.Stopped, Steps: []harness.Step{{Tool: "voxt_browser", Done: true}}},
+		{State: harness.Failed, Reason: harness.ReasonNetwork, Steps: []harness.Step{{Tool: "voxt_computer", Failed: true}}},
+		{State: taskInterrupted, Steps: []harness.Step{{Tool: "voxt_browser"}}},
+	} {
+		snap.ID, snap.Words = "session", []string{"send the report"}
+		change(a, item, func(now *harness.Snapshot) { *now = snap })
+		view := cardOf(item.snap)
+		if view.CanContinue || view.Note == "" || view.Problem != nil && view.Problem.Action == taskFixContinue {
+			t.Fatalf("unsafe retry for %+v", snap)
+		}
+		a.continueTask(item.id) // a stale click cannot act, either
+		if len(*runs) != 1 || len((*runs)[0].said) != 1 {
+			t.Fatal("resubmitted an action without new instructions")
+		}
+	}
+	item.snap.Steps[0].Passive = true
+	if saved := item.saved(time.Now()).item(); !cardOf(saved.snap).CanContinue {
+		t.Fatal("a screen read prevented resume after restart")
+	}
+}
+
 func TestTaskRecoveryRespectsHistory(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	item := send(t, a, tt, "started before disabling")
