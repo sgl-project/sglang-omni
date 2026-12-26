@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from scripts.docs_review.matching import ScoringProtocol
 from scripts.docs_review.replay import ReplayCase, Split, dataset_fingerprint
 from scripts.docs_review.views import MODEL_ONLY_QUESTIONS, VIEWS_SCHEMA
 
@@ -156,7 +157,8 @@ class GateConfig(BaseModel):
     thresholds_confirmed_on name who confirmed them (after an independent
     judge check and an A/A test on the frozen dataset), required_view is
     model_only, and required_cases_sha256, required_split and
-    required_scoring_protocol name the cases, the split and the protocol.
+    required_scoring_protocol name the cases, the split and the protocol,
+    the last one exactly as lines-v1 or evidence-v2 in any mode.
     The values themselves are the team's to choose: a limit so loose that it
     never fails switches its test off, and nothing here caps it.
     """
@@ -186,7 +188,8 @@ class GateConfig(BaseModel):
     )
     required_dataset_version: str | None = None
     required_cases_sha256: str | None = None
-    required_scoring_protocol: str | None = None
+    # A protocol name exactly: one with a stray space or another spelling could never match a run.
+    required_scoring_protocol: ScoringProtocol | None = None
     required_view: Literal["legacy", "model_only", "audit_only"] | None = None
     required_split: Split | None = None
 
@@ -222,10 +225,7 @@ class GateConfig(BaseModel):
                 ),
                 ("required_cases_sha256", (self.required_cases_sha256 or "").strip()),
                 ("required_split", self.required_split),
-                (
-                    "required_scoring_protocol",
-                    (self.required_scoring_protocol or "").strip(),
-                ),
+                ("required_scoring_protocol", self.required_scoring_protocol),
             )
             if value is None or value == ""
         ]

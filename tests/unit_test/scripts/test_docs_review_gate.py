@@ -1764,13 +1764,21 @@ def test_enforce_is_refused_until_every_fixed_threshold_is_set(
 
 
 def enforced_gate(
-    tmp_path: Path, config_text: str, *extra: str, view: str = "model_only"
+    tmp_path: Path,
+    config_text: str,
+    *extra: str,
+    view: str = "model_only",
+    scoring_protocol: str = "evidence-v2",
 ) -> int:
-    """The gate command under this configuration on the cases of dataset_cases, with runs the view reads that were scored on them."""
+    """The gate command under this configuration on the cases of dataset_cases, with runs the view reads that were scored on them, in model_only with this protocol."""
     cases = dataset_cases()
     tmp_path.mkdir(parents=True, exist_ok=True)
     if view == "model_only":
-        view_runs(tmp_path, set(range(10)), shared=fingerprinted(cases))
+        view_runs(
+            tmp_path,
+            set(range(10)),
+            shared={**fingerprinted(cases), "scoring_protocol": scoring_protocol},
+        )
     else:
         gate_runs_on(tmp_path, cases, set(range(10)))
     cases_file = tmp_path / "cases.json"
@@ -1839,16 +1847,29 @@ def test_enforce_binds_only_the_formal_view_on_pinned_cases(
 
 
 @pytest.mark.parametrize(
-    ("pin", "value"),
+    ("pin", "value", "refusal"),
     [
-        ("required_split", None),
-        ("required_scoring_protocol", None),
-        ("required_scoring_protocol", " "),
+        ("required_split", None, "enforce needs required_split;"),
+        (
+            "required_scoring_protocol",
+            None,
+            "enforce needs required_scoring_protocol;",
+        ),
+        # A blank protocol names no protocol, so it is refused in any mode.
+        (
+            "required_scoring_protocol",
+            " ",
+            "Input should be 'lines-v1' or 'evidence-v2'",
+        ),
     ],
     ids=["split unset", "protocol unset", "protocol blank"],
 )
 def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
-    tmp_path: Path, pin: str, value: str | None, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    pin: str,
+    value: str | None,
+    refusal: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """enforce bound a verdict on whichever split --split named, the calibration split a reviewer may be tuned on included, and on runs of whichever scoring protocol they were scored with, since a configuration could leave both unpinned."""
     fingerprint = dataset_fingerprint(dataset_cases())
@@ -1859,7 +1880,7 @@ def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
         pin: value,
     }
 
-    with pytest.raises(ValidationError, match=f"enforce needs {pin};"):
+    with pytest.raises(ValidationError, match=refusal):
         GateConfig.model_validate(settings)
     # Under a configuration that pins both, another split is refused before any verdict.
     pinned = json.dumps(
@@ -1876,6 +1897,74 @@ def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
     )
     assert not (tmp_path / "dev" / "gate").exists()
     assert enforced_gate(tmp_path / "holdout", pinned) == 0
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    ["", " evidence-v2", "evidence-v2 ", "evidence_v2", "Evidence-v2", "lines-v2"],
+)
+@pytest.mark.parametrize("mode", ["dry_run", "enforce"])
+def test_a_scoring_protocol_pin_names_a_protocol_exactly(
+    tmp_path: Path, mode: str, protocol: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pinned scoring protocol was any string: one with a stray space passed the enforce check and then refused every run, and a misspelled one was accepted until the gate compared it with the runs, so a configuration that could never give a verdict looked valid."""
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": dataset_fingerprint(dataset_cases()),
+        "mode": mode,
+        "required_scoring_protocol": protocol,
+    }
+
+    with pytest.raises(
+        ValidationError, match="Input should be 'lines-v1' or 'evidence-v2'"
+    ):
+        GateConfig.model_validate(settings)
+    capsys.readouterr()
+    assert enforced_gate(tmp_path, json.dumps(settings)) == 1
+    assert "required_scoring_protocol" in capsys.readouterr().err
+    assert not (tmp_path / "gate").exists()
+
+
+@pytest.mark.parametrize("protocol", ["evidence-v2", "lines-v1"])
+def test_the_split_and_the_protocol_a_verdict_is_pinned_to_are_in_gate_json(
+    tmp_path: Path, protocol: str
+) -> None:
+    """gate.json must name the split and the protocol a binding verdict was pinned to, and leave out a split nobody pinned, as before a split could be pinned. A lines-v1 pin binds on runs scored lines-v1, under which nothing waits for a person, and refuses runs of the other protocol."""
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": dataset_fingerprint(dataset_cases()),
+        "required_scoring_protocol": protocol,
+    }
+    other = "lines-v1" if protocol == "evidence-v2" else "evidence-v2"
+
+    assert (
+        enforced_gate(
+            tmp_path / "pinned", json.dumps(settings), scoring_protocol=protocol
+        )
+        == 0
+    )
+    saved = json.loads(
+        (tmp_path / "pinned" / "gate" / "gate.json").read_text(encoding="utf-8")
+    )
+    assert (
+        saved["binding"],
+        saved["scoring_protocol"],
+        saved["config"]["required_split"],
+        saved["config"]["required_scoring_protocol"],
+    ) == (True, protocol, "held_out", protocol)
+    assert (
+        enforced_gate(tmp_path / "other", json.dumps(settings), scoring_protocol=other)
+        == 1
+    )
+    assert not (tmp_path / "other" / "gate").exists()
+    unpinned = json.dumps({"required_scoring_protocol": protocol})
+    assert enforced_gate(tmp_path / "dry", unpinned, scoring_protocol=protocol) == 0
+    saved = json.loads(
+        (tmp_path / "dry" / "gate" / "gate.json").read_text(encoding="utf-8")
+    )
+    assert (saved["binding"], "required_split" in saved["config"]) == (False, False)
 
 
 @pytest.mark.parametrize(
