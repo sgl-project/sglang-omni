@@ -3195,7 +3195,11 @@ def test_a_match_only_model_only_leaves_undecided_is_asked_beside_views_json(
     ]
     assert main([*same_directory, str(scored[2] / QUESTIONS)]) == 1
     assert [q["decision"] for q in asked(scored[2])] == ["port", "port"]
-    # Scored again into the same directory with nothing left to ask, the old questions go.
+    # Nor is it removed when the same answers come from another file.
+    assert main([*same_directory, str(answers)]) == 1
+    assert [q["decision"] for q in asked(scored[2])] == ["port", "port"]
+    # Questions nobody answered go once views scores into that directory with nothing left to ask.
+    (scored[2] / QUESTIONS).write_text(json.dumps(questions), encoding="utf-8")
     assert main([*same_directory, str(answers)]) == 0
     assert not (scored[2] / QUESTIONS).exists()
 
@@ -3624,3 +3628,140 @@ def test_a_stale_decision_on_an_audit_finding_waits_in_model_only(
         {"baseline": 0, "candidate": 0},
     )
     assert [asked(directory) for directory in scored] == [[], [], []]
+
+
+def two_open_questions(root: Path) -> Path:
+    """A run whose two cases each leave one undecided match, scored by views into root/out; returns that directory."""
+    replay_cases(root, 2, labels=[PORT_LABEL, FLAG_LABEL])
+    write_findings_run(
+        root,
+        "run",
+        "p-a",
+        {
+            0: [review_finding("DOCS_MATCH_CODE", 12, f"{UNLIKE_ANY_LABEL}.")],
+            1: [
+                review_finding(
+                    "DOCS_MATCH_CODE", 5, "This sentence uses the passive voice twice."
+                )
+            ],
+        },
+    )
+    return views_of(root, "run", "out")
+
+
+def views_into(root: Path, output: Path, *decision_files: Path) -> int:
+    """The exit code of views on root/run into output, given these decision files."""
+    return main(
+        [
+            "views",
+            "--cases",
+            str(root / "replay_cases"),
+            "--run",
+            str(root / "run"),
+            "--scoring",
+            "evidence-v2",
+            *(
+                argument
+                for path in decision_files
+                for argument in ("--match-decisions", str(path))
+            ),
+            "--output-directory",
+            str(output),
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        "nothing",
+        "nothing, and the file cannot be read",
+        "another file",
+        "every answer from another file",
+        "the file after another one",
+        "the file spelled otherwise",
+        "the file itself",
+    ],
+)
+def test_views_never_writes_over_or_removes_answers_in_its_output_directory(
+    tmp_path: Path, given: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """views wrote fresh questions over a model_only_undecided.json answered where views had written it, or removed it once nothing was left to ask, whenever that file was not the first of the decision files, or was given under another spelling of its path, so the answers the gate asks for were lost."""
+    out = two_open_questions(tmp_path)
+    questions = asked(out)
+    answered = out / QUESTIONS
+    # The second question is answered where views wrote it; the first is left open.
+    answered.write_text(
+        json.dumps(
+            [
+                questions[0],
+                {**questions[1], "decision": "none", "decided_by": "annotator-a"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    if given == "nothing, and the file cannot be read":
+        answered.write_text('[{"decision": "none"', encoding="utf-8")
+    else:
+        pass
+    before = answered.read_text(encoding="utf-8")
+    decision_files = {
+        "nothing": [],
+        "nothing, and the file cannot be read": [],
+        "another file": [answer_all(questions[:1], "none", tmp_path / "one.json")],
+        "every answer from another file": [
+            answer_all(questions, "none", tmp_path / "every.json")
+        ],
+        "the file after another one": [
+            answer_all(questions[:1], "none", tmp_path / "one.json"),
+            answered,
+        ],
+        "the file spelled otherwise": [
+            tmp_path / ".." / tmp_path.name / "out" / QUESTIONS
+        ],
+        "the file itself": [answered],
+    }[given]
+    capsys.readouterr()
+
+    exit_code = views_into(tmp_path, out, *decision_files)
+
+    assert exit_code == 1
+    assert answered.read_text(encoding="utf-8") == before
+    assert f"{out / QUESTIONS} " in capsys.readouterr().err
+
+
+def test_views_scores_again_where_nobody_answered_the_questions(
+    tmp_path: Path,
+) -> None:
+    """Questions nobody answered may be written over: views scores the run again into the directory that holds them, with answers from a file elsewhere of the same name, and keeps only what still waits, then nothing."""
+    out = two_open_questions(tmp_path)
+    questions = asked(out)
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first = answer_all(questions[:1], "none", tmp_path / "first" / QUESTIONS)
+    second = answer_all(questions[1:], "none", tmp_path / "second" / QUESTIONS)
+
+    assert views_into(tmp_path, out, first) == 0
+    assert asked(out) == questions[1:]
+    assert views_into(tmp_path, out, first, second) == 0
+    assert not (out / QUESTIONS).exists()
+
+
+@pytest.mark.parametrize("questions_present", [True, False])
+def test_a_decision_file_that_does_not_exist_is_named(
+    tmp_path: Path, questions_present: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A --match-decisions path that does not exist stopped views with the operating system's error while its output directory held a question file."""
+    out = two_open_questions(tmp_path)
+    before = (out / QUESTIONS).read_text(encoding="utf-8")
+    missing = tmp_path / "missing.json"
+    output = out if questions_present else tmp_path / "fresh"
+    capsys.readouterr()
+
+    assert views_into(tmp_path, output, missing) == 1
+    assert capsys.readouterr().err == (
+        f"{missing} is given with --match-decisions but is not a file; give an "
+        "answered model_only_undecided.json or undecided.json\n"
+    )
+    assert (out / QUESTIONS).read_text(encoding="utf-8") == before
+    assert not (tmp_path / "fresh").exists()

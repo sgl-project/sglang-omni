@@ -277,8 +277,9 @@ def run_command(argv: list[str] | None) -> int:
         help="A filled-in model_only_undecided.json, which views writes beside "
         "views.json while a finding waits for a person in model_only, and which "
         "holds every question rescore asks on those cases, or an undecided.json; "
-        "repeat for more. Give another --output-directory than the one holding "
-        "the file.",
+        "repeat for more. views never writes over or removes a question file in "
+        "its --output-directory that is given here or holds an answer, so give "
+        "another --output-directory than the one holding the file.",
     )
     views_parser.add_argument("--precision-minimum", type=float, default=0.5)
     views_parser.add_argument("--recall-minimum", type=float, default=0.5)
@@ -943,7 +944,24 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
 
 def run_views_command(parsed: argparse.Namespace) -> int:
     questions_path: Path = parsed.output_directory / MODEL_ONLY_QUESTIONS
-    if questions_path.exists() and any(
+    missing = [path for path in parsed.match_decisions if not path.is_file()]
+    if questions_path.exists():
+        try:
+            entries: object = json.loads(questions_path.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            # A file views cannot read as questions may still hold answers someone typed.
+            entries = None
+    else:
+        entries = []
+    is_answered = not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or entry.get("decision") for entry in entries
+    )
+    if missing:
+        raise ValueError(
+            f"{missing[0]} is given with --match-decisions but is not a file; give "
+            f"an answered {MODEL_ONLY_QUESTIONS} or undecided.json"
+        )
+    elif questions_path.exists() and any(
         questions_path.samefile(path) for path in parsed.match_decisions
     ):
         # Writing the questions again would wipe out the answers given in that very file.
@@ -951,6 +969,13 @@ def run_views_command(parsed: argparse.Namespace) -> int:
             f"{questions_path} is given with --match-decisions, and views would "
             "write over it; copy the answered file elsewhere first, or give another "
             "--output-directory"
+        )
+    elif is_answered:
+        raise ValueError(
+            f"{questions_path} holds answers, or cannot be read as questions, and "
+            "views would write over it or remove it; give it with --match-decisions "
+            "and another --output-directory, or move it out of "
+            f"{parsed.output_directory} first"
         )
     else:
         pass
