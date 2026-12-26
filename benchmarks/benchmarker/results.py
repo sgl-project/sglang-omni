@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import statistics
 from pathlib import Path
-from typing import TextIO
+from typing import Annotated, Literal, TextIO
 
 from pydantic import BaseModel, Field, JsonValue
 
@@ -59,8 +59,37 @@ def distribution(
         return Distribution(**{field: block.get(name) for field, name in names.items()})
 
 
+class CacheLocation(BaseModel, frozen=True):
+    stage: str
+    rank: int | None
+    role: str | None
+
+
+class CacheKey(CacheLocation):
+    scope: Literal["stage_caches", "process_caches"]
+    cache_id: str
+
+
+MeasuredCount = Annotated[int, Field(strict=True, ge=0)]
+
+
+class CacheDelta(CacheKey):
+    hits: MeasuredCount | None
+    misses: MeasuredCount | None
+    merged: MeasuredCount | None = None
+    evictions: MeasuredCount | None
+
+
+class PrefixCacheDelta(CacheLocation):
+    new_tokens: MeasuredCount | None
+    cached_tokens: MeasuredCount | None
+    cached_share: float | None = Field(ge=0, le=1)
+
+
 class RepeatResult(BaseModel):
     repeat: int
+    cache_stats: list[CacheDelta] | None = None
+    prefix_cache_stats: list[PrefixCacheDelta] | None = None
     wall_s: float
     requests: int
     failed: int

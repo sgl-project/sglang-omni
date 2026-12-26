@@ -26,6 +26,7 @@ from benchmarks.benchmarker.runner import (
     BenchmarkRunner,
     RunConfig,
     SendFn,
+    dispatch_observer,
     resolve_warmup,
 )
 from benchmarks.benchmarker.utils import get_wav_duration, save_json_results
@@ -342,7 +343,11 @@ async def run_separate_warmup(
             disable_tqdm=config.disable_tqdm,
         )
     )
-    warmup_outputs = await warmup_runner.run(warmup_samples, send_warmup)
+    observer_token = dispatch_observer.set(None)
+    try:
+        warmup_outputs = await warmup_runner.run(warmup_samples, send_warmup)
+    finally:
+        dispatch_observer.reset(observer_token)
     completed_count = sum(warmup_output.is_success for warmup_output in warmup_outputs)
     warmup_dir = os.path.join(config.output_dir, "warmup")
     save_json_results(

@@ -6,12 +6,25 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+import requests
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
+from benchmarks.benchmarker import cache as benchmark_cache
 from benchmarks.benchmarker import run as benchmark_run
+from benchmarks.benchmarker.cache import (
+    CACHE_ADMIN_TIMEOUT_S,
+    cache_delta,
+    cache_snapshot,
+    try_flush_cache,
+)
 from benchmarks.benchmarker.data import RequestResult, is_capacity_rejection
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS
@@ -27,6 +40,7 @@ from benchmarks.benchmarker.results import (
     aggregate_repeats,
     read_results,
 )
+from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig
 from benchmarks.benchmarker.task import (
     Benchmark,
     LoadedSamples,
@@ -36,6 +50,7 @@ from benchmarks.dataset.mmsu import MmsuSample
 from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.tasks import (
     omni_benchmark,
+    omni_seedtts,
     omni_understanding,
     transcribe_diarize_benchmark,
 )
@@ -51,7 +66,16 @@ from benchmarks.tasks.transcribe_diarize_benchmark import (
     TRANSCRIBE_DIARIZE_TASK,
     TranscribeDiarizeTask,
 )
+from benchmarks.tasks.tts_benchmark import TtsSeedttsTask
 from benchmarks.tasks.tts_seedtts import TtsOptions
+from sglang_omni.proto import AdminResult
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminTimeoutError,
+)
+from sglang_omni.serve.openai_api import create_app
 
 
 def make_repeat_result(repeat: int, median: float | None) -> RepeatResult:
@@ -167,6 +191,680 @@ def test_profiled_pass_is_an_extra_repeat_outside_the_aggregate(
     assert loads[0].profile["pass_metrics"]["repeat"] == 0
 
 
+def admin_response(status: int, body: dict) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response.raw = BytesIO(json.dumps(body).encode())
+    return response
+
+
+@pytest.mark.parametrize("failure", [requests.Timeout(), requests.ConnectionError()])
+def test_lost_flush_reply_requires_recovery(
+    monkeypatch: pytest.MonkeyPatch, failure: requests.RequestException
+) -> None:
+    monkeypatch.setattr(requests.Session, "request", Mock(side_effect=failure))
+    assert try_flush_cache(RunOptions().base_url) is not None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "flush_cache", "success": "true", "results": []},
+        {"action": "cache_stats", "success": True, "results": []},
+        {
+            "action": "flush_cache",
+            "success": True,
+            "results": [{"stage": "encoder", "success": False, "data": {}}],
+        },
+    ],
+)
+def test_unconfirmed_flush_stops_measurement(
+    monkeypatch: pytest.MonkeyPatch, body: dict
+) -> None:
+    monkeypatch.setattr(
+        requests.Session, "request", Mock(return_value=admin_response(200, body))
+    )
+    with pytest.raises(RuntimeError, match="Invalid /flush_cache"):
+        try_flush_cache(RunOptions().base_url)
+
+
+@pytest.mark.parametrize("managed", [True, False])
+@pytest.mark.parametrize("status", [200, 400, 404, 405, 504, 401, 403, 500, 302])
+def test_cold_flush_recovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, managed: bool, status: int
+) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(benchmark_cache, "FLUSH_BUSY_RETRY_DELAYS_S", ())
+    response = admin_response(
+        status,
+        (
+            {
+                "action": "flush_cache",
+                "success": True,
+                "results": [
+                    {
+                        "stage": "thinker",
+                        "success": True,
+                        "data": {"prefix_cache": "flushed"},
+                    }
+                ],
+            }
+            if status == 200
+            else {"detail": {"success": False}}
+        ),
+    )
+    request = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "test-key")
+
+    @contextmanager
+    def serve(*args, **kwargs):
+        events.append("start")
+        try:
+            yield
+        finally:
+            events.append("stop")
+
+    async def measure(*args, **kwargs):
+        events.append("timed")
+        return make_repeat_result(kwargs["repeat"], 0.4), []
+
+    monkeypatch.setattr(benchmark_run, "managed_server", serve)
+    monkeypatch.setattr(benchmark_run, "measure_repeat", measure)
+    options = RunOptions(
+        cache="cold",
+        serve_config="server.yaml" if managed else None,
+        concurrency=[1],
+        repeats=2 if managed else 1,
+        warmup=0,
+    )
+    recover = managed and status in (400, 404, 405, 504, 500)
+    timed = status == 200 or recover
+    with nullcontext() if timed else pytest.raises(RuntimeError, match="flush_cache"):
+        asyncio.run(
+            benchmark_run.measure_loads(
+                BENCHMARKS["asr/seedtts-en"],
+                LoadedSamples(
+                    samples=[],
+                    unique_count=0,
+                    dataset_id="test",
+                    revision=None,
+                    language="en",
+                    extra_sample=None,
+                ),
+                options,
+                model="model",
+                output_dir=tmp_path,
+                loads=[],
+                keep_records=lambda records: None,
+                server_identity={},
+            )
+        )
+    request.assert_called_once_with(
+        "POST",
+        f"{options.base_url}/flush_cache",
+        headers={"Authorization": "Bearer test-key"},
+        timeout=CACHE_ADMIN_TIMEOUT_S,
+        allow_redirects=False,
+    )
+    if managed:
+        expected = (
+            ["start", "timed"]
+            + (["stop", "start"] if recover else [])
+            + (["timed"] if timed else [])
+            + ["stop"]
+        )
+    else:
+        expected = ["timed"] if timed else []
+    assert events == expected
+
+
+def test_try_flush_cache_retries_transient_busy_400(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    busy = admin_response(400, {"detail": {"success": False}})
+    ok = admin_response(
+        200,
+        {
+            "action": "flush_cache",
+            "success": True,
+            "results": [{"stage": "thinker", "success": True, "data": {}}],
+        },
+    )
+    monkeypatch.setattr(benchmark_cache, "FLUSH_BUSY_RETRY_DELAYS_S", (0.1, 0.2))
+    monkeypatch.setattr(benchmark_cache.time, "sleep", sleeps.append)
+
+    monkeypatch.setattr(requests.Session, "request", Mock(side_effect=[busy, ok]))
+    assert try_flush_cache(RunOptions().base_url) is None
+    assert sleeps == [0.1]
+
+    sleeps.clear()
+    monkeypatch.setattr(requests.Session, "request", Mock(return_value=busy))
+    assert try_flush_cache(RunOptions().base_url) == "server refused /flush_cache"
+    assert sleeps == [0.1, 0.2]
+
+
+@pytest.mark.parametrize(
+    ("cache", "unavailable"),
+    [("shared", False), ("warm", False), ("cold", False), ("cold", True)],
+)
+def test_cache_stats_exclude_warmup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache: str, unavailable: bool
+) -> None:
+    events: list[str] = []
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "test-key")
+
+    def request(session, method, url, **settings):
+        assert settings["headers"] == {"Authorization": "Bearer test-key"}
+        if method == "POST":
+            assert url.endswith("/flush_cache")
+            events.append("flush")
+            return admin_response(
+                200, {"action": "flush_cache", "success": True, "results": []}
+            )
+        else:
+            assert method == "GET" and url.endswith("/cache_stats")
+        events.append("stats")
+        count = events.count("send")
+        if unavailable and count == 2:
+            return admin_response(404, {})
+        else:
+            data = {
+                "prefix_cache": {
+                    "new_tokens": 100 + count * 3,
+                    "cached_tokens": 200 + count * 7,
+                    "cached_share": (200 + count * 7) / (300 + count * 10),
+                },
+                "stage_caches": {
+                    "audio:0": {
+                        "hits": count,
+                        "misses": 1,
+                        "merged": count * 2,
+                        "evictions": None,
+                    }
+                },
+                "process_caches": {
+                    "audio:0": {
+                        "hits": 3 - count,
+                        "misses": True,
+                        "evictions": count * 2,
+                    }
+                },
+            }
+            rank = {
+                "stage": "encoder",
+                "rank": 0,
+                "role": "leader",
+                "success": True,
+                "data": data,
+            }
+            return admin_response(
+                200,
+                {
+                    "action": "cache_stats",
+                    "success": True,
+                    "results": [
+                        {
+                            "stage": "encoder",
+                            "success": True,
+                            "data": {**data, "rank_results": [rank]},
+                        },
+                        {
+                            "stage": "api_server",
+                            "role": "api_server",
+                            "success": True,
+                            "data": {"process_caches": {"voice:0": {}}},
+                        },
+                    ],
+                },
+            )
+
+    async def send_one(session, sample):
+        events.append("send")
+        return RequestResult(request_id="clip", is_success=True)
+
+    async def send(task, samples, loaded, options, **settings):
+        runner = BenchmarkRunner(
+            RunConfig(warmup=settings["warmup"], disable_tqdm=True)
+        )
+        return await runner.run(samples, send_one), runner.wall_clock_s
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(benchmark_run, "fetch_worker_snapshot", lambda url: None)
+    monkeypatch.setattr(AsrTask, "send", send)
+    monkeypatch.setattr(
+        AsrTask, "score", lambda *args, **settings: (make_repeat_result(1, 0.4), [])
+    )
+    loaded = LoadedSamples(
+        samples=[SampleInput("clip", "text", "clip.wav", "text")],
+        unique_count=1,
+        dataset_id="test",
+        revision=None,
+        language="en",
+        extra_sample=SampleInput("extra", "text", "extra.wav", "text"),
+    )
+    monkeypatch.setattr(AsrTask, "load", lambda *args: loaded)
+    monkeypatch.setattr(AsrTask, "input_sha256", lambda *args: "0" * 64)
+    benchmark_run.run(
+        "asr/seedtts-en",
+        RunOptions(
+            cache=cache,
+            monitor=False,
+            model="model",
+            concurrency=[1],
+            warmup=1,
+            repeats=1,
+            output_dir=tmp_path,
+        ),
+    )
+    prefix = {"shared": [], "warm": ["send"], "cold": ["flush"]}[cache]
+    assert events == prefix + ["send", "stats", "send", "stats"]
+    repeat = json.loads((tmp_path / "results.json").read_text())["loads"][0]["repeats"][
+        0
+    ]
+    rows = repeat["cache_stats"]
+    if unavailable:
+        assert rows is None
+        assert repeat["prefix_cache_stats"] is None
+    else:
+        assert repeat["prefix_cache_stats"] == [
+            {
+                "stage": "encoder",
+                "rank": 0,
+                "role": "leader",
+                "new_tokens": 3,
+                "cached_tokens": 7,
+                "cached_share": 0.7,
+            }
+        ]
+        stage, process, api = rows
+        assert stage == {
+            "stage": "encoder",
+            "rank": 0,
+            "role": "leader",
+            "scope": "stage_caches",
+            "cache_id": "audio:0",
+            "hits": 1,
+            "misses": 0,
+            "merged": 2,
+            "evictions": None,
+        }
+        assert process["scope"] == "process_caches"
+        assert (process["hits"], process["misses"], process["evictions"]) == (
+            None,
+            None,
+            2,
+        )
+        assert api["cache_id"] == "voice:0" and api["hits"] is None
+
+
+def test_prefix_cache_deltas_survive_rank_reordering_and_counter_resets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def response(counts: list[tuple[int, int, int]]) -> requests.Response:
+        ranks = [
+            {
+                "stage": "thinker",
+                "rank": rank,
+                "success": True,
+                "data": {"prefix_cache": {"new_tokens": new, "cached_tokens": cached}},
+            }
+            for rank, new, cached in counts
+        ]
+        return admin_response(
+            200,
+            {
+                "action": "cache_stats",
+                "success": True,
+                "results": [
+                    {
+                        "stage": "thinker",
+                        "success": True,
+                        "data": {"rank_results": ranks},
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        requests.Session,
+        "request",
+        Mock(
+            side_effect=[
+                response([(0, 10, 5), (1, 15, 2), (2, 0, 0)]),
+                response([(1, 3, 7), (0, 10, 5), (3, 5, 4)]),
+            ]
+        ),
+    )
+    url = RunOptions().base_url
+    caches, prefixes = cache_delta(cache_snapshot(url), cache_snapshot(url))
+    assert caches is None
+    assert prefixes is not None
+    assert {
+        row.rank: (row.new_tokens, row.cached_tokens, row.cached_share)
+        for row in prefixes
+    } == {
+        0: (0, 0, None),
+        1: (None, 5, None),
+        2: (None, None, None),
+        3: (None, None, None),
+    }
+
+
+def test_repeat_result_rejects_negative_cache_counts() -> None:
+    repeat = make_repeat_result(1, 0.4).model_dump(mode="json")
+    repeat["cache_stats"] = [
+        {
+            "stage": "encoder",
+            "rank": None,
+            "role": None,
+            "scope": "stage_caches",
+            "cache_id": "audio:0",
+            "hits": -1,
+            "misses": 0,
+            "evictions": 0,
+        }
+    ]
+    with pytest.raises(ValidationError, match="cache_stats.0.hits"):
+        RepeatResult.model_validate(repeat)
+
+
+def test_tts_ladder_task_records_cache_stats_and_excludes_separate_warmup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    events: list[str] = []
+    calls = 0
+
+    def request(session, method, url, **settings):
+        nonlocal calls
+        assert method == "GET" and url.endswith("/cache_stats")
+        calls += 1
+        events.append("stats")
+        return admin_response(
+            200,
+            {
+                "action": "cache_stats",
+                "success": True,
+                "results": [
+                    {
+                        "stage": "talker",
+                        "success": True,
+                        "data": {
+                            "prefix_cache": {
+                                "new_tokens": calls * 10,
+                                "cached_tokens": calls * 30,
+                                "cached_share": 0.75,
+                            },
+                            "stage_caches": {
+                                "voice_prompt:1": {
+                                    "hits": calls,
+                                    "misses": calls * 2,
+                                    "merged": None,
+                                    "evictions": 0,
+                                }
+                            },
+                        },
+                    }
+                ],
+            },
+        )
+
+    async def fake_send_one(session, sample):
+        events.append(f"send:{sample.sample_id}")
+        return RequestResult(request_id=sample.sample_id, is_success=True)
+
+    async def fake_generate(
+        self, benchmark, loaded, options, *, model, concurrency, output_dir
+    ):
+        output_dir.mkdir(parents=True, exist_ok=True)
+        await omni_seedtts.run_separate_warmup(
+            omni_seedtts.OmniSeedttsBenchmarkConfig(
+                model=model, meta="meta.lst", output_dir=str(output_dir)
+            ),
+            base_url=options.base_url,
+            warmup_samples=[SampleInput("warm", "hi", "warm.wav", "hi")],
+            warmup_count=1,
+            send_request=fake_send_one,
+        )
+        runner = BenchmarkRunner(
+            RunConfig(max_concurrency=concurrency, warmup=0, disable_tqdm=True)
+        )
+        await runner.run(loaded.samples, fake_send_one)
+        return {
+            "summary": {
+                "total_requests": 1,
+                "completed_requests": 1,
+                "failed_requests": 0,
+                "wall_clock_s": 0.5,
+                "throughput_qps": 2.0,
+            },
+            "per_request": [],
+        }
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(TtsSeedttsTask, "generate", fake_generate)
+
+    loads: list[LoadResult] = []
+    asyncio.run(
+        TtsSeedttsTask().measure_loads(
+            BENCHMARKS["tts/seedtts-en"],
+            LoadedSamples(
+                samples=[SampleInput("clip", "hello", "clip.wav", "hello")],
+                unique_count=1,
+                dataset_id="seedtts",
+                revision=None,
+                language="en",
+            ),
+            RunOptions(concurrency=[1], repeats=1),
+            model="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            output_dir=tmp_path,
+            loads=loads,
+            keep_records=lambda records: None,
+            server_identity={},
+        )
+    )
+
+    assert events == ["send:warm", "stats", "send:clip", "stats"]
+    repeat = loads[0].repeats[0]
+    assert repeat.cache_stats is not None
+    assert len(repeat.cache_stats) == 1
+    assert repeat.cache_stats[0].hits == 1
+    assert repeat.cache_stats[0].misses == 2
+    assert repeat.prefix_cache_stats is not None
+    assert repeat.prefix_cache_stats[0].new_tokens == 10
+    assert repeat.prefix_cache_stats[0].cached_tokens == 30
+    assert repeat.prefix_cache_stats[0].cached_share == pytest.approx(0.75)
+
+
+def test_cache_client_matches_server_admin_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(benchmark_cache, "FLUSH_BUSY_RETRY_DELAYS_S", ())
+    flush_ok: AdminResponse = {
+        "op_id": "op-flush-ok",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": True,
+        "message": "ok",
+        "results": [
+            AdminResult(
+                op_id="op-flush-ok",
+                stage="thinker",
+                action=ADMIN_FLUSH_CACHE,
+                success=True,
+                message="ok",
+                data={"prefix_cache": "flushed", "cleared_stage_caches": ["enc:1"]},
+            ).to_dict()
+        ],
+    }
+    flush_busy: AdminResponse = {
+        "op_id": "op-flush-busy",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": False,
+        "message": "coordinator busy",
+        "results": [
+            AdminResult(
+                op_id="op-flush-busy",
+                stage="coordinator",
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="coordinator busy",
+                data={"busy_reasons": ["requests=1"]},
+                error="coordinator busy",
+                role="coordinator",
+            ).to_dict()
+        ],
+    }
+    flush_timeout: AdminResponse = {
+        "op_id": "op-flush-timeout",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": False,
+        "message": "timed out",
+        "results": [
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="thinker",
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="timed out",
+                data={"timed_out": True},
+                error="timed out",
+            ).to_dict()
+        ],
+    }
+    stats_before: AdminResponse = {
+        "op_id": "op-stats-1",
+        "action": ADMIN_CACHE_STATS,
+        "success": True,
+        "message": "ok",
+        "results": [
+            AdminResult(
+                op_id="op-stats-1",
+                stage="thinker",
+                action=ADMIN_CACHE_STATS,
+                success=True,
+                message="ok",
+                data={
+                    "prefix_cache": {
+                        "new_tokens": 50,
+                        "cached_tokens": 100,
+                        "cached_share": 100 / 150,
+                    },
+                    "stage_caches": {
+                        "pre_lm_audio_embeddings:1": {
+                            "hits": 2,
+                            "misses": 5,
+                            "merged": 1,
+                            "evictions": 0,
+                            "entries": 5,
+                            "bytes": 1024,
+                        }
+                    },
+                },
+            ).to_dict()
+        ],
+    }
+    stats_after: AdminResponse = {
+        "op_id": "op-stats-2",
+        "action": ADMIN_CACHE_STATS,
+        "success": True,
+        "message": "ok",
+        "results": [
+            AdminResult(
+                op_id="op-stats-2",
+                stage="thinker",
+                action=ADMIN_CACHE_STATS,
+                success=True,
+                message="ok",
+                data={
+                    "prefix_cache": {
+                        "new_tokens": 60,
+                        "cached_tokens": 130,
+                        "cached_share": 130 / 190,
+                    },
+                    "stage_caches": {
+                        "pre_lm_audio_embeddings:1": {
+                            "hits": 6,
+                            "misses": 6,
+                            "merged": 2,
+                            "evictions": 1,
+                            "entries": 5,
+                            "bytes": 1024,
+                        }
+                    },
+                },
+            ).to_dict()
+        ],
+    }
+    admin = AsyncMock(
+        side_effect=[
+            flush_ok,
+            flush_busy,
+            AdminTimeoutError(flush_timeout),
+            stats_before,
+            stats_after,
+        ]
+    )
+    app = create_app(
+        SimpleNamespace(admin=admin),
+        model_name="test-model",
+        admin_api_key="server-secret",
+    )
+
+    with TestClient(app) as client:
+
+        def dispatch(session, method, url, **settings):
+            path = "/" + url.split("/", 3)[-1]
+            reply = client.request(
+                method,
+                path,
+                headers=settings.get("headers"),
+                follow_redirects=bool(settings.get("allow_redirects", True)),
+            )
+            converted = requests.Response()
+            converted.status_code = reply.status_code
+            converted.raw = BytesIO(reply.content)
+            return converted
+
+        monkeypatch.setattr(requests.Session, "request", dispatch)
+
+        monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+        with pytest.raises(RuntimeError, match="HTTP 401"):
+            try_flush_cache("http://testserver")
+
+        monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "wrong-key")
+        with pytest.raises(RuntimeError, match="HTTP 403"):
+            try_flush_cache("http://testserver")
+
+        monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "server-secret")
+        assert try_flush_cache("http://testserver") is None
+        assert try_flush_cache("http://testserver") == "server refused /flush_cache"
+        assert try_flush_cache("http://testserver") == "/flush_cache HTTP 504"
+
+        caches, prefixes = cache_delta(
+            cache_snapshot("http://testserver"),
+            cache_snapshot("http://testserver"),
+        )
+        assert caches is not None and len(caches) == 1
+        assert caches[0].stage == "thinker"
+        assert caches[0].cache_id == "pre_lm_audio_embeddings:1"
+        assert (
+            caches[0].hits,
+            caches[0].misses,
+            caches[0].merged,
+            caches[0].evictions,
+        ) == (
+            4,
+            1,
+            1,
+            1,
+        )
+        assert prefixes is not None and len(prefixes) == 1
+        assert prefixes[0].new_tokens == 10
+        assert prefixes[0].cached_tokens == 30
+        assert prefixes[0].cached_share == pytest.approx(0.75)
+
+
 def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -203,6 +901,9 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
     monkeypatch.setattr(benchmark_run, "measure_repeat", fake_measure_repeat)
     monkeypatch.setattr(benchmark_run, "run_profiled_pass", fake_run_profiled_pass)
     monkeypatch.setattr(benchmark_run, "managed_server", fake_managed_server)
+    monkeypatch.setattr(
+        benchmark_run, "try_flush_cache", lambda url: events.append("flush")
+    )
 
     asyncio.run(
         benchmark_run.measure_loads(
@@ -234,8 +935,7 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
     assert events == [
         "start",
         "repeat 1",
-        "stop",
-        "start",
+        "flush",
         "profile on",
         "repeat 0",
         "profile off",
@@ -270,9 +970,22 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
         ),
         pytest.param(
             "cold",
-            ["start", "c1 pass extra,extra,extra", "c1 timed warmup=0", "stop"] * 2
-            + ["start", "c4 pass extra,extra,extra", "c4 timed warmup=0", "stop"] * 2,
-            id="cold-restarts-and-warms-up-outside-the-measured-set",
+            [
+                "start",
+                "c1 pass extra,extra,extra",
+                "c1 timed warmup=0",
+                "flush",
+                "c1 pass extra,extra,extra",
+                "c1 timed warmup=0",
+                "flush",
+                "c4 pass extra,extra,extra",
+                "c4 timed warmup=0",
+                "flush",
+                "c4 pass extra,extra,extra",
+                "c4 timed warmup=0",
+                "stop",
+            ],
+            id="cold-flushes-and-warms-up-outside-the-measured-set",
         ),
     ],
 )
@@ -327,6 +1040,9 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
     monkeypatch.setattr(AsrTask, "send", fake_send)
     monkeypatch.setattr(benchmark_run, "measure_repeat", fake_measure_repeat)
     monkeypatch.setattr(benchmark_run, "managed_server", fake_managed_server)
+    monkeypatch.setattr(
+        benchmark_run, "try_flush_cache", lambda url: events.append("flush")
+    )
     loaded = LoadedSamples(
         samples=measured,
         unique_count=1,
@@ -356,7 +1072,7 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
     )
 
     assert events == expected
-    # One HTTP session serves every pass of a load, except under cold, where each pass meets a restarted server.
+    # One HTTP session serves every pass of a load, except under cold, where a restart can invalidate connections.
     if cache == "cold":
         assert sessions == {1: {None}, 4: {None}}
     else:
@@ -403,6 +1119,9 @@ def test_a_cold_run_warms_up_by_default_and_fingerprints_the_server_while_it_is_
     monkeypatch.setattr(AsrTask, "send", fake_send)
     monkeypatch.setattr(benchmark_run, "measure_repeat", fake_measure_repeat)
     monkeypatch.setattr(benchmark_run, "managed_server", fake_managed_server)
+    monkeypatch.setattr(
+        benchmark_run, "try_flush_cache", lambda url: events.append("flush")
+    )
     monkeypatch.setattr(benchmark_run, "collect_server_identity", fake_identity)
     server_identity: dict[str, object] = {}
 
@@ -437,8 +1156,7 @@ def test_a_cold_run_warms_up_by_default_and_fingerprints_the_server_while_it_is_
         "c2 warmup x2",
         "c2 timed",
         "identity",
-        "stop",
-        "start",
+        "flush",
         "c4 warmup x4",
         "c4 timed",
         "stop",
