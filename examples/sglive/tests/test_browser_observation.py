@@ -514,6 +514,27 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
     asyncio.run(run())
 
 
+@pytest.fixture
+def fresh_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repeated click must be planned on the released frame, even on a slow Chromium host."""
+    capture = browser.WaitCapture.capture
+
+    async def capture_fresh(
+        frame: browser.WaitCapture, deadline: float
+    ) -> ScreenSample | None:
+        sample = await capture(frame, deadline)
+        if sample is not None:
+            frame.started_at = time.monotonic()
+        else:
+            pass
+        return sample
+
+    # These pages update synchronously on click. Leave the full settle interval for capture.
+    monkeypatch.setattr(browser, "ANSWERED_AT_S", 0)
+    monkeypatch.setattr(browser.WaitCapture, "capture", capture_fresh)
+
+
+@pytest.mark.usefixtures("fresh_observation")
 @pytest.mark.parametrize("ready", [True, False])
 def test_repeat_after_early_settle_checks_controls(
     monkeypatch: pytest.MonkeyPatch, ready: bool
@@ -532,6 +553,9 @@ def test_repeat_after_early_settle_checks_controls(
         async with browser_page(html) as page:
             runner = runner_for(page)
             settle = create_autospec(runner.settle, side_effect=runner.settle)
+            screenshot = create_autospec(
+                runner.screenshot, side_effect=runner.screenshot
+            )
             turn = 0
 
             async def deltas(
@@ -540,6 +564,8 @@ def test_repeat_after_early_settle_checks_controls(
                 nonlocal turn
                 turn += 1
                 if turn == 2:
+                    # Initial look and first dispatch. A fallback capture would be a third.
+                    assert screenshot.await_count == 2
                     await page.evaluate(
                         "ready => {panel.style.background='purple'; finish.hidden=!ready}",
                         ready,
@@ -549,6 +575,7 @@ def test_repeat_after_early_settle_checks_controls(
                 yield "click 156 500 Refresh\n" if turn < 3 else "done finished\n"
 
             monkeypatch.setattr(runner, "settle", settle)
+            monkeypatch.setattr(runner, "screenshot", screenshot)
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert await runner.run("Refresh until Finish appears") == "finished"
             assert await page.evaluate("window.refreshes") == (1 if ready else 2)
@@ -558,6 +585,7 @@ def test_repeat_after_early_settle_checks_controls(
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("fresh_observation")
 @pytest.mark.parametrize(
     "scenario",
     [
