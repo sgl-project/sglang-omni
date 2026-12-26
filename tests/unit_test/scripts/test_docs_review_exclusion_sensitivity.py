@@ -8,19 +8,18 @@ from pathlib import Path
 
 from scripts.docs_review.experiments import compare_arms
 from scripts.review_docs import main
-from tests.unit_test.scripts.test_docs_review_experiments import (
-    THRESHOLDS,
+from tests.unit_test.fixtures.docs_review_experiments import (
     arm_run,
-    make_case,
     manifest,
     mark_unknown,
 )
-from tests.unit_test.scripts.test_docs_review_gate import (
+from tests.unit_test.fixtures.docs_review_gate import (
     PORT_LABEL,
     replay_cases,
     views_of,
     write_replay_run,
 )
+from tests.unit_test.fixtures.docs_review_views import THRESHOLDS, make_case
 
 
 def gate_on(

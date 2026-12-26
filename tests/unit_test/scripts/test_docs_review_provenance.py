@@ -22,18 +22,13 @@ from scripts.docs_review.provenance import (
     to_adjudication_notation,
 )
 from scripts.docs_review.replay import ReplayCase
-from tests.unit_test.scripts.test_docs_review_views import (
+from tests.unit_test.fixtures.docs_review_provenance import PERSON
+from tests.unit_test.fixtures.docs_review_views import (
     HEAD,
     audit_pe,
     make_case,
     make_report,
     model,
-)
-
-PERSON = LabelSource(
-    source_type="independent_human_adjudication",
-    adjudication_status="final",
-    decided_by="annotator-a",
 )
 
 

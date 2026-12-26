@@ -23,8 +23,8 @@ from scripts.docs_review.matching import LINES_V1
 from scripts.docs_review.replay import ReplayCase
 from scripts.docs_review.sources import AuditRerun, recover_run_sources
 from scripts.docs_review.views import score_views
-from tests.unit_test.scripts.test_docs_review_provenance import PERSON
-from tests.unit_test.scripts.test_docs_review_views import (
+from tests.unit_test.fixtures.docs_review_provenance import PERSON
+from tests.unit_test.fixtures.docs_review_views import (
     HEAD,
     THRESHOLDS,
     audit_cc,

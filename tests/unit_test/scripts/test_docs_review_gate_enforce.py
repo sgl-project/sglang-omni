@@ -24,7 +24,7 @@ from scripts.docs_review.replay import (
     manifest_path,
 )
 from scripts.review_docs import NEEDS_HUMAN_EXIT_CODE, main
-from tests.unit_test.scripts.test_docs_review_gate import (
+from tests.unit_test.fixtures.docs_review_gate import (
     ENFORCE_CONFIRMED,
     GUIDE,
     PERFORMANCE_LABEL,

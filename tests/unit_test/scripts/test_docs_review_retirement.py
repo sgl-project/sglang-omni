@@ -12,8 +12,8 @@ from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import EVIDENCE_V2, ReplayDefect
 from scripts.docs_review.mine import merge_cases
 from scripts.docs_review.replay import ReplayCase, rescore_run
-from tests.unit_test.scripts.test_docs_review_replay import make_case
-from tests.unit_test.scripts.test_docs_review_rescore import (
+from tests.unit_test.fixtures.docs_review_replay import make_case
+from tests.unit_test.fixtures.docs_review_rescore import (
     FLAG_KEY,
     OTHER_NOTE,
     PORT_ONLY,
