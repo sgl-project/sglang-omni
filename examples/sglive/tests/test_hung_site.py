@@ -40,6 +40,7 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     web = await asyncio.start_server(serve, "127.0.0.1", 0)
     base = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}"
