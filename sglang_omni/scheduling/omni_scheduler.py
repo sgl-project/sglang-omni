@@ -2643,10 +2643,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     row.priority = req.priority
                 else:
                     pass
-                if len(request_rows) > 1:
-                    row.time_stats.set_wait_queue_entry_time(enqueue_seconds)
-                else:
-                    pass
+                row.time_stats.set_wait_queue_entry_time(enqueue_seconds)
                 row._coalesce_enqueue_t = (
                     enqueue_seconds  # noqa: leading-underscore  # upstream spelling
                 )
