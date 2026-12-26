@@ -78,12 +78,10 @@ func (r *run) onAudio(ev AudioEvent) {
 	switch {
 	case ev.PCM != nil:
 		r.pcm.append(ev.PCM.Data)
+		r.noteStart(ev.PCM.Data)
 	case ev.Started != nil:
-		st, at := ev.Started, r.now()
-		r.m.update(r, func(s *Snapshot) {
-			s.HeardAt, s.Device, s.FellBack = at, st.DeviceName, st.FellBack
-			s.Waiting = r.waitOf(s)
-		})
+		st := ev.Started
+		r.noteStarted(st)
 		if st.FellBack {
 			r.logf("warning", "recording from %s: %s", st.DeviceName, st.FallbackReason)
 		}
@@ -437,11 +435,16 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	p, vadOn := r.vadParams()
 	dp, dspOn := r.dspParams()
 	upload := pcm
+	vadAudio := pcm
 	var an vad.Analysis
 	switch {
 	case dspOn:
 		f := dsp.ProcessFile(pcm, asr.SampleRate, dp, p)
 		upload, an = f.PCM, f.Analysis
+		vadAudio = f.VADPCM
+		if len(vadAudio) == 0 {
+			vadAudio = upload
+		}
 		r.noteDSP(f.Report)
 	case vadOn:
 		an = vad.Analyze(pcm, asr.SampleRate, p)
@@ -449,7 +452,11 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	if !vadOn {
 		return upload, true
 	}
-	if m, ok := r.modelAnalysis(pcm, an); ok {
+	// Run neural VAD on the Split-Bus VAD audio (full-denoise sidechain in
+	// noisy environments, or high-pass + leveled audio in quiet/whisper rooms)
+	// so heavy cabin/cafe noise does not fool Silero while ASR keeps the
+	// conservative Observation Addition wet/dry blend.
+	if m, ok := r.modelAnalysis(vadAudio, an); ok {
 		an = m
 	}
 	if !an.Speech {
@@ -469,6 +476,9 @@ func (r *run) noteDSP(rep dsp.Report) {
 	var stages []string
 	if rep.HighPass {
 		stages = append(stages, "highpass")
+	}
+	if rep.Denoise {
+		stages = append(stages, "denoise")
 	}
 	if rep.Level {
 		stages = append(stages, "level")

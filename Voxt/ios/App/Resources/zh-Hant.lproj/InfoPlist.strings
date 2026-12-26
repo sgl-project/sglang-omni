@@ -1,0 +1,3 @@
+/* The permission prompts (project.yml's INFOPLIST_KEY_* values). */
+"NSMicrophoneUsageDescription" = "Voxt 會錄下您的聲音，用於轉錄、翻譯或改寫。";
+"NSSpeechRecognitionUsageDescription" = "Voxt 使用 Apple 的語音辨識來辨識您的語音；當您選擇時，僅會在此 iPhone 上進行。";

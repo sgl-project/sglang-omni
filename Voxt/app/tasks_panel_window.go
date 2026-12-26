@@ -115,6 +115,7 @@ func (a *app) syncTaskPanel() {
 		}
 		return
 	}
+	a.panelMoved() // a frame from a stale place would move it back
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}
@@ -221,7 +222,7 @@ func (a *app) panelFrame() mygo.Rectangle {
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
+		return pw.resize.resizedFrame(frame) // on the screen once let go
 	}
 	return frame
 }
@@ -240,17 +241,13 @@ func (a *app) measureTaskCapsule(w, h float32) {
 // card takes too: one place for Voxt's cards.
 func (a *app) panelMoved() {
 	pw := &a.panel.win
-	if pw.w == nil || !pw.shown || pw.resize.edges != 0 {
+	// A resize, and a drag by a tab or the capsule, move the window themselves.
+	if pw.w == nil || !pw.shown || pw.resize.edges != 0 || pw.drag != nil {
 		return
 	}
-	bounds := pw.w.ContentBounds()
-	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
-		return // its own move
-	}
-	from := pw.area
-	pw.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	a.holdVoice(bounds, from, pw.area) // watchVoiceDrag lets go of it
-	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
+	a.cardDragged(pw.w, pw.frame, pw.area, func(bounds mygo.Rectangle) {
+		a.holdCard(bounds, &pw.frame, &pw.area)
+	})
 }
 
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a

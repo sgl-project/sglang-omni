@@ -184,7 +184,7 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 		if kind == store.KindTranslate {
 			detail = translator.T("No language model is set up. Set one up to translate.")
 		} else if kind == store.KindRewrite {
-			detail = translator.T("No AI service is set up. Ask needs one.")
+			detail = translator.T("No AI service is set up. Rewrite needs one.")
 		}
 		state.LanguageGuide = &onboardingNoticeViewState{
 			Text: detail, More: translator.T("Set one up in Settings › Models, then come back and try again. You can also skip this step."),
