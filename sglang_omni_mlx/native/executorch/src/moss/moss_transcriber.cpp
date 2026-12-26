@@ -19,9 +19,11 @@ namespace {
 constexpr size_t kWindowSamples = 30 * kSampleRate;
 // Voxt's final pass cuts a recording at this length.
 constexpr float kLongestChunkSeconds = 1200.0f;
+// The encoder's window. A shorter chunk would hardly free any room.
+constexpr float kShortestChunkSeconds = 30.0f;
 // A second of audio takes 13.2 rows of the cache, and its speech and speaker
-// tags seldom more than 6.
-constexpr float kCacheRowsPerSecond = 20.0f;
+// tags at most 8.
+constexpr float kCacheRowsPerSecond = 22.0f;
 
 } // namespace
 
@@ -30,14 +32,12 @@ struct MossTranscriber::Engine {
       : Engine(directory, omni_executorch::ConfigurePrograms(directory)) {}
   Engine(const std::filesystem::path &directory, const nlohmann::json &settings)
       : audio_token_id(settings.at("audio_token_id")),
-        chunk_seconds(std::min(kLongestChunkSeconds,
-                               settings.at("cache_length").get<float>() /
-                                   kCacheRowsPerSecond)),
+        cache_length(settings.at("cache_length")),
         text(directory, audio_token_id), encoder(directory, settings),
         decoder(directory, settings) {}
 
   const int audio_token_id;
-  const float chunk_seconds;
+  const int cache_length;
   const MossText text;
   MossAudioEncoder encoder;
   omni_executorch::Decoder decoder;
@@ -124,8 +124,13 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
     }
   } else {
   }
+  const size_t prompt_rows = engine_->text.PromptIds(0, options.prompt).size();
+  const float free_rows = static_cast<float>(engine_->cache_length) -
+                          static_cast<float>(prompt_rows);
   const std::vector<AudioChunk> chunks =
-      FinalPassChunks(samples, options, engine_->chunk_seconds);
+      FinalPassChunks(samples, options,
+                      std::clamp(free_rows / kCacheRowsPerSecond,
+                                 kShortestChunkSeconds, kLongestChunkSeconds));
   MossOptions chunk_options = options;
   if (chunks.size() > 1) {
     // The guess is of the whole audio, not of a chunk.
