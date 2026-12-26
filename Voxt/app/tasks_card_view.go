@@ -6,7 +6,6 @@ package main
 // theme's: the page's, or the panel's dark one.
 
 import (
-	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -96,11 +95,15 @@ const taskCardGap = 10
 func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool, current int, tools func()) {
 	k := tok(c.Theme())
 
-	for i := range task.Asks {
-		if ask := &task.Asks[i]; len(ask.Questions) > 0 {
+	// The fixed buttons and keyboard shortcuts act on the first request only.
+	if len(task.Asks) > 0 {
+		if len(task.Asks) > 1 {
+			ui.Text(c, i18n.T("Pending requests: %d · Review one at a time", len(task.Asks))).FontSize(12).TextColor(k.Text2)
+		}
+		if ask := &task.Asks[0]; len(ask.Questions) > 0 {
 			taskQuestionsBlock(c, task.ID, ask, actions, local, current, keys)
 		} else {
-			taskPermissionBlock(c, ask, local)
+			taskPermissionBlock(c, ask, local, actions)
 		}
 	}
 	if task.Note != "" {
@@ -124,7 +127,26 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 	if answer.Lead != "" {
 		taskReplyText(c, answer.Lead, actions).TextColor(color)
 	}
-	if answer.Give != "" {
+	if answer.dev != nil {
+		developerBlock(c, answer.dev, actions, tools)
+	} else if answer.inline != nil {
+		ui.Row(c.Key("inline-reply")).AlignItems(ui.Start).Gap(6).Children(func() {
+			taskInlineView(c, answer.inline.parts, color, actions)
+			if answer.Result != nil && len(answer.Result.Previews) == 1 {
+				taskCopyLink(c, answer.Result.Previews[0].URL, actions)
+			}
+			if tools != nil {
+				tools()
+			}
+		})
+	} else if answer.Result != nil {
+		ui.Row(c.Key("result-row")).AlignItems(ui.Start).Gap(6).Children(func() {
+			taskResultView(c, answer.Result, color, actions)
+			if tools != nil {
+				tools()
+			}
+		})
+	} else if answer.Give != "" {
 		reply := ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6)
 		if tools == nil {
 			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Fill)
@@ -169,6 +191,9 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState, actions tasksActions) {
 // task, the field for the user's next words. What it left running stands
 // above them: in sight, however long the answer is.
 func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
+	if task.Result != nil && task.Result.edit != nil && task.Result.edit.editing {
+		keys = false
+	}
 	taskServicesBlock(c, task, actions)
 	if len(task.Asks) > 0 {
 		// Under the content, always in sight however long it is.
@@ -206,6 +231,12 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Text(c, i18n.T("Background services")).FontSize(12).TextColor(k.Text2)
 			for _, service := range task.Services {
+				if service.url != "" {
+					ui.Row(c.Key(service.url + strconv.Itoa(service.PID))).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Link(c.Key("url"), service.url, service.url).Grow(1).MinWidth(0).FontSize(13)
+						taskCopyLink(c, service.url, actions)
+					})
+				}
 				ui.Row(c.Key("service-" + strconv.Itoa(service.PID))).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, service.Name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 					ui.Text(c, i18n.T("PID %d", service.PID)).FontSize(12).TextColor(k.Text2).Shrink(0)
@@ -368,66 +399,62 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 }
 
 // taskPermissionBlock is a request for a permission: what it would do,
-// where, and the command or what it writes a click away (open at once
-// for unrestricted commands and writes).
-func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI) {
+// where, and the proposed changes. Keep warnings above long previews.
+func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
 	k := tok(c.Theme())
 	line := k.Accent
-	if ask.Warning != "" {
+	if ask.Mail != nil {
+		line = k.Line
+	} else if ask.Warning != "" {
 		line = k.Danger
 	}
 	ui.Column(c.Key("ask-"+ask.ID)).Padding(12).Gap(8).Radius(10).Border(1, line.Alpha(0.7)).Background(line.Alpha(0.06)).Children(func() {
-		ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
-		ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
-			icon := icons.FolderOpen
-			if ask.ToolDetails {
-				icon = icons.InfoCircle
+		if ask.Mail != nil {
+			taskMailContent(c.Key("mail"), ask.Mail, k.Text, actions, i18n.T("Send this email?"))
+		} else {
+			ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
+		}
+		if ask.Where != "" {
+			ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
+				icon := icons.InfoCircle
+				if ask.File {
+					icon = icons.FolderOpen
+				}
+				ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+				ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
+			})
+		}
+		if ask.Impact != "" && ask.Mail == nil {
+			ui.Text(c.Key("impact"), ask.Impact).FontSize(12.5).TextColor(k.Text).Selectable()
+		}
+		if ask.Warning != "" {
+			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(k.Danger)
+		}
+		if ask.Mail == nil {
+			for i, field := range ask.Preview {
+				key := "preview/" + ask.ID + "/" + strconv.Itoa(i)
+				ui.Text(c.Key(key+"-label"), field.Label).FontSize(12).FontWeight(600).TextColor(k.Text2)
+				text := field.Text
+				if field.Short != "" && !disclosure(c.Key(key+"-expand"), i18n.T("Show full text"), local, key) {
+					text = field.Short
+				}
+				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			}
-			ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
-			ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
-		})
+		}
+		if ask.MailLogin {
+			return
+		}
 		show := i18n.T("Show the command")
 		if ask.ToolDetails {
 			show = i18n.T("Show request details")
-		} else if ask.Writes != "" {
-			show = i18n.T("Show what it writes")
 		}
 		if ask.ShowCommand || (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
-			what := ui.Text(c.Key("what"), ask.Writes+ask.Command).FontSize(12).Padding(8).Radius(6).Background(k.Fill).MaxLines(12).Ellipsis("…").Selectable()
-			if ask.Writes == "" {
-				what.Font("monospace").FontSize(11.5)
-			}
+			ui.Text(c.Key("what"), ask.Command).Font("monospace").FontSize(11.5).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			// Harness's reason speaks of sandboxes and workspaces: last in
 			// what opens, for whoever wants it.
 			if ask.Reason != "" && ask.Reason != ask.Sentence {
 				ui.Text(c.Key("reason"), ask.Reason).FontSize(12).TextColor(k.Text3).MaxLines(4).Ellipsis("…").Selectable()
 			}
-		}
-		if ask.Warning != "" {
-			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(k.Danger)
-		}
-	})
-}
-
-// taskPermissionButtons are a request's Don't allow and Allow once. With
-// the keyboard ⌘⏎ allows and Esc refuses; Enter alone does nothing, so a
-// slip of the hand allows nothing.
-func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Spacer(c)
-		strong := primaryButton
-		if ask.Warning != "" {
-			strong = recordButton // with no limits: the colour of what cannot be undone
-		}
-		allow := strong(c.Key("allow"), "").Label(i18n.T("Allow once")).Disabled(ask.Checking)
-		allow.Children(func() { keyedLabel(c, i18n.T("Allow once"), "⌘⏎", keys) })
-		deny := ui.Button(c.Key("deny"), "").Label(i18n.T("Don't allow"))
-		deny.Children(func() { keyedLabel(c, i18n.T("Don't allow"), "Esc", keys) })
-		switch {
-		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
-			actions.replyTask(task, ask.ID, false)
-		case !ask.Checking && (allow.Clicked() || keys && c.Shortcut(ui.Cmd, ui.KeyEnter)):
-			actions.replyTask(task, ask.ID, true)
 		}
 	})
 }
@@ -524,56 +551,4 @@ func taskQuestionsButtons(c *ui.Context, task string, ask *taskAskViewState, act
 			actions.sendTaskAnswers(task, ask.ID)
 		}
 	})
-}
-
-// taskFilesBlock are the files a task changed in its folder, each a click
-// from Finder, with what happened to it.
-func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
-	k := tok(c.Theme())
-	if len(task.Files) > 0 {
-		ui.Column(c.Key("files")).Gap(2).Children(func() {
-			n := len(task.Files)
-			ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2)
-			for i, file := range task.Files {
-				if i == taskFilesMax {
-					ui.Text(c, i18n.T("+%d", n-taskFilesMax)).FontSize(12).TextColor(k.Text2)
-					break
-				}
-				row := ui.ButtonBase(c.Key("file-"+file.Path)).Justify(ui.Start).Padding(4, 6).Radius(6).Label(file.Path)
-				if row.Hovered() {
-					row.Background(k.Fill)
-				}
-				row.Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-						ui.Icon(c, icons.Notes.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
-						name := file.Path
-						if file.To != "" {
-							name += " → " + file.To
-						}
-						ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(k.Fill).Shrink(0)
-					})
-				})
-				if row.Clicked() {
-					actions.showTaskFile(task.ID, cmp.Or(file.To, file.Path))
-				}
-			}
-		})
-	}
-}
-
-// taskFilesMax is how many changed files the card lists.
-const taskFilesMax = 6
-
-// taskFileKind says what happened to a file, in a word.
-func taskFileKind(kind string) string {
-	switch kind {
-	case "new":
-		return i18n.T("New file")
-	case "moved":
-		return i18n.T("Moved")
-	case "deleted":
-		return i18n.T("Deleted")
-	}
-	return i18n.T("Changed")
 }

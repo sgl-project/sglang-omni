@@ -495,6 +495,7 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 	}
 	if showSessions {
 		input.Sessions = a.taskSessionChips(false)
+		a.inheritSessionWidth(&input, string(kind))
 	}
 	if !a.answer.open {
 		input.Chat = a.boxWriting() // the first turn, sent, above its answer

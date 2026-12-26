@@ -488,6 +488,32 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("index", [0, 3])
+def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
+    monkeypatch: pytest.MonkeyPatch, index: int
+) -> None:
+    async def run() -> None:
+        async with session("One") as (gateway, client, page):
+            gateway.tabs.pages.append(await page.context.browser.new_page())
+
+            async def reply(prompt: str, step: int) -> str:
+                return "done There are only two tabs."
+
+            async def route(*args, **options) -> dict:
+                return {"action": "switch_tab", "index": index}
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", route)
+            await ask(gateway, "go to the mail tab")
+            await asyncio.wait_for(gateway.task, timeout=30)
+            assert client.of("error") == []
+            answers = [event["answer"] for event in client.of("done")]
+            assert answers == ["There are only two tabs."]
+            assert gateway.tabs.index == 0
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("hangs", [False, True])
 def test_the_router_gets_the_title_of_the_only_tab(
     monkeypatch: pytest.MonkeyPatch, hangs: bool

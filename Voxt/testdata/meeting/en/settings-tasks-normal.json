@@ -155,7 +155,22 @@
         }
       ],
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "Ask before changes",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "Ask before changes"
+        },
+        {
+          "code": "critical",
+          "label": "Ask before overwrites"
+        },
+        {
+          "code": "all",
+          "label": "Allow document changes"
+        }
+      ],
+      "permission_note": "Ask before changes outside the task and temporary folders."
     }
   }
 }

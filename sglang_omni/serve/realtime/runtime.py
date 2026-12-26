@@ -376,6 +376,8 @@ class SessionRuntime:
                     return False
                 else:
                     raise ProtocolError("admission_rejected", str(exc)) from exc
+            elif ContextExhaustedError.matches(exc):
+                raise ProtocolError("invalid_request", str(exc)) from exc
             elif isinstance(exc, TimeoutError):
                 message = str(exc) or "session open timed out"
                 raise SessionOpenTimeoutError(message) from exc

@@ -227,6 +227,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		} else if card.Long {
 			width = min(max(width, layout.CardLongW), layout.CardFillW(input.WorkArea, input.Overlay.Margin))
 		}
+		if len(card.Sessions) > 0 && input.WorkArea.Width > 0 {
+			width = min(width, input.WorkArea.Width)
+		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)
 		if drawn, ok := input.Measured[cardContentKey(card, width-resultCloseSpace, input.Overlay.Dark, input.Overlay.ReadingFont)]; ok && !sessionCardGrowing(card) {
@@ -243,6 +246,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			body = fixed
 		}
 		model.Width, model.Height, model.Exact, model.StreamHeight = width, chrome+body, exact, streamHeight
+		if len(card.Sessions) > 0 && input.WorkArea.Height > 0 && model.Height > input.WorkArea.Height {
+			model.Height, model.CardScrolls = input.WorkArea.Height, true
+		}
 	case ovNotice:
 		model.Width, model.Height = layout.NoticeW, layout.PillH
 		if notice := state.Notice; notice != nil {

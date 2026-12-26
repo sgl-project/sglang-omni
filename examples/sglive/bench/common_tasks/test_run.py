@@ -7,10 +7,11 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,7 +30,14 @@ from common_tasks.core import (  # noqa: E402
     select_tasks,
 )
 from common_tasks.report import completion_verdict, show_completion  # noqa: E402
-from common_tasks.run import MeteredStream, action_lines, note_usage  # noqa: E402
+from common_tasks.run import (  # noqa: E402
+    MeteredStream,
+    action_lines,
+    main,
+    note_usage,
+    parse_arguments,
+)
+from common_tasks.session import RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     ROUTE_S,
     STEP_S,
@@ -285,9 +293,106 @@ def check_rows(
     assert len(counted) == len(set(counted))
 
 
+def test_tasks_of_a_session_follow_one_another(tmp_path: Path) -> None:
+    tasks = {task.id: task for task in select_tasks("sample", "")}
+    server = serve_solutions(list(tasks.values()))
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--family", "sample", "--session", "3", "--runs", "2", "--parallel", "2"),
+    )
+    check_rows(tasks, server, rows, finished.stdout)
+    sessions = defaultdict(list)
+    for row in rows:
+        sessions[row["session"]].append(row["earlier_tasks"])
+    whole, rest = [0, 1, 2], [0, 1]
+    assert sessions == {"0.0": whole, "0.1": rest, "1.0": whole, "1.1": rest}
+    # Only the first request of a session is heard with nothing before it.
+    for task in tasks.values():
+        said = f'The user now says: "{task.utterances[0].text}"'
+        heard = [content for content in server.routed if said in content]
+        places = [row["earlier_tasks"] for row in rows if row["task"] == task.id]
+        empty = sum("(nothing yet)" in content for content in heard)
+        assert len(heard) == 2 and empty == places.count(0)
+
+
+def test_a_session_goes_on_after_a_timeout(tmp_path: Path) -> None:
+    count, add = "sample.count_open", "sample.add_errand"
+    server = serve_solutions(select_tasks("", f"{count},{add}"))
+    server.replies[words(count)] = ["wait"]
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--tasks", f"{count},{add}", "--session", "2", "--runs", "2"),
+        *("--time-limit", "8"),
+    )
+    endless = [row for row in rows if row["task"] == count]
+    assert [row["error"] for row in endless] == ["timeout", "timeout"], finished.stdout
+    assert all(row["ok"] for row in rows if row["task"] == add), finished.stdout
+    assert [row["earlier_tasks"] for row in rows] == [0, 1, 0, 1]
+
+
+def test_every_order_has_every_task_once_and_comes_again() -> None:
+    tasks = select_tasks("", "quick")
+    first, second = plan(tasks, 2, len(tasks), 4)
+    names = [[job.task.id for job in session] for session in (first, second)]
+    assert names[0] != names[1]
+    assert sorted(names[0]) == sorted(names[1]) == sorted(task.id for task in tasks)
+    assert plan(tasks, 1, len(tasks), 5)[0] == [job._replace(run=0) for job in second]
+
+
+def test_recall_tasks_start_after_the_request_they_lean_on(tmp_path: Path) -> None:
+    (task,) = select_tasks("", "recall.cart_quantity")
+    server = serve_solutions([task])
+    rows, finished = run(server, tmp_path / "rows.jsonl", "--tasks", task.id)
+    assert rows[0]["ok"] and rows[0]["earlier_tasks"] == 0, finished.stdout
+    (heard,) = server.routed
+    assert "Set the paper towels to three packs." in heard
+
+
+def test_the_session_holds_every_earlier_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(gateway_root()))
+    from gateway.session import gateway
+
+    memory_limits = {
+        "recent_events": gateway.MEMORY_RECENT_EVENTS,
+        "budget_characters": gateway.MEMORY_BUDGET_CHARACTERS,
+    }
+    for task in select_tasks("recall", ""):
+        memory = gateway.SessionMemory(**memory_limits)
+        server = SimpleNamespace(gateway=SimpleNamespace(memory=memory))
+        remember(server, task.history)
+        held = "\n".join(memory.lines())
+        places = [
+            held.index(text)
+            for request in task.history
+            for text in (request.words, request.answer)
+        ]
+        assert len(places) == 18 and places == sorted(places)
+
+
+def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    planned = []
+
+    def note_plan(tasks: list[Task], *_: int) -> None:
+        planned.append(tasks)
+        raise SystemExit
+
+    monkeypatch.setattr("common_tasks.run.plan", note_plan)
+    for options in ([], ["--family", RECALL]):
+        monkeypatch.setattr(sys, "argv", ["run.py", *options])
+        with pytest.raises(SystemExit):
+            asyncio.run(main(*parse_arguments()))
+    default, named = planned
+    assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
+    assert {task.family for task in named} == {RECALL} and len(named) == 22
+
+
 def test_quick_covers_every_family_length_and_tag() -> None:
     tasks = select_tasks("", "quick")
-    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample"}
+    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample", "recall"}
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
         for family in families
@@ -300,8 +405,10 @@ def test_quick_covers_every_family_length_and_tag() -> None:
 
 
 def test_every_request_is_said_in_one_task_only() -> None:
-    said = Counter(words.text for task in load_tasks() for words in task.utterances)
-    assert max(said.values()) == 1
+    for is_recall in (False, True):
+        tasks = [task for task in load_tasks() if (task.family == RECALL) == is_recall]
+        said = Counter(words.text for task in tasks for words in task.utterances)
+        assert max(said.values()) == 1
 
 
 ANSWERS = [
@@ -671,10 +778,10 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     ]
     path = tmp_path / "rows.jsonl"
 
-    def report(rows: list[dict]) -> str:
+    def report(rows: list[dict], *options: str) -> str:
         path.write_text("\n".join(json.dumps(one) for one in rows), encoding="utf-8")
         return subprocess.run(
-            [sys.executable, str(HERE / "report.py"), str(path)],
+            [sys.executable, str(HERE / "report.py"), str(path), *options],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -722,6 +829,16 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
 
     same = {"gateway": {"hash": "old"}, "time_limit_s": 30}
     again = row("new", "shop.order", True, 100, **same)
+    recall = [row(side, "recall.move_card", True, 100) for side in ("old", "new")]
+    shown = report([*rows, *recall])
+    assert "Without the 2 runs of recall" in shown
+    assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
+    shown = report([*rows, *recall], "--recall")
+    assert "| **all** | 1/1 (100%) | 1/1 (100%) |" in shown
+
+    shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])
+    assert "tasks that shared a session are set against tasks that did not" in shown
+
     shown = report([*rows[:3], again, again])
     assert "not equally many runs, which shifts the success: shop.order" in shown
     assert "the runs had different time limits" in shown

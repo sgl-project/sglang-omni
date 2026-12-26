@@ -94,7 +94,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.shutdown_callback = shutdown_callback
         self.request_arrival_hook = request_arrival_hook
         self.shutdown_lock = threading.Lock()
-        self.aborted: set[str] = set()
+        self.aborted: collections.OrderedDict[str, None] = collections.OrderedDict()
         self.abort_lock = threading.Lock()
         self.active_work = 0
         self.running = False
@@ -120,7 +120,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 return False
             else:
                 pass
-            self.aborted.discard(request_id)
+            self.aborted.pop(request_id, None)
         self.cleanup_aborted_request(request_id)
         return True
 
@@ -435,11 +435,11 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def abort(self, request_id: str) -> None:
         with self.abort_lock:
-            self.aborted.add(request_id)
+            self.aborted[request_id] = None
+            self.aborted.move_to_end(request_id)
             if len(self.aborted) > 10000:
-                excess = len(self.aborted) - 5000
-                for stale_request_id in list(self.aborted)[:excess]:
-                    self.aborted.discard(stale_request_id)
+                for _ in range(len(self.aborted) - 5000):
+                    self.aborted.popitem(last=False)
             else:
                 pass
         self.cleanup_aborted_request(request_id)

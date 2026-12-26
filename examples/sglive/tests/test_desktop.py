@@ -20,6 +20,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import httpx
@@ -56,6 +57,7 @@ if sys.platform == "darwin":
 elif sys.platform == "win32":
     from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
+    from gateway.desktop import windows_volume
     from gateway.desktop.windows import on_physical_input
 
 
@@ -2952,6 +2954,110 @@ def test_windows_app_lookup_uses_executable_description_and_app_identity(
     assert windows_desktop.matching_windows("Chrome") == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("percent", [-1, 0, 52, 100, 101])
+def test_windows_volume_checks_the_range_and_reads_back_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch, percent: int
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.return_value = 0.53
+    device = Mock(Activate=Mock(return_value=endpoint))
+    create = Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device)))
+    monkeypatch.setattr(windows_volume.comtypes, "CoCreateInstance", create)
+
+    if 0 <= percent <= 100:
+        assert windows_volume.set_volume(percent) == 53
+        create.return_value.GetDefaultAudioEndpoint.assert_called_once_with(
+            windows_volume.RENDER, windows_volume.CONSOLE
+        )
+        assert endpoint.method_calls == [
+            call.SetMasterVolumeLevelScalar(percent / 100, None),
+            call.GetMasterVolumeLevelScalar(),
+        ]
+    else:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            windows_volume.set_volume(percent)
+        create.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize(
+    ("current_percent", "delta_percent", "expected_percent"),
+    [
+        (54, 5, 59),
+        (54, -12, 42),
+        (99, 5, 100),
+        (4, -8, 0),
+        (0, -5, 0),
+        (100, 5, 100),
+        (54, 0, 54),
+    ],
+)
+def test_windows_volume_applies_relative_changes_to_the_current_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    current_percent: int,
+    delta_percent: int,
+    expected_percent: int,
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.side_effect = [
+        current_percent / 100,
+        expected_percent / 100,
+    ]
+    device = Mock(Activate=Mock(return_value=endpoint))
+    monkeypatch.setattr(
+        windows_volume.comtypes,
+        "CoCreateInstance",
+        Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device))),
+    )
+
+    assert windows_volume.set_volume(delta_percent, relative=True) == expected_percent
+    calls = [call.GetMasterVolumeLevelScalar()]
+    if expected_percent != current_percent:
+        calls.extend(
+            [
+                call.SetMasterVolumeLevelScalar(expected_percent / 100, None),
+                call.GetMasterVolumeLevelScalar(),
+            ]
+        )
+    else:
+        pass
+    assert endpoint.method_calls == calls
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("target", [False, True])
+def test_windows_system_mute_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch, initial: bool, target: bool
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMute.side_effect = (
+        [initial, target, target] if initial != target else [target, target]
+    )
+    monkeypatch.setattr(windows_volume, "default_output", Mock(return_value=endpoint))
+
+    assert windows_volume.set_muted(target) is target
+    assert windows_volume.set_muted(target) is target
+    if initial != target:
+        endpoint.SetMute.assert_called_once_with(target, None)
+    else:
+        endpoint.SetMute.assert_not_called()
+    endpoint.SetMasterVolumeLevelScalar.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+def test_windows_system_mute_fails_if_readback_does_not_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    monkeypatch.setattr(windows_desktop, "set_muted", Mock(return_value=False))
+
+    with pytest.raises(PlaywrightError, match="did not reach the requested state"):
+        page.set_system_mute(True)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar UI Automation")
 def test_windows_taskbar_controls_use_the_shell_labels(
     monkeypatch: pytest.MonkeyPatch,
@@ -5128,6 +5234,9 @@ def test_text_the_app_did_not_answer_for_may_have_been_typed(
     "states,error",
     [
         ([(0, (0, 0))] * 99, "did not enter it"),
+        ([(5, (0, 5)), (5, None)], None),
+        ([(5, (0, 5)), (None, (0, 5))], None),
+        ([(5, (0, 5)), (None, None)], None),  # the app rebuilt the field
         ([(0, (0, 0)), (0, (0, 0)), (5, (5, 0))], None),  # the app is slow
         ([(5, (0, 5)), (5, (5, 0))], None),  # the same text over a selection
         ([(None, None)] * 2, None),  # the app does not say
@@ -5137,6 +5246,8 @@ def test_text_that_does_not_appear_may_still_be_typed(
     quartz_page, monkeypatch: pytest.MonkeyPatch, states: list, error: str | None
 ) -> None:
     page, target, log = quartz_page
+    paste = MagicMock()
+    monkeypatch.setattr(ax, "Paste", paste)
     answers = iter(states)
     monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
     monkeypatch.setattr(ax, "focus", lambda pid: 1)
@@ -5148,6 +5259,8 @@ def test_text_that_does_not_appear_may_still_be_typed(
             asyncio.run(typing)
     else:
         asyncio.run(typing)
+    paste.assert_not_called()
+    assert "key" not in log
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -5184,6 +5297,135 @@ def test_a_field_of_a_page_in_safari_takes_a_paste(
     monkeypatch.setattr(ax, "insert", lambda element, text: not ways.append("insert"))
     asyncio.run(page.act(target, {"action": "type", "text": "小明"}))
     assert ways == [way]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "original,at_paste,length,text,outcome",
+    [
+        ("Berry", "Berry", 5, "Peach", "paste"),
+        ("", "", 0, "123", "paste"),
+        ("Berry", "Berry", 5, "Berry", "uncertain"),
+        ("Berry", "Peach", 5, "Peach", "inserted"),
+        ("Berry", "Berry", 6, "!", "inserted"),
+        ("Berry", "Berry", None, "Peach", "unreadable"),
+        ("Berry", None, 5, "Peach", "unreadable"),
+        (None, "Berry", 5, "Peach", "unreadable"),
+    ],
+)
+def test_typing_after_an_app_drops_the_write(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    original: str | None,
+    at_paste: str | None,
+    length: int | None,
+    text: str,
+    outcome: Literal["paste", "inserted", "uncertain", "unreadable"],
+) -> None:
+    """Numbers accepted the write but left the cell unchanged. A late write must not be pasted twice."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    write = Mock(return_value=0)
+    press = Mock(wraps=macos.keypress)
+
+    def read(element: int, name: str, out: None) -> tuple[int, str | int | None]:
+        preparing_paste = paste.return_value.__enter__.called
+        if name == "AXValue":
+            value = at_paste if preparing_paste else original
+            if value is None:
+                return ax.AX.kAXErrorCannotComplete, None
+            else:
+                return 0, value
+        elif name == "AXNumberOfCharacters":
+            return 0, length if preparing_paste else len(original or "")
+        else:
+            return 0, "AXTextArea" if name == "AXRole" else None
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(macos, "keypress", press)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read)
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", write)
+    monkeypatch.setattr(ax, "Paste", paste)
+    typing = page.act(target, {"action": "type", "text": text})
+    if outcome in ("unreadable", "uncertain"):
+        error = "not repeating" if length is None else "did not enter it"
+        with pytest.raises(executor_checks.Unanswered, match=error):
+            asyncio.run(typing)
+    else:
+        asyncio.run(typing)
+    write.assert_called_once_with(1, "AXSelectedText", text)
+    if outcome == "paste":
+        paste.assert_called_once_with(text)
+        press.assert_called_once_with("Command+v")
+        assert events.count("key") == 1
+    else:
+        press.assert_not_called()
+        assert "key" not in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("interrupt", ["stop", "pause", "focus", "queued stop"])
+def test_typing_interrupted_while_waiting_for_a_write(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    interrupt: Literal["stop", "pause", "focus", "queued stop"],
+) -> None:
+    """A stop or a focus change during a slow write must cancel the fallback paste."""
+    page, target, events = quartz_page
+    stopped, may_act = asyncio.Event(), asyncio.Event()
+    may_act.set()
+    focus = Mock(return_value=1)
+    paste = MagicMock()
+
+    async def pause(seconds: float) -> None:
+        if interrupt == "queued stop":
+            await REAL_SLEEP(0)
+        elif seconds == macos.READ_STOP_S:
+            return
+        elif interrupt == "stop":
+            stopped.set()
+        elif interrupt == "pause":
+            may_act.clear()
+        else:
+            focus.return_value = 2
+
+    def prepare_paste() -> MagicMock:
+        asyncio.get_running_loop().call_soon(stopped.set)
+        return paste.return_value
+
+    if interrupt == "queued stop":
+        paste.return_value.__enter__.side_effect = prepare_paste
+    else:
+        pass
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(ax, "insert", lambda element, text: True)
+    monkeypatch.setattr(ax, "text_state", lambda element: (5, (0, 5)))
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, "Berry" if name == "AXValue" else None),
+    )
+    monkeypatch.setattr(ax, "Paste", paste)
+    with pytest.raises(PlaywrightError, match="interrupted|focus changed"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "type_text", "text": "Pear"},
+                may_act=may_act,
+                stopped=stopped,
+            )
+        )
+    if interrupt == "queued stop":
+        paste.return_value.__exit__.assert_called_once()
+    else:
+        paste.assert_not_called()
+    assert "key" not in events
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
