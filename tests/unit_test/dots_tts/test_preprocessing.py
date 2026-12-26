@@ -94,8 +94,6 @@ def run_preprocess(
 
 
 def test_public_base_auto_and_generation_budget_reach_native_state(monkeypatch) -> None:
-    # note (onedaydayy): the string target makes monkeypatch import dots_tts itself; load it through the compat importer first so this file passes without another test file having imported the package.
-    import_dots_tts()
     monkeypatch.setattr("dots_tts.utils.text.detect", lambda _text: "en")
     tokenizer = RecordingTokenizer()
 
