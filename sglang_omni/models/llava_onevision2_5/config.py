@@ -169,4 +169,8 @@ class LlavaOnevision25SessionPipelineConfig(PipelineConfig):
 
 
 EntryClass = LlavaOnevision25PipelineConfig
-Variants = {"session": LlavaOnevision25SessionPipelineConfig}
+Variants = {
+    "session": LlavaOnevision25SessionPipelineConfig,
+    # note (Yanchuan): imported only when a launch file names it, so the cascade adds nothing to the imports of the other variants.
+    "voice": "sglang_omni.models.llava_onevision2_5.voice_pipeline:LlavaOnevision25VoicePipelineConfig",
+}

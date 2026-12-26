@@ -18,6 +18,9 @@ import sglang_omni.platforms as platforms
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.models.fish_realtime.config import FishRealtimePipelineConfig
+from sglang_omni.models.llava_onevision2_5.voice_pipeline import (
+    LlavaOnevision25VoicePipelineConfig,
+)
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.registry import resolve_variant
 from sglang_omni.models.sophon_realtime.cascade import (
@@ -51,6 +54,7 @@ def pipeline_config(config_cls: type[PipelineConfig]) -> PipelineConfig:
     model_path = str(MODELS_DIR)
     profiles = {
         FishRealtimePipelineConfig: "examples/fish_realtime/session.yaml",
+        LlavaOnevision25VoicePipelineConfig: "examples/llava_onevision2_5/voice.yaml",
         Qwen3OmniSessionPipelineConfig: "examples/qwen3_omni/session_h200.yaml",
         SophonRealtimeCascadePipelineConfig: "examples/sophon_realtime/realtime_4b_flash.yaml",
         StreamingCascadePipelineConfig: "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml",
