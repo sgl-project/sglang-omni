@@ -244,13 +244,38 @@ func TestTaskResumeFromStoppedCard(t *testing.T) {
 	if run := (*runs)[0]; run.resume != want || strings.Contains(run.said[1].words, request) {
 		t.Fatal("resume lost the browser restriction or replayed the action")
 	}
-	// The generated continuation is hidden from the saved conversation.
-	// Resume again from that checkpoint after a crash.
-	restored := item.saved(time.Now()).item()
+	// Steering is visible after a crash, but it did not choose the browser.
+	a.tasks.to, a.tasksUI.draft = item.id, "Only titles"
+	a.sendTask()
+	frames(panel)
+	data, err := json.Marshal(item.saved(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved savedTask
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := saved.item()
+	if !slices.Equal(restored.snap.Words, []string{"Only titles"}) {
+		t.Fatal(restored.snap.Words)
+	}
 	a.tasks.items = []*taskItem{restored}
 	a.continueTask(restored.id)
 	if len(*runs) != 2 || (*runs)[1].resume != want {
 		t.Fatal("second resume lost the browser restriction")
+	}
+	answer(a, restored, "Done")
+	const next = "Use Safari to review orders"
+	a.tasks.to, a.tasksUI.draft = restored.id, next
+	a.sendTask()
+	change(a, restored, func(s *harness.Snapshot) {
+		s.State, s.Ended = harness.Stopped, time.Now()
+		s.Said = []harness.Said{{Text: "Reviewing orders"}}
+	})
+	a.continueTask(restored.id)
+	if (*runs)[1].resume != harness.ResumeFrom(next) {
+		t.Fatal("new turn kept the previous browser restriction")
 	}
 }
 

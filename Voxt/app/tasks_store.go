@@ -42,6 +42,7 @@ type savedTask struct {
 	// Sessions are all its conversations, its subagents' too.
 	Sessions        []string       `json:"sessions,omitempty"`
 	Turns           []taskTurn     `json:"turns,omitempty"`
+	ResumeTurn      int            `json:"resume_turn,omitempty"`
 	Words           []string       `json:"words,omitempty"`
 	Prompt          string         `json:"prompt,omitempty"`
 	Added           []string       `json:"added,omitempty"`
@@ -66,7 +67,8 @@ type savedTask struct {
 
 // record keeps the latest turn, including updates queued when Voxt closes.
 func (item *taskItem) record(snap harness.Snapshot) {
-	if !item.resumeStarted.IsZero() && item.resumeStarted.Equal(snap.Started) && len(snap.Words) > 0 {
+	resumed := !item.resumeStarted.IsZero() && item.resumeStarted.Equal(snap.Started)
+	if resumed && len(snap.Words) > 0 {
 		snap.Words = snap.Words[1:]
 	}
 	old := item.snap
@@ -75,6 +77,9 @@ func (item *taskItem) record(snap harness.Snapshot) {
 		item.turns = append(item.turns, taskTurn{Words: old.Words, Result: old.Result, NoDiff: item.noDiff})
 	}
 	if !snap.Started.Equal(old.Started) {
+		if resumed && !item.sglive && item.resumeTurn == 0 {
+			item.resumeTurn = len(item.turns)
+		}
 		item.noDiff = false
 		item.followedSteps = 0
 	} else if len(snap.Words) > len(old.Words) {
@@ -100,6 +105,7 @@ func (item *taskItem) saved(now time.Time) savedTask {
 	snap := item.snap
 	s := savedTask{Name: item.name, SGLive: item.sglive, Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, TurnTokens: snap.TurnTokens, TurnAgentTokens: snap.TurnAgentTokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
 	s.StoppedProcesses = snap.StoppedProcesses
+	s.ResumeTurn = item.resumeTurn
 	if snap.State.Busy() {
 		s.Ended = now
 	}
@@ -147,6 +153,7 @@ func (s savedTask) item() *taskItem {
 		snap.Err = errors.New(s.Error)
 	}
 	item := &taskItem{name: s.Name, sglive: s.SGLive, model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
+	item.resumeTurn = s.ResumeTurn
 	item.know(snap) // one kept before Sessions were
 	return item
 }

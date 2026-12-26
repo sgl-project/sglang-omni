@@ -297,6 +297,9 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
+			if resume == "" && !snapshot.Started.Equal(item.snap.Started) {
+				item.resumeTurn = 0
+			}
 			if draft == "" && (own || item.snap.State == taskInterrupted || taskBegan(item.snap)) {
 				item.resumeStarted = snapshot.Started
 			}
@@ -378,6 +381,10 @@ func (a *app) continueTask(id string) {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
 	var resume harness.ResumeFrom
+	// Steering a continuation does not replace its original browser choice.
+	if n := item.resumeTurn; n > 0 && n <= len(item.turns) {
+		said = item.turns[n-1].Words
+	}
 	if !item.sglive && len(said) > 0 {
 		resume = harness.ResumeFrom(said[0])
 	}
