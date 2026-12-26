@@ -368,6 +368,34 @@ def frame(content: str, sandbox: str = "") -> str:
     return f'<iframe {sandbox} style="{PLACE};width:400px;height:300px;border:0" srcdoc="{html.escape(content)}"></iframe>'
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        frame("<textarea></textarea>", "sandbox=allow-scripts"),
+        shadow("<div id=host></div>", "<textarea></textarea>"),
+    ],
+)
+def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
+    """Alt+Left took the browser back instead of reaching the focused editor."""
+
+    async def check(page: Page) -> None:
+        await page.evaluate(
+            "history.replaceState(null, '', '#start'); history.pushState(null, '', '#editing')"
+        )
+        editor = page.frames[-1].locator("textarea")
+        await editor.focus()
+        await editor.evaluate("e => e.onkeydown = event => e.value = event.key")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert page.url.endswith("#editing")
+        assert await editor.input_value() == "ArrowLeft"
+        await editor.blur()
+        await runner.execute({"action": "key", "key": "Alt+ArrowLeft"})
+        assert not page.url.endswith("#editing")
+
+    run_on_page(content, check)
+
+
 NESTED = {
     "frame": frame(PLAIN),
     # Without allow-same-origin a frame is another site to the page around it.
