@@ -23,6 +23,21 @@ from sglang_omni.serve.openai_errors import is_bad_request_error
 MPEG4_KEYFRAME_INTERVAL = 2
 
 
+def write_mpeg4_video(path: Path, *, frame_count: int, faststart: bool = False) -> None:
+    options = {"movflags": "faststart"} if faststart else {}
+    with video.av.open(str(path), mode="w", options=options) as container:
+        stream = container.add_stream("mpeg4", rate=4)
+        stream.width = stream.height = 64
+        stream.pix_fmt = "yuv420p"
+        for index in range(frame_count):
+            pixels = np.full((64, 64, 3), (index * 15) % 256, dtype=np.uint8)
+            frame = video.av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
 def write_video_with_audio(path: Path) -> None:
     with video.av.open(str(path), mode="w") as container:
         frames = container.add_stream("mpeg4", rate=10)
@@ -71,7 +86,98 @@ def test_invalid_video_probe_is_bounded(monkeypatch, has_frame):
 
     monkeypatch.setattr(video.av, "open", lambda path: Container())
     assert not video.is_invalid_video(Path("video.mp4"), RuntimeError("reader failed"))
-    assert len(packets) == (1 if has_frame else 32)
+    assert len(packets) == 32
+
+
+@pytest.mark.parametrize("cut_fraction", [0.25, 0.5, 0.75, 0.95])
+def test_faststart_video_cut_partway_is_invalid_media(
+    tmp_path, monkeypatch, cut_fraction
+) -> None:
+    path = tmp_path / "clip.mp4"
+    write_mpeg4_video(path, frame_count=16, faststart=True)
+    data = path.read_bytes()
+    path.write_bytes(data[: int(len(data) * cut_fraction)])
+
+    def fail(_item):
+        raise AttributeError("module 'torchvision.io' has no attribute 'read_video'")
+
+    monkeypatch.setattr(
+        video.qwen_vision, "get_video_reader_backend", lambda: "torchvision"
+    )
+    monkeypatch.setattr(
+        video.qwen_vision, "VIDEO_READER_BACKENDS", {"torchvision": fail}
+    )
+
+    with pytest.raises(video.VideoDecodeError, match="Invalid media data") as caught:
+        video.load_video_path(path, decode_threads=16)
+
+    assert is_bad_request_error(caught.value)
+
+
+def test_whole_faststart_video_with_reader_failure_keeps_backend_error(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "clip.mp4"
+    write_mpeg4_video(path, frame_count=16, faststart=True)
+
+    def fail(_item):
+        raise RuntimeError("reader unavailable")
+
+    monkeypatch.setattr(
+        video.qwen_vision, "get_video_reader_backend", lambda: "torchvision"
+    )
+    monkeypatch.setattr(
+        video.qwen_vision, "VIDEO_READER_BACKENDS", {"torchvision": fail}
+    )
+
+    with pytest.raises(
+        video.VideoDecodeError, match="Failed to decode video"
+    ) as caught:
+        video.load_video_path(path, decode_threads=16)
+
+    assert not is_bad_request_error(caught.value)
+
+
+def test_single_frame_video_is_invalid_media(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "single.mp4"
+    write_mpeg4_video(path, frame_count=1)
+
+    class SingleFrameDecoder:
+        def __init__(self, source, *, num_ffmpeg_threads):
+            self.metadata = SimpleNamespace(average_fps=4.0, num_frames=1)
+
+    monkeypatch.setattr(video, "VideoDecoder", SingleFrameDecoder)
+    monkeypatch.setattr(
+        video.qwen_vision, "get_video_reader_backend", lambda: "torchcodec"
+    )
+
+    with pytest.raises(video.VideoDecodeError, match="Invalid media data") as caught:
+        video.load_video_path(path, decode_threads=16)
+
+    assert is_bad_request_error(caught.value)
+
+
+def test_single_frame_video_fallback_is_invalid_media(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "single.mp4"
+    write_mpeg4_video(path, frame_count=1)
+
+    def fail_backend(_item):
+        raise RuntimeError("reader unavailable")
+
+    def fail_sampling(_item):
+        video.qwen_vision.smart_nframes({}, total_frames=1, video_fps=4.0)
+
+    monkeypatch.setattr(video.qwen_vision, "get_video_reader_backend", lambda: "decord")
+    monkeypatch.setattr(
+        video.qwen_vision,
+        "VIDEO_READER_BACKENDS",
+        {"decord": fail_backend, "torchvision": fail_sampling},
+    )
+
+    with pytest.raises(video.VideoDecodeError, match="Invalid media data") as caught:
+        video.load_video_path(path, decode_threads=16)
+
+    assert is_bad_request_error(caught.value)
 
 
 def test_extract_audio_from_path_decodes_resamples_and_downmixes(
