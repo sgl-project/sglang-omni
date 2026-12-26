@@ -5,6 +5,7 @@ import base64
 import json
 import unittest
 from array import array
+from collections.abc import Mapping
 from unittest.mock import AsyncMock, patch
 
 from gateway import front_hooks, server, sophon
@@ -122,7 +123,9 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
     def says(self) -> list[str]:
         return [e["text"] for e in self.sent if e["type"] == "sglang.say"]
 
-    async def call(self, call_id: str, name: str, arguments: dict) -> asyncio.Task:
+    async def call(
+        self, call_id: str, name: str, arguments: Mapping[str, object] | str
+    ) -> asyncio.Task:
         task = asyncio.create_task(
             self.hooks.on_call(
                 {
@@ -771,6 +774,61 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(reply, 2)
             self.assertTrue(self.results()["c1"]["output"].endswith(expected))
             self.assertEqual(self.says(), [expected])
+
+    async def test_a_delayed_call_cannot_start_work_in_a_new_voice_session(
+        self,
+    ) -> None:
+        """A tool call waiting on a browser used to run after its voice disconnected."""
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def wait_for_browser(event: Mapping[str, object]) -> None:
+            if event["type"] == "sophon_call":
+                entered.set()
+                await release.wait()
+            else:
+                pass
+
+        self.gateway.broadcast.side_effect = wait_for_browser
+        call = await self.call("old", "computer_task", {"instruction": "send email"})
+        await asyncio.wait_for(entered.wait(), 2)
+        self.lose_front()
+        new_front = AsyncMock()
+        await self.front_ready(new_front)
+        release.set()
+        await asyncio.wait_for(call, 2)
+        self.assertIsNone(self.gateway.task)
+        new_front.send.assert_not_awaited()
+        fresh = await self.call("new", "computer_task", {"instruction": "open mail"})
+        await asyncio.wait_for(fresh, 2)
+        self.assertEqual(self.gateway.task_text, "open mail")
+
+    async def test_a_lost_session_cannot_finish_a_held_approval(self) -> None:
+        """The previous voice could approve during silence on the new connection."""
+        prompt = asyncio.create_task(
+            self.gateway.ask_confirm({"action": "click", "label": "Send"})
+        )
+        self.addCleanup(prompt.cancel)
+        await asyncio.sleep(0)
+        await self.speak(chunks_of_silence=1)
+        call = await self.call("old", "answer_confirmation", {"approve": True})
+        self.assertFalse(call.done())
+        self.lose_front()
+        new_front = AsyncMock()
+        await self.front_ready(new_front)
+        for _ in range(5):
+            await self.gateway.on_mic(bytes(4096))
+        await asyncio.wait_for(call, 2)
+        self.assertFalse(prompt.done())
+        self.assertEqual(
+            {
+                json.loads(sent.args[0])["type"]
+                for sent in new_front.send.await_args_list
+            },
+            {"input_audio_buffer.append"},
+        )
+        self.gateway.pending_confirm.set_result(False)
+        self.assertFalse(await asyncio.wait_for(prompt, 2))
 
     async def test_a_lost_voice_session_drops_its_queued_speech(self) -> None:
         cleared: list[bool] = []
