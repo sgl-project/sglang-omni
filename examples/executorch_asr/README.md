@@ -6,7 +6,7 @@ The scripts need their own environment, because ExecuTorch 1.7 pins another PyTo
 
 ## Time it on your GPU
 
-You need an RTX 30, RTX 40, RTX 50, H100 or H200, an NVIDIA driver of version 580 or newer, a CPU with AVX2, and x86-64 Linux (glibc 2.34 or newer) or Windows. For another GPU or an ARM machine such as a DGX Spark, [export the programs](#export-the-programs) instead of downloading them. The commands are for Linux; [Windows](#windows) needs another to start with.
+You need an RTX 20, RTX 30, RTX 40, RTX 50, H100 or H200, an NVIDIA driver of version 580 or newer, a CPU with AVX2, and x86-64 Linux (glibc 2.34 or newer) or Windows. For another GPU or an ARM machine such as a DGX Spark, [export the programs](#export-the-programs) instead of downloading them. The commands are for Linux; [Windows](#windows) needs another to start with.
 
 ```bash
 cd examples/executorch_asr
@@ -113,7 +113,7 @@ Add `--moss` for MOSS-Transcribe-Diarize. It plays 28 clips, also 8 times faster
 
 ## Export the programs
 
-The downloaded programs hold code for several architectures, all tuned by timing kernels on an H100. An export on your own GPU times them there, so comparing both shows how much that matters. It takes about ten minutes, runs on Linux only and also needs `g++`, a CUDA toolkit (12.8 was used here) and, with the system's Python, its headers (`libpython3.12-dev` on Ubuntu):
+The downloaded programs hold code for several architectures, all tuned by timing kernels on an H100 or H200. An export on your own GPU times them there, so comparing both shows how much that matters. It takes about ten minutes, runs on Linux only and also needs `g++`, a CUDA toolkit (12.8 was used here) and, with the system's Python, its headers (`libpython3.12-dev` on Ubuntu):
 
 ```bash
 CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/qwen3-asr-0.6b
@@ -123,7 +123,7 @@ CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/qwen3-asr-0.6
 python replay.py exported/qwen3-asr-0.6b
 ```
 
-To export for a card that is not in the machine, add its architecture: `86` for RTX 30, `89` for RTX 40 or `120` for RTX 50. The kernels are then timed on the GPU that is there.
+To export for a card that is not in the machine, add its architecture: `75` for RTX 20, `86` for RTX 30, `89` for RTX 40 or `120` for RTX 50. The kernels are then timed on the GPU that is there. For RTX 20 it runs that card's code, which computes products in fp16, as its tensor cores lack bf16.
 
 ```bash
 CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/rtx30 --architecture 86

@@ -11,6 +11,7 @@ import re
 import shutil
 import struct
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import executorch.backends.cuda.quantize_op_dispatch  # noqa: F401  (sends quant
 import torch
 import torch._inductor.config as inductor_config
 import torch.nn as nn
+import triton.language as tl
 from draft import Draft, Exchange, Prefill, Round
 from executorch.backends.cuda.cuda_backend import CudaBackend
 from executorch.backends.cuda.cuda_partitioner import CudaPartitioner
@@ -49,6 +51,8 @@ from torch.export import Dim, ExportedProgram, export
 from torchao.quantization import IntxUnpackedToInt8Tensor
 from transformers import Qwen2TokenizerFast
 from triton import Config
+from triton.backends.nvidia.compiler import CUDABackend
+from triton.language.semantic import TritonSemantic
 
 # note (XXXXRT): a minute of audio, a dictionary of 500 terms and the transcript.
 CACHE_LENGTH = 6144
@@ -61,8 +65,18 @@ MAX_SHORT_ROWS = 227
 FIXED_ROWS = (128, 256)
 FIXED_OUTPUT_ROWS = 64
 FIXED_FRAMES = (240, 480, 920)
-# note (XXXXRT): a kernel on an RTX 30, 40 or 50 has 99 KiB of shared memory, less than on an H100.
-RTX_SHARED_MEMORY_BYTES = 101376
+# note (XXXXRT): the shared memory that a kernel has on RTX 20, 30, 40 and 50, less than on an H100.
+SHARED_MEMORY_BYTES = {"75": 65536, "86": 101376, "89": 101376, "120": 101376}
+# note (XXXXRT): the tensor core instruction of RTX 30, which RTX 20 does in two halves.
+WIDE_PRODUCT = re.compile(
+    r"mma\.sync\.aligned\.m16n8k16\.row\.col\.f32\.f16\.f16\.f32 (?P<result>\{[^}]*\}), "
+    r"\{(?P<left_1>[^,]+, [^,]+), (?P<left_2>[^,]+, [^}]+)\}, "
+    r"\{(?P<right_1>[^,]+), (?P<right_2>[^}]+)\}, (?P<sum>\{[^}]*\});"
+)
+HALF_PRODUCT = "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32"
+MAX_FLOAT16 = 65504.0
+
+IS_TIMED_HERE: ContextVar[bool] = ContextVar("IS_TIMED_HERE", default=False)
 
 
 @dataclass(kw_only=True)
@@ -166,19 +180,115 @@ def patch_long_prefill() -> None:
 
 def target_architecture(architecture: str) -> None:
     """Time kernels on this GPU, but package them for another architecture."""
-    os.environ["ET_CUDA_TARGET_SMEM_BYTES"] = str(RTX_SHARED_MEMORY_BYTES)
+    os.environ["ET_CUDA_TARGET_SMEM_BYTES"] = str(SHARED_MEMORY_BYTES[architecture])
     inductor_config.cuda.arch = architecture
+    is_rtx_20 = architecture == "75"
+    if is_rtx_20:
+        write_code_for_rtx_20()
     precompile = CachingAutotuner._precompile_config
 
-    def load_then_precompile(
+    def precompile_for_target(
         self: CachingAutotuner, config: Config, *, cc_override: str | int | None = None
     ) -> _KernelCompileResult:
         # note (XXXXRT): a kernel that a worker process compiled returns without its function, which compiling it again needs.
         if cc_override is not None:
             self._ensure_kernel_loaded()
+        elif is_rtx_20:
+            token = IS_TIMED_HERE.set(True)
+            try:
+                return precompile(self, config, cc_override=int(architecture))
+            finally:
+                IS_TIMED_HERE.reset(token)
         return precompile(self, config, cc_override=cc_override)
 
-    CachingAutotuner._precompile_config = load_then_precompile
+    CachingAutotuner._precompile_config = precompile_for_target
+
+
+def write_code_for_rtx_20() -> None:
+    """Make Triton use RTX 20's tensor cores, and assemble the code for this GPU while IS_TIMED_HERE.
+
+    Triton uses tensor cores from RTX 30 on. RTX 20 has them as well, but without bf16, without
+    asynchronous copies to shared memory, and with half of the inner dimension per instruction.
+    """
+    # note (XXXXRT): worker processes would compile without these changes.
+    inductor_config.compile_worker_mode = "thread"
+    major, minor = torch.cuda.get_device_capability()
+    parse_options, get_hash = CUDABackend.parse_options, CUDABackend.hash
+    make_ttgir, make_ptx = CUDABackend.make_ttgir, CUDABackend.make_ptx
+    make_cubin = CUDABackend.make_cubin
+    dot, cast, init_range = TritonSemantic.dot, TritonSemantic.cast, tl.range.__init__
+
+    def init_range_without_stages(
+        self: tl.range, *limits: object, num_stages: object = None, **options: object
+    ) -> None:
+        init_range(self, *limits, **options)
+
+    def make_ptx_in_halves(self: CUDABackend, *arguments: object) -> str:
+        return WIDE_PRODUCT.sub(split_product, make_ptx(self, *arguments))
+
+    def make_cubin_to_run(
+        self: CUDABackend, code: str, metadata: dict, options: object, capability: int
+    ) -> bytes:
+        if IS_TIMED_HERE.get():
+            capability = 10 * major + minor
+        return make_cubin(self, code, metadata, options, capability)
+
+    def cast_through_float32(
+        self: TritonSemantic, value: tl.tensor, dtype: tl.dtype, *rounding: str | None
+    ) -> tl.tensor:
+        # note (XXXXRT): Triton converts fp16 to bf16 with an instruction that RTX 20 does not have.
+        if value.type.scalar.is_fp16() and dtype.scalar.is_bf16():
+            value = cast(self, value, tl.float32)
+        return cast(self, value, dtype, *rounding)
+
+    def to_float16(self: TritonSemantic, value: tl.tensor) -> tl.tensor:
+        if not value.dtype.is_bf16():
+            return value
+        value = cast(self, value, tl.float32)
+        value = tl.clamp(value, -MAX_FLOAT16, MAX_FLOAT16, _semantic=self)
+        return cast(self, value, tl.float16)
+
+    def dot_in_float16(
+        self: TritonSemantic,
+        left: tl.tensor,
+        right: tl.tensor,
+        accumulator: tl.tensor | None,
+        input_precision: str | None,
+        *options: object,
+    ) -> tl.tensor:
+        # note (XXXXRT): "ieee" because TF32 needs an RTX 30 as well.
+        return dot(
+            self,
+            to_float16(self, left),
+            to_float16(self, right),
+            accumulator,
+            "ieee" if left.dtype.is_fp32() else input_precision,
+            *options,
+        )
+
+    tl.range.__init__ = init_range_without_stages
+    CUDABackend.parse_options = lambda self, options: parse_options(
+        self, {**options, "num_stages": 1}
+    )
+    # note (XXXXRT): this step chooses the tensor cores, and the later ones write the code for RTX 20.
+    CUDABackend.make_ttgir = staticmethod(
+        lambda code, metadata, options, capability: make_ttgir(
+            code, metadata, options, 80
+        )
+    )
+    CUDABackend.make_ptx = make_ptx_in_halves
+    CUDABackend.make_cubin = make_cubin_to_run
+    CUDABackend.hash = lambda self: f"{get_hash(self)}-{IS_TIMED_HERE.get()}"
+    TritonSemantic.cast = cast_through_float32
+    TritonSemantic.dot = dot_in_float16
+
+
+def split_product(product: re.Match) -> str:
+    result = product["result"]
+    return (
+        f"{HALF_PRODUCT} {result}, {{{product['left_1']}}}, {{{product['right_1']}}}, {product['sum']};\n"
+        f"{HALF_PRODUCT} {result}, {{{product['left_2']}}}, {{{product['right_2']}}}, {result};"
+    )
 
 
 def compile_for_other_machines(is_for_windows: bool) -> None:
@@ -318,8 +428,8 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument(
         "--architecture",
-        choices=("86", "89", "120"),
-        help="package for RTX 30 (86), RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
+        choices=sorted(SHARED_MEMORY_BYTES, key=int),
+        help="package for RTX 20 (75), RTX 30 (86), RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
     )
     parser.add_argument(
         "--windows",
