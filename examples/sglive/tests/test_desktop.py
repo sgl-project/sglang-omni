@@ -8327,6 +8327,67 @@ def test_small_change_is_noted_when_the_switch_renames_itself(
     assert "NO EFFECT" not in prompts[1]
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "cycle",
+        "counter",
+        "window",
+        "speech",
+        "different_click",
+        "requested",
+        "new_control",
+        "unchanged",
+    ],
+)
+def test_repeated_desktop_state_feedback(monkeypatch, desktop, case):
+    class Toggle(ButtonDesktop):
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            control = (await super().elements(target))[0]
+            control["state"] = (
+                str(len(self.actions)) if case == "new_control" else self.label
+            )
+            return [control]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            if case != "unchanged":
+                self.label = "On" if len(self.actions) % 2 else "Off"
+            if len(self.actions) == 2 and case == "window":
+                self.window += 1
+            if len(self.actions) == 4 and case == "counter":
+                self.label = "4"
+
+    page, prompts = Toggle(label="Off"), []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if case == "speech" and len(prompts) == 3:
+            self.may_act.clear()
+            self.may_act.set()
+        if len(prompts) > 4:
+            yield "done checked"
+        elif case == "different_click" and len(prompts) == 3:
+            yield "click Shift #1\n"
+        else:
+            yield "click #1\n"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    if case == "requested":
+        runner.click_count = (6, 1)
+    runner.may_act.set()
+    asyncio.run(runner.run("check the switch"))
+    if case != "unchanged":
+        assert len(page.actions) == 4
+    assert all("REPEATED STATE" not in text for text in prompts[:4])
+    assert any("REPEATED STATE" in text for text in prompts) is (case == "cycle")
+
+
 @pytest.mark.parametrize("listed", [True, False])
 def test_a_count_in_the_name_of_another_control_is_not_stuck(
     monkeypatch: pytest.MonkeyPatch, desktop: Desktop, listed: bool

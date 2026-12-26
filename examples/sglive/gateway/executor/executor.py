@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
 import os
 import time
+from collections import deque
 from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -312,6 +314,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
+        # Two rounds of two clicks need the initial screen and four results.
+        recent_states = deque(maxlen=5)
+        click_generation = self.may_act.generation
+        last_click = None
         action_id = 0
         last_screen_action_id = None
         last_screen_history_index: int | None = None
@@ -402,6 +408,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     if self.page.foreground() != fence:
                         repetitions = 0
+                        recent_states.clear()
                         continue
                     else:
                         pass
@@ -511,6 +518,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 # A refreshed accessibility table invalidates the screenshot, not the clicks already issued.
                 if fence != last_fence:
                     repetitions = 0
+                    recent_states.clear()
                 last_fence = fence
                 note = await self.screen_note(
                     sample,
@@ -525,6 +533,45 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and observed_wait_index == last_screen_history_index
                     ),
                 )
+                if (
+                    MACOS
+                    and self.click_count is None
+                    and not (review and review.proposal)
+                ):
+                    if (
+                        click_generation != self.may_act.generation
+                        or last_click is None
+                    ):
+                        recent_states.clear()
+                    else:
+                        pass
+                    click_generation = self.may_act.generation
+                    controls_seen = tuple(
+                        (
+                            item.get("role"),
+                            item.get("name"),
+                            item.get("state"),
+                            item.get("rect"),
+                        )
+                        for item in self.table
+                    )
+                    state = hashlib.sha256(shot).digest(), controls_seen
+                    recent_states.append((state, last_click))
+                    if len(recent_states) == recent_states.maxlen:
+                        states, clicks = zip(*recent_states)
+                        if (
+                            states[0] == states[2] == states[4]
+                            and states[1] == states[3] != states[0]
+                            and clicks[1:3] == clicks[3:5]
+                        ):
+                            note = "REPEATED STATE: the same two clicks returned to this screen twice. Check the request before clicking again."
+                        else:
+                            pass
+                    else:
+                        pass
+                else:
+                    recent_states.clear()
+                last_click = None
                 page_lines = await self.read_page_lines()
                 change = page_change(self.page_lines, page_lines)
                 self.page_lines = page_lines
@@ -1474,6 +1521,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
                                 line += SENT_NOTE
+                            if (
+                                MACOS
+                                and action["action"] == "click"
+                                and not action.get("disabled")
+                            ):
+                                last_click = (
+                                    action["x"],
+                                    action["y"],
+                                    action.get("modifiers"),
+                                )
+                            else:
+                                pass
                             if CLICK_SEQUENCE_HINT and action["action"] == "click":
                                 batch.append((action["x"], action["y"]))
                             if clicked and not DESKTOP:
@@ -1725,6 +1784,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and last_screen_result.endswith("   ok")
                     else None
                 )
+                if last_screen_action_id is None:
+                    last_click = None
+                else:
+                    pass
                 if review is not None and review.proposal:
                     # The next step captures a fresh full frame and controls. The discarded plan never enters history.
                     await self.may_act.wait()
