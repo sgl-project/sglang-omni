@@ -156,13 +156,29 @@ func (s *Session) handle(p *process, m incoming) {
 
 // take adds an event to the Snapshot.
 func (s *Session) take(e event) {
-	now := s.Snapshot()
+	// Snapshot clones the full turn history. Only inspect slices under
+	// the lock here, then use the scalar fields for routing and budget.
+	s.mu.Lock()
+	now := s.snap
 	if now.State == Stopped || now.State == Stopping {
+		s.mu.Unlock()
 		return
 	}
-	data, own := e.Event.Data, e.SessionID == now.ID
+	own := e.SessionID == now.ID
 	if !own && e.SessionID != "" && !slices.Contains(now.Agents, e.SessionID) {
-		s.update(func(now *Snapshot) { now.Agents = append(now.Agents, e.SessionID) })
+		s.snap.Agents = append(s.snap.Agents, e.SessionID)
+		s.touch()
+	}
+	s.mu.Unlock()
+
+	data := e.Event.Data
+	// DSH can start another turn for a background job or accept more
+	// user input before settling. Earlier progress cannot answer it.
+	if own {
+		switch e.Event.Type {
+		case "turn/start", "user/message", "tool/call":
+			s.answer = ""
+		}
 	}
 	switch e.Event.Type {
 	case "turn/start":
@@ -246,12 +262,21 @@ func (s *Session) take(e event) {
 func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
 		s.recordUsageLocked(now, sessionID, tokens)
+		// A root text response can be the final answer. Let turn/end confirm
+		// completion. The SDK guard blocks further calls immediately.
+		if s.exhausted(*now) && (sessionID != now.ID || text == "" || now.State == Asking) {
+			s.limitLocked(now)
+		}
 		now.Retrying = false
+		if sessionID == now.ID {
+			s.answer = ""
+		}
 		switch {
 		case sessionID != now.ID || text == "":
 		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
 			// The "ok" that goOn asks for: the user did not.
 		default:
+			s.answer = text
 			now.Said = append(now.Said, Said{text, time.Now(), s.owed})
 			s.owed = false
 		}
@@ -272,9 +297,15 @@ func (s *Session) used(sessionID, id, tool, input string, own bool) {
 	if own {
 		s.idle = false
 	}
+	step := Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()}
+	if tool == "voxt_browser" || tool == "voxt_computer" {
+		var args struct{ Action string }
+		step.Passive = json.Unmarshal([]byte(input), &args) == nil &&
+			(args.Action == "read" || tool == "voxt_browser" && args.Action == "open")
+	}
 	s.update(func(now *Snapshot) {
 		now.Retrying = false
-		now.Steps = append(now.Steps, Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
+		now.Steps = append(now.Steps, step)
 	})
 }
 

@@ -188,7 +188,7 @@ func (a *agent) next() {
 	a.turns++
 	a.event("turn/start", map[string]any{})
 	a.event("user/message", message(text))
-	words, _, _ := strings.Cut(text, "\n\nIf this takes")
+	words, _, _ := strings.Cut(text, "\n\nVoxt task guidance.")
 	words = words[strings.LastIndex("\n\n"+words, "\n\n"):] // without what goes before them
 	first, rest, _ := strings.Cut(strings.TrimSpace(words), " ")
 	switch {
@@ -336,6 +336,11 @@ func (a *agent) serve(l net.Listener) {
 			_ = json.NewDecoder(c).Decode(&m)
 			a.mu.Lock()
 			defer a.mu.Unlock()
+			if m.Method == "steer" && quoted(m.Text) == "lose acknowledgement" {
+				a.heard = append(a.heard, m.Text)
+				a.end("completed", 0)
+				return // accepted, then disconnected before replying
+			}
 			if a.deaf {
 				return
 			}

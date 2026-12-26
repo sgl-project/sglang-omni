@@ -87,6 +87,7 @@ const (
 	ReasonBackup   Reason = "backup"   // the task folder could not be backed up
 	ReasonPath     Reason = "path"     // refused an ambiguous file target
 	ReasonVersion  Reason = "version"  // refused an edit because the original could not be saved
+	ReasonFollowUp Reason = "followup" // the runtime may have accepted the words
 	ReasonStop     Reason = "stop"     // some processes may still be running
 	ReasonBusy     Reason = "busy"     // DeepSeek cannot answer now
 	ReasonBudget   Reason = "budget"   // a turn hit the model usage guard
@@ -162,8 +163,24 @@ type Step struct {
 	Input     string // all of its arguments, as JSON
 	Done      bool
 	Failed    bool
+	Passive   bool `json:",omitempty"` // read/open, retained when history drops Input
 	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
 	Started   time.Time
+}
+
+// NeedsReview guards both automatic continuation and the Resume button.
+// A click can take effect before its reply arrives. Older checkpoints
+// without action metadata cannot prove that a screen step was passive.
+func (s Snapshot) NeedsReview() bool {
+	if s.Reason == ReasonFollowUp {
+		return true
+	}
+	for _, step := range s.Steps {
+		if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") && !step.Passive {
+			return true
+		}
+	}
+	return false
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission

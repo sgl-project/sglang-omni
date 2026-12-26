@@ -16,10 +16,15 @@ const maxUnmeteredResponses = 25
 type turnUsage struct {
 	reads                 map[string][]observation
 	lastTokens, unmetered int
+	deniedActions         int
 }
 
 func (u *turnUsage) reserveExceeded(now Snapshot) bool {
-	return u.lastTokens > 0 && u.lastTokens > turnTokenBudget-now.TurnTokens
+	return u.exhausted(now) || u.lastTokens > turnTokenBudget-now.TurnTokens
+}
+
+func (u *turnUsage) exhausted(now Snapshot) bool {
+	return now.TurnTokens >= turnTokenBudget || u.unmetered >= maxUnmeteredResponses
 }
 
 func (s *Session) limitLocked(now *Snapshot) {
@@ -41,9 +46,6 @@ func (s *Session) recordUsageLocked(now *Snapshot, sessionID string, tokens int)
 		s.lastTokens = tokens
 	} else {
 		s.unmetered++
-	}
-	if now.TurnTokens >= turnTokenBudget || s.unmetered >= maxUnmeteredResponses {
-		s.limitLocked(now)
 	}
 }
 
@@ -81,6 +83,13 @@ type observation struct {
 // Ignore changing descriptions. Only a read or an explicit failure provides
 // evidence of no progress. A successful click by itself proves neither.
 func (s *Session) repeatedRead(step Step, text string) bool {
+	// A refusal closes both tools for this turn. Changing the URL or
+	// switching apps cannot make a later attempt succeed.
+	if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") &&
+		(step.Denied || s.deniedActions > 0 && step.Failed) {
+		s.deniedActions++
+		return s.deniedActions >= 3
+	}
 	// An inspector guessing parameters produces a different error each
 	// time. Count failed attempts together until a tool makes progress.
 	if step.Tool == "cordis_inspect" && step.Failed {
@@ -102,10 +111,12 @@ func (s *Session) repeatedRead(step Step, text string) bool {
 	}
 	fields := []string{step.Tool, args.Action}
 	if args.Action == "read" {
-		// Fragments and unused control fields can change on identical reads.
+		// Compare the page path and the actual result. Query parameters,
+		// fragments and unused control fields may change on identical reads.
 		// The result hash still distinguishes different views of a web app.
 		if step.Tool == "voxt_browser" {
 			address, _, _ := strings.Cut(args.URL, "#")
+			address, _, _ = strings.Cut(address, "?")
 			fields = append(fields, address)
 		} else {
 			fields = append(fields, args.App)
@@ -132,7 +143,7 @@ func (s *Session) observe(sessionID string, current observation, unchanged bool)
 			current.result = prev.result
 		}
 	}
-	const maxPeriod = 3
+	const maxPeriod = 8
 	if len(history) == 3*maxPeriod {
 		history = history[1:]
 	}

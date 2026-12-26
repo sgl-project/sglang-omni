@@ -64,11 +64,11 @@ export function protect(ctx, roots, cwd, pluginDir) {
   // Only direct, absolute invocations of a single installed tool qualify.
   // Never make the containing directory or a symlink target readable.
   const home = realpathSync.native(homedir());
-  const toolDirs = [resolve(home, 'bin'), resolve(home, '.local/bin')];
+  const toolDir = /^(?:bin|\.local\/bin|\.cargo\/bin|go\/bin|\.nvm\/versions\/node\/v[0-9]+\.[0-9]+\.[0-9]+\/bin|\.pyenv\/versions\/[0-9]+\.[0-9]+\.[0-9]+\/bin)$/;
   function executable(command) {
     if (typeof command !== 'string' || !/^\/[\w./+-]+(?: +[\w./+=:@-]+)*$/.test(command)) return;
     const path = command.split(' ', 1)[0];
-    if (!toolDirs.includes(dirname(path)) || inside(path)) return;
+    if (!toolDir.test(relative(home, dirname(path))) || inside(path)) return;
     try {
       if (checkPath(path) !== path) return;
       const info = lstatSync(path, { bigint: true });
@@ -236,9 +236,8 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-// Remember only prompts attested by the host during this process. A user
-// quoting our instructions, a different backup setting, or history restored
-// from another process must not be mistaken for a redundant host suffix.
+// Strip only previously attested host instructions. A browser choice or
+// backup policy from a prior turn must not compete with the current one.
 export function promptHistory() {
   let current;
   const known = new Map();
@@ -246,42 +245,55 @@ export function promptHistory() {
     if (current && current.sessionId !== sessionId) known.clear();
     current = { sessionId, digest: description?.digest, suffixBytes: description?.suffixBytes };
   }
+  // Project once into the model input. Keep the SDK replay transcript intact.
   function project(request) {
-    if (!current?.digest || request.sessionId !== current.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
     const { messages } = request;
-    let projected, suffix;
+    if (!request.sessionId || request.purpose || !Array.isArray(messages)) return request;
+    let projected;
+    function replace(index, text) {
+      const original = messages[index];
+      const block = Object.freeze({ ...original.content[0], text });
+      projected ??= messages.slice();
+      projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+    }
+    const start = stripInstructions(request, replace) ??
+      messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+    compactReads(messages, start, replace);
+    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+  }
+  function stripInstructions({ sessionId, messages }, replace) {
+    if (!current?.digest || sessionId !== current.sessionId) return;
+    // Steering adds user messages within a running turn. Only the attested
+    // host prompt starts a new turn and ages out previous tool results.
+    let start;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
           m.content[0]?.type !== 'text' || typeof m.content[0].text !== 'string') continue;
-      if (suffix && known.get(m.id)?.suffixBytes !== current.suffixBytes) continue;
+      // Identical consecutive prompts have the same digest but distinct IDs.
+      if (start === undefined && !current.id && known.has(m.id)) break;
+      const host = start === undefined ? current : known.get(m.id);
+      if (!host || host.id && host.id !== m.id) continue;
       const { text } = m.content[0];
-      const digest = createHash('sha256').update(text).digest('hex');
-      if (!suffix) {
-        if (digest !== current.digest) return request;
-        const bytes = Buffer.from(text);
-        if (bytes.length <= current.suffixBytes) return request;
-        suffix = bytes.subarray(-current.suffixBytes).toString();
-        if (!suffix.startsWith('\n\n')) return request;
+      if (createHash('sha256').update(text).digest('hex') !== host.digest) continue;
+      const bytes = Buffer.from(text);
+      const end = bytes.length - host.suffixBytes;
+      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return;
+      if (start === undefined) {
+        start = i;
+        current.id = m.id;
         known.set(m.id, current);
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
       }
-      if (known.get(m.id)?.digest !== digest || !text.endsWith(suffix)) continue;
-      const block = Object.freeze({ ...m.content[0], text: text.slice(0, -suffix.length) });
-      projected ??= messages.slice();
-      projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
+      replace(i, bytes.toString('utf8', 0, end));
     }
-    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+    return start;
   }
   return { begin, project };
 }
 
-// Project only the final model input. The SDK freezes the request used for
-// replay. Never edit its messages, tools, call IDs or persisted transcript.
-export function compactReads(request) {
-  if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
-  const { messages } = request;
+function compactReads(messages, current, replace) {
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
@@ -297,43 +309,44 @@ export function compactReads(request) {
     calls.delete(message.toolCallId);
     if (!call || message.isError !== false || message.content.length !== 1 ||
         message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
-    if (call.name !== 'read' && call.name !== 'voxt_browser') continue;
+    const { text } = message.content[0];
+    if (text.length < 512) continue;
+    if (call.name === 'bash' && index < current) {
+      reads.push({ index, text, kind: 'command output' });
+      continue;
+    }
+    const app = call.name === 'voxt_computer';
+    if (!app && call.name !== 'read' && call.name !== 'voxt_browser') continue;
     let args;
     try { args = JSON.parse(call.arguments); } catch { continue; }
     const browser = call.name === 'voxt_browser';
-    if (browser && args?.action !== 'read') continue;
-    const target = browser ? args.url : args?.file_path;
+    if ((app || browser) && args?.action !== 'read') continue;
+    const target = app ? args.app : browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
-    const text = message.content[0].text;
-    if (text.length >= 512) reads.push({ index, browser, target, text });
+    reads.push({ index, app, browser, target, text });
   }
-  let projected, pages = 0, files = 0;
-  function replace(index, replacement) {
-    const original = messages[index];
-    const block = Object.freeze({ ...original.content[0], text: replacement });
-    projected ??= messages.slice();
-    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
-  }
-  // Keep recent reads from completed turns within a shared UTF-8 budget.
+  let apps = 0, pages = 0, files = 0;
+  // Keep recent large text blocks from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results under the turn limit.
-  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
   let remaining = 48 * 1024;
   const seen = new Map();
   for (let i = reads.length - 1; i >= 0; i--) {
-    const { index, browser, target, text } = reads[i];
+    const { index, app, browser, target, text, kind } = reads[i];
     if (index < current) {
       const size = Buffer.byteLength(text);
       if (size > remaining) {
-        replace(index, '[Earlier read omitted to limit context. Read again if needed.]');
+        replace(index, kind ? '[Earlier ' + kind + ' omitted to limit context.]' :
+          '[Earlier read omitted to limit context. Read again if needed.]');
         continue;
       }
       remaining -= size;
     }
-    const key = JSON.stringify([browser, target, text]);
+    if (kind) continue;
+    const key = JSON.stringify([app, browser, target, text]);
     const later = seen.get(key);
     if (later === undefined) seen.set(key, index);
     // File reads must not age out the current page's live controls.
-    if ((browser ? ++pages : ++files) <= 2) continue;
+    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) continue;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
@@ -350,7 +363,6 @@ export function compactReads(request) {
     if (!replacement || replacement.length >= text.length) continue;
     replace(index, replacement);
   }
-  return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
 }
 
 // A tool can run before the SDK delivers assistant/message to Go. Close
@@ -398,11 +410,19 @@ export function guardUsage(ctx) {
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
+  const turn = {};
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
     const project = llm.forAdapter.bind(llm);
-    llm.forAdapter = (...args) => compactReads(history.project(project(...args)));
+    llm.forAdapter = (...args) => {
+      const request = history.project(project(...args));
+      // The tools still enforce refusal at dispatch, even for queued calls.
+      // Stop advertising them to the model until the next user turn.
+      if (!turn.stopped || !Array.isArray(request.tools)) return request;
+      const tools = request.tools.filter(t => t.name !== 'voxt_browser' && t.name !== 'voxt_computer');
+      return Object.freeze({ ...request, tools: Object.freeze(tools) });
+    };
   });
   let endBrowser;
   // One SDK process per conversation. Restrict the actual registry before
@@ -412,12 +432,12 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     release?.();
     release = undefined;
     if (mode === 'normal') return;
-    const allow = [mode === 'browser' ? 'voxt_browser' : 'read'];
+    const allow = [turn.app ? 'voxt_computer' : 'voxt_browser', 'read', 'write', 'edit', 'glob', 'grep', 'ask_user_question'];
     release = agent.ctx.tools.restrict({ allow });
   }
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels, turn);
     } catch {
       console.error('Optional computer tool unavailable');
     }
@@ -494,10 +514,12 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   const answer = async ({ method, sessionId, text }) => {
     if (method === 'toolset') {
       const request = JSON.parse(text);
-      if (!['browser', 'read', 'normal'].includes(request.mode)) return { ok: false };
-      history.begin(sessionId, request.mode === 'normal' ? request : null);
+      if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
+      history.begin(sessionId, request);
       resetUsage();
       mode = request.mode;
+      turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
+      turn.stopped = false;
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
       return { ok: true };

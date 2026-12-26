@@ -88,7 +88,7 @@ func TestSGLiveClicksHere(t *testing.T) {
 				if len(card.Asks) != 1 || card.Asks[0].Command != tc.ask {
 					t.Fatalf("asks %+v", card.Asks)
 				}
-				if err := item.run.SayWithBackup("yes", "", ""); !errors.Is(err, errSGLiveConfirming) {
+				if err := item.run.SayWithBackup("yes", "", "", ""); !errors.Is(err, errSGLiveConfirming) {
 					t.Fatalf("words during the question: %v", err)
 				}
 				a.replyTask(item.id, card.Asks[0].ID, tc.yes)

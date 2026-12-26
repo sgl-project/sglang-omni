@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { compactReads, promptHistory } from './index.mjs';
+import { promptHistory } from './index.mjs';
+
+const { project: compactReads } = promptHistory();
 
 const doc = 'Read fixture. '.repeat(100);
 function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') {
@@ -66,7 +68,7 @@ test('keep other files, writes, errors, mixed media, unmatched calls and tiny re
   assert.equal(compactReads(request), request);
 });
 
-test('remove only attested, matching host suffixes from previous turns of this session', () => {
+test('remove only attested host suffixes, including superseded instructions, from previous turns of this session', () => {
   const history = promptHistory();
   const suffix = '\n\nHost formatting rules. 备份开启。';
   const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
@@ -86,7 +88,8 @@ test('remove only attested, matching host suffixes from previous turns of this s
   const result = submit(messages, suffix);
   assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
   assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
-  assert.deepEqual(result.messages.slice(1), messages.slice(1));
+  assert.equal(result.messages[1].content[0].text, '换个设置');
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
   const changed = user('one', 'changed' + suffix);
   assert.equal(submit([changed, last], suffix).messages[0], changed);
   assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
@@ -122,4 +125,71 @@ test('limit earlier file and page results by UTF-8 bytes while keeping the curre
     }
   });
   assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
+});
+
+test('bound old command output but preserve replies without changing tool calls or current work', () => {
+  const large = '文'.repeat(16385);
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: large }] };
+  const reply = { role: 'assistant', content: [{ type: 'text', text: large }] };
+  const command = id => read(id, large, { command: 'git log' }, 'bash');
+  const failed = command('failed');
+  failed[1].isError = true;
+  const messages = [user, ...command('old'), reply, ...failed, user, ...command('live'), reply];
+  const original = structuredClone(messages);
+  const { messages: projected } = compactReads({ sessionId: 'root', messages });
+  assert.deepEqual(messages, original);
+  assert.match(projected[2].content[0].text, /command output omitted/);
+  assert.equal(projected[2].toolCallId, 'old');
+  assert.equal(projected[3], reply);
+  messages.forEach((msg, i) => {
+    if (i !== 2) assert.equal(projected[i], msg);
+  });
+});
+
+test('app reads share the follow-up budget and only identical trees of the same app collapse', () => {
+  const tree = (id, app, text = doc) => read(id, text, { app, action: 'read' }, 'voxt_computer');
+  const messages = [
+    ...tree('a', 'com.apple.Safari'), ...tree('b', 'org.mozilla.firefox'),
+    ...tree('c', 'com.apple.Safari'), ...tree('d', 'com.apple.Safari', doc + 'changed'),
+  ];
+  const result = compactReads({ messages, sessionId: 'root' });
+  assert.match(result.messages[1].content[0].text, /Identical read omitted/);
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
+  const followup = { role: 'user', source: { kind: 'user' }, content: [] };
+  const large = tree('large', 'com.apple.Safari', doc.repeat(40));
+  const next = compactReads({ messages: [...large, followup, ...messages], sessionId: 'root' });
+  assert.match(next.messages[1].content[0].text, /Earlier read omitted/);
+  assert.equal(next.messages.at(-1), messages.at(-1));
+});
+
+test('steering keeps active reads and does not restore old browser instructions', () => {
+  const history = promptHistory();
+  const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
+  const request = messages => history.project({ sessionId: 'main', messages });
+  function begin(id, words, suffix) {
+    const text = words + suffix;
+    const digest = createHash('sha256').update(text).digest('hex');
+    history.begin('main', { digest, suffixBytes: Buffer.byteLength(suffix) });
+    return user(id, text);
+  }
+  const first = begin('one', 'Read Safari', '\n\nUse only Safari');
+  request([first]);
+  const second = begin('two', 'Read report', '\n\nUse only Firefox');
+  const messages = [first, second, ...read('report', '文'.repeat(16385))];
+  request(messages);
+  const steer = user('three', 'Also give me a summary');
+  const active = request([...messages, steer]).messages;
+  assert.equal(active[0].content[0].text, 'Read Safari');
+  assert.deepEqual(active.slice(1), [...messages.slice(1), steer]);
+  // An identical request starts a new turn. Its predecessor may still
+  // be the last visible host message while the SDK appends the new one.
+  const next = begin('four', 'Read report', '\n\nUse only Firefox');
+  const pending = request([...messages, steer]).messages;
+  assert.equal(pending[0], first);
+  assert.match(pending[3].content[0].text.slice(0, 64), /Earlier read omitted/);
+  const done = request([...messages, steer, next]).messages;
+  assert.match(done[3].content[0].text.slice(0, 64), /Earlier read omitted/);
+  assert.equal(done[4], steer);
+  assert.equal(done[1].content[0].text, 'Read report');
+  assert.equal(done[5], next);
 });

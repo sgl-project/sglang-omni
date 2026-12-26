@@ -40,6 +40,8 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "allow", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
 		{name: "limit", tokens: 100000, calls: 1},
+		{name: "final-at-limit", tokens: 100000, calls: 1},
+		{name: "final-over-limit", tokens: 101000, calls: 1},
 		{name: "reserve", tokens: 52000, calls: 1},
 		{name: "unmetered", calls: 25},
 		{name: "read-allow", tokens: 110, calls: 2, outsideRead: true},
@@ -185,11 +187,15 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
-					count := bytes.Count(b, []byte("These standing instructions are not part of my request"))
+					count := bytes.Count(b, []byte("Voxt task guidance."))
 					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
 					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
 						t.Error("incorrect prompt history")
 					}
+					streamDispatchFixture(w, n, "", nil, tc.tokens)
+					return
+				}
+				if strings.HasPrefix(tc.name, "final-") {
 					streamDispatchFixture(w, n, "", nil, tc.tokens)
 					return
 				}
@@ -283,7 +289,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			s.Close()
-			if tc.calls == 2 || tc.name == "long-history" {
+			if tc.calls == 2 || tc.name == "long-history" || strings.HasPrefix(tc.name, "final-") {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
 				}
@@ -332,4 +338,146 @@ func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args map[s
 		chunk(object{"choices": []object{}, "usage": object{"prompt_tokens": tokens - 10, "completion_tokens": 10, "total_tokens": tokens}})
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// Inspect the SDK registry and deny before any real app can be contacted.
+func TestSignedHarnessBrowserRoute(t *testing.T) {
+	if os.Getenv("VOXTNEW_TEST_SIGNED_HARNESS") != "1" {
+		t.Skip("requires the signed desktop runtime")
+	}
+	bin, err := FindRuntime("/Applications")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "/tmp")
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		t.Setenv(key, "")
+	}
+	work, sdk := filepath.Join(home, "work"), filepath.Join(home, "sdk")
+	for _, dir := range []string{work, sdk} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source, report := filepath.Join(work, "a.md"), filepath.Join(work, "b.md")
+	if err := os.WriteFile(source, []byte("fixture conclusion 934"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(calls.Add(1))
+		var req struct {
+			Tools    []struct{ Function struct{ Name string } }
+			Messages json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		if n >= 4 && bytes.Contains(req.Messages, []byte("com.apple.Safari for browsing")) ||
+			n == 7 && bytes.Contains(req.Messages, []byte("org.mozilla.firefox for browsing")) {
+			t.Error("previous browser instructions leaked into the next turn")
+		}
+		want := "voxt_computer"
+		if n == 7 {
+			want = "voxt_browser"
+		}
+		got := map[string]bool{}
+		for _, tool := range req.Tools {
+			got[tool.Function.Name] = true
+		}
+		if n == 11 {
+			if len(got) != 7 || !got["voxt_computer"] || !bytes.Contains(req.Messages, []byte("org.mozilla.firefox for browsing")) || bytes.Contains(req.Messages, []byte("unreplayed.example")) {
+				t.Error("resume lost the Firefox restriction or replayed the request")
+			}
+			streamDispatchFixture(w, n, "", nil, 110)
+			return
+		}
+		// A file task after three restricted turns must regain the SDK tools.
+		if n >= 8 {
+			if !got["bash"] || !got["read"] || !got["write"] || bytes.Contains(req.Messages, []byte("Use only voxt_browser")) {
+				t.Error("previous browser restriction carried into file task")
+			}
+			switch n {
+			case 8:
+				streamDispatchFixture(w, n, "read", map[string]string{"file_path": source}, 110)
+			case 9:
+				if !bytes.Contains(req.Messages, []byte("fixture conclusion 934")) {
+					t.Error("missing source text")
+				}
+				streamDispatchFixture(w, n, "write", map[string]string{"file_path": report, "content": "fixture conclusion 934"}, 110)
+			default:
+				streamDispatchFixture(w, n, "", nil, 110)
+			}
+			return
+		}
+		// Keep issuing the disallowed call once to verify dispatch also
+		// rejects a stale selection after the tool disappears.
+		denied := n <= 6 && n%3 != 1
+		if got[want] == denied {
+			t.Errorf("request %d: tool %s visibility after refusal", n, want)
+		}
+		delete(got, want)
+		if len(got) != 6 || !got["grep"] || !got["glob"] || !got["read"] || !got["write"] || !got["edit"] || !got["ask_user_question"] {
+			t.Errorf("request %d: tools %+v", n, req.Tools)
+		}
+		if n <= 6 && n%3 != 0 {
+			app := "com.apple.Safari"
+			if n > 3 {
+				app = "org.mozilla.firefox"
+			}
+			streamDispatchFixture(w, n, want, map[string]string{"app": app, "action": "read", "description": "Check inbox"}, 110)
+		} else {
+			streamDispatchFixture(w, n, "", nil, 110)
+		}
+	}))
+	defer server.Close()
+	s := New(Config{Dir: work, Home: sdk, Approve: true, Bare: true, Computer: true, Command: []string{bin}, Verify: VerifyDesktop, BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"}})
+	defer s.Close()
+	deadline := time.After(75 * time.Second)
+	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件，保存到 report.md", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail", "读取 a.md 并把结论写到 b.md"} {
+		say(t, s, words)
+		denied := false
+		for {
+			now := s.Snapshot()
+			if now.State == Asking && len(now.Asks) > 0 {
+				if denied || i >= 2 || now.Asks[0].Step.Tool != "voxt_computer" {
+					t.Fatalf("unexpected approval on turn %d", i)
+				}
+				if err := s.Allow(now.Asks[0].ID, false); err != nil {
+					t.Fatal(err)
+				}
+				denied = true
+			} else if rested(now) {
+				if now.State != Waiting || now.Result != "done" || denied != (i < 2) {
+					t.Fatalf("turn %d: %s %s denied=%v calls=%d steps=%+v", i, now.State, now.Reason, denied, calls.Load(), now.Steps)
+				}
+				break
+			}
+			select {
+			case <-s.Changes():
+			case <-deadline:
+				t.Fatalf("timed out after %d calls", calls.Load())
+			}
+		}
+	}
+	if data, err := os.ReadFile(report); err != nil || string(data) != "fixture conclusion 934" {
+		t.Fatalf("unexpected report %q (%v)", data, err)
+	}
+	const continuation = "Go on from where you stopped."
+	if err := s.SayWithBackup(continuation, "", "", "Use Firefox to open https://unreplayed.example/"); err != nil {
+		t.Fatal(err)
+	}
+	now := until(t, s, "resumed", rested)
+	if now.State != Waiting || now.Result != "done" || len(now.Words) != 1 || now.Words[0] != continuation {
+		t.Fatalf("resume: %+v", now)
+	}
+	if calls.Load() != 11 {
+		t.Fatal(calls.Load())
+	}
 }

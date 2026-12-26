@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestTaskRecovery(t *testing.T) {
 		t.Fatalf("restored: %+v", s)
 	}
 	view := buildTaskViewState(i18n.CurrentTranslator(), b.taskInput(restored, time.Now()))
-	if view.Status != "Result unconfirmed" || view.Lead != "Updated the report." || view.CanInsert || !view.CanContinue || view.Running || view.Note == "" {
+	if view.Status != "Result unconfirmed" || view.Progress != "Last update · Updated the report." || view.Give != "" || s.Result != "" || view.CanInsert || !view.CanContinue || view.Running || view.Note == "" {
 		t.Fatalf("card: %+v", view)
 	}
 	b.continueTask(item.id)
@@ -108,6 +109,32 @@ func TestTaskRecoveryBeforeFirstStep(t *testing.T) {
 	}
 	if (savedTask{State: harness.Stopped}).item().snap.State != harness.Stopped {
 		t.Error("lost a confirmed stop")
+	}
+}
+
+func TestTaskRecoveryAfterSubmission(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "send the report")
+	for _, snap := range []harness.Snapshot{
+		{State: harness.Failed, Reason: harness.ReasonFollowUp},
+		{State: harness.Stopped, Steps: []harness.Step{{Tool: "voxt_browser", Done: true}}},
+		{State: harness.Failed, Reason: harness.ReasonNetwork, Steps: []harness.Step{{Tool: "voxt_computer", Failed: true}}},
+		{State: taskInterrupted, Steps: []harness.Step{{Tool: "voxt_browser"}}},
+	} {
+		snap.ID, snap.Words = "session", []string{"send the report"}
+		change(a, item, func(now *harness.Snapshot) { *now = snap })
+		view := cardOf(item.snap)
+		if view.CanContinue || view.Note == "" || view.Problem != nil && view.Problem.Action == taskFixContinue {
+			t.Fatalf("unsafe retry for %+v", snap)
+		}
+		a.continueTask(item.id) // a stale click cannot act, either
+		if len(*runs) != 1 || len((*runs)[0].said) != 1 {
+			t.Fatal("resubmitted an action without new instructions")
+		}
+	}
+	item.snap.Steps[0].Passive = true
+	if saved := item.saved(time.Now()).item(); !cardOf(saved.snap).CanContinue {
+		t.Fatal("a screen read prevented resume after restart")
 	}
 }
 
@@ -165,5 +192,114 @@ func TestTaskRecoveryWhileHistoryIsCleared(t *testing.T) {
 	}
 	if a.task("old") != nil {
 		t.Fatal("an outstanding read brought back cleared history")
+	}
+}
+
+func TestTaskProgressIsNotAnAnswer(t *testing.T) {
+	for _, state := range []harness.State{harness.Stopped, harness.Failed, harness.Waiting} {
+		item := taskItem{snap: harness.Snapshot{
+			State: state, StoppedProcesses: state == harness.Stopped, Words: []string{"check"},
+			Steps: []harness.Step{{Tool: "read", Detail: "note.txt", Done: true}},
+			Said:  []harness.Said{{Text: "Checking the file"}},
+		}}
+		saved := item.saved(time.Now())
+		if saved.Message != "" || saved.Progress == "" {
+			t.Fatalf("checkpoint: %+v", saved)
+		}
+		for _, snap := range []harness.Snapshot{item.snap, saved.item().snap} {
+			v := buildTaskViewState(i18n.CurrentTranslator(), taskStateInput{Snapshot: snap, CanInsert: true})
+			if state == harness.Stopped && v.Note == "" {
+				t.Fatal("missing process status")
+			}
+			if v.Give != "" || v.CanInsert || v.Progress != "Last update · Checking the file" || v.Step == "" || snap.Result != "" {
+				t.Fatalf("card: %+v", v)
+			}
+		}
+	}
+	old := savedTask{State: harness.Stopped, Message: "Working"}.item()
+	if old.snap.Result != "" || len(old.snap.Said) != 1 {
+		t.Fatal("legacy progress treated as a result")
+	}
+}
+
+func TestTaskResumeFromStoppedCard(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.prefs.Features.TaskComputer = true
+	const request = "Use Firefox to review notes"
+	item := send(t, a, tt, request)
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Reason, s.Ended = harness.Stopped, harness.ReasonBudget, time.Now()
+		s.Said = []harness.Said{{Text: "Reviewing notes"}}
+	})
+	panel := openListedTask(t, a, tt, item)
+	if hasExact(panel, "Copy") || !has(panel, "Last update") {
+		t.Fatal(panel.Texts())
+	}
+	click(t, panel, "Resume task")
+	frames(panel)
+	if len(*runs) != 1 || len((*runs)[0].said) != 2 {
+		t.Fatal("resume did not reuse the stopped conversation")
+	}
+	want := harness.ResumeFrom(request)
+	if run := (*runs)[0]; run.resume != want || strings.Contains(run.said[1].words, request) {
+		t.Fatal("resume lost the browser restriction or replayed the action")
+	}
+	// Steering is visible after a crash, but it did not choose the browser.
+	a.tasks.to, a.tasksUI.draft = item.id, "Only titles"
+	a.sendTask()
+	frames(panel)
+	data, err := json.Marshal(item.saved(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved savedTask
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := saved.item()
+	if !slices.Equal(restored.snap.Words, []string{"Only titles"}) {
+		t.Fatal(restored.snap.Words)
+	}
+	a.tasks.items = []*taskItem{restored}
+	a.continueTask(restored.id)
+	if len(*runs) != 2 || (*runs)[1].resume != want {
+		t.Fatal("second resume lost the browser restriction")
+	}
+	answer(a, restored, "Done")
+	const next = "Use Safari to review orders"
+	a.tasks.to, a.tasksUI.draft = restored.id, next
+	a.sendTask()
+	change(a, restored, func(s *harness.Snapshot) {
+		s.State, s.Ended = harness.Stopped, time.Now()
+		s.Said = []harness.Said{{Text: "Reviewing orders"}}
+	})
+	a.continueTask(restored.id)
+	if (*runs)[1].resume != harness.ResumeFrom(next) {
+		t.Fatal("new turn kept the previous browser restriction")
+	}
+}
+
+func TestTaskResumeRechecksBrowser(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	a, _, runs := newTasksApp(t)
+	if err := os.MkdirAll(a.tasksDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		words              string
+		enabled, extension bool
+		hint               string
+	}{
+		{"Check Gmail in Safari", false, false, "Turn on"},
+		{"用我的 Chrome 看看订单", true, false, "Isolated Chrome"},
+		{"Read my Chrome tabs", true, true, "bridge unavailable"},
+	} {
+		a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension = tc.enabled, tc.extension
+		s := savedTask{ID: "task", Session: "s1", Dir: a.tasksDir(), Words: []string{tc.words}, State: harness.Working}
+		a.tasks.items = []*taskItem{s.item()}
+		a.continueTask(s.ID)
+		if len(*runs) != 0 || a.tasks.problem == nil || !strings.Contains(a.tasks.problem.Text, tc.hint) {
+			t.Fatalf("%s: resumed without a usable route, runs %d, problem %+v", tc.words, len(*runs), a.tasks.problem)
+		}
 	}
 }

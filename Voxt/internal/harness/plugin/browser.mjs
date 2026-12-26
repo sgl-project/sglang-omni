@@ -1,3 +1,4 @@
+import { approval } from './approval.mjs';
 import { compose, loginURL, mailLogin, verifyRead } from './browser-page.mjs';
 import { connectPipe } from './browser-pipe.mjs';
 import { markTask } from './marker.mjs';
@@ -326,14 +327,13 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
     return { run, close, preview, resume, verify };
 }
 
-export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels) {
+export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
     const extension = labels?.extension === 'true';
-    if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser();
+    if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser(() => {
+        turn.stopped = true;
+    });
     let lifetime = new AbortController();
-    let loginBlocked = false, extensionStopped = false;
-    const refusedPages = new Set();
-    let browser, closing, lastRead,
-        busy = false;
+    let browser, closing, lastRead;
     const dispose = () => {
         lastRead = undefined;
         if (browser) closing = browser.close();
@@ -341,9 +341,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
         return closing;
     };
     const close = () => {
-        loginBlocked = false;
-        extensionStopped = false;
-        refusedPages.clear();
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
         return dispose();
@@ -369,10 +366,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
             },
             output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             async execute(args, exec) {
-                if (!exec.agent || exec.agent.session.header.parentSession || !exec.callId || busy)
+                if (!exec.agent || exec.agent.session.header.parentSession || !exec.callId || turn.busy)
                     throw Error('Browser requires one foreground task action at a time');
+                if (turn.app || turn.stopped) throw Error('Browser action unavailable. Wait for a new user request.');
                 if (extension && !['open', 'read'].includes(args.action)) throw Error('Chrome extension is read-only.');
-                if (loginBlocked) throw Error('Mailbox sign-in stopped. Wait for a new user request.');
                 const url = new URL(args.url);
                 if (
                     !['https:', 'http:'].includes(url.protocol) ||
@@ -385,8 +382,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     throw Error('Read the page first and identify a labeled control');
                 if (args.action === 'fill' && !args.value?.trim()) throw Error('Missing field text');
                 if (!extension && !browser && args.action !== 'open') throw Error('Open the task browser first');
-                const pageKey = !extension && (args.action === 'open' || args.action === 'read') && args.action + ' ' + url.href;
-                if (pageKey && refusedPages.has(pageKey)) throw Error('Browser action declined. Wait for a new user request.');
                 const signal = AbortSignal.any([exec.signal, lifetime.signal]);
                 const check = () => signal.throwIfAborted();
                 const start = async (visible) => {
@@ -401,39 +396,17 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         throw error;
                     }
                 };
-                busy = true;
+                turn.busy = true;
                 exec.signal.addEventListener('abort', close, { once: true });
                 try {
                     check();
-                    const approve = async (reason) => {
-                        check();
-                        let cancel;
-                        const interrupted = new Promise((_, reject) => {
-                            cancel = () => reject(signal.reason);
-                            signal.addEventListener('abort', cancel, { once: true });
-                        });
-                        const request = () => ctx.waterfall(
-                            scopeTarget(exec.agent, exec.agent),
-                            'approval/request',
-                            {
-                                agent: exec.agent,
-                                signal,
-                                toolName: 'voxt_browser',
-                                callId: exec.callId,
-                                reason,
-                            },
-                            () => Promise.resolve('unavailable'),
-                        );
-                        let decision;
+                    const request = approval(ctx, scopeTarget, exec, signal, 'voxt_browser');
+                    const approve = async reason => {
                         try {
-                            decision = await Promise.race([request(), interrupted]);
-                        } finally {
-                            signal.removeEventListener('abort', cancel);
-                        }
-                        check();
-                        if (decision !== 'allowed-once') {
-                            if (pageKey) refusedPages.add(pageKey);
-                            throw Error('Browser action declined. Stop here.');
+                            if (!(await request(reason))) throw Error('Browser action declined. Stop here.');
+                        } catch (error) {
+                            if (!signal.aborted) turn.stopped = true;
+                            throw error;
                         }
                     };
                     let review;
@@ -455,21 +428,21 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                     const proof = args.action === 'read' ? await browser?.verify?.(url, signal) : undefined;
                     if (extension) {
-                        if (extensionStopped) throw Error('Chrome task stopped. Wait for a new user request.');
                         if (browser) browser.check(args);
                         else (await import('./browser-extension.mjs')).checkAction(args);
                         check();
-                        extensionStopped = true;
                     }
                     await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
                         proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
                     check();
+                    // Do not repeat a failed launch or reopen the extension popup.
+                    if (extension || !browser) turn.stopped = true;
                     if (!browser) await start(false);
                     try {
                         const result = await browser.run(args, signal, review, proof);
                         check();
                         if (!result?.login) {
-                            extensionStopped = false;
+                            turn.stopped = false;
                             if (args.action !== 'read') return result;
                             lastRead = { url: url.href, result };
                             if (previous?.url === url.href && previous.result === result)
@@ -479,7 +452,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (!mailbox || new URL(result.login).origin !== url.origin) throw Error('Unexpected mailbox login.');
                         // Do not let the model repeat a failed sign-in or keep
                         // asking to resume. Only the host can start another turn.
-                        loginBlocked = true;
+                        turn.stopped = true;
                         await dispose();
                         await approve('voxt-mail-login');
                         await start(true);
@@ -496,7 +469,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                                 clearTimeout(timer);
                             }
                             if (!mailbox) throw Error('Mailbox not found. Stop and ask the user to sign in.');
-                            loginBlocked = false;
+                            turn.stopped = false;
                             const current = new URL(mailbox);
                             if (
                                 current.search ||
@@ -519,11 +492,11 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                 } catch (error) {
                     // The model must not reopen the popup after either side refuses.
-                    if (extensionStopped && !signal.aborted) await dispose();
+                    if (extension && turn.stopped && !signal.aborted) await dispose();
                     throw error;
                 } finally {
                     exec.signal.removeEventListener('abort', close);
-                    busy = false;
+                    turn.busy = false;
                 }
             },
         }),

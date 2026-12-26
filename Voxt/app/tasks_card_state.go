@@ -172,10 +172,13 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Lead = taskText(s.Result) // where it got to
 		switch s.Reason {
 		case harness.ReasonBudget:
-			task.Note = translator.T("Stopped to limit model usage. Continue to start a new token budget for this task.")
+			task.Note = translator.T("Usage limit reached. Resume with a new budget.")
 		case harness.ReasonRepeated:
 			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
 		}
+	}
+	if s.State == harness.Stopped && s.StoppedProcesses {
+		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Background processes started this turn also stopped."))
 	}
 	if s.State == taskInterrupted {
 		if s.ID == "" {
@@ -191,6 +194,10 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
+	if (s.State == harness.Failed || s.State == harness.Stopped || s.State == taskInterrupted) && s.NeedsReview() {
+		in.NoRepeat = true
+		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Check what already happened and give new instructions to avoid submitting twice."))
+	}
 	if in.NoRepeat {
 		task.CanContinue = false
 		if task.Problem != nil && task.Problem.Action == taskFixContinue {
@@ -256,7 +263,7 @@ func taskStatus(translator *i18n.Translator, s harness.Snapshot) (text, tone str
 		return translator.T("Failed"), toneFail
 	}
 	if s.Result == "" {
-		return translator.T("Done"), toneWait // it did its work and said nothing
+		return translator.T("No final reply"), toneWait
 	}
 	return translator.T("Result ready"), toneWait
 }
@@ -367,6 +374,14 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	} else if s.State == harness.Working && (previous.Tool == "write" || previous.Tool == "edit") && (previous.Failed || retry > 0) {
 		task.Step = task.Details[len(task.Details)-1]
 	}
+	if !task.Running && !taskGives(s) {
+		if n := len(task.Details); n > 0 {
+			task.Step = translator.T("Last step · %s", task.Details[n-1])
+		}
+		if n := len(s.Said); n > 0 && s.Result == "" {
+			task.Progress = translator.T("Last update · %s", taskText(s.Said[n-1].Text))
+		}
+	}
 	if len(task.Details) == 0 && len(task.Todos) == 0 && s.TurnTokens == 0 {
 		return
 	}
@@ -419,6 +434,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		return problem
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
+	case harness.ReasonFollowUp:
+		return fix(translator.T("Voxt could not confirm whether the task received your follow-up."), "", "")
 	case harness.ReasonStop:
 		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:
@@ -461,6 +478,9 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 func taskRowLine(task taskViewState) string {
 	if task.Problem != nil {
 		return task.Problem.Text
+	}
+	if task.Tone == toneStop && task.Note != "" && task.Lead == "" {
+		return task.Note
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(task.Lead+"\n"+task.Give), "\n")
 	switch line = strings.TrimLeft(line, "#*>`- "); {
