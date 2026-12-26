@@ -279,7 +279,9 @@ OFFERS_JS = (
 
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
-SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
+SUBMITS = (
+    "button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]"
+)
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
 )
