@@ -763,6 +763,17 @@ def test_rank_endpoint_dispatches_concurrent_kv_copies_and_aborts_once() -> None
     asyncio.run(run())
 
 
+def test_kv_cleanup_forgets_the_oldest_requests_first() -> None:
+    """A request cancelled just before the 10,001st cancellation could still be transferred, because the ids to drop were picked at random."""
+    source = engine("source", PagedRelay())
+    for index in range(10001):
+        source.cleanup(f"req-{index}")
+
+    assert list(source.aborted_kv_requests) == [
+        f"req-{index}" for index in range(5001, 10001)
+    ]
+
+
 def test_kv_cleanup_aborts_reserved_destination() -> None:
     relay = PagedRelay()
     destination = engine("destination", relay)

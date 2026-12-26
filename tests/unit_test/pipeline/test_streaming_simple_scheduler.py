@@ -228,6 +228,17 @@ def test_streaming_simple_scheduler_abort_clears_all_stream_state() -> None:
     assert "req" in scheduler.aborted_request_ids
 
 
+def test_streaming_simple_scheduler_forgets_the_oldest_aborts_first() -> None:
+    """The vocoder went on decoding a request cancelled just before the 10,001st cancellation, because the ids to drop were picked at random."""
+    scheduler = StreamingSchedulerUnderTest()
+    for index in range(10001):
+        scheduler.abort(f"req-{index}")
+
+    assert list(scheduler.aborted_request_ids) == [
+        f"req-{index}" for index in range(5001, 10001)
+    ]
+
+
 def test_streaming_simple_scheduler_keeps_queued_control_message_out_of_batch() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
