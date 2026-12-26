@@ -348,11 +348,33 @@ def deserialize_direct_cuda_ipc_payload(
     )
 
 
+def small_scalar_metadata(metadata: dict[str, object]) -> bool:
+    """Upper-bound the inline size for flat metadata, counting repeated values in full."""
+    size = 0
+    for key, value in metadata.items():
+        if type(key) is str and type(value) in (str, int, bool, float, type(None)):
+            size += len(pickle.dumps(key)) + len(pickle.dumps(value))
+        else:
+            return False
+        if size > _DIRECT_CUDA_IPC_STREAM_INLINE_BYTES_LIMIT:
+            return False
+        else:
+            pass
+    return True
+
+
 def serialize_direct_cuda_ipc_stream_chunk(
     data: object,
     metadata: dict[str, object] | None,
 ) -> DirectCudaIpcStreamChunkRef:
-    if not should_use_direct_cuda_ipc_stream_chunk(data, metadata):
+    # note (BBuf): A single CUDA tensor and flat scalar metadata need no recursive tensor search or metadata conversion.
+    flat = (
+        isinstance(data, torch.Tensor)
+        and data.is_cuda
+        and type(metadata) is dict
+        and small_scalar_metadata(metadata)
+    )
+    if not flat and not should_use_direct_cuda_ipc_stream_chunk(data, metadata):
         raise ValueError("same-GPU CUDA stream chunk is not direct-IPC eligible")
     else:
         pass
@@ -362,7 +384,9 @@ def serialize_direct_cuda_ipc_stream_chunk(
         "tensor_bytes": ipc_pickle(data),
     }
     if metadata is not None:
-        ref["metadata"] = serialize_direct_ipc_metadata_value(metadata)
+        ref["metadata"] = (
+            metadata.copy() if flat else serialize_direct_ipc_metadata_value(metadata)
+        )
     else:
         pass
     return ref
@@ -1033,7 +1057,7 @@ def ipc_pickle(obj: object) -> bytes:
     else:
         pass
     buf = io.BytesIO()
-    ForkingPickler(buf, 2).dump(obj)
+    ForkingPickler(buf, pickle.HIGHEST_PROTOCOL).dump(obj)
     return buf.getvalue()
 
 
