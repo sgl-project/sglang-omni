@@ -3390,8 +3390,9 @@ def test_a_match_only_model_only_leaves_undecided_is_asked_beside_views_json(
         if "pending_findings" in row["views"]["model_only"]
     } == {q["sample_id"]: {q["finding_id"]: "undecided"} for q in questions}
     assert (
-        "2 findings of model_only still wait for a person (2 undecided matches); "
-        "views.json counts them per case under pending_adjudication, "
+        "2 findings on the cases model_only scores still wait for a person (2 "
+        "undecided matches); views.json counts them per case under "
+        "pending_adjudication, "
         f"{QUESTIONS} asks about each of them"
     ) in (scored[2] / "views.md").read_text(encoding="utf-8")
     assert (asked(scored[0]), asked(scored[1])) == ([], [])

@@ -1397,11 +1397,12 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
     assert held_out.pending_adjudication == dict.fromkeys(nothing, 1) | {"undecided": 2}
     assert figure(views.figures, "legacy", "held_out").pending_adjudication == {}
     assert (
-        "9 findings of model_only still wait for a person (2 undecided matches, 1 "
-        "undecided matches a confirmed group merged away, 1 stale decisions, 1 "
-        "decisions on a retired label, 1 stale verdicts, 1 matches the rule credits "
-        "that rescore asks about, 1 findings the view leaves out that rescore asks "
-        "about, 1 stale verdicts on findings the view leaves out)"
+        "9 findings on the cases model_only scores still wait for a person (2 "
+        "undecided matches, 1 undecided matches a confirmed group merged away, 1 "
+        "stale decisions, 1 decisions on a retired label, 1 stale verdicts, 1 "
+        "matches the rule credits that rescore asks about, 1 findings the view "
+        "leaves out that rescore asks about, 1 stale verdicts on findings the view "
+        "leaves out)"
     ) in render_views(views)
     # A run with nothing pending writes views.json without the record.
     quiet = score_views([cases[-1]], run, THRESHOLDS, EVIDENCE_V2)

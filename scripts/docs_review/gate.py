@@ -278,7 +278,7 @@ class GateReport(BaseModel):
     paired_pull_request_count: int
     labeled_defect_count: int
     undecided_count: int
-    # Findings on the paired cases that still wait for a person, in the baseline runs and in the candidate runs; any one leaves the result to a person.
+    # Findings on the paired cases that still wait for a person, summed over the baseline runs and over the candidate runs: a finding waiting in several runs counts once in each. Any one leaves the result to a person.
     pending_adjudication: dict[Literal["baseline", "candidate"], int]
     caught_defects: MetricChange
     false_positives: MetricChange

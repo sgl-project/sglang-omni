@@ -28,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as stale there. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as target_invalid there. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -1516,7 +1516,8 @@ def render_views(result: ViewsResult) -> str:
             "audit_stale_judgement": "stale verdicts on findings the view leaves out",
         }
         lines.append(
-            f"{sum(pending.values())} findings of model_only still wait for a person ("
+            f"{sum(pending.values())} findings on the cases model_only scores still "
+            "wait for a person ("
             + ", ".join(
                 f"{count} {described[kind]}" for kind, count in pending.items() if count
             )

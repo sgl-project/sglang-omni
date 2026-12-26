@@ -1025,8 +1025,8 @@ def run_views_command(parsed: argparse.Namespace) -> int:
             encoding="utf-8",
         )
         print(
-            f"{len(result.model_only_questions)} findings of model_only need a "
-            f"person, in {MODEL_ONLY_QUESTIONS}"
+            f"{len(result.model_only_questions)} findings on the cases model_only "
+            f"scores need a person, in {MODEL_ONLY_QUESTIONS}"
         )
     else:
         # Questions left from an earlier scoring into this directory no longer apply.
