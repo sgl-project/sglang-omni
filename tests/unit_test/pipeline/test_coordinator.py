@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import weakref
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -968,6 +969,40 @@ def test_coordinator_stream_fail_pending_requests_cancels_future(
         assert not any(
             "never retrieved" in str(ctx.get("message", "")) for ctx in handler_contexts
         )
+
+    asyncio.run(run())
+
+
+def test_idle_coordinator_releases_delivered_audio() -> None:
+    """A completed request's audio stayed alive until the next stage event arrived."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="vocoder"
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("vocoder", "inproc://vocoder")
+        await coordinator.start()
+        completion_loop = asyncio.create_task(coordinator.run_completion_loop())
+        try:
+            submission = asyncio.create_task(coordinator.submit("req-1", "hello"))
+            await asyncio.sleep(0)
+            audio = memoryview(b"pcm")
+            reference = weakref.ref(audio)
+            control_plane.events.put_nowait(
+                CompleteMessage("req-1", "vocoder", True, result={"audio_data": audio})
+            )
+            result = await asyncio.wait_for(submission, timeout=1)
+            assert result == {"audio_data": b"pcm"}
+            del audio, result, submission
+            await asyncio.sleep(0)
+            assert not completion_loop.done()
+            assert reference() is None
+        finally:
+            completion_loop.cancel()
+            await completion_loop
+            await coordinator.stop()
 
     asyncio.run(run())
 
