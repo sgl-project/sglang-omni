@@ -377,8 +377,13 @@ def main() -> int:
                     if args.require_sign:
                         print(msg, file=sys.stderr)
                         return 1
-                    print(msg)
-                    return 0
+                    # Developers and CI builders are not always signed into iCloud.
+                    # Keep the app bundle usable in that case: the bundle audit accepts
+                    # a readable local fallback, while --require-sign above still
+                    # refuses to produce a distribution build without Apple signatures.
+                    shutil.copy2(raw_path, signed_path)
+                    print(msg + "; wrote an unsigned local fallback")
+                    continue
                 header = tmp_signed_path.read_bytes()[:4]
                 if header != b"AEA1":
                     msg = f"[generate-shortcuts] invalid signed header for {tid}.{lang}: {header!r}"
