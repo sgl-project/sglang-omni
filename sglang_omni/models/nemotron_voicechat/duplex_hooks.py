@@ -12,6 +12,7 @@ import torch
 from sglang_omni.models.nemotron_voicechat.code2wav_stream import (
     DECODE_WINDOW_FRAMES,
     TAIL_HOLDBACK_SAMPLES,
+    decode_window_frames,
 )
 from sglang_omni.models.nemotron_voicechat.codec import RVQVAEDecoder
 from sglang_omni.models.nemotron_voicechat.conformer import (
@@ -185,6 +186,7 @@ class CodecHooks(SessionHooks):
     ) -> None:
         self.decoder, self.device = decoder, device
         self.capture_graph = capture_graph
+        self.window_frames = decode_window_frames(decoder, device, new_frames=1)
         self.states: dict[SessionIdentity, CodecState] = {}
         self.decode_graph: ReplayableGraph | None = None
         self.decode_input: torch.Tensor | None = None
@@ -236,7 +238,7 @@ class CodecHooks(SessionHooks):
         if codes is not None:
             state.code_frames.append(codes.reshape(-1).to(self.device))
             state.frame_count += 1
-            state.code_frames = state.code_frames[-DECODE_WINDOW_FRAMES:]
+            state.code_frames = state.code_frames[-self.window_frames :]
         else:
             pass
         eos = bool(model_output.get("eos"))
