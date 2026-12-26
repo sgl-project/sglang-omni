@@ -624,6 +624,7 @@ public enum LocalInstall {
                     return nil
                 }
                 guard let current = loaded, still() else { return nil }
+                current.models.clearCompletedTurnMark()
                 generation += 1
                 suppressAsyncLetGo = true
                 (loaded, rejected, cleanup, standaloneCleanup) = (nil, nil, .out, nil)
@@ -834,8 +835,13 @@ public enum LocalInstall {
                 do {
                     let c = models.takesTurns ? nil : try LocalModels.cleanup(folder.appendingPathComponent(choice.folder), vocab: folder.appendingPathComponent(choice.vocab).path)
                     if models.takesTurns {
-                        guard try models.prepare(folder.appendingPathComponent(choice.folder), cancelled: { !lock.withLock(current) }) else {
-                            ended = "4B load dropped: ended after a newer state"; return
+                        let cleanupURL = folder.appendingPathComponent(choice.folder)
+                        if ModelLoad.isCompiled(choice) && LocalInstall.unfinishedLoads(mark: mark) == 0 {
+                            models.armTurnFolder(cleanupURL)
+                        } else {
+                            guard try models.prepare(cleanupURL, cancelled: { !lock.withLock(current) }) else {
+                                ended = "4B load dropped: ended after a newer state"; return
+                            }
                         }
                     }
                     // a load a newer state superseded leaves that state's backoff as it is

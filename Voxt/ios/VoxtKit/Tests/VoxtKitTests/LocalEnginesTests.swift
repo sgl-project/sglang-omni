@@ -1032,6 +1032,97 @@ struct NegatedChangeTests {
         #expect(calls.all.last == "unload", "replaced models never load the 1.7B again")
     }
 
+    @Test func compiledTakesTurnsArmsTurnFolderWithoutSwappingASR() async throws {
+        let fm = FileManager.default
+        let folder = scratchDirectory()
+        let records = scratchDirectory()
+        let savedRecords = ModelLoad.records
+        ModelLoad.records = records
+        defer {
+            ModelLoad.records = savedRecords
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: folder)
+            try? fm.removeItem(at: records)
+        }
+        // Build minimal valid coreai-08b package shape (passes LocalInstall.check without real weights).
+        let modelDir = folder.appendingPathComponent(LocalCleanupChoice.qwen35_08B.folder, isDirectory: true)
+        try fm.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try Data([0]).write(to: modelDir.appendingPathComponent("embed.q8"))
+        try Data([0]).write(to: modelDir.appendingPathComponent("vocab.gguf"))
+        for pkg in ["head.aimodel", "chunk_L0-1.aimodel"] {
+            let d = modelDir.appendingPathComponent(pkg, isDirectory: true)
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            for f in ["main.hash", "main.mlirb", "metadata.json"] {
+                try Data("{}".utf8).write(to: d.appendingPathComponent(f))
+            }
+        }
+        // Mark qwen3.5-0.8B as already compiled under current OS install, with zero prior crash marks.
+        try Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(
+            to: records.appendingPathComponent(LocalCleanupChoice.qwen35_08B.rawValue),
+            options: .atomic
+        )
+        #expect(ModelLoad.isCompiled(LocalCleanupChoice.qwen35_08B))
+        #expect(LocalInstall.unfinishedLoads(folder, .qwen35_08B) == 0)
+
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let models = try cache.models(
+            folder: folder,
+            cleanup: true,
+            .qwen35_08B,
+            .qwen3_17B,
+            takesTurns: true,
+            unloadsAfterUse: true
+        )
+        for _ in 0..<200 where LocalEngines.readiness.cleanup == .loading {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(LocalEngines.readiness.cleanup == .ready, "expected ready without dummy prepare swap, got \(LocalEngines.readiness.cleanup)")
+        #expect(models.cleans, "turnFolder must be armed immediately for compiled takesTurns model")
+        #expect(calls.all == ["load"], "already-compiled takesTurns must not unload/reload ASR for a dummy prepare")
+    }
+
+    @Test func onDemandTakeEndedClearsActiveTurnMarkWithoutReloadingRecognition() async throws {
+        let fm = FileManager.default
+        let dir = scratchDirectory()
+        defer { try? fm.removeItem(at: dir) }
+        let mark = LocalInstall.loadMark(dir, .qwen35_08B)
+        try "1".write(to: mark, atomically: true, encoding: .utf8)
+
+        let calls = OutsideCalls()
+        let models = try LocalModels(outside: calls.recognition, vocab: "/nowhere", takesTurns: true, unloadsAfterUse: true, mark: mark)
+        models.recordTurnCleanupAttachedForTesting()
+        models.takeEnded()
+        try await models.run {}
+
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 0, "completed on-demand turn must clear load mark")
+        #expect(LocalInstall.killedLoads(dir, .qwen35_08B) == nil)
+        #expect(calls.all == ["load"], "on-demand takeEnded must not reload recognition")
+    }
+
+    @Test func onDemandTakeEndedPreservesPriorCrashMarkWhenTurnDidNotRun() async throws {
+        let fm = FileManager.default
+        let dir = scratchDirectory()
+        defer {
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: dir)
+        }
+        let mark = LocalInstall.loadMark(dir, .qwen35_08B)
+        try "1".write(to: mark, atomically: true, encoding: .utf8)
+
+        let calls = OutsideCalls()
+        let cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let models = try cache.models(folder: dir, cleanup: false, .qwen35_08B, .qwen3_17B, takesTurns: true, unloadsAfterUse: true)
+        models.takeEnded()
+        try await models.run {}
+
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 1, "prior crash mark must survive takeEnded when no turn ran")
+        #expect(cache.unloadIdle { true })
+        #expect(LocalInstall.unfinishedLoads(dir, .qwen35_08B) == 1, "prior crash mark must survive idle unload when no turn ran")
+        #expect(calls.all == ["load", "unload"])
+    }
+
     /// On a real clean-up model: the 1.7B is let go before the clean-up loads and is back after the take; staying
     /// together it is never let go.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
