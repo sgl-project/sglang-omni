@@ -121,6 +121,21 @@ index-echo-s2st = [
     "pyopenjtalk==0.4.1",
 ]
 
+chatterbox = [
+    "chatterbox-tts==0.1.7",
+    "conformer==0.3.2",
+    "resemble-perth==1.0.1",
+    "pykakasi==2.3.0",
+    "jaconv",
+    "deprecated",
+    "spacy-pkuseg==1.0.2",
+    "srsly",
+    "s3tokenizer==0.3.0",
+    "onnx2torch==1.5.15",
+    "onnx==1.24.0",
+    "setuptools<81",  # Note: resemble-perth 1.0.1 imports pkg_resources.
+]
+
 fun-cosyvoice3 = [
     "onnx>=1.18.0",
     "conformer==0.3.2",

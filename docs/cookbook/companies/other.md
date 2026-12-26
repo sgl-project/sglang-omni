@@ -8,6 +8,7 @@ maxdepth: 1
 titlesonly: true
 ---
 
+../chatterbox.md
 ../ellsa2.md
 ../irodori_tts.md
 ../miburi.md
