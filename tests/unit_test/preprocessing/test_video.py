@@ -89,26 +89,34 @@ def test_extract_audio_from_path_decodes_resamples_and_downmixes(
     assert np.max(np.abs(audio)) > 0.01
 
 
+@pytest.fixture
+def mono_audio_stream() -> SimpleNamespace:
+    return SimpleNamespace(
+        type="audio",
+        index=2,
+        codec_context=SimpleNamespace(
+            name="aac", extradata=None, sample_rate=16000, layout=av.AudioLayout("mono")
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     ("error", "bad_request"),
     [
         (video.av.error.InvalidDataError(1094995529, "broken stream"), True),
         (video.av.error.EOFError(541478725, "broken stream"), True),
         (RuntimeError("broken stream"), False),
+        (av.error.NotImplementedError(38, "broken stream"), False),
         (MemoryError("broken stream"), False),
         (PermissionError("broken stream"), False),
     ],
 )
 @pytest.mark.parametrize("stage", ["open", "decode"])
 def test_extract_audio_from_path_surfaces_decode_failure(
-    monkeypatch, error, bad_request, stage
+    monkeypatch, error, bad_request, stage, mono_audio_stream
 ) -> None:
     class Container:
-        def __init__(self) -> None:
-            self.audio_stream = SimpleNamespace(
-                type="audio", index=2, rate=16000, layout=av.AudioLayout("mono")
-            )
-            self.streams = [SimpleNamespace(type="video", index=0), self.audio_stream]
+        streams = [SimpleNamespace(type="video", index=0), mono_audio_stream]
 
         def __enter__(self):
             return self
@@ -117,7 +125,7 @@ def test_extract_audio_from_path_surfaces_decode_failure(
             return None
 
         def decode(self, stream):
-            assert stream is self.audio_stream
+            assert stream is mono_audio_stream
             raise error
 
     def open_media(_path):
@@ -162,11 +170,11 @@ def test_invalid_embedded_aac_is_a_bad_request(tmp_path: Path) -> None:
     assert is_bad_request_error(caught.value)
 
 
-def test_extract_audio_from_path_rejects_empty_audio_stream(monkeypatch) -> None:
+def test_extract_audio_from_path_rejects_empty_audio_stream(
+    monkeypatch, mono_audio_stream
+) -> None:
     class Container:
-        streams = [
-            SimpleNamespace(type="audio", rate=16000, layout=av.AudioLayout("mono"))
-        ]
+        streams = [mono_audio_stream]
 
         def __enter__(self):
             return self
