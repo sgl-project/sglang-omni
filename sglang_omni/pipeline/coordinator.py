@@ -1396,6 +1396,8 @@ class Coordinator(SessionGraphRunner):
                     self.handle_admin_result(msg.result)
                 else:
                     await self.handle_completion(msg)
+                # note (shichangs): The next receive may block indefinitely with the previous audio still in scope.
+                del msg
         except asyncio.CancelledError:
             logger.info("Coordinator completion loop cancelled")
         except Exception as e:
