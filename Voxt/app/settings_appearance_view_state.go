@@ -27,14 +27,14 @@ type settingsAppearanceViewState struct {
 }
 
 // themeOrder is settings.Themes in the picker's order.
-var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeTransparent}
+var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
-		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Translucent")},
+		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
 		ThemeValues:  slices.Clone(themeOrder),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
 		ScaleValues:  slices.Clone(settings.Scales),

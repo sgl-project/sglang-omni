@@ -16,19 +16,33 @@ var defaultLightTokens = makeTokens(false, brand{
 	ink: ui.Hex("#007E68"), live: ui.Hex("#12B896"), soft: ui.RGBA(0, 126, 104, .13),
 })
 
-var defaultDarkTokens = makeTokens(true, brand{
+var defaultDarkBrand = brand{
 	accent: ui.Hex("#2BCFAC"), hover: ui.Hex("#3ADCB9"), pressed: ui.Hex("#24B898"), on: ui.Hex("#03201A"),
 	ink: ui.Hex("#5DF0CE"), live: ui.Hex("#5DF0CE"), soft: ui.RGBA(43, 207, 172, .18),
-})
+}
+
+var defaultDarkTokens = makeTokens(true, defaultDarkBrand)
+var blackDarkTokens = makeTokensMode(true, defaultDarkBrand, true)
 
 func paletteTokens(hex string, dark bool) *tokens {
+	return paletteTokensMode(hex, dark, false)
+}
+
+// paletteTokensMode also draws the optional neutral pure-black dark theme.
+// Its accent still follows the existing colour picker; only the neutral
+// surfaces and ink change.
+func paletteTokensMode(hex string, dark, black bool) *tokens {
+	black = black && dark
 	if hex == "" || hex == defaultPalette {
+		if black {
+			return blackDarkTokens
+		}
 		if dark {
 			return defaultDarkTokens
 		}
 		return defaultLightTokens
 	}
-	return makeTokens(dark, customBrand(customAccent(hex, dark), dark))
+	return makeTokensMode(dark, customBrand(customAccent(hex, dark), dark), black)
 }
 
 // customAccent is the user's colour toned to serve as the green does: dark

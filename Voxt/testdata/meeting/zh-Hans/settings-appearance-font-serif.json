@@ -138,12 +138,14 @@
         "自动",
         "浅色",
         "深色",
+        "纯黑",
         "半透明"
       ],
       "theme_values": [
         "system",
         "light",
         "dark",
+        "black",
         "transparent"
       ],
       "scale": 1,
