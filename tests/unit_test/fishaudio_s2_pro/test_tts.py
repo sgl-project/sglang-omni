@@ -979,3 +979,12 @@ def test_fish_async_stable_rows_keep_device_state_and_reordered_rows_resync() ->
     assert runner.model.prev_token_count[:2].tolist() == [4, 4]
     assert runner.model.step_count[:2].tolist() == [7, 6]
     assert runner.lookahead_eligible(batch)
+
+
+def test_request_data_asks_the_scheduler_to_enforce_limits() -> None:
+    """Without this flag validate_input_length never runs for this model."""
+    from sglang_omni.models.fishaudio_s2_pro.request_builders import (
+        S2ProSGLangRequestData,
+    )
+
+    assert S2ProSGLangRequestData().enforce_request_limits is True

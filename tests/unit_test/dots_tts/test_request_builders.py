@@ -133,3 +133,10 @@ def test_concatenated_latents_are_ready_before_serialization(
         actual = data.state.generated_latents.cpu()
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_request_data_asks_the_scheduler_to_enforce_limits() -> None:
+    """Without this flag validate_input_length never runs for this model."""
+    from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
+
+    assert DotsTTSSGLangRequestData().enforce_request_limits is True
