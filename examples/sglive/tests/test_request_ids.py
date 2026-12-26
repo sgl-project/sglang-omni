@@ -1179,6 +1179,54 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
 
 
 @pytest.mark.parametrize("spoken", [False, True])
+def test_ignored_remarks_do_not_repeat_the_resume_question(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spoken: bool
+) -> None:
+    """Each side remark used to display and speak the open resume question again."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            gateway.tts = AsyncMock()
+            socket.send(text("work", "original"))
+            await until(lambda: socket.of("task"))
+            socket.send(text("fail", "change"))
+            await until(lambda: "change" in socket.ended())
+            (question,) = socket.of("assistant_message")
+            assert question["kind"] == "question"
+            session.steps.release()
+
+            judge = AsyncMock(return_value="ignore")
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+            gateway.connect_early = AsyncMock()
+            remarks = ("thanks", "lunch was good", "nice weather", "see you later")
+            for i, remark in enumerate(remarks, start=1):
+                if spoken:
+                    gateway.transcribe = AsyncMock(return_value=remark)
+                    await microphone_utterance(gateway)
+                else:
+                    socket.send(text(remark, f"remark-{i}"))
+                await until(
+                    lambda: len(socket.of("ignored")) == i and gateway.pending is None
+                )
+            assert [event["text"] for event in socket.of("ignored")] == list(remarks)
+            assert socket.of("assistant_message") == [question]
+            gateway.tts.speak.assert_awaited_once_with(question["text"], "question")
+            assert gateway.current_question_id() == question["id"] and not session.acted
+
+            judge.return_value = "progress"
+            socket.send(text("Any progress?", "progress"))
+            await until(lambda: "progress" in socket.ended())
+            assert socket.of("assistant_message")[-1]["kind"] == "progress"
+            assert gateway.current_question_id() == question["id"] and not session.acted
+            socket.send(text("yes", "resume"))
+            await until(lambda: session.acted == ["work"])
+            assert socket.of("question_answered")[-1]["id"] == question["id"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("spoken", [False, True])
 def test_contextual_resume_waits_for_a_clear_reply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spoken: bool
 ) -> None:

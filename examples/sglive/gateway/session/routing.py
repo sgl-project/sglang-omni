@@ -1236,19 +1236,6 @@ class Routing:
                 elif route["action"] == "ignore":
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
-                    if self.paused_change and self.locked_task() is not None:
-                        await self.broadcast(
-                            {
-                                "type": "assistant_message",
-                                "kind": "progress",
-                                "requested": True,
-                                "text": paused_task_instruction(
-                                    bool(CJK_CHARACTER.search(text))
-                                ),
-                            }
-                        )
-                    else:
-                        pass
                     if is_offered and self.offer is None:
                         await self.ask_about_waiting()
                     else:
