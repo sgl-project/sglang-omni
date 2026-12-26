@@ -16,6 +16,7 @@ from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
+from gateway.model_profiles import model_profile
 from gateway.session.options import (
     ASR_MODEL,
     ASR_URL,
@@ -155,7 +156,7 @@ class Speech:
             LISTEN_PREFILL
             and STYLE == "line"
             and not DESKTOP
-            and not VISION_MODEL.startswith("claude-")
+            and not model_profile(VISION_MODEL).anthropic_api
             and is_own_server(VISION_URL)
             and not self.dictating
             and not self.pending_confirm
@@ -236,12 +237,10 @@ class Speech:
         reply = await self.http.post(
             f"{ASR_URL}/audio/transcriptions",
             files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
-            # Other ASR models reject a prompt or take it as the instruction.
             data={"model": ASR_MODEL}
             | (
                 {"prompt": f"Keywords: {VOCABULARY}"}
-                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                if VOCABULARY.strip() and model_profile(ASR_MODEL).vocabulary_prompt
                 else {}
             ),
         )
