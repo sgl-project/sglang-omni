@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_context, get_parallel
@@ -81,6 +82,71 @@ def test_talker_overlap_mode_reaches_worker_construction(
     )
 
 
+@pytest.mark.parametrize(
+    (
+        "session_mode",
+        "tp_size",
+        "speculative_algorithm",
+        "disable_decode_graph",
+        "needs_host_lengths",
+        "rejects",
+    ),
+    [
+        pytest.param(False, 1, None, False, False, True, id="batch"),
+        pytest.param(True, 2, None, False, False, True, id="tensor-parallel"),
+        pytest.param(True, 1, "DSPARK", False, False, True, id="speculative"),
+        pytest.param(True, 1, None, False, False, False, id="native-single-rank"),
+        pytest.param(False, 1, None, True, False, False, id="eager"),
+        pytest.param(False, 1, None, False, True, False, id="host-lengths"),
+    ],
+)
+def test_npu_talker_rejects_unsupported_device_length_graphs_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
+    session_mode: bool,
+    tp_size: int,
+    speculative_algorithm: str | None,
+    disable_decode_graph: bool,
+    needs_host_lengths: bool,
+    rejects: bool,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=disable_decode_graph,
+        tp_size=tp_size,
+        speculative_algorithm=speculative_algorithm,
+        cuda_graph_config=SimpleNamespace(
+            prefill=SimpleNamespace(backend=CudaGraphBackend.DISABLED)
+        ),
+    )
+    monkeypatch.setattr(bootstrap_module.current_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(
+        "sglang_omni.vendor.sglang.server_args.override_server_args",
+        Mock(spec=override_server_args),
+    )
+    create_infrastructure = Mock(
+        spec=create_sglang_infrastructure,
+        side_effect=RuntimeError("worker construction reached"),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        create_infrastructure,
+    )
+
+    error_type = ValueError if rejects else RuntimeError
+    error_message = (
+        "SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0"
+        if rejects
+        else "worker construction reached"
+    )
+    with (
+        envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.override(needs_host_lengths),
+        pytest.raises(error_type, match=error_message),
+    ):
+        bootstrap_module.create_talker_scheduler(
+            server_args, session_mode=session_mode, enable_async_decode=False
+        )
+    assert create_infrastructure.called is not rejects
+
+
 def make_talker_request(
     index: int, penalty: float, sampling_params: SamplingParams
 ) -> SimpleNamespace:
@@ -95,8 +161,8 @@ def make_talker_request(
 
 
 @pytest.mark.parametrize("greedy", [False, True])
-def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> None:
-    """The rejection sampler has no request-seeded random stream."""
+def test_talker_speculation_admits_request_seeds(greedy: bool) -> None:
+    """Sampled codec requests with a seed can enter speculative verification."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
@@ -108,11 +174,7 @@ def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> 
         return_hidden_states=False,
     )
     request_data = SimpleNamespace(return_logprob=False)
-    error = scheduler.speculative_request_error(request, request_data)
-    if greedy:
-        assert error is None
-    else:
-        assert "seed" in error
+    assert scheduler.speculative_request_error(request, request_data) is None
 
 
 def suppress_one_token(
@@ -339,14 +401,28 @@ def test_npu_sampling_skips_capture_with_decode_graphs_enabled(
     capture.assert_not_called()
 
 
-def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
+@pytest.mark.parametrize("is_builder_filled", [False, True])
+def test_reset_keeps_only_the_seeds_of_deterministic_inference(
+    is_builder_filled: bool,
+) -> None:
+    """A user seed in the batch makes the talker sample from raw and per-process seeds."""
     state = TalkerSlotState.allocate(
         SLOT_COUNT, VOCAB_SIZE, CODEC_EOS_ID, torch.device("cpu")
     )
-    requests = [make_talker_request(row, 1.0, SamplingParams()) for row in range(2)]
+    requests = [
+        make_talker_request(
+            row,
+            1.0,
+            SamplingParams(
+                sampling_seed=SEED if is_builder_filled and row == 0 else None
+            ),
+        )
+        for row in range(2)
+    ]
     rows = torch.tensor([3, 8])
     sampling_info = SimpleNamespace(
         sampling_seed=torch.tensor([42, 42]),
+        rows_with_seed=[True, False] if is_builder_filled else None,
         temperatures=torch.ones(len(requests), 1),
         top_ps=torch.ones(len(requests)),
         top_ks=torch.full((len(requests),), VOCAB_SIZE),
@@ -360,7 +436,13 @@ def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
         torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
     )
 
-    assert state.seeds[rows].tolist() == [42, 42]
+    if is_builder_filled:
+        assert state.seeds[rows].tolist() == [
+            SEED,
+            rank_shared_unseeded_sampling_seed(requests[1], 1),
+        ]
+    else:
+        assert state.seeds[rows].tolist() == [42, 42]
 
 
 def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
@@ -409,7 +491,7 @@ def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
     ("row_sampling", "is_graph_used"),
     [
         ([{"temperature": 0.8, "top_k": 25, "top_p": 0.85}] * 3, True),
-        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 3, False),
+        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 3, True),
         ([{"temperature": 0.0}] * 3, False),
         (
             [
@@ -537,3 +619,217 @@ def test_speculative_verify_rows_reach_the_draft_worker_unshaped() -> None:
     runner.apply_speculative_verify_logits(logits_output, requests, 3)
 
     assert torch.equal(logits_output.next_token_logits, logits)
+
+
+@pytest.mark.parametrize(
+    ("masks_chunk_boundary_eos", "masked_steps"),
+    [(True, [25, 29, 50]), (False, [])],
+    ids=["several-chunks", "one-chunk"],
+)
+def test_the_device_sampler_holds_the_eos_at_chunk_boundaries(
+    masks_chunk_boundary_eos: bool, masked_steps: list[int]
+) -> None:
+    """A multi-chunk session unit samples on the device, so its slot state must hold the codec EOS around every chunk boundary the host sampler's rows do."""
+    runner = build_device_sampling_runner(
+        SimpleNamespace(
+            req_to_token_pool=SimpleNamespace(req_to_token=torch.zeros(SLOT_COUNT, 1)),
+            decode_cuda_graph_runner=None,
+            sample=lambda logits_output, forward_batch: (
+                logits_output.next_token_logits.argmax(dim=-1)
+            ),
+        ),
+        torch.device("cpu"),
+    )
+    assert runner.slot_state is not None
+    steps = [0, 24, 25, 29, 30, 50]
+    requests = [
+        SimpleNamespace(
+            data=SimpleNamespace(
+                req=SimpleNamespace(
+                    output_ids=[0] * step, sampling_params=SamplingParams()
+                ),
+                talker_model_inputs={
+                    "rep_penalty": 1.0,
+                    "min_new_tokens": 0,
+                    "masks_chunk_boundary_eos": masks_chunk_boundary_eos,
+                },
+                return_logprob=False,
+            ),
+            request_id=f"boundary-{index}",
+        )
+        for index, step in enumerate(steps)
+    ]
+    rows = torch.arange(len(steps))
+    logits = torch.zeros(len(steps), VOCAB_SIZE)
+    runner.slot_state.reset(
+        rows,
+        requests,
+        build_batch_sampling_info(
+            [SamplingParams() for _ in steps], torch.device("cpu")
+        ),
+        torch.zeros(len(steps), VOCAB_SIZE, dtype=torch.bool),
+    )
+    runner.slot_state.apply(logits, rows)
+
+    assert [
+        step
+        for step, row_logits in zip(steps, logits, strict=True)
+        if row_logits[CODEC_EOS_ID] == float("-inf")
+    ] == masked_steps
+
+
+def test_device_history_matches_host_boundary_eos_and_penalty() -> None:
+    """A multi-chunk session unit's device sampling applies the chunk-boundary EOS hold and the windowed penalty exactly as the host sampler does."""
+    torch.manual_seed(0)
+    requests = [
+        SimpleNamespace(
+            data=SimpleNamespace(
+                req=SimpleNamespace(output_ids=[], sampling_params=SamplingParams()),
+                talker_model_inputs={
+                    "rep_penalty": 1.05,
+                    "min_new_tokens": 0,
+                    "masks_chunk_boundary_eos": True,
+                },
+                return_logprob=False,
+            ),
+            request_id="multi-chunk",
+        ),
+        SimpleNamespace(
+            data=SimpleNamespace(
+                req=SimpleNamespace(output_ids=[], sampling_params=SamplingParams()),
+                talker_model_inputs={
+                    "rep_penalty": 1.0,
+                    "min_new_tokens": 0,
+                    "masks_chunk_boundary_eos": False,
+                },
+                return_logprob=False,
+            ),
+            request_id="single-chunk",
+        ),
+    ]
+    rows = torch.tensor([3, 7])
+    runner = build_device_sampling_runner(
+        SimpleNamespace(
+            req_to_token_pool=SimpleNamespace(req_to_token=torch.zeros(SLOT_COUNT, 1)),
+            decode_cuda_graph_runner=None,
+            sample=lambda logits_output, forward_batch: (
+                logits_output.next_token_logits.argmax(dim=-1)
+            ),
+        ),
+        torch.device("cpu"),
+    )
+    assert runner.slot_state is not None, "the step samples on the device"
+    assert runner.sample_graphs is None, "no decode graphs to share"
+    sampling_info = build_batch_sampling_info(
+        [SamplingParams() for _ in requests], torch.device("cpu")
+    )
+    held_steps = []
+    for step in range(30):
+        logits = torch.randn(len(requests), VOCAB_SIZE) * 3
+        logits[:, CODEC_EOS_ID] += 4.0
+        expected = logits.clone()
+        runner.process_sampling_logits(
+            LogitsProcessorOutput(next_token_logits=expected, hidden_states=None),
+            requests,
+        )
+        expected[SUPPRESSED_ROW_AND_TOKEN] = float("-inf")
+        if expected[0, CODEC_EOS_ID] == float("-inf"):
+            held_steps.append(step)
+        else:
+            pass
+        forward_batch = SimpleNamespace(
+            req_pool_indices=rows,
+            forward_mode=SimpleNamespace(is_extend=lambda first=step == 0: first),
+            sampling_info=sampling_info,
+        )
+
+        next_token_ids = runner.sample_next_token_ids(
+            LogitsProcessorOutput(next_token_logits=logits, hidden_states=None),
+            forward_batch,
+            None,
+            requests,
+        )
+
+        torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+        for row, scheduler_request in enumerate(requests):
+            scheduler_request.data.req.output_ids.append(int(next_token_ids[row]))
+    assert held_steps == list(
+        range(25, 30)
+    ), "the codec EOS is held around the boundary"
+
+
+@pytest.mark.parametrize(
+    ("row_sampling", "expected_unfiltered", "expected_last_top_k"),
+    [
+        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 2, True, VOCAB_SIZE),
+        ([{"temperature": 0.8, "top_k": 25, "top_p": 0.85}] * 2, False, 25),
+        (
+            [
+                {"temperature": 0.0},
+                {"temperature": 0.8, "top_k": -1, "top_p": 1.0},
+            ],
+            False,
+            VOCAB_SIZE,
+        ),
+    ],
+    ids=["unfiltered", "filtered", "mixed-greedy-and-unfiltered"],
+)
+def test_sample_next_token_ids_routes_unfiltered_batches_to_unfiltered_graphs(
+    row_sampling: list[dict[str, float]],
+    expected_unfiltered: bool,
+    expected_last_top_k: int,
+) -> None:
+    """Unfiltered non-greedy batches replay the unfiltered graph; filtered and mixed batches keep the filtered graph."""
+    device = torch.device("cpu")
+    sampling_params = []
+    for sampling in row_sampling:
+        params = SamplingParams(max_new_tokens=16, **sampling)
+        params.normalize(None)
+        sampling_params.append(params)
+    requests = [
+        make_talker_request(index, 1.0, params)
+        for index, params in enumerate(sampling_params)
+    ]
+    runner = build_device_sampling_runner(
+        SimpleNamespace(
+            req_to_token_pool=SimpleNamespace(req_to_token=torch.zeros(SLOT_COUNT, 1)),
+            decode_cuda_graph_runner=None,
+            sample=lambda logits_output, forward_batch: (
+                logits_output.next_token_logits.argmax(dim=-1)
+            ),
+        ),
+        device,
+    )
+    sample_graphs = SimpleNamespace(
+        fits=lambda batch_size: batch_size <= 4,
+        sample=Mock(return_value=torch.zeros(len(requests), dtype=torch.int32)),
+    )
+    runner.sample_graphs = sample_graphs
+    sampling_info = build_batch_sampling_info(sampling_params, device)
+    rows = torch.tensor([1, 4])
+    runner.slot_state.reset(
+        rows,
+        requests,
+        sampling_info,
+        torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
+    )
+    forward_batch = SimpleNamespace(
+        req_pool_indices=rows,
+        positions=torch.tensor([1, 1]),
+        forward_mode=SimpleNamespace(is_extend=lambda: False),
+        sampling_info=sampling_info,
+    )
+
+    runner.sample_next_token_ids(
+        LogitsProcessorOutput(
+            next_token_logits=torch.zeros(len(requests), VOCAB_SIZE),
+            hidden_states=None,
+        ),
+        forward_batch,
+        None,
+        requests,
+    )
+
+    assert runner.samples_in_graph(len(requests), sampling_info) is True
+    assert sample_graphs.sample.call_args.kwargs["is_unfiltered"] is expected_unfiltered
+    assert int(runner.slot_state.top_ks[rows[-1]]) == expected_last_top_k

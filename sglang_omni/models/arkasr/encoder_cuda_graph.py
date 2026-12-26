@@ -24,8 +24,6 @@ logger = logging.getLogger(__name__)
 _T_BUCKET_STEP = 64
 # note (guozhihao-224): ~10 s working set. Full 30 s is ~180 graphs and stays eager.
 _PRECAPTURE_MEL_FRAMES = 1024
-# note (siju-samuel): pinned capture attention scales as batch * frames**2; costlier buckets lose to eager.
-PINNED_ATTENTION_MAX_MEL_FRAMES = 512  # measured on Arc Pro B60
 
 
 @dataclass
@@ -126,11 +124,6 @@ class ArkasrEncoderCudaGraphRunner:
             else None
         )
         self.device_module = torch.get_device_module(self.device)
-        self.pinned_attention_max_mel_frames: int | None = (
-            PINNED_ATTENTION_MAX_MEL_FRAMES
-            if current_platform.get_graph_capture_sdpa_backends()
-            else None
-        )
         self.graphs: dict[tuple[int, int], CapturedGraph] = {}
         self.failed: set[tuple[int, int]] = set()
         self.pool = None
@@ -278,20 +271,6 @@ class ArkasrEncoderCudaGraphRunner:
         # is sized by the biggest capture. Capturing a larger graph later
         # can grow the pool and invalidate earlier graphs.
         keys = [(b, t) for t in reversed(t_buckets) for b in reversed(batch_buckets)]
-        if self.pinned_attention_max_mel_frames is not None:
-            kept = [
-                (b, t)
-                for b, t in keys
-                if b * t * t <= self.pinned_attention_max_mel_frames**2
-            ]
-            logger.info(
-                f"ARK-ASR encoder graph capture pins attention; {len(keys) - len(kept)} "
-                f"buckets costlier than one {self.pinned_attention_max_mel_frames}-frame "
-                "clip stay eager"
-            )
-            keys = kept
-        else:
-            pass
         logger.info(
             "ARK-ASR encoder CUDA graph precapture %d buckets "
             "(batch=%s, t<=%d, num_mel_bins=%d)",
@@ -300,7 +279,7 @@ class ArkasrEncoderCudaGraphRunner:
             t_limit,
             num_mel_bins,
         )
-        with self.lock, current_platform.graph_capture_attention():
+        with self.lock:
             self.t_buckets = t_buckets
             for batch_bucket, t_bucket in keys:
                 self.capture_bucket(batch_bucket, t_bucket, num_mel_bins)

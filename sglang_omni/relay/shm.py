@@ -4,7 +4,7 @@
 This is the host-memory transport: it carries CPU tensors between same-node
 processes. GPU-to-GPU edges go through the cuda_ipc relay (NVLink), so the
 transport router only selects shm for host-resident data and always builds it
-with ``device="cpu"``. Buffers therefore arrive here already on the host.
+with device="cpu". Buffers therefore arrive here already on the host.
 """
 from __future__ import annotations
 
@@ -161,8 +161,8 @@ class ShmGetOperation(ShmOperation):
         try:
             try:
                 existing_shm = _shm.SharedMemory(name=shm_name)
-            except FileNotFoundError:
-                raise RuntimeError(f"SHM block {shm_name} not found.")
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"SHM block {shm_name} not found.") from exc
 
             try:
                 shm_array = np.ndarray((size,), dtype=np.uint8, buffer=existing_shm.buf)

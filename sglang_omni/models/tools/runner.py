@@ -15,7 +15,7 @@ ToolFunction = Callable[[Mapping[str, object]], object]
 
 
 class ToolRunner:
-    """Answers each tool call; an unknown tool, arguments that are not an object or an exception from the tool become `{"error": str}` responses, so the model answers them instead of the Session failing."""
+    """Answers each tool call; an unknown tool, arguments that are not an object or an exception from the tool become {"error": str} responses, so the model answers them instead of the Session failing."""
 
     def __init__(self, tools: dict[str, ToolFunction]) -> None:
         self.tools = tools

@@ -2,6 +2,14 @@
   "name": "nav-badge-sections",
   "kind": "shell-nav",
   "shell_nav": {
+    "footer": [
+      {
+        "path": "/settings",
+        "title": "设置",
+        "keys": "⌘,",
+        "selected": false
+      }
+    ],
     "groups": [
       {
         "id": "",
@@ -25,65 +33,27 @@
         "title": "功能",
         "pages": [
           {
-            "path": "/transcribe",
-            "title": "转录",
-            "keys": "⌘3",
-            "selected": false
-          },
-          {
-            "path": "/translate",
-            "title": "翻译",
-            "keys": "⌘4",
-            "selected": false
-          },
-          {
-            "path": "/rewrite",
-            "title": "改写",
-            "keys": "⌘5",
-            "selected": false
-          },
-          {
             "path": "/meetings",
             "title": "会议",
-            "selected": false
-          },
-          {
-            "path": "/app-enhancement",
-            "title": "应用增强",
-            "keys": "⌘6",
+            "keys": "⌘4",
             "selected": false
           }
         ]
       },
       {
         "id": "Resources",
-        "title": "资源",
+        "title": "跨功能",
         "pages": [
           {
             "path": "/dictionary",
             "title": "词典",
+            "keys": "⌘5",
             "badge": "2",
             "selected": false
           },
           {
             "path": "/snippets",
             "title": "片段",
-            "selected": false
-          }
-        ]
-      },
-      {
-        "id": "System",
-        "title": "系统",
-        "pages": [
-          {
-            "path": "/logs",
-            "title": "日志",
-            "selected": false
-          },
-          {
-            "path": "/settings",
-            "title": "设置",
             "selected": false
           }
         ]
@@ -100,20 +70,12 @@
         "num": 2
       },
       {
-        "path": "/transcribe",
-        "num": 3
-      },
-      {
-        "path": "/translate",
+        "path": "/meetings",
         "num": 4
       },
       {
-        "path": "/rewrite",
+        "path": "/dictionary",
         "num": 5
-      },
-      {
-        "path": "/app-enhancement",
-        "num": 6
       }
     ],
     "settings": {
@@ -124,9 +86,6 @@
     },
     "settings_selected": false,
     "notices_count": 0,
-    "closed_sections": [
-      "Resources"
-    ],
     "rail_chosen": false,
     "rail": false,
     "sidebar_width": 240,

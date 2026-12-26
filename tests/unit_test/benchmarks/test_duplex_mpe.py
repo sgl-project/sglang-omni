@@ -30,6 +30,7 @@ from websockets.asyncio.server import ServerConnection
 
 import benchmarks.duplex.mpe.realtime_session as realtime_session_module
 import benchmarks.duplex.mpe.vad as duplex_mpe_vad
+from benchmarks.benchmarker.utils import sanitize_launch_command
 from benchmarks.dataset.duplex_mpe import (
     DUPLEX_MPE_DATASET_ID,
     DUPLEX_MPE_DATASET_REVISION,
@@ -90,7 +91,6 @@ from benchmarks.eval.benchmark_duplex_mpe import main as run_duplex_mpe_cli
 from benchmarks.eval.benchmark_duplex_mpe import (
     run_duplex_mpe_evaluation,
     run_generate_phase,
-    sanitize_launch_command,
 )
 
 

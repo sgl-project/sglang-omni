@@ -1,0 +1,565 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Labels of a replay case, and the rules that decide which label a finding reports.
+
+Two scoring protocols exist. lines-v1 credits any finding on a label's lines and is kept so that published figures can be reproduced. evidence-v2 also asks whether the finding and the label describe the same problem, gives each label to one finding at most, and leaves what it cannot tell to a person.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
+
+from scripts.docs_review.evaluate import EvaluationDefect
+from scripts.docs_review.models import Finding
+
+DefectKind = Literal["defect", "nit", "skip", "unadjudicated"]
+LabelOrigin = Literal[
+    "human_review",
+    "automated_review",
+    "review_reply",
+    "adjudicated_finding",
+    "regression_probe",
+    "control_verification",
+    "integrity_review",
+]
+ANY_RULE = "ANY"
+
+
+class AnchorRange(BaseModel):
+    """Another place where the same defect is visible."""
+
+    file_path: str
+    line_start: int = Field(ge=1)
+    line_end: int = Field(ge=1)
+    source: str = ""
+
+    @model_validator(mode="after")
+    def check_line_order(self) -> AnchorRange:
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must not precede line_start")
+        else:
+            return self
+
+    def overlaps(self, finding: Finding) -> bool:
+        return (
+            finding.file_path == self.file_path
+            and finding.line_start <= self.line_end
+            and finding.line_end >= self.line_start
+        )
+
+
+class ReplayDefect(BaseModel):
+    """A human review comment, anchored to lines of one file.
+
+    rule_id names the rule a matching finding should cite; None
+    accepts a finding under any rule on the same lines. kind is what
+    the adjudication decided the comment was. additional_anchors are
+    other places where the same defect shows: a finding on any of them
+    catches this label, and the label still counts once. origin says
+    where the label came from.
+    """
+
+    defect_id: str = Field(min_length=1, pattern=r"\S")
+    rule_id: str | None = None
+    file_path: str
+    line_start: int = Field(ge=1)
+    line_end: int = Field(ge=1)
+    accepted_rule_ids: list[str] = Field(default_factory=list)
+    kind: DefectKind = "defect"
+    note: str = ""
+    source: str = ""
+    additional_anchors: list[AnchorRange] = Field(default_factory=list)
+    origin: LabelOrigin | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_extensions(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Labels without anchors or origin serialize as they did in v1."""
+        data: dict[str, object] = handler(self)
+        if not data.get("additional_anchors"):
+            data.pop("additional_anchors", None)
+        else:
+            pass
+        if data.get("origin") is None:
+            data.pop("origin", None)
+        else:
+            pass
+        return data
+
+    @model_validator(mode="after")
+    def check_line_order(self) -> ReplayDefect:
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must not precede line_start")
+        else:
+            return self
+
+    def accepts(self, finding: Finding, require_rule: bool = False) -> bool:
+        """A finding on this label's file and lines.
+
+        By default the rule is not required: labelers disagree on which rule
+        a defect falls under more often than reviewers miss the defect, so
+        requiring it measures the taxonomy rather than the review. Rule
+        agreement is reported separately; require_rule restores the
+        stricter match.
+        """
+        on_lines = (
+            finding.file_path == self.file_path
+            and finding.line_start <= self.line_end
+            and finding.line_end >= self.line_start
+        ) or any(anchor.overlaps(finding) for anchor in self.additional_anchors)
+        if require_rule and not self.rule_agrees(finding):
+            return False
+        else:
+            return on_lines
+
+    def rule_agrees(self, finding: Finding) -> bool:
+        return self.rule_id is None or finding.rule_id in {
+            self.rule_id,
+            *self.accepted_rule_ids,
+        }
+
+    def labeled(self) -> EvaluationDefect:
+        return EvaluationDefect(
+            defect_id=self.defect_id,
+            rule_id=self.rule_id or ANY_RULE,
+            file_path=self.file_path,
+        )
+
+
+ScoringProtocol = Literal["lines-v1", "evidence-v2"]
+LINES_V1: ScoringProtocol = "lines-v1"
+EVIDENCE_V2: ScoringProtocol = "evidence-v2"
+MatchOutcome = Literal[
+    "caught", "repeat", "neutral", "false_positive", "undecided", "ignored"
+]
+MatchBasis = Literal["lines", "wording", "person", "none"]
+# Why a person has to look: the finding may report more than one label, shares only the lines of a label, or describes a missed defect from other lines.
+Ambiguity = Literal["several_labels", "lines_only", "wording_only"]
+NO_LABEL = "none"
+# note (onedaydayy): chosen on the dev split of v1.2 only. Below it nearly every pair that merely shared lines was found; raising it sends more clear matches to a person, lowering it credits unrelated findings.
+MINIMUM_WORDING_OVERLAP = 0.30
+MINIMUM_SHARED_WORDS = 2
+
+# Words that say nothing about which problem a text describes.
+COMMON_WORDS = frozenset(
+    """
+    a about above across add added adds after again all also an and another any are as at base be because been before being below but by can cannot case commit convention could defect did do does doc docs each every existing file files finding first for from had has have head how if in into is it its label labeled last later line lines made make makes many may might more most must new no nor not of off old on one only or other over own page per pr pull reader readers repository request reviewer same say says section sentence should since so some state stated states still than that the their them then there these they this those through to two under until up use used user users uses using via was were what when where whether which while who why will with without would
+    """.split()
+)
+PATH_PATTERN = re.compile(
+    r"\b(?:[\w.-]+/[\w./-]+|[\w-]+\.(?:md|rst|py|yaml|toml))(?::[\d-]+)?"
+)
+WORD_PATTERN = re.compile(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*")
+# apply-findings and earlier relabelings put these around the description of the problem.
+LABEL_BOILERPLATE_PATTERN = re.compile(
+    r"^Reviewer finding[^:]*:|\[label from[^\]]*\]|\(This dataset first labeled[^)]*\)"
+)
+WORD_ENDINGS = ("ings", "ing", "edly", "ed", "ies", "es", "s")
+
+
+class MatchCandidate(BaseModel):
+    """A label a finding may report, with the evidence for it."""
+
+    defect_id: str
+    kind: DefectKind
+    on_label_lines: bool
+    wording_overlap: float
+    rule_agrees: bool
+
+
+class MatchRecord(BaseModel):
+    """What became of one finding, and why, so that every figure can be traced."""
+
+    finding_id: str
+    rule_id: str
+    file_path: str
+    line_start: int
+    line_end: int
+    outcome: MatchOutcome
+    basis: MatchBasis
+    defect_id: str | None = None
+    ambiguity: Ambiguity | None = None
+    candidates: list[MatchCandidate] = Field(default_factory=list)
+
+
+class MatchQuestion(BaseModel):
+    """One finding the rules cannot place, for a person to decide.
+
+    decision is the id of the label the finding reports, or none when it reports none of them; blank means not decided yet.
+    """
+
+    sample_id: str
+    head_commit_sha: str
+    finding_id: str
+    rule_id: str
+    file_path: str
+    line_start: int
+    line_end: int
+    quote: str
+    claim: str
+    ambiguity: Ambiguity
+    labels: list[ReplayDefect]
+    decision: str = ""
+    decided_by: str = ""
+    note: str = ""
+
+
+@dataclass(kw_only=True)
+class CaseMatch:
+    """The outcome of every finding of one case.
+
+    An undecided finding is also in extra: until a person decides, it earns no credit. The if_credited counts say how the case would score if every undecided finding went the reviewer's way.
+    """
+
+    matched: list[str] = field(default_factory=list)
+    missed: list[str] = field(default_factory=list)
+    extra: list[Finding] = field(default_factory=list)
+    neutral: list[Finding] = field(default_factory=list)
+    ignored: list[Finding] = field(default_factory=list)
+    undecided: list[Finding] = field(default_factory=list)
+    rule_agreed: list[str] = field(default_factory=list)
+    matched_if_credited_count: int = 0
+    extra_if_credited_count: int = 0
+    records: list[MatchRecord] = field(default_factory=list)
+
+
+def finding_key(finding: Finding) -> str:
+    raw = f"{finding.file_path}:{finding.line_start}-{finding.line_end}:{finding.rule_id}:{finding.claim}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def content_words(text: str) -> set[str]:
+    """The words that can tell two problems apart; an identifier also counts as its parts."""
+    words: set[str] = set()
+    for identifier in WORD_PATTERN.findall(PATH_PATTERN.sub(" ", text)):
+        lowered = identifier.lower()
+        for word in {lowered, *re.split(r"[._-]", lowered)}:
+            is_informative = len(word) > 2 or any(letter.isdigit() for letter in word)
+            if not is_informative or word in COMMON_WORDS:
+                continue
+            else:
+                pass
+            for ending in WORD_ENDINGS:
+                if word.endswith(ending) and len(word) - len(ending) >= 4:
+                    word = word[: -len(ending)]
+                    break
+                else:
+                    pass
+            words.add(word)
+    return words
+
+
+def wording_overlap(finding: Finding, label: ReplayDefect) -> float:
+    """How much of the shorter description, claim or label note, the other one shares."""
+    claim_words = content_words(finding.claim)
+    note_words = content_words(LABEL_BOILERPLATE_PATTERN.sub(" ", label.note))
+    shared_count = len(claim_words & note_words)
+    if shared_count < MINIMUM_SHARED_WORDS:
+        return 0.0
+    else:
+        return shared_count / min(len(claim_words), len(note_words))
+
+
+def match_record(
+    finding: Finding,
+    outcome: MatchOutcome,
+    basis: MatchBasis,
+    defect_id: str | None = None,
+    candidates: list[MatchCandidate] | None = None,
+) -> MatchRecord:
+    return MatchRecord(
+        finding_id=finding_key(finding),
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=finding.line_start,
+        line_end=finding.line_end,
+        outcome=outcome,
+        basis=basis,
+        defect_id=defect_id,
+        candidates=candidates or [],
+    )
+
+
+def match_by_lines(
+    labels: list[ReplayDefect],
+    findings: list[Finding],
+    ignored_rule_ids: list[str],
+    require_rule: bool = False,
+) -> CaseMatch:
+    """lines-v1: a finding catches the first defect label it shares a line with.
+
+    Do not change this; the published v1 to v1.2 figures come from it.
+    """
+    defects = [label for label in labels if label.kind == "defect"]
+    nits = [label for label in labels if label.kind == "nit"]
+    result = CaseMatch()
+    for finding in findings:
+        if finding.rule_id in ignored_rule_ids:
+            result.ignored.append(finding)
+            result.records.append(match_record(finding, "ignored", "none"))
+            continue
+        else:
+            pass
+        accepting = [
+            defect for defect in defects if defect.accepts(finding, require_rule)
+        ]
+        if accepting:
+            defect_id = accepting[0].defect_id
+            if defect_id in result.matched:
+                outcome: MatchOutcome = "repeat"
+            else:
+                outcome = "caught"
+                result.matched.append(defect_id)
+            result.records.append(match_record(finding, outcome, "lines", defect_id))
+        elif any(nit.accepts(finding, require_rule) for nit in nits):
+            result.neutral.append(finding)
+            result.records.append(match_record(finding, "neutral", "lines"))
+        else:
+            result.extra.append(finding)
+            result.records.append(match_record(finding, "false_positive", "none"))
+    result.missed = [d.defect_id for d in defects if d.defect_id not in result.matched]
+    result.rule_agreed = [
+        defect.defect_id
+        for defect in defects
+        if defect.defect_id in result.matched
+        and any(defect.accepts(f) and defect.rule_agrees(f) for f in findings)
+    ]
+    result.matched_if_credited_count = len(result.matched)
+    result.extra_if_credited_count = len(result.extra)
+    return result
+
+
+def match_by_evidence(
+    labels: list[ReplayDefect],
+    findings: list[Finding],
+    ignored_rule_ids: list[str],
+    decisions: dict[str, str] | None = None,
+) -> CaseMatch:
+    """evidence-v2: a finding can report a label when it is on one of its anchors and describes the same problem.
+
+    Those pairs go through a maximum one-to-one matching. A finding that fits several defects, or that only shares the lines or only the wording of a label, is undecided until a person places it. decisions maps a finding id to a label id or none, and overrides the rule.
+    """
+    decided = decisions or {}
+    scored = sorted(
+        (label for label in labels if label.kind in ("defect", "nit")),
+        key=lambda label: label.defect_id,
+    )
+    kind_by_id = {label.defect_id: label.kind for label in scored}
+    result = CaseMatch()
+    records: dict[str, MatchRecord] = {}
+    candidates_by_finding: dict[str, list[MatchCandidate]] = {}
+    # How strongly each finding reports each defect; a person's decision outweighs any wording.
+    weights: dict[str, dict[str, float]] = {}
+    nit_by_finding: dict[str, str] = {}
+    open_findings: list[Finding] = []
+    for finding in findings:
+        finding_id = finding_key(finding)
+        if finding.rule_id in ignored_rule_ids:
+            result.ignored.append(finding)
+            records[finding_id] = match_record(finding, "ignored", "none")
+            continue
+        else:
+            open_findings.append(finding)
+        candidates = [
+            MatchCandidate(
+                defect_id=label.defect_id,
+                kind=label.kind,
+                on_label_lines=label.accepts(finding),
+                wording_overlap=round(wording_overlap(finding, label), 3),
+                rule_agrees=label.rule_agrees(finding),
+            )
+            for label in scored
+        ]
+        candidates_by_finding[finding_id] = [
+            c
+            for c in candidates
+            if c.on_label_lines
+            or (c.kind == "defect" and c.wording_overlap >= MINIMUM_WORDING_OVERLAP)
+        ]
+        decision = decided.get(finding_id)
+        if decision is None:
+            same_problem = {
+                c.defect_id: c.wording_overlap
+                for c in candidates
+                if c.on_label_lines and c.wording_overlap >= MINIMUM_WORDING_OVERLAP
+            }
+        elif decision == NO_LABEL:
+            same_problem = {}
+        elif decision in kind_by_id:
+            same_problem = {decision: 2.0}
+        else:
+            raise ValueError(
+                f"finding {finding_id}: {decision} is not a defect or nit of this case"
+            )
+        defect_weights = {
+            defect_id: weight
+            for defect_id, weight in same_problem.items()
+            if kind_by_id[defect_id] == "defect"
+        }
+        nit_weights = {
+            defect_id: weight
+            for defect_id, weight in same_problem.items()
+            if kind_by_id[defect_id] == "nit"
+        }
+        if nit_weights and not defect_weights:
+            nit_by_finding[finding_id] = max(nit_weights, key=lambda i: nit_weights[i])
+        elif nit_weights and max(nit_weights.values()) > max(defect_weights.values()):
+            # The wording fits a nit better than the defect on the same lines, so crediting the defect would be a guess.
+            pass
+        elif len(defect_weights) == 1:
+            weights[finding_id] = defect_weights
+        else:
+            # It fits no defect, or several different ones, and then crediting either would be a guess.
+            pass
+
+    defect_by_finding = maximum_matching(weights)
+    result.matched = [
+        label.defect_id
+        for label in scored
+        if label.defect_id in defect_by_finding.values()
+    ]
+    result.missed = [
+        label.defect_id
+        for label in scored
+        if label.kind == "defect" and label.defect_id not in result.matched
+    ]
+    missed_by_finding: dict[str, dict[str, float]] = {}
+    for finding in open_findings:
+        finding_id = finding_key(finding)
+        candidates = candidates_by_finding[finding_id]
+        basis: MatchBasis = "person" if finding_id in decided else "wording"
+        missed_candidates = {
+            c.defect_id: c.wording_overlap
+            for c in candidates
+            if c.defect_id in result.missed
+        }
+        # A second report of a caught defect is a repeat, unless it also lies on a defect nobody caught: then it may be that one.
+        is_repeat = finding_id in weights and (
+            finding_id in decided
+            or not any(
+                c.on_label_lines and c.defect_id in result.missed for c in candidates
+            )
+        )
+        defect_id: str | None = None
+        if finding_id in defect_by_finding:
+            defect_id = defect_by_finding[finding_id]
+            outcome: MatchOutcome = "caught"
+            if any(c.defect_id == defect_id and c.rule_agrees for c in candidates):
+                result.rule_agreed.append(defect_id)
+            else:
+                pass
+        elif is_repeat:
+            defect_id = max(
+                weights[finding_id], key=lambda i: (weights[finding_id][i], i)
+            )
+            outcome = "repeat"
+        elif finding_id in nit_by_finding:
+            defect_id = nit_by_finding[finding_id]
+            outcome = "neutral"
+            result.neutral.append(finding)
+        elif decided.get(finding_id) != NO_LABEL and (
+            missed_candidates or any(c.on_label_lines for c in candidates)
+        ):
+            outcome, basis = "undecided", "none"
+            result.extra.append(finding)
+            result.undecided.append(finding)
+            missed_by_finding[finding_id] = missed_candidates
+        else:
+            outcome = "false_positive"
+            basis = "person" if finding_id in decided else "none"
+            result.extra.append(finding)
+        records[finding_id] = match_record(
+            finding, outcome, basis, defect_id, candidates
+        )
+        if outcome == "undecided":
+            if any(
+                c.on_label_lines and c.wording_overlap >= MINIMUM_WORDING_OVERLAP
+                for c in candidates
+            ):
+                records[finding_id].ambiguity = "several_labels"
+            elif any(c.on_label_lines for c in candidates):
+                records[finding_id].ambiguity = "lines_only"
+            else:
+                records[finding_id].ambiguity = "wording_only"
+        else:
+            pass
+    result.matched_if_credited_count = len(result.matched) + len(
+        maximum_matching(missed_by_finding)
+    )
+    result.extra_if_credited_count = len(result.extra) - len(result.undecided)
+    result.records = [records[finding_key(finding)] for finding in findings]
+    return result
+
+
+def maximum_matching(weights: dict[str, dict[str, float]]) -> dict[str, str]:
+    """The most finding-to-label pairs that use every finding and every label at most once.
+
+    Augmenting paths over a fixed order, strongest first and then by id, so the order of the input cannot change the result.
+    """
+    finding_by_label: dict[str, str] = {}
+
+    def assign(finding_id: str, tried: set[str]) -> bool:
+        of_finding = weights[finding_id]
+        for defect_id in sorted(of_finding, key=lambda i: (-of_finding[i], i)):
+            if defect_id in tried:
+                continue
+            else:
+                tried.add(defect_id)
+            holder = finding_by_label.get(defect_id)
+            if holder is None or assign(holder, tried):
+                finding_by_label[defect_id] = finding_id
+                return True
+            else:
+                pass
+        return False
+
+    for finding_id in sorted(
+        weights, key=lambda i: (-max(weights[i].values(), default=0.0), i)
+    ):
+        assign(finding_id, set())
+    return {finding_id: label for label, finding_id in finding_by_label.items()}
+
+
+def load_match_decisions(paths: list[Path]) -> dict[tuple[str, str], dict[str, str]]:
+    """A person's decisions from filled-in undecided.json files, by sample id and head commit."""
+    decisions: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    for path in paths:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ValueError(f"{path}: expected a JSON list")
+        else:
+            questions = [MatchQuestion.model_validate(entry) for entry in raw]
+        for question in questions:
+            if not question.decision:
+                continue
+            elif not question.decided_by.strip():
+                raise ValueError(
+                    f"{path}: {question.sample_id} {question.finding_id} has a "
+                    "decision but no decided_by"
+                )
+            else:
+                pass
+            by_finding = decisions[(question.sample_id, question.head_commit_sha)]
+            earlier = by_finding.setdefault(question.finding_id, question.decision)
+            if earlier != question.decision:
+                raise ValueError(
+                    f"{question.sample_id} {question.finding_id} is decided twice: "
+                    f"{earlier} and {question.decision}"
+                )
+            else:
+                pass
+    return decisions

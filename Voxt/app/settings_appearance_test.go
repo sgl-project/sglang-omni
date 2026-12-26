@@ -1,0 +1,483 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"image/png"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/transcriptpreview"
+)
+
+func TestAppearancePalette(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
+	frames(tt)
+	if !hasExact(tt, "Accent colour") || hasExact(tt, "Hex") {
+		t.Fatal("the color editor should start folded")
+	}
+	if !hasExact(tt, "Default") {
+		t.Fatal("the original palette should say Default instead of showing a custom color")
+	}
+	colorRow, colorOK := tt.Find("Accent colour")
+	themeRow, themeOK := tt.Find("Theme")
+	if !colorOK || !themeOK || math.Abs(float64(colorRow.X-themeRow.X)) > 1 {
+		t.Fatalf("the Accent colour and Theme rows should share a leading edge: %v and %v", colorRow, themeRow)
+	}
+	x, y := colorRow.X+160, colorRow.Y+colorRow.H/2
+	before := tt.Image().RGBAAt(int(x), int(y))
+	tt.Move(x, y)
+	frames(tt)
+	if after := tt.Image().RGBAAt(int(x), int(y)); after != before {
+		t.Fatalf("hover changed the Color row background from %v to %v", before, after)
+	}
+	if hasExact(tt, "Hex") {
+		t.Fatal("hover opened the color editor")
+	}
+	tt.ClickAt(colorRow.X+colorRow.W-12, y) // the Default label
+	frames(tt)
+	if !hasExact(tt, "Hex") {
+		t.Fatal("clicking the Default label did not open the editor")
+	}
+	tt.ClickAt(colorRow.X+5, y) // the title
+	frames(tt)
+	if hasExact(tt, "Hex") {
+		t.Fatal("clicking the Color title did not close the editor")
+	}
+	tt.ClickAt(colorRow.X+5, y)
+	frames(tt)
+	click(t, tt, "Saturation and brightness")
+	if got := a.settings.Get().Appearance.Palette; got == settings.DefaultPalette {
+		t.Fatal("the color field did not change the palette")
+	}
+	click(t, tt, "Hex")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("#b25280")
+	frames(tt)
+	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeSystem {
+		t.Fatalf("saved custom color = %+v", ap)
+	}
+	if hasExact(tt, "Default") || !hasExact(tt, "Custom") {
+		t.Fatal("the chosen custom color should say Custom instead of Default")
+	}
+	click(t, tt, "Dark")
+	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeDark {
+		t.Fatalf("saved dark appearance = %+v", ap)
+	}
+	// The overlays follow the Dark theme (wall 181) and the custom color.
+	layout := a.currentSessionOverlayLayout()
+	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)); !layout.DarkFace || *got != *paletteTokens("#b25280", true) {
+		t.Fatalf("dark overlay = %+v (dark %v)", got, layout.DarkFace)
+	}
+	tt.SetSize(windowMinWidth, windowMinHeight)
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = 1.25 })
+	scrollSettingsToText(tt, "Reset color")
+	click(t, tt, "Reset color")
+	if ap := a.settings.Get().Appearance; ap.Palette != settings.DefaultPalette || ap.Scale != 1.25 {
+		t.Fatalf("reset appearance at minimum window size = %+v", ap)
+	}
+	if !hasExact(tt, "Default") {
+		t.Fatal("resetting the color did not restore the Default indicator")
+	}
+	a.navigate("/settings/general")
+	a.navigate("/settings/appearance")
+	frames(tt)
+	if hasExact(tt, "Hex") {
+		t.Fatal("the color editor should fold when the section reopens")
+	}
+}
+
+func TestSystemAppearanceIsPreserved(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	checkBackground := func(dark bool) {
+		t.Helper()
+		frames(tt)
+		want := ui.Hex("#f3f7f5")
+		if dark {
+			want = ui.Hex("#0f1a19")
+		}
+		got := tt.Image().RGBAAt(windowWidth-4, windowHeight-4)
+		if got.R != want.R || got.G != want.G || got.B != want.B {
+			t.Fatalf("background = %v, want %v (dark = %v)", got, want, dark)
+		}
+	}
+	tt.SetDark(true)
+	checkBackground(true)
+	a.navigate("/settings/appearance")
+	click(t, tt, "Dark")
+	if got := a.settings.Get().Appearance.Theme; got != settings.ThemeDark {
+		t.Fatalf("clicking Dark over a dark system theme saved %q", got)
+	}
+	tt.SetDark(false)
+	a.settingsOpen = false
+	checkBackground(true)
+	a.navigate("/settings/appearance")
+	frames(tt)
+	if err := tt.ClickControl("Automatic"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.settings.Get().Appearance.Theme; got != settings.ThemeSystem {
+		t.Fatalf("returning to Automatic saved %q", got)
+	}
+	a.settingsOpen = false
+	checkBackground(false)
+	tt.SetDark(true)
+	checkBackground(true)
+}
+
+// TestColoursAreTheDesign: docs/colours.md's values, not adjusted. Text,
+// fills and lines are one ink at an opacity; blended on a white card or on
+// the dark window they are the colours the design states.
+func TestColoursAreTheDesign(t *testing.T) {
+	light, dark := paletteTokens("", false), paletteTokens("", true)
+	for _, c := range []struct {
+		name      string
+		got       ui.Color
+		want      string
+		on        ui.Color
+		tolerance int
+	}{
+		{"light text", light.Text, "#2B3735", light.Raised, 1},
+		{"light icon buttons", light.Text70, "#56605E", light.Raised, 1},
+		{"light description", light.Text2, "#868E8C", light.Raised, 1},
+		{"light group name", light.Text3, "#9FA4A3", light.Raised, 1},
+		{"dark text", dark.Text, "#CAD6D4", dark.Bg, 1},
+		{"dark icon buttons", dark.Text70, "#A3B0AD", dark.Bg, 1},
+		{"dark description", dark.Text2, "#798583", dark.Bg, 1},
+		{"dark group name", dark.Text3, "#64706E", dark.Bg, 1},
+		{"light window", light.Bg, "#F3F7F5", light.Bg, 0},
+		{"dark window", dark.Bg, "#0F1A19", dark.Bg, 0},
+		{"light green", light.Accent, "#007E68", light.Bg, 0},
+		{"dark green", dark.Accent, "#2BCFAC", dark.Bg, 0},
+		{"light green text", light.AccentInk, "#007E68", light.Bg, 0},
+		{"dark green text", dark.AccentInk, "#5DF0CE", dark.Bg, 0},
+		{"light Lab", light.Lab, "#6B4FD8", light.Bg, 0},
+		{"dark Lab", dark.Lab, "#B3A3FF", dark.Bg, 0},
+	} {
+		got, want := c.got.Over(c.on), ui.Hex(c.want)
+		for _, d := range []int{int(got.R) - int(want.R), int(got.G) - int(want.G), int(got.B) - int(want.B)} {
+			if d < -c.tolerance || d > c.tolerance {
+				t.Errorf("%s = %v, want %s", c.name, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+// The default palette is the design's green, in existing installations and
+// a fresh setup alike.
+func TestDefaultPaletteIsTheDesignGreen(t *testing.T) {
+	upgraded, err := settings.Migrate([]byte(`{"version":4,"appearance":{"theme":"system","scale":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seed := range []string{"", settings.Defaults().Appearance.Palette, upgraded.Appearance.Palette} {
+		for _, dark := range []bool{false, true} {
+			th := ui.Theme{Dark: dark}
+			styleTheme(&th, seed)
+			if tok(&th) != paletteTokens("", dark) {
+				t.Errorf("seed %q dark=%t: not the default colors", seed, dark)
+			}
+		}
+	}
+}
+
+func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	before := a.settings.Get()
+	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
+		s.Appearance.Palette = "#b25280"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paletteSaved := a.settings.Get()
+	a.updateSettings(func(s *settings.Settings) {
+		s.Appearance.WindowTransparency = settings.MaxWindowTransparency
+		s.Appearance.Scale = 1.25
+		s.Appearance.HistoryDetailWidth = settings.MaxHistoryDetailWidth
+		s.Privacy.KeepHistory = false
+	})
+	// Deliver the preview's notification after the other settings have applied.
+	a.settingsChanged(before, paletteSaved)
+	if appearance := a.prefs.Appearance; appearance.Scale != 1.25 || appearance.Palette != "#b25280" ||
+		appearance.WindowTransparency != settings.MaxWindowTransparency || appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
+		t.Fatalf("late preview notifications changed appearance to %+v", appearance)
+	}
+	if a.scale != 3 || a.prefs.Privacy.KeepHistory || a.keepHistory {
+		t.Fatalf("late preview notifications reverted scale or privacy: scale index %d, keep history %v", a.scale, a.keepHistory)
+	}
+}
+
+func TestTranslucentTheme(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
+	initialOverlay := a.settings.Get().Overlay
+	alpha := func() uint8 {
+		img := tt.Image()
+		return img.RGBAAt(img.Bounds().Dx()-4, img.Bounds().Dy()-4).A
+	}
+	click(t, tt, "Translucent")
+	saved := a.settings.Get()
+	if saved.Appearance.Theme != settings.ThemeTransparent || saved.Overlay != initialOverlay {
+		t.Fatalf("translucent: %+v, overlay: %+v", saved.Appearance, saved.Overlay)
+	}
+	usual := alpha()
+	if usual == 255 {
+		t.Fatal("the page outside the settings panel is opaque")
+	}
+	// How much shows through is in the settings file only.
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.WindowTransparency = settings.MaxWindowTransparency })
+	frames(tt)
+	if got := alpha(); got >= usual {
+		t.Errorf("more transparency drew alpha %d, was %d", got, usual)
+	}
+	for _, theme := range []struct{ label, value string }{{"Light", settings.ThemeLight}, {"Dark", settings.ThemeDark}, {"Automatic", settings.ThemeSystem}} {
+		click(t, tt, theme.label)
+		if got := a.settings.Get().Appearance; got.Theme != theme.value || got.WindowTransparency != settings.MaxWindowTransparency {
+			t.Errorf("%s saved %+v", theme.label, got)
+		}
+	}
+}
+
+// A custom colour changes the green and what follows it, nothing else, and
+// serves as the green does: words on it and words in it stay readable.
+func TestCustomColourChangesOnlyTheGreen(t *testing.T) {
+	for r := range 9 {
+		for g := range 9 {
+			for b := range 9 {
+				seed := fmt.Sprintf("#%02x%02x%02x", min(r*32, 255), min(g*32, 255), min(b*32, 255))
+				for _, dark := range []bool{false, true} {
+					k := paletteTokens(seed, dark)
+					th := ui.Theme{Dark: dark}
+					styleTheme(&th, seed)
+					if *tok(&th) != *k {
+						t.Fatalf("%s dark=%t: theme lost its custom color", seed, dark)
+					}
+					if contrastRatio(k.AccentInk, k.Bg) < 4.5 || contrastRatio(k.OnAccent, k.Accent) < 4.5 {
+						t.Fatalf("%s dark=%t: unreadable accent", seed, dark)
+					}
+					plain, base := *k, paletteTokens("", dark)
+					plain.Accent, plain.AccentHover, plain.AccentPressed, plain.OnAccent = base.Accent, base.AccentHover, base.AccentPressed, base.OnAccent
+					plain.AccentInk, plain.Live, plain.AccentSoft = base.AccentInk, base.Live, base.AccentSoft
+					if plain != *base {
+						t.Fatalf("%s dark=%t: changed more than the green", seed, dark)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestResetInvalidatesPreviewSaves(t *testing.T) {
+	for _, reset := range []struct {
+		name string
+		fn   func(*app)
+	}{
+		{"resetLook", (*app).resetLook},
+		{"resetSettings", (*app).resetSettings},
+	} {
+		for _, preview := range []string{"palette"} {
+			t.Run(reset.name+"/"+preview, func(t *testing.T) {
+				a, _, _ := newTestApp(t)
+				a.paletteSavePending = true
+				revision := a.paletteRevision.Add(1)
+				reset.fn(a)
+				if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
+					if a.paletteRevision.Load() == revision {
+						s.Appearance.Palette = "#000001"
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := a.settings.Get().Appearance; got.Palette != settings.DefaultPalette || got.WindowTransparency != settings.DefaultWindowTransparency {
+					t.Errorf("stale preview survived reset: %+v", got)
+				}
+				if a.prefs.Appearance.Palette != settings.DefaultPalette {
+					t.Errorf("stale preview remains visible: color %v", a.prefs.Appearance.Palette)
+				}
+				if a.paletteSavePending {
+					t.Error("reset left preview saves pending")
+				}
+			})
+		}
+	}
+}
+
+func TestPalettePreviewsUseMainSnapshotGate(t *testing.T) {
+	// The test binary lists its own tests: running the go tool here would
+	// build the package again and unpack a module cache under the tests' HOME.
+	out, err := exec.Command(os.Args[0], "-test.list", "^TestSnapshotsPalettePreviews$").CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(out), "\nTestSnapshotsPalettePreviews\n") {
+		t.Errorf("palette previews are not selected by the main snapshot gate: %s", out)
+	}
+}
+
+func TestSnapshotsPalettePreviews(t *testing.T) {
+	runSnapshots(t, "VOXTNEW_SNAPSHOTS", func(t *testing.T, out string) {
+		a, _, tt := newTestApp(t)
+		a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+		a.navigate("/settings/appearance")
+		tt.SetSize(820, 585)
+		tt.SetScale(2)
+		save := func(name string) {
+			t.Helper()
+			frames(tt)
+			file, err := os.Create(filepath.Join(out, "appearance-"+name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(file, tt.Image())
+			closeErr := file.Close()
+			if err != nil || closeErr != nil {
+				t.Fatalf("save %s: encode %v, close %v", file.Name(), err, closeErr)
+			}
+		}
+		a.colorEditorOpen = true
+		for _, preview := range []struct{ mode, color string }{
+			{settings.ThemeLight, "#b25280"},
+			{settings.ThemeDark, "#3979c5"},
+			{settings.ThemeTransparent, "#9664c4"},
+		} {
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme, s.Appearance.Palette = preview.mode, preview.color })
+			tt.SetDark(preview.mode != settings.ThemeLight)
+			save(preview.mode)
+		}
+		a.colorEditorOpen = false
+		save("collapsed")
+	})
+}
+
+func TestAppearanceFont(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600) // the fonts are under the preview
+	a.navigate("/settings/appearance")
+	frames(tt)
+
+	if !hasExact(tt, "Reading font") || !hasExact(tt, "Sans") || !hasExact(tt, "Serif") || !hasExact(tt, "Mono") {
+		t.Fatalf("Font segmented options missing: %q", tt.Texts())
+	}
+
+	// Seed overlay & pill measurement caches plus open reading pages to verify invalidation & propagation.
+	a.ov.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
+	a.ov.live.id, a.ov.live.w = "s1", 240
+	a.ov.stream.h = 88
+	a.mv.detail = &meetingDetail{id: "m1", meeting: store.Meeting{ID: "m1", Title: "Sync"}}
+	a.rebuildMeetingDetail()
+
+	click(t, tt, "Serif")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontSerif {
+		t.Fatalf("saved font = %q, want %q", got, settings.FontSerif)
+	}
+	wantSerif := settings.ResolveFont(settings.FontSerif)
+	if a.ov.textW != nil || a.ov.live.w != 0 || a.ov.stream.h != 0 {
+		t.Fatalf("font change did not clear overlay caches: ov=%v/%d/%g", a.ov.textW, a.ov.live.w, a.ov.stream.h)
+	}
+	if got := a.currentSessionOverlayLayout().ReadingFont; got != wantSerif {
+		t.Fatalf("overlay ReadingFont = %q, want %q", got, wantSerif)
+	}
+
+	if got := a.boxViewState().ReadingFont; got != wantSerif {
+		t.Fatalf("rewrite box ReadingFont = %q, want %q", got, wantSerif)
+	}
+	if a.mv.detailView == nil || a.mv.detailView.ReadingFont != wantSerif {
+		t.Fatalf("meeting detail ReadingFont = %+v, want %q", a.mv.detailView, wantSerif)
+	}
+	if got := a.notesPageModel(settingsFixtureNow).ReadingFont; got != wantSerif {
+		t.Fatalf("notes ReadingFont = %q, want %q", got, wantSerif)
+	}
+	// Overlay theme chrome stays default sans (content-only scope).
+	if got := overlayTheme(a.prefs.Appearance.Palette, a.prefs.Overlay.Dark).Font; got != "" {
+		t.Fatalf("overlay theme font = %q, want empty (content-only)", got)
+	}
+	a.hist.list = []store.Entry{{ID: "h1", Kind: store.KindTranscribe, Result: "Hello world"}}
+	a.histUI.sel = "h1"
+	if hist := a.historyPageModel(settingsFixtureNow); hist.Detail == nil || hist.Detail.ReadingFont != wantSerif {
+		t.Fatalf("history detail ReadingFont = %+v, want %q", hist.Detail, wantSerif)
+	}
+	if got := readingWeight(wantSerif, 500); got != 400 {
+		t.Fatalf("readingWeight(serif, 500) = %d, want 400", got)
+	}
+	if got := readingWeight(settings.ResolveFont(settings.FontMono), 500); got != 500 {
+		t.Fatalf("readingWeight(mono, 500) = %d, want 500", got)
+	}
+	if got := readingWeight("", 500); got != 500 {
+		t.Fatalf("readingWeight(default, 500) = %d, want 500", got)
+	}
+	serifPage := transcriptpreview.Page(transcriptpreview.Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", wantSerif, false)
+	if !strings.Contains(serifPage, `--font:"Charter", "Songti SC", `) {
+		t.Fatalf("transcriptpreview.Page did not recognize resolved serif stack %q", wantSerif)
+	}
+	monoResolved := settings.ResolveFont(settings.FontMono)
+	monoPage := transcriptpreview.Page(transcriptpreview.Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", monoResolved, false)
+	if !strings.Contains(monoPage, `--font:ui-monospace, `) {
+		t.Fatalf("transcriptpreview.Page did not recognize resolved mono stack %q", monoResolved)
+	}
+
+	click(t, tt, "Mono")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontMono {
+		t.Fatalf("saved Mono font = %q, want %q", got, settings.FontMono)
+	}
+	if got := a.currentSessionOverlayLayout().ReadingFont; got != "monospace" {
+		t.Fatalf("overlay Mono ReadingFont = %q, want monospace", got)
+	}
+
+	click(t, tt, "Sans")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
+		t.Fatalf("saved Sans font = %q, want empty", got)
+	}
+
+	// Reset look restores default font.
+	click(t, tt, "Serif")
+	frames(tt)
+	a.resetLook()
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
+		t.Fatalf("font after resetLook = %q, want empty", got)
+	}
+}
+
+// TestTurnFeatureOff: Settings → Appearance turns Notes off and on again. The
+// page that is open under the settings goes too, and what else is off stays off.
+func TestTurnFeatureOff(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} })
+	a.navigate("/notes")
+	a.navigate("/settings/appearance")
+	frames(tt)
+	if a.settingsForm.meetings || !a.settingsForm.notes {
+		t.Fatalf("the switches: notes %v, meetings %v", a.settingsForm.notes, a.settingsForm.meetings)
+	}
+	clickSwitch := func(want ...string) {
+		t.Helper()
+		row, ok := tt.Find("Off turns the feature off: its page and its shortcut. Your notes are kept.")
+		if !ok {
+			t.Fatalf("no switch for Notes: %q", tt.Texts())
+		}
+		tt.ClickAt(windowWidth-60, row.Y)
+		frames(tt)
+		if got := a.settings.Get().Features.Hidden; !slices.Equal(got, want) {
+			t.Fatalf("features.hidden %q, want %q", got, want)
+		}
+	}
+	clickSwitch(settings.HideMeetings, settings.HideNotes)
+	if a.router.Path() != "/home" || !a.settingsOpen {
+		t.Errorf("after Notes went off: page %s, settings open %v", a.router.Path(), a.settingsOpen)
+	}
+	clickSwitch(settings.HideMeetings)
+}

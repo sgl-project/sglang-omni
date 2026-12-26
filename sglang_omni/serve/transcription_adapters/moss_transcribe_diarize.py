@@ -43,6 +43,10 @@ class MossTranscribeDiarizeAdapter(TranscriptionAdapter):
     def supports_segment_timestamps(self) -> bool:
         return True
 
+    @property
+    def supports_keyterms(self) -> bool:
+        return True
+
     def postprocess_text(self, text: str) -> str:
         return _SPECIAL_TOKEN_RE.sub("", text).strip()
 

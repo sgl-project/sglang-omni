@@ -1,0 +1,248 @@
+package sglivetest
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// Modes of a fake gateway. Without one it shows its bar and does as it is told.
+const (
+	ModeExits  = "exits"  // it fails before it is ready, and writes its input on stderr
+	ModeSilent = "silent" // it is never ready
+	ModeStuck  = "stuck"  // only SIGKILL ends it
+	ModeDeaf   = "deaf"   // its microphone does not open
+	ModeFails  = "fails"  // its first request fails, and it writes its input on stderr with that
+)
+
+const gatewayEnv = "SGLIVE_FAKE_GATEWAY"
+
+// Gateway is a program that behaves as the gateway in the app: the test binary
+// itself, whose TestMain calls GatewayMain.
+type Gateway struct {
+	Program string
+	dir     string
+}
+
+// Run is one run of a fake gateway.
+type Run struct {
+	PID   int
+	Args  []string
+	Env   []string
+	Input string // its first line
+}
+
+// NewGateway makes a fake gateway, whose runs end with the test.
+func NewGateway(t *testing.T, mode string) *Gateway {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the gateway is only in Voxt for Mac")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Gateway{dir: t.TempDir()}
+	g.Program = filepath.Join(g.dir, "python3.12")
+	// The gateway gets almost nothing of the environment, so the script sets it.
+	script := fmt.Sprintf("#!/bin/sh\n%s='%s' exec '%s' \"$@\"\n", gatewayEnv, g.dir, self)
+	if err := os.WriteFile(g.Program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.SetMode(t, mode)
+	g.Allow(t, `{"accessibility": true, "screen_recording": true, "input_monitoring": true}`)
+	t.Cleanup(func() {
+		for _, run := range g.Runs(t) {
+			_ = signalTo(run.PID, os.Kill)
+		}
+	})
+	return g
+}
+
+func signalTo(pid int, signal os.Signal) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return process.Signal(signal)
+}
+
+// SetMode is for the runs from now on.
+func (g *Gateway) SetMode(t *testing.T, mode string) { g.write(t, "mode", mode) }
+
+// Allow sets what --permissions prints.
+func (g *Gateway) Allow(t *testing.T, printed string) { g.write(t, "permissions", printed) }
+
+func (g *Gateway) write(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(g.dir, name), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Said are the lines after the first one that the runs got so far, in order.
+func (g *Gateway) Said(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(g.dir, "said"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(data))
+}
+
+// ClickX is the user who closes the bar of the run.
+func (g *Gateway) ClickX(t *testing.T, run Run) { signalRun(t, run, syscall.SIGHUP) }
+
+// ClickMic is a click on the bar's icon.
+func (g *Gateway) ClickMic(t *testing.T, run Run) { signalRun(t, run, syscall.SIGINT) }
+
+// ClickField is a click on the bar's text field, and the next one ends the typing.
+func (g *Gateway) ClickField(t *testing.T, run Run) { signalRun(t, run, syscall.SIGQUIT) }
+
+// Crash ends the run without a chance to clean up.
+func (g *Gateway) Crash(t *testing.T, run Run) { signalRun(t, run, os.Kill) }
+
+func signalRun(t *testing.T, run Run, signal os.Signal) {
+	t.Helper()
+	if err := signalTo(run.PID, signal); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Runs are the runs so far that got their input, in order.
+func (g *Gateway) Runs(t *testing.T) []Run {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(g.dir, "runs"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var runs []Run
+	for line := range strings.Lines(string(data)) {
+		var run Run
+		if err := json.Unmarshal([]byte(line), &run); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+// Left are the processes that still run.
+func (g *Gateway) Left(t *testing.T) []int {
+	t.Helper()
+	var left []int
+	for _, run := range g.Runs(t) {
+		if signalTo(run.PID, syscall.Signal(0)) == nil {
+			left = append(left, run.PID)
+		}
+	}
+	return left
+}
+
+// GatewayMain is the fake gateway, and returns at once in any other process.
+func GatewayMain() {
+	dir := os.Getenv(gatewayEnv)
+	if dir == "" {
+		return
+	}
+	os.Exit(gateway(dir))
+}
+
+func gateway(dir string) int {
+	read := func(name string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, name)) // a missing file is empty
+		return string(data)
+	}
+	if slices.Contains(os.Args, "--permissions") {
+		fmt.Println(read("permissions"))
+		return 0
+	}
+	mode := read("mode")
+	input := bufio.NewReader(os.Stdin)
+	line, _ := input.ReadString('\n')
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, gatewayEnv+"=") })
+	record, err := json.Marshal(Run{PID: os.Getpid(), Args: os.Args, Env: env, Input: strings.TrimSpace(line)})
+	if err != nil {
+		panic(err)
+	}
+	note := func(name, line string) {
+		file, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			panic(err)
+		}
+		defer file.Close()
+		if _, err := file.WriteString(line + "\n"); err != nil {
+			panic(err)
+		}
+	}
+	clicks := make(chan os.Signal, 1)
+	signal.Notify(clicks, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT)
+	note("runs", string(record))
+
+	if mode == ModeExits {
+		fmt.Fprintln(os.Stderr, "bad input:", line)
+		return 2
+	}
+	if mode == ModeStuck {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		for {
+			line, err := input.ReadString('\n')
+			if err != nil {
+				return
+			}
+			lines <- strings.TrimSpace(line)
+		}
+	}()
+	if mode != ModeSilent {
+		fmt.Println(`{"event": "ready", "port": 49888}`)
+	}
+	if mode == ModeFails {
+		fmt.Fprintf(os.Stderr, "the user said something\nSGLive could not do a request: ConnectError: %s", line)
+	}
+	mic, held, typing := false, false, false
+	set := func(on bool) {
+		mic = on && mode != ModeDeaf && (mic || !held)
+		fmt.Printf("{\"event\": \"mic\", \"active\": %t}\n", mic)
+	}
+	for {
+		select {
+		case click := <-clicks:
+			if click == syscall.SIGHUP {
+				return 0
+			} else if click == syscall.SIGQUIT {
+				typing = !typing
+				fmt.Printf("{\"event\": \"typing\", \"active\": %t}\n", typing)
+				continue
+			}
+			set(!mic)
+		case line, open := <-lines:
+			if !open && mode == ModeStuck {
+				select {}
+			} else if !open {
+				return 0
+			}
+			note("said", line)
+			var command struct{ Mic, Hold, Stop *bool }
+			if err := json.Unmarshal([]byte(line), &command); err != nil {
+				panic(err)
+			}
+			if command.Mic != nil {
+				set(*command.Mic)
+			} else if command.Hold != nil {
+				held = *command.Hold
+			}
+		}
+	}
+}

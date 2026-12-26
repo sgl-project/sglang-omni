@@ -18,6 +18,7 @@ from sglang.srt.mem_cache.common import checkpoint_kv_cache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
+from sglang.test.tree_slots import tree_slots_of
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.minicpm_o.components import preprocessor as preprocessor_mod
@@ -308,15 +309,18 @@ def test_speech_request_prefills_its_text() -> None:
     thinker_request = SimpleNamespace(
         stage_payload=result,
         extra_model_outputs={},
-        req=SimpleNamespace(inflight_middle_chunks=1),
+        req=SimpleNamespace(),
     )
     # The six-token prompt prefills in two chunks, one hidden row per token.
-    for rows, middle_chunks in ((range(0, 4), 1), (range(4, 6), 0)):
-        thinker_request.req.inflight_middle_chunks = middle_chunks
+    for rows, chunked_request in (
+        (range(0, 4), thinker_request.req),
+        (range(4, 6), None),
+    ):
         runner.post_process_outputs(
             None,
             SimpleNamespace(
-                requests=[SimpleNamespace(request_id="speech", data=thinker_request)]
+                requests=[SimpleNamespace(request_id="speech", data=thinker_request)],
+                chunked_request=chunked_request,
             ),
             {
                 "speech": SimpleNamespace(
@@ -464,7 +468,7 @@ def test_speech_prefill_advances_by_chunk_in_its_own_cache_namespace() -> None:
                 8, torch.float32, "cpu", None, False
             ),
             page_size=1,
-            tree_components=(ComponentType.FULL,),
+            tree_slots=tree_slots_of((ComponentType.FULL,)),
         )
     )
     first.kv.req_pool_idx = 0
