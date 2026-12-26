@@ -53,6 +53,7 @@ ENDINGS = ("done", "declined", "ignored", "stopped", "error")
 UNMEASURED = {
     "ok": False,
     "state_ok": None,
+    "identical_resubmits": None,
     "note": "",
     "check_raised": None,
     "error": None,
@@ -380,6 +381,7 @@ async def run_once(
     return measured(task, client, events, calls, ended, error == "timeout") | {
         "ok": state_ok and error is None,
         "state_ok": state_ok,
+        "identical_resubmits": env.identical_resubmits,
         "note": note,
         "check_raised": check_raised,
         "error": error,
