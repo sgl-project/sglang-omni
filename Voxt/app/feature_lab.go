@@ -64,9 +64,9 @@ func labOverview(c *ui.Context, state *labViewState, actions labActions, local *
 			settingGroup(c, i18n.T("Every feature also reads"), func() {
 				navRow(c, "lab-words", i18n.T("Dictionary"), i18n.T("Hints for hearing, spellings for polishing"), state.Words, func() { actions.navigate("/dictionary") })
 				navRow(c, "lab-notes", i18n.T("Personal dictionary"), i18n.T("Added after Voxt’s rules, everywhere"), state.Notes, actions.openPersonalDictionary)
-				about := i18n.T("Context for hearing you, not a prompt for the language model. Correcting a meeting reads it too")
+				about := i18n.T("Context for hearing you, not a prompt for the language model")
 				if state.AboutUnused {
-					about = i18n.T("The speech models in use don’t take it, but correcting a meeting does")
+					about = i18n.T("The speech models in use don’t take it")
 				}
 				navRow(c, "lab-about", i18n.T("About the speech"), about, state.About, func() { local.sheet.edit(labAbout) })
 				if !state.HideApps {

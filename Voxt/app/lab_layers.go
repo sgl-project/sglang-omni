@@ -27,7 +27,6 @@ const (
 const (
 	layerRules   = "rules"
 	layerCleanup = "cleanup"
-	layerAbout   = "about"
 	layerApp     = "app"
 	layerWords   = "words"
 	layerSaid    = "said"
@@ -105,11 +104,6 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		add(said)
 		return layers
 	case labCorrection:
-		about := labLayerViewState{ID: layerAbout, Title: translator.T("About the speech"), Value: translator.T("Every feature"), Text: prefs.Dictionary.SpeechContext}
-		if strings.TrimSpace(about.Text) == "" {
-			about.Text, about.Unsent = translator.T("A few words about topics and names"), true
-		}
-		add(about)
 		add(words)
 		said.Title = translator.T("The transcript")
 		add(said)

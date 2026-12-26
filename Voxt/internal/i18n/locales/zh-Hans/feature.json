@@ -45,7 +45,7 @@
   "See each one, and put it back if you like": "查看每一项，也可以恢复",
   "After you stop": "停止后",
   "Then %s if it fails": "失败时改用 %s",
-  "The speech models in use don’t take it, but correcting a meeting does": "当前的语音识别模型不支持，但校正会议时会用到",
+  "The speech models in use don’t take it": "当前的语音识别模型不支持",
   "Instructions, dictionary and app rules": "指令、词典和应用规则",
   "Edit in Lab": "在 Lab 里编辑",
   "Removes ums and false starts, adds punctuation": "去掉语气词和说错的开头，补上标点",

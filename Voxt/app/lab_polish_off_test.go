@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,23 @@ func TestLabTextSheetIsLarge(t *testing.T) {
 		}
 		if sub, _ := tt.Find("Your version is used instead of Voxt’s. Words in braces, like USER_MAIN_LANGUAGE, are filled in for you"); height == windowHeight && (save.Y-sub.Y-sub.H < 400 || save.X+save.W-sub.X < 680) {
 			t.Errorf("the box between %+v and %+v is small", sub, save)
+		}
+	}
+}
+
+// TestMeetingCorrectionWithoutSpeechContext: the words about every recording
+// are not told to a correction as what this meeting is about.
+func TestMeetingCorrectionWithoutSpeechContext(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Dictionary.SpeechContext, s.Dictionary.Notes = "MY-SPEECH", "MY-NOTES"
+	})
+	if tc := a.meetingTranscriptContext(context.Background()); tc.Speech != "" || !strings.Contains(tc.Notes, "MY-NOTES") {
+		t.Errorf("a correction is told %+v", tc)
+	}
+	for _, layer := range a.labTestModel(labCorrection).Layers {
+		if strings.Contains(layer.Text, "MY-SPEECH") {
+			t.Errorf("Lab lists it in %s", layer.ID)
 		}
 	}
 }

@@ -109,7 +109,7 @@ func (a *app) labSheetModel() *labSheetViewState {
 	rules := i18n.T("Your version is used instead of Voxt’s. Words in braces, like USER_MAIN_LANGUAGE, are filled in for you")
 	switch id {
 	case labAbout:
-		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Speech models get it as context for hearing you, online ones too. It is not a prompt for the language model, except that correcting a meeting reads it")
+		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Speech models get it as context for hearing you, online ones too. It is not a prompt for the language model")
 		state.Placeholder = i18n.T("For example: I work on LLM serving and speak Chinese with English technical terms.")
 	case labCorrection:
 		state.Title, state.Sub = i18n.T("Correction rules"), rules
@@ -142,8 +142,6 @@ func labLayerText(feature, layer, rule string) string {
 			return feature
 		}
 		return labRulesPrefix + feature
-	case layerAbout:
-		return labAbout
 	case layerApp:
 		if rule != "" {
 			return labAppPrefix + rule

@@ -597,7 +597,7 @@ func TestModelCardsManualTestDoc(t *testing.T) {
 
 // TestSpeechContextNoteWithoutTaker: with Cohere Transcribe, which takes
 // no context, as every feature's speech model, the Speech context says so
-// and keeps its field, which meeting correction reads; one feature on
+// and keeps its field; one feature on
 // Qwen3-ASR drops the note (#4067). MOSS takes the dictionary since #4418.
 func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	a, _, tt := newTestApp(t)
@@ -608,7 +608,7 @@ func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	})
 	a.navigate("/lab")
 	frames(tt)
-	const note = "The speech models in use don’t take it, but correcting a meeting does"
+	const note = "The speech models in use don’t take it"
 	if !has(tt, note) {
 		t.Errorf("Cohere everywhere: no note: %q", tt.Texts())
 	}

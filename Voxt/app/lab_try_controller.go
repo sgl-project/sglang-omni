@@ -149,9 +149,6 @@ func (a *app) runLabMeetingTest(feature string, u *llmDebugState, setup settings
 		rules = builtin // both need some
 	}
 	tc := a.meetingTranscriptContext(context.Background())
-	if u.skipped[layerAbout] {
-		tc.Speech = ""
-	}
 	if u.skipped[layerWords] {
 		tc.Notes, tc.Terms = "", nil
 	}
