@@ -4,13 +4,16 @@
 # resources/windows-amd64/omni/ becomes <install dir>/omni/ (internal/omni Locate):
 # the speech recognition servers (qwen3_asr_server.exe, its copy
 # silero_vad_server.exe, whisper, parakeet, sensevoice, cohere, nemotron and moss),
-# MLX and the CUDA libraries, headers and MSVC runtime they load. It needs an NVIDIA GPU and driver to run.
+# MLX and the CUDA libraries, headers and MSVC runtime they load; and in
+# omni/executorch/ the servers of the models exported for ExecuTorch (Qwen3-ASR,
+# Silero and MOSS) with what those load. It needs an NVIDIA GPU and driver to run.
 #
 #   scripts/build-omni-windows.sh            # build and stage it for the installer
 #   scripts/build-omni-windows.sh --out DIR  # stage it in DIR (for VOXTNEW_OMNI_RUNTIME)
 #
-# It runs sglang_omni_mlx/native/scripts/build_runtime_windows.ps1 (Visual Studio
-# 2022, CUDA Toolkit 13, CMake, Ninja); $OMNI_WORK keeps its build tree (default
+# It runs sglang_omni_mlx/native/scripts/build_runtime_windows.ps1 and
+# build_executorch_windows.ps1 beside it (Visual Studio 2022, CUDA Toolkit 13,
+# CMake, Ninja); $OMNI_WORK keeps its build tree (default
 # build/omni-windows), $CUDNN_DIR an unpacked cuDNN archive to build against.
 set -euo pipefail
 
@@ -34,6 +37,8 @@ mkdir -p "$WORK"
 args=(-Output "$(cygpath -w "$WORK/runtime")" -Work "$(cygpath -w "$WORK/work")")
 [[ -n "${CUDNN_DIR:-}" ]] && args+=(-CudnnDir "$(cygpath -w "$CUDNN_DIR")")
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$NATIVE/scripts/build_runtime_windows.ps1")" "${args[@]}"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$NATIVE/scripts/build_executorch_windows.ps1")" \
+  -Output "$(cygpath -w "$WORK/executorch")" -Work "$(cygpath -w "$WORK/work/executorch")"
 
 # Only what Voxt runs: the speech servers, Qwen3-ASR's Silero copy (so that Task
 # Manager tells the voice detector from the speech model), and what they load.
@@ -50,6 +55,9 @@ done
 cp -f "$RT/bin/"*.dll "$OUT/bin/"
 cp -rf "$RT/bin/include" "$OUT/bin/"
 cp -rf "$RT/nvidia" "$OUT/"
+mkdir -p "$OUT/executorch"
+cp -f "$WORK/executorch/"*.exe "$WORK/executorch/"*.dll "$OUT/executorch/"
+cp -f "$OUT/executorch/qwen3_asr_server.exe" "$OUT/executorch/silero_vad_server.exe"
 probe="$("$OUT/bin/qwen3_asr_server.exe" --model-kind none 2>&1 || true)"
 if [[ "$probe" != *"--model-kind must be"* ]]; then
   echo "the staged qwen3_asr_server does not start: $probe" >&2
@@ -59,6 +67,13 @@ for server in "${servers[@]}"; do
   probe="$("$OUT/bin/$server.exe" --model-kind none 2>&1 || true)"
   if [[ "$probe" != *"only --model-kind"* ]]; then
     echo "the staged $server does not start: $probe" >&2
+    exit 1
+  fi
+done
+for server in qwen3_asr_server moss_transcribe_diarize_server; do
+  probe="$("$OUT/executorch/$server.exe" --model-kind none 2>&1 || true)"
+  if [[ "$probe" != *"--model-kind"* ]]; then
+    echo "the staged ExecuTorch $server does not start: $probe" >&2
     exit 1
   fi
 done

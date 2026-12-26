@@ -6,8 +6,8 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "common/audio.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace moss {
 

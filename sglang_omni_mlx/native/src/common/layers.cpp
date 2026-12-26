@@ -6,7 +6,6 @@
 #include <cmath>
 #include <fstream>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -281,26 +280,6 @@ mx::array RouteToExperts(const mx::array &hidden, const mx::array &indices,
   }
 }
 
-std::string ReadFile(const std::filesystem::path &path) {
-  std::ifstream stream(path, std::ios::binary);
-  if (!stream) {
-    throw std::runtime_error("cannot read " + path.string());
-  } else {
-  }
-  std::ostringstream contents;
-  contents << stream.rdbuf();
-  return contents.str();
-}
-
-nlohmann::json ReadJson(const std::filesystem::path &path) {
-  std::ifstream stream(path);
-  if (!stream) {
-    throw std::runtime_error("cannot read " + path.string());
-  } else {
-  }
-  return nlohmann::json::parse(stream);
-}
-
 nlohmann::json ReadYaml(const std::filesystem::path &path) {
   std::ifstream stream(path);
   if (!stream) {
@@ -535,6 +514,16 @@ mx::array ConvolveTransposed(const mx::array &x, const mx::array &phases,
       mx::conv1d(padded, phases), {batch, (length + taps - 1) * stride, out});
   return mx::slice(steps, {0, padding, 0},
                    {batch, (length - 1) * stride + kernel_size - padding, out});
+}
+
+void WarmQuantizedMatmul(int group_size, int bits) {
+  const std::vector<mx::array> weight = mx::quantize(
+      mx::zeros({256, 4 * group_size}, mx::bfloat16), group_size, bits);
+  for (int rows : {12, 24, 48}) {
+    mx::eval(mx::quantized_matmul(
+        mx::zeros({rows, 4 * group_size}, mx::bfloat16), weight[0], weight[1],
+        weight[2], true, group_size, bits));
+  }
 }
 
 void FoldBatchNorms(WeightMap &weights, const std::string &norm_name,

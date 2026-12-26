@@ -1,7 +1,9 @@
 package omni
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +12,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni/omnitest"
 )
 
-// mossWithVAD is the fake's MOSS with Silero.
+// mossWithVAD is the fake's MOSS with Silero. It runs no Final in pauses
+// (pause_final_test.go): the tests send their audio at once, and how much of
+// it a pause's Final has would be chance.
 func mossWithVAD(t *testing.T, opts omnitest.Opts) (*fake, *ASR) {
 	t.Helper()
 	f := newFake(t, opts, withServers(t, "moss_transcribe_diarize_server"))
@@ -18,7 +22,9 @@ func mossWithVAD(t *testing.T, opts omnitest.Opts) (*fake, *ASR) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f, f.asr(t, ASRMoss).WithVAD(v)
+	a := f.asr(t, ASRMoss).WithVAD(v)
+	a.spec.ASR.PauseFinal = 0
+	return f, a
 }
 
 // TestMossSpeechOnly: MOSS's Final gets its speech with the long pause
@@ -72,6 +78,34 @@ func TestMossLivePauses(t *testing.T) {
 	}
 	if finals := f.records("final"); len(finals) != 1 || finals[0].Samples < 2*sampleRate || finals[0].Samples >= 4*sampleRate {
 		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossPrefillsFirstWindow: with more than 30 s of speech, MOSS's server
+// gets the first 30 s while the recording runs, to prefill, and the Final's
+// audio begins with exactly them, though only a later pause makes cutting the
+// silence at the start worth it.
+func TestMossPrefillsFirstWindow(t *testing.T) {
+	f, a := mossWithVAD(t, omnitest.Opts{RecordAudio: true})
+	st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendAll(t, st, append(silence(700*time.Millisecond), tone(31*time.Second, 0.3)...))
+	f.waitLogged(t, "the first window of the recording")
+	sendAll(t, st, append(silence(3*time.Second), tone(2*time.Second, 0.3)...))
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st)
+	finals := f.records("final")
+	if len(finals) != 2 || finals[0].Fields["prefill_only"] != "true" || finals[1].Fields["prefill_only"] != "" {
+		t.Fatalf("%d finals, want the window and the Final", len(finals))
+	}
+	window, _ := base64.StdEncoding.DecodeString(finals[0].Audio)
+	final, _ := base64.StdEncoding.DecodeString(finals[1].Audio)
+	if len(window) != 30*sampleRate*2 || !bytes.HasPrefix(final, window) {
+		t.Errorf("a window of %d bytes, with which the Final's %d do not begin", len(window), len(final))
 	}
 }
 

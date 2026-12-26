@@ -41,10 +41,14 @@ var loopback = &http.Client{Transport: &http.Transport{
 // Stop. The preview invents words for noise too, so a whole recording of
 // noise is still recognised: whether to send that one is the session's
 // to say (its gate, #4695).
+//
+// early: the user has not stopped yet, and the request may be given up
+// (pause_final.go).
 type prior struct {
 	text, session     string
 	guessAutoLanguage bool
 	heard             bool
+	early             bool
 }
 
 // finalRequest is one request of a Final.
@@ -54,8 +58,16 @@ type finalRequest struct {
 	context   string
 	maxTokens int
 	layout    string
-	preview   bool  // a provisional request with faster disconnect detection
-	known     prior // what the live session has of the audio
+	// preview: a provisional request, whose end the server notices sooner when
+	// it is given up; MOSS's keeps the prefilled window for the next one.
+	preview bool
+	// prefillOnly transcribes nothing: MOSS's server encodes and prefills the
+	// audio, whole windows, for the Final that begins with it.
+	prefillOnly bool
+	// independentChunks lets MOSS's server cut long audio into chunks that
+	// number their speakers separately, which is faster.
+	independentChunks bool
+	known             prior // what the live session has of the audio
 	// pieceEnd is the sample a piece of the live session's recording ends
 	// at (0: not a piece): the session decodes it from its Final's start
 	// and moves that start here.
@@ -101,6 +113,12 @@ func (r finalRequest) body(model string) (*bytes.Buffer, string) {
 	if r.preview {
 		field("preview", "true")
 	}
+	if r.prefillOnly {
+		field("prefill_only", "true")
+	}
+	if r.independentChunks {
+		field("independent_chunks", "true")
+	}
 	if r.layout != "" {
 		field("audio_layout", r.layout)
 	}
@@ -137,7 +155,7 @@ func transcribeTimed(ctx context.Context, l *lease, r finalRequest, stall time.D
 	logRequestStage(l.s.rt, requestID, "final", "multipart", started, len(r.pcm), body.Len())
 	// The hint goes to the log, never the recognised text: a wrong hint
 	// translated Chinese dictation (#3398) and nothing showed it.
-	if !r.preview {
+	if !r.preview && !r.prefillOnly {
 		l.s.rt.logf("info", "%s: Final request with language hint %q", l.s.spec.ID, r.language)
 	}
 	ctx, cancel := context.WithCancel(ctx)

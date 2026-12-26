@@ -291,30 +291,6 @@ void CheckDraftAlignment(const std::vector<KVCache> &caches,
   }
 }
 
-std::map<std::string, std::function<void(const std::string &)>>
-DraftOptions::Flags() {
-  return {
-      {"--draft-model-path",
-       [this](const std::string &value) { directory = value; }},
-      {"--draft-bits",
-       [this](const std::string &value) {
-         quantization_bits = std::stoi(value);
-       }},
-      {"--draft-policy",
-       [this](const std::string &value) { policy = ParseDraftPolicy(value); }},
-  };
-}
-
-void DraftOptions::Check() const {
-  if (quantization_bits != 0 && quantization_bits != 4 &&
-      quantization_bits != 6 && quantization_bits != 8) {
-    throw std::invalid_argument("--draft-bits must be 4, 6 or 8");
-  } else if (quantization_bits != 0 && directory.empty()) {
-    throw std::invalid_argument("--draft-bits needs --draft-model-path");
-  } else {
-  }
-}
-
 DFlashDraft::DFlashDraft(const DraftOptions &options,
                          const Qwen3DecoderConfig &target)
     : DFlashDraft(CheckedDraft(options.directory, target),
@@ -352,16 +328,6 @@ mx::array DFlashDraft::ProposeBlocks(
       mx::add(draft_ids,
               mx::take(network_.checkpoint().Weight("d2t"), draft_ids, 0)),
       mx::int32);
-}
-
-DraftPolicy ParseDraftPolicy(const std::string &value) {
-  if (value == "adaptive") {
-    return DraftPolicy::kAdaptive;
-  } else if (value == "fixed") {
-    return DraftPolicy::kFixed;
-  } else {
-    throw std::invalid_argument("--draft-policy must be adaptive or fixed");
-  }
 }
 
 DraftStatistics DFlashDraft::Decode(const Qwen3Decoder &target,
@@ -529,18 +495,18 @@ DraftStatistics DFlashDraft::Decode(
   const int entry_offset = caches[0].offset();
   std::vector<mx::array> aux_hidden_states;
   int processed = 0;
-  while (prefill_step_tokens > 0 && embeddings.shape(1) - processed > 1) {
+  while (prefill_step_tokens > 0 &&
+         embeddings.shape(1) - processed > prefill_step_tokens) {
     if (cancel.load()) {
       throw GenerationCancelled();
     } else {
     }
-    const int token_count =
-        std::min(prefill_step_tokens, embeddings.shape(1) - processed - 1);
     const mx::array hidden = target.Forward(
         mx::slice(embeddings, {0, processed, 0},
-                  {1, processed + token_count, embeddings.shape(2)}),
+                  {1, processed + prefill_step_tokens, embeddings.shape(2)}),
         caches, network_.aux_layers(), &aux_hidden_states, &cancel);
-    network_.AppendContext(aux_hidden_states, token_count, draft_caches);
+    network_.AppendContext(aux_hidden_states, prefill_step_tokens,
+                           draft_caches);
     std::vector<mx::array> evaluated = {hidden};
     for (const KVCache &cache : draft_caches) {
       const auto arrays = cache.Arrays();
@@ -548,7 +514,7 @@ DraftStatistics DFlashDraft::Decode(
     }
     mx::async_eval(evaluated);
     aux_hidden_states.clear();
-    processed += token_count;
+    processed += prefill_step_tokens;
   }
   if (cancel.load()) {
     throw GenerationCancelled();

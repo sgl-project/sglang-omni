@@ -268,6 +268,8 @@ func buildModelRowViewState(translator *i18n.Translator, input modelsViewStateIn
 	switch {
 	case status.Downloading:
 		row.StatusText = translator.T("Downloading…")
+	case status.Installed && model.Retired && model.Kind == models.ASR: // the language models have a heading that says so
+		row.StatusText = translator.T("No longer used")
 	case status.Installed:
 		row.StatusText, row.Used = translator.T("Installed"), usedBy
 	case !status.OnDisk:

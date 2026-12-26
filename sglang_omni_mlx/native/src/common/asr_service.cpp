@@ -10,25 +10,19 @@
 #include <typeinfo>
 
 #include "civetweb.h"
-#include "common/audio.h"
+#include "common/engine.h"
 #include "common/generation.h"
 #include "common/http.h"
 #include "common/service.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 #include "common/worker.h"
 #include "nlohmann/json.hpp"
-
-#if defined(_WIN32)
-#include <variant>
-
-#include "mlx/backend/gpu/device_info.h"
-#endif
 
 namespace asr_service {
 
 namespace {
 
-namespace mx = mlx::core;
 using omni_common::TranscriptionResult;
 using omni_server::BadRequest;
 using omni_server::CancelFlag;
@@ -255,33 +249,18 @@ void SocketClosed(const mg_connection *connection, void *) {
   }
 }
 
-// Fails the load on a machine MLX's CUDA backend cannot run on; MLX itself
-// would fail later with an unrelated error.
-void RequireGpu() {
-#if defined(_WIN32)
-  if (mlx::core::gpu::device_count() == 0) {
-    throw std::runtime_error("no usable NVIDIA GPU: none found, or its driver "
-                             "is missing or older than CUDA 13's");
-  }
-  const auto &info = mlx::core::gpu::device_info(0);
-  const size_t major = std::get<size_t>(info.at("compute_capability_major"));
-  const size_t minor = std::get<size_t>(info.at("compute_capability_minor"));
-  if (major * 10 + minor < 75) {
-    throw std::runtime_error(
-        "no usable NVIDIA GPU: compute capability " + std::to_string(major) +
-        "." + std::to_string(minor) + ", CUDA 13 needs 7.5 (Turing) or newer");
-  }
-#endif
-}
-
 class AsrService : public omni_server::Service {
 public:
   AsrService(const std::filesystem::path &directory, const ModelLoader &load,
              int max_batch,
-             const std::optional<omni_server::BatchRunner> &batch_runner) {
+             const std::optional<omni_server::BatchRunner> &batch_runner,
+             bool needs_gpu) {
     worker_ = std::make_unique<TranscriptionWorker>(
         [&]() {
-          RequireGpu();
+          if (needs_gpu) {
+            omni_server::RequireGpu();
+          } else {
+          }
           model_ = load(directory);
           model_->WarmKernels();
         },
@@ -318,7 +297,7 @@ private:
 } // namespace
 
 void ServedModel::WarmKernels() {
-#if defined(_WIN32)
+#if !defined(__APPLE__)
   if (!Transcribes()) {
     return;
   } else {
@@ -346,14 +325,7 @@ void ServedModel::WarmKernels() {
 #endif
 }
 
-void ServedModel::ReleaseIdleMemory() {
-  // Note (khazic): a decode keeps MLX's buffer cache, since freeing every
-  // step's buffers slows each token; an idle server returns it, so it
-  // holds only the model. The synchronize lets the step a decode queued
-  // before it stopped return its buffers first.
-  mx::synchronize();
-  mx::clear_cache();
-}
+void ServedModel::ReleaseIdleMemory() { omni_server::ReleaseUnusedMemory(); }
 
 std::optional<std::string> TextField(const FormFields &form,
                                      const std::string &name) {
@@ -412,10 +384,11 @@ omni_server::ServedKind CreateServedKind(const ServedKind &kind) {
   return {
       kind.model_kind,
       [load = kind.load, max_batch = kind.max_batch,
-       batch_runner =
-           kind.batch_runner](const std::filesystem::path &directory) {
-        return std::make_unique<AsrService>(
-            directory, load, max_batch ? max_batch() : 1, batch_runner);
+       batch_runner = kind.batch_runner,
+       needs_gpu = kind.needs_gpu](const std::filesystem::path &directory) {
+        return std::make_unique<AsrService>(directory, load,
+                                            max_batch ? max_batch() : 1,
+                                            batch_runner, needs_gpu);
       },
       kind.flags,
       kind.check_flags,

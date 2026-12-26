@@ -36,7 +36,7 @@ class ServedModel {
 public:
   virtual ~ServedModel() = default;
   virtual void ReleaseIdleMemory();
-  // Runs once after the load: on Windows a transcription of 8 s, so a first
+  // Runs once after the load: off macOS a transcription of 8 s, so a first
   // request does not wait for MLX's CUDA kernels (NVRTC, a minute cold).
   virtual void WarmKernels();
   // Binds one request's form fields to its samples; throws
@@ -83,6 +83,8 @@ struct ServedKind {
   std::function<int()> max_batch;
   // How the worker decodes a batch; a kind without one decodes one at a time.
   std::optional<omni_server::BatchRunner> batch_runner;
+  // Whether it refuses to load on a machine whose GPU the engine cannot use.
+  bool needs_gpu = true;
 };
 
 // A form field as given, or as an integer or a finite number; the latter two

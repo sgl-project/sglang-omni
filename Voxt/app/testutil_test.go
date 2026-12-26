@@ -74,7 +74,9 @@ func TestMain(m *testing.M) {
 	}
 	runListModels = failListModels
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
-	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
+	models.UseSystem("darwin")                   // the tests are of the models of macOS,
+	omniRuns = func(string) bool { return true } // of every one,
+	omniWarmOnInstall = false                    // and a model loads at its first use, as there
 	os.Exit(runIsolated(m))
 }
 

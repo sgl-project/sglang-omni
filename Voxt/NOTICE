@@ -193,8 +193,18 @@ The Omni native runtime on Windows (<install dir>/omni)
   - OpenBLAS 0.3.33 (libopenblas.dll), BSD-3-Clause
     (LICENSES/omni/windows/openblas.LICENSE)
   - the Microsoft Visual C++ runtime (msvcp140.dll, vcruntime140.dll,
-    vcruntime140_1.dll), redistributable under the Visual Studio 2022
-    license terms
+    vcruntime140_1.dll, vcruntime140_threads.dll), redistributable under
+    the Visual Studio 2022 license terms
+  executorch/ holds the servers of the models exported for ExecuTorch, from
+  sglang_omni_mlx/native/executorch. They carry:
+  - ExecuTorch 1.7.0 (executorch*.dll, aoti_cuda_shims.dll), Copyright Meta
+    Platforms, Inc. and affiliates, BSD-3-Clause
+    (LICENSES/omni/windows/executorch.LICENSE.txt), with the NVIDIA CUDA
+    runtime linked in, and the NVIDIA CUDA runtime itself
+    (cudart64_13.dll), which the exported models load
+    (LICENSES/omni/windows/cuda.EULA.txt)
+  - pocketfft, Copyright (C) 2010-2018 Max-Planck-Society, BSD-3-Clause
+    (LICENSES/omni/windows/pocketfft.LICENSE.md)
 
 React Bits Sound Lab (the recording's cues, in official builds only)
   VoxtNew's official builds (from actnow.dev) carry sounds from React Bits

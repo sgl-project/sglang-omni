@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: Apache-2.0
+# Speech recognition servers for Voxt on NVIDIA GPUs, from programs exported for ExecuTorch: the servers of ../src with this folder's transcribers in place of the MLX ones.
+cmake_minimum_required(VERSION 3.28)
+project(sglang_omni_executorch LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(MSVC)
+  set(OMNI_WARNINGS /W3)
+  set(OMNI_NO_FP_CONTRACT /fp:precise)
+  # note (XXXXRT): the programs need AVX2 anyway, and these loops are only fast if the compiler vectorizes them.
+  set(OMNI_FAST_LOOPS "/arch:AVX2;/fp:fast")
+  set(OMNI_ANY_CPU_LOOPS "/fp:fast")
+  set(OMNI_PLATFORM_LIBS icu normaliz ws2_32)
+  add_compile_options(/utf-8 /bigobj /Zc:__cplusplus)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+else()
+  set(OMNI_WARNINGS -Wall -Wextra)
+  set(OMNI_NO_FP_CONTRACT -ffp-contract=off)
+  set(OMNI_FAST_LOOPS "-O3;-mavx2;-mfma;-ffast-math")
+  set(OMNI_ANY_CPU_LOOPS "-O3;-ffast-math")
+  find_package(ICU REQUIRED COMPONENTS uc)
+  set(OMNI_PLATFORM_LIBS ICU::uc)
+  # note (XXXXRT): glibc takes a thread's thread-local storage from its stack, and the CUDA libraries' does not fit civetweb's default of 100 KB.
+  set(CIVETWEB_THREAD_STACK_SIZE 1048576 CACHE STRING "" FORCE)
+endif()
+
+find_package(executorch 1.7 REQUIRED)
+# note (XXXXRT): FindCUDAToolkit wants nvcc, which neither these servers nor the CUDA packages of PyTorch have.
+find_path(CUDART_INCLUDE_DIR cuda_runtime.h HINTS ENV CUDA_PATH PATH_SUFFIXES include REQUIRED)
+if(WIN32)
+  # note (XXXXRT): ExecuTorch's DLLs have it inside too. The exported programs still import cudart64_13.dll, which build_executorch_windows.ps1 puts beside the servers.
+  set(CUDART_NAMES cudart_static)
+else()
+  set(CUDART_NAMES cudart libcudart.so.13)
+endif()
+find_library(CUDART_LIBRARY NAMES ${CUDART_NAMES} HINTS ENV CUDA_PATH PATH_SUFFIXES lib lib64 lib/x64 REQUIRED)
+
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+include(FetchContent)
+FetchContent_Declare(
+  nlohmann_json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+  URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+  EXCLUDE_FROM_ALL)
+set(PCRE2_BUILD_PCRE2GREP OFF CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_UNICODE ON CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_JIT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  pcre2
+  GIT_REPOSITORY https://github.com/PCRE2Project/pcre2.git
+  GIT_TAG 6ae58beca071f13ccfed31d03b3f479ab520639b # pcre2-10.44
+  EXCLUDE_FROM_ALL)
+set(CIVETWEB_ENABLE_WEBSOCKETS ON CACHE BOOL "" FORCE)
+set(CIVETWEB_ENABLE_SSL OFF CACHE BOOL "" FORCE)
+set(CIVETWEB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(CIVETWEB_ENABLE_SERVER_EXECUTABLE OFF CACHE BOOL "" FORCE)
+set(CIVETWEB_ENABLE_CXX OFF CACHE BOOL "" FORCE)
+set(CIVETWEB_ENABLE_ASAN OFF CACHE BOOL "" FORCE)
+set(CIVETWEB_INSTALL_EXECUTABLE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  civetweb
+  GIT_REPOSITORY https://github.com/civetweb/civetweb.git
+  GIT_TAG d7ba35bbb649209c66e582d5a0244ba988a15159 # v1.16
+  EXCLUDE_FROM_ALL)
+FetchContent_Declare(
+  pocketfft
+  GIT_REPOSITORY https://github.com/mreineck/pocketfft.git
+  GIT_TAG 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d # branch cpp
+  EXCLUDE_FROM_ALL)
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_MakeAvailable(nlohmann_json pcre2 civetweb pocketfft)
+
+add_library(omni_executorch STATIC
+  ../src/common/asr_service.cpp
+  ../src/common/audio_chunks.cpp
+  ../src/common/draft_options.cpp
+  ../src/common/files.cpp
+  ../src/common/form.cpp
+  ../src/common/gpu_clock.cpp
+  ../src/common/http.cpp
+  ../src/common/previewed_realtime.cpp
+  ../src/common/realtime_connection.cpp
+  ../src/common/service.cpp
+  ../src/common/text.cpp
+  ../src/common/tokenizer.cpp
+  ../src/common/transcription.cpp
+  ../src/common/wav.cpp
+  ../src/common/worker.cpp
+  src/engine.cpp
+  src/runtime/decoder.cpp
+  src/runtime/guesses.cpp
+  src/runtime/log_mel.cpp
+  src/runtime/programs.cpp
+  src/runtime/window_encoder.cpp
+  src/runtime/window_store.cpp)
+# note (XXXXRT): this folder's headers come first, so that the servers get its transcribers.
+target_include_directories(omni_executorch PUBLIC src ../src "${CUDART_INCLUDE_DIR}")
+target_link_libraries(omni_executorch PUBLIC
+  executorch::runtime executorch::backend_cuda executorch::extension_cuda
+  "${CUDART_LIBRARY}" nlohmann_json::nlohmann_json pcre2-8-static civetweb-c-library
+  ${OMNI_PLATFORM_LIBS})
+target_compile_options(omni_executorch PRIVATE ${OMNI_WARNINGS})
+set_source_files_properties(src/runtime/log_mel.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${pocketfft_SOURCE_DIR}"
+  COMPILE_OPTIONS "${OMNI_FAST_LOOPS}")
+
+add_executable(qwen3_asr_server
+  ../src/qwen3_asr/qwen3_asr_service.cpp
+  ../src/qwen3_asr/qwen3_asr_text.cpp
+  ../src/qwen3_asr/qwen3_audio.cpp
+  ../src/qwen3_asr/realtime.cpp
+  ../src/silero_vad/timestamps.cpp
+  ../src/silero_vad/vad_service.cpp
+  src/qwen3_asr/qwen3_asr_transcriber.cpp
+  src/qwen3_asr_server.cpp
+  src/silero_vad/silero_vad.cpp)
+# note (XXXXRT): Voxt also runs Silero here for the models that need no AVX2.
+set_source_files_properties(src/silero_vad/silero_vad.cpp PROPERTIES
+  COMPILE_OPTIONS "${OMNI_ANY_CPU_LOOPS}")
+
+add_executable(moss_transcribe_diarize_server
+  ../src/moss/moss_realtime.cpp
+  ../src/moss/moss_text.cpp
+  ../src/moss/moss_transcribe_diarize_server.cpp
+  src/moss/moss_audio_encoder.cpp
+  src/moss/moss_transcriber.cpp)
+# note (XXXXRT): as in ../CMakeLists.txt, so that both engines cut recordings at the same places.
+set_source_files_properties(../src/moss/moss_text.cpp PROPERTIES
+  COMPILE_OPTIONS "${OMNI_NO_FP_CONTRACT}")
+
+foreach(server qwen3_asr_server moss_transcribe_diarize_server)
+  target_link_libraries(${server} PRIVATE omni_executorch)
+  target_compile_options(${server} PRIVATE ${OMNI_WARNINGS})
+endforeach()
+
+# note (XXXXRT): Voxt is only released for Windows among the systems with these servers, so on Linux they run from the build folder.
+if(WIN32)
+  install(TARGETS qwen3_asr_server moss_transcribe_diarize_server RUNTIME DESTINATION .)
+  install(FILES $<TARGET_RUNTIME_DLLS:qwen3_asr_server> ${EXECUTORCH_RUNTIME_DLLS_EXTRA} DESTINATION .)
+endif()

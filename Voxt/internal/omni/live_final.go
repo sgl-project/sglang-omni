@@ -48,32 +48,16 @@ func (s *live) finalPass() {
 		if s.a.pinsDetected() {
 			hint = language
 		}
-		var known prior
-		if s.a.spec.Kind == kindQwen3ASR {
-			// The server has prefilled the Final's audio, from the last piece
-			// on, and its dictionary (recognisePieces).
-			known.session = s.session
-			if done == 0 {
-				s.mu.Lock()
-				preview := s.asm.text()
-				s.mu.Unlock()
-				known.heard = preview != ""
-				if hint != "" {
-					known.text = preview
-				} else if !s.req.LiveResult {
-					// note (chenye): an auto-language Final generates a language
-					// header. Let the server propose it with the preview text.
-					known.guessAutoLanguage = true
-				}
-			}
-		}
 		var tailLanguage string
-		text, tailLanguage, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, known)
+		var ok bool
+		if text, tailLanguage, ok = s.takePauseFinal(); !ok {
+			text, tailLanguage, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, s.finalPrior(done, hint))
+		}
 		if err != nil && s.ctx.Err() == nil && !s.l.p.alive() {
 			// The server died under the recording (a crash, memory pressure): the remaining audio can run again on a new one.
 			if l, aerr := s.a.rt.acquire(s.ctx, s.a.spec, s.a.dir, s.a.draft); aerr == nil {
 				s.a.rt.logf("warning", "%s: its server died during the session (%v): the Final runs again on a new one", s.a.spec.ID, err)
-				text, tailLanguage, err = s.a.final(s.ctx, l, tail, hint, finalBias, known)
+				text, tailLanguage, err = s.a.final(s.ctx, l, tail, hint, finalBias, s.finalPrior(done, hint))
 				l.release()
 			}
 		}
@@ -101,6 +85,34 @@ func (s *live) finalPass() {
 	text = joinParts(append(texts, text))
 	res := asr.Result{Text: text, Lang: language, Duration: pieceDuration + tailDuration, Model: s.a.spec.ID, Latency: took}
 	s.end(asr.Event{Kind: asr.EventFinal, Text: text, Result: res})
+}
+
+// finalPrior is what the session has for the Final of the recording from done,
+// where the pieces ended.
+func (s *live) finalPrior(done int, hint string) prior {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var known prior
+	if s.a.spec.Kind == kindQwen3ASR {
+		// The server has prefilled the Final's audio, from the last piece
+		// on, and its dictionary (recognisePieces).
+		known.session = s.session
+		if done == 0 {
+			preview := s.asm.text()
+			known.heard = preview != ""
+			if hint != "" {
+				known.text = preview
+			} else if !s.req.LiveResult {
+				// note (chenye): an auto-language Final generates a language
+				// header. Let the server propose it with the preview text.
+				known.guessAutoLanguage = true
+			}
+		}
+	} else if s.a.spec.Kind == kindMoss && done == 0 {
+		// With its tags: the guess ends where the Final writes something else.
+		known.text = s.asm.text()
+	}
+	return known
 }
 
 // maxSilentTail is the longest tail after the pieces that is left out when it

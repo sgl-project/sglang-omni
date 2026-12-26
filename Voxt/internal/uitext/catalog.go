@@ -39,13 +39,15 @@ func FamilyName(family string) string {
 		return "Qwen3-ASR"
 	case "whisper":
 		return "Whisper"
+	case "moss-transcribe-diarize":
+		return "MOSS-Transcribe-Diarize"
 	}
 	return family
 }
 
 // ModelLanguagesFor says which languages model id knows ("" for none).
 func ModelLanguagesFor(translator *i18n.Translator, id string) string {
-	switch id {
+	switch models.Current(id) {
 	case models.ASRAccurate, models.ASRFast, models.ASRQwen6bit:
 		return translator.T("30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean")
 	case models.ASRWhisperTurbo, models.ASRWhisperLarge, models.ASRWhisperSmall:

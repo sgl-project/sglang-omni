@@ -18,7 +18,20 @@ if(MSVC)
 else()
   set(OMNI_WARNINGS -Wall -Wextra)
   set(OMNI_NO_FP_CONTRACT -ffp-contract=off)
-  set(OMNI_PLATFORM_LIBS "-framework CoreFoundation")
+  if(APPLE)
+    set(OMNI_PLATFORM_LIBS "-framework CoreFoundation")
+  else()
+    find_package(ICU REQUIRED COMPONENTS uc)
+    set(OMNI_PLATFORM_LIBS ICU::uc)
+    # Note (XXXXRT666): MLX needs the GPU driver's libcuda.so.1, which a build
+    # machine without an NVIDIA driver does not have.
+    add_link_options(-Wl,--allow-shlib-undefined)
+  endif()
+endif()
+if(APPLE)
+  set(OMNI_LOADER_PATH "@loader_path")
+else()
+  set(OMNI_LOADER_PATH "$ORIGIN")
 endif()
 
 # Note (XXXXRT666): the version of the MLX commit scripts/build_runtime.sh pins;
@@ -47,6 +60,12 @@ FetchContent_Declare(
   GIT_TAG 6ae58beca071f13ccfed31d03b3f479ab520639b # pcre2-10.44
   EXCLUDE_FROM_ALL)
 set(CIVETWEB_ENABLE_WEBSOCKETS ON CACHE BOOL "" FORCE)
+if(NOT WIN32 AND NOT APPLE)
+  # Note (XXXXRT666): glibc takes a thread's thread-local storage from its
+  # stack, and the CUDA libraries' does not fit civetweb's default of 100 KB:
+  # its threads fail to start and the server reports that it cannot listen.
+  set(CIVETWEB_THREAD_STACK_SIZE 1048576 CACHE STRING "" FORCE)
+endif()
 set(CIVETWEB_ENABLE_SSL OFF CACHE BOOL "" FORCE)
 set(CIVETWEB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(CIVETWEB_ENABLE_SERVER_EXECUTABLE OFF CACHE BOOL "" FORCE)
@@ -81,6 +100,8 @@ add_library(common STATIC
   src/common/chunk_decoder.cpp
   src/common/cohere_language.cpp
   src/common/dflash_draft.cpp
+  src/common/draft_options.cpp
+  src/common/files.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
   src/common/gpu_clock.cpp
@@ -97,10 +118,12 @@ add_library(common STATIC
   src/common/text.cpp
   src/common/tokenizer.cpp
   src/common/transcription.cpp
+  src/common/wav.cpp
   src/common/whisper_encoder.cpp
+  src/common/windowed_transcription.cpp
   src/common/worker.cpp)
-if(WIN32)
-  # Note (Jiaxin Deng): only the TTS and AuK runtimes read this POSIX-only file.
+if(NOT APPLE)
+  # Note (Jiaxin Deng): only the TTS and AuK runtimes read this macOS-only file.
   get_target_property(common_sources common SOURCES)
   list(REMOVE_ITEM common_sources src/common/reference_audio.cpp)
   set_target_properties(common PROPERTIES SOURCES "${common_sources}")
@@ -129,12 +152,13 @@ set_source_files_properties(src/common/fastconformer.cpp
 add_library(qwen3_asr STATIC
   src/qwen3_asr/qwen3_audio.cpp
   src/qwen3_asr/qwen3_asr_model.cpp
+  src/qwen3_asr/qwen3_asr_text.cpp
   src/qwen3_asr/qwen3_asr_transcriber.cpp
   src/qwen3_asr/realtime.cpp)
 target_link_libraries(qwen3_asr PUBLIC common)
 target_compile_options(qwen3_asr PRIVATE ${OMNI_WARNINGS})
 
-add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp src/silero_vad/speech_segments.cpp)
+add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp src/silero_vad/speech_segments.cpp src/silero_vad/timestamps.cpp)
 # Note (Jiaxin Deng): speech_segments keeps the no-fused-multiply-add rounding
 # it was built with as part of cohere_asr.
 set_source_files_properties(src/silero_vad/speech_segments.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
@@ -150,7 +174,7 @@ target_include_directories(sortformer PUBLIC src)
 target_link_libraries(sortformer PUBLIC common)
 target_compile_options(sortformer PUBLIC ${MLX_CXX_FLAGS} PRIVATE ${OMNI_WARNINGS})
 
-add_library(omni_service STATIC src/common/service.cpp src/common/http.cpp)
+add_library(omni_service STATIC src/common/service.cpp src/common/http.cpp src/common/mlx_engine.cpp)
 target_link_libraries(omni_service PUBLIC common civetweb-c-library)
 target_compile_options(omni_service PRIVATE ${OMNI_WARNINGS})
 
@@ -163,7 +187,8 @@ add_library(speech_service STATIC src/common/speech_service.cpp)
 target_link_libraries(speech_service PUBLIC asr_service)
 target_compile_options(speech_service PRIVATE ${OMNI_WARNINGS})
 
-add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/silero_vad/vad_service.cpp
+add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/qwen3_asr/qwen3_asr_service.cpp
+  src/silero_vad/vad_service.cpp
   src/sortformer/sortformer_service.cpp)
 target_link_libraries(qwen3_asr_server PRIVATE qwen3_asr asr_service silero_vad sortformer)
 
@@ -172,7 +197,7 @@ add_executable(qwen3_asr_auto_language_test EXCLUDE_FROM_ALL
 target_link_libraries(qwen3_asr_auto_language_test PRIVATE qwen3_asr omni_service)
 target_compile_options(qwen3_asr_auto_language_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(qwen3_asr_auto_language_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 add_executable(silero_vad_probe tools/silero_vad_probe.cpp)
 target_link_libraries(silero_vad_probe PRIVATE silero_vad)
@@ -185,27 +210,30 @@ target_link_libraries(qwen3_asr_transcribe PRIVATE qwen3_asr)
 
 set_target_properties(qwen3_asr_server qwen3_asr_transcribe silero_vad_probe
   sortformer_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 
 # Note (Jiaxin Deng): binaries sit next to libmlx.dylib and mlx.metallib,
 # which MLX loads from beside its library.
 install(TARGETS qwen3_asr_server qwen3_asr_transcribe silero_vad_probe
   sortformer_probe RUNTIME DESTINATION bin)
 # Note (Jiaxin Deng): libmlx.dylib loads sibling dylibs (libjaccl) via @rpath.
-file(GLOB MLX_RUNTIME_FILES "${MLX_LIBRARY_DIRS}/*.dylib" "${MLX_LIBRARY_DIRS}/mlx.metallib"
+file(GLOB MLX_RUNTIME_FILES "${MLX_LIBRARY_DIRS}/*.dylib" "${MLX_LIBRARY_DIRS}/*.so" "${MLX_LIBRARY_DIRS}/mlx.metallib"
   "${MLX_LIBRARY_DIRS}/../*.dll" "${MLX_LIBRARY_DIRS}/../bin/*.dll")
 foreach(runtime_file ${MLX_RUNTIME_FILES})
   file(REAL_PATH "${runtime_file}" resolved_file)
   install(FILES "${resolved_file}" DESTINATION bin)
 endforeach()
 
-# Note (Jiaxin Deng): MLX's CUDA JIT reads its kernel headers from include/ beside mlx.dll.
-if(WIN32)
+# Note (Jiaxin Deng): MLX's CUDA JIT reads its kernel headers from include/ beside
+# mlx.dll and, elsewhere, from include/ beside the library's directory.
+if(NOT WIN32 AND NOT APPLE)
+  install(DIRECTORY "${MLX_LIBRARY_DIRS}/../include/" DESTINATION include)
+elseif(WIN32)
   install(DIRECTORY "${MLX_LIBRARY_DIRS}/../include/" DESTINATION bin/include)
 endif()
 
-if(NOT WIN32)
+if(APPLE)
 # Haru: full-duplex spoken dialogue on /v1/realtime (a Qwen3.5 backbone, the
 # VibeVoice codec and a MeanFlow head), and the tool its golden runs.
 add_library(haru STATIC
@@ -223,8 +251,8 @@ target_link_libraries(haru_server PRIVATE haru asr_service)
 add_executable(haru_session_probe tools/haru_session_probe.cpp)
 target_link_libraries(haru_session_probe PRIVATE haru)
 set_target_properties(haru_server haru_session_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS haru_server haru_session_probe RUNTIME DESTINATION bin)
 endif()
 
@@ -244,8 +272,8 @@ target_link_libraries(whisper_server PRIVATE whisper_asr asr_service)
 add_executable(whisper_transcribe tools/whisper_transcribe.cpp)
 target_link_libraries(whisper_transcribe PRIVATE whisper_asr)
 set_target_properties(whisper_server whisper_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS whisper_server whisper_transcribe RUNTIME DESTINATION bin)
 
 # Note (khazic): Cohere Transcribe: cohere_transcribe_server, with qwen3_asr_server's API
@@ -259,8 +287,8 @@ target_link_libraries(cohere_transcribe_server PRIVATE cohere_asr asr_service)
 add_executable(cohere_transcribe tools/cohere_transcribe.cpp)
 target_link_libraries(cohere_transcribe PRIVATE cohere_asr)
 set_target_properties(cohere_transcribe_server cohere_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS cohere_transcribe_server cohere_transcribe RUNTIME DESTINATION bin)
 # Cohere Transcribe 2: cohere2_transcribe_server, with the transcription API and
 # a realtime API of refreshed segments, and its parity tool.
@@ -273,17 +301,18 @@ target_link_libraries(cohere2_transcribe_server PRIVATE cohere2_asr asr_service)
 add_executable(cohere2_transcribe tools/cohere2_transcribe.cpp)
 target_link_libraries(cohere2_transcribe PRIVATE cohere2_asr)
 set_target_properties(cohere2_transcribe_server cohere2_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS cohere2_transcribe_server cohere2_transcribe RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): MOSS-Transcribe-Diarize on Qwen3-ASR's decoder, WAV and
 # form handling, with its own server and parity tool.
-add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_transcriber.cpp src/moss/moss_realtime.cpp)
+add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_text.cpp src/moss/moss_transcriber.cpp
+  src/moss/moss_realtime.cpp)
 target_link_libraries(moss_asr PUBLIC common)
 target_compile_options(moss_asr PRIVATE ${OMNI_WARNINGS})
 # Note (Dayuxiaoshui): a long recording's cut is the minimum of energy sums,
 # which fused multiply-adds would round differently from Voxt's Swift.
-set_source_files_properties(src/moss/moss_transcriber.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
+set_source_files_properties(src/moss/moss_text.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
 add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_server.cpp)
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)
@@ -292,16 +321,16 @@ add_executable(moss_model_test EXCLUDE_FROM_ALL tests/moss_model_test.cpp)
 target_link_libraries(moss_model_test PRIVATE moss_asr)
 target_compile_options(moss_model_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
 # Note (Jiaxin Deng): the voiceprint encoder checks its pipes with POSIX isatty.
 if(NOT WIN32)
   add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
   target_link_libraries(meeting_voice_encoder PRIVATE common)
   set_target_properties(meeting_voice_encoder PROPERTIES
-    BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-    INSTALL_RPATH "@loader_path")
+    BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+    INSTALL_RPATH "${OMNI_LOADER_PATH}")
   install(TARGETS meeting_voice_encoder RUNTIME DESTINATION bin)
 endif()
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
@@ -317,8 +346,8 @@ target_link_libraries(nemotron_asr_server PRIVATE nemotron_asr asr_service)
 add_executable(nemotron_transcribe tools/nemotron_transcribe.cpp)
 target_link_libraries(nemotron_transcribe PRIVATE nemotron_asr)
 set_target_properties(nemotron_asr_server nemotron_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS nemotron_asr_server nemotron_transcribe RUNTIME DESTINATION bin)
 
 # Note (Dayuxiaoshui): Parakeet TDT: parakeet_server, with qwen3_asr_server's API without
@@ -331,8 +360,8 @@ target_link_libraries(parakeet_server PRIVATE parakeet_asr asr_service)
 add_executable(parakeet_transcribe tools/parakeet_transcribe.cpp)
 target_link_libraries(parakeet_transcribe PRIVATE parakeet_asr)
 set_target_properties(parakeet_server parakeet_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS parakeet_server parakeet_transcribe RUNTIME DESTINATION bin)
 
 # Note (Dayuxiaoshui): SenseVoice Small: sensevoice_server, with qwen3_asr_server's API
@@ -345,13 +374,40 @@ target_link_libraries(sensevoice_server PRIVATE sensevoice_asr asr_service)
 add_executable(sensevoice_transcribe tools/sensevoice_transcribe.cpp)
 target_link_libraries(sensevoice_transcribe PRIVATE sensevoice_asr)
 set_target_properties(sensevoice_server sensevoice_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS sensevoice_server sensevoice_transcribe RUNTIME DESTINATION bin)
 
-# Note (Jiaxin Deng): Windows (MLX CUDA backend) builds the speech recognition
-# runtimes only.
-if(WIN32)
+# Tests without a checkpoint of the speech recognition runtimes.
+add_executable(audio_chunk_test EXCLUDE_FROM_ALL tests/audio_chunk_test.cpp)
+target_link_libraries(audio_chunk_test PRIVATE common)
+target_compile_options(audio_chunk_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(audio_chunk_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
+target_link_libraries(dflash_draft_test PRIVATE common)
+target_compile_options(dflash_draft_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(dflash_draft_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
+target_link_libraries(tokenizer_preference_test PRIVATE common)
+target_compile_options(tokenizer_preference_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(tokenizer_preference_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+# MOSS realtime scheduling (first-preview gate, preview preemption) and its
+# timing lines; no checkpoint, run by mac-ci's native job.
+add_executable(moss_realtime_test EXCLUDE_FROM_ALL tests/moss_realtime_test.cpp)
+target_link_libraries(moss_realtime_test PRIVATE moss_asr)
+target_compile_options(moss_realtime_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(moss_realtime_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+# Note (Jiaxin Deng): Windows and Linux (MLX CUDA backend) build the speech
+# recognition runtimes only.
+if(NOT APPLE)
   return()
 endif()
 
@@ -366,8 +422,8 @@ target_link_libraries(arkasr_server PRIVATE arkasr asr_service)
 add_executable(arkasr_transcribe tools/arkasr_transcribe.cpp)
 target_link_libraries(arkasr_transcribe PRIVATE arkasr)
 set_target_properties(arkasr_server arkasr_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS arkasr_server arkasr_transcribe RUNTIME DESTINATION bin)
 
 # Note (wilsonzheng0327): Fun-ASR-Nano: funasr_server, with qwen3_asr_server's
@@ -381,8 +437,8 @@ target_link_libraries(funasr_server PRIVATE funasr_asr asr_service)
 add_executable(funasr_transcribe tools/funasr_transcribe.cpp)
 target_link_libraries(funasr_transcribe PRIVATE funasr_asr)
 set_target_properties(funasr_server funasr_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS funasr_server funasr_transcribe RUNTIME DESTINATION bin)
 
 # AuK's reference front end uses the same SoX resampler revision as python-soxr.
@@ -416,8 +472,8 @@ target_link_libraries(auk_server PRIVATE auk_model speech_service)
 add_executable(auk_synthesize tools/auk_synthesize.cpp)
 target_link_libraries(auk_synthesize PRIVATE auk_model)
 set_target_properties(auk_server auk_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS auk_server auk_synthesize RUNTIME DESTINATION bin)
 install(TARGETS soxr LIBRARY DESTINATION bin)
 install(FILES "${soxr_SOURCE_DIR}/LICENCE" DESTINATION share/licenses/soxr)
@@ -441,8 +497,8 @@ add_executable(ming_tts_server src/ming_tts/ming_tts_server.cpp)
 target_link_libraries(ming_tts_server PRIVATE ming_tts ming_tts_request)
 target_compile_options(ming_tts_server PRIVATE ${OMNI_WARNINGS})
 set_target_properties(ming_tts_server PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS ming_tts_server RUNTIME DESTINATION bin)
 
 # Note (Minyi Tang): Voxtral 4B TTS: voxtral_tts_server, with the CUDA server's
@@ -457,8 +513,8 @@ target_compile_options(voxtral_tts_server PRIVATE ${OMNI_WARNINGS})
 add_executable(voxtral_tts_synthesize tools/voxtral_tts_synthesize.cpp)
 target_link_libraries(voxtral_tts_synthesize PRIVATE voxtral_tts)
 set_target_properties(voxtral_tts_server voxtral_tts_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS voxtral_tts_server voxtral_tts_synthesize RUNTIME DESTINATION bin)
 
 add_library(music3 STATIC src/music3/music3_model.cpp src/music3/music3_ar.cpp
@@ -470,8 +526,8 @@ target_link_libraries(music3_server PRIVATE music3 omni_service)
 add_executable(music3_synthesize tools/music3_synthesize.cpp)
 target_link_libraries(music3_synthesize PRIVATE music3)
 set_target_properties(music3_server music3_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS music3_server music3_synthesize RUNTIME DESTINATION bin)
 
 # Note (Jiaxin Deng): Qwen3-TTS CustomVoice: qwen3_tts_server, with the CUDA
@@ -486,8 +542,8 @@ target_compile_options(qwen3_tts_server PRIVATE ${OMNI_WARNINGS})
 add_executable(qwen3_tts_synthesize tools/qwen3_tts_synthesize.cpp)
 target_link_libraries(qwen3_tts_synthesize PRIVATE qwen3_tts)
 set_target_properties(qwen3_tts_server qwen3_tts_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS qwen3_tts_server qwen3_tts_synthesize RUNTIME DESTINATION bin)
 
 # Note (Jiaxin Deng): Fun-CosyVoice3 0.5B: cosyvoice3_server, with the CUDA
@@ -506,8 +562,8 @@ target_compile_options(cosyvoice3_server PRIVATE ${OMNI_WARNINGS})
 add_executable(cosyvoice3_synthesize tools/cosyvoice3_synthesize.cpp)
 target_link_libraries(cosyvoice3_synthesize PRIVATE cosyvoice3)
 set_target_properties(cosyvoice3_server cosyvoice3_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS cosyvoice3_server cosyvoice3_synthesize RUNTIME DESTINATION bin)
 
 # Fish Audio's DAC codec, which Drama 3 and S2-Pro share.
@@ -538,8 +594,8 @@ target_compile_options(fishaudio_drama3_server PRIVATE ${OMNI_WARNINGS})
 add_executable(fishaudio_drama3_synthesize tools/fishaudio_drama3_synthesize.cpp)
 target_link_libraries(fishaudio_drama3_synthesize PRIVATE fishaudio_drama3)
 set_target_properties(fishaudio_drama3_server fishaudio_drama3_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS fishaudio_drama3_server fishaudio_drama3_synthesize RUNTIME DESTINATION bin)
 
 add_library(ming3_audio STATIC src/ming3_audio/ming3_audio_model.cpp
@@ -555,8 +611,8 @@ target_link_libraries(ming3_audio_chat PRIVATE ming3_audio)
 add_executable(ming3_audio_server src/ming3_audio/ming3_audio_server.cpp)
 target_link_libraries(ming3_audio_server PRIVATE ming3_audio ming3_audio_service)
 set_target_properties(ming3_audio_chat ming3_audio_server PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS ming3_audio_chat ming3_audio_server RUNTIME DESTINATION bin)
 
 install(FILES licenses/music3-MIT.txt licenses/fishaudio_drama3-MIT.txt
@@ -579,8 +635,8 @@ target_compile_options(fish_s2_pro_server PRIVATE ${OMNI_WARNINGS})
 add_executable(fish_s2_pro_synthesize tools/fish_s2_pro_synthesize.cpp)
 target_link_libraries(fish_s2_pro_synthesize PRIVATE fish_s2_pro)
 set_target_properties(fish_s2_pro_server fish_s2_pro_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS fish_s2_pro_server fish_s2_pro_synthesize RUNTIME DESTINATION bin)
 
 # GPT-SoVITS v2Pro, v2ProPlus, v5dev and v5turbo: gpt_sovits_server, with the
@@ -624,8 +680,8 @@ add_executable(gpt_sovits_synthesize tools/gpt_sovits_synthesize.cpp)
 target_link_libraries(gpt_sovits_synthesize PRIVATE gpt_sovits)
 target_compile_options(gpt_sovits_synthesize PRIVATE ${OMNI_WARNINGS})
 set_target_properties(gpt_sovits_server gpt_sovits_synthesize PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS gpt_sovits_server gpt_sovits_synthesize RUNTIME DESTINATION bin)
 # The dictionaries the Chinese frontend reads: those of jieba_fast and pypinyin
 # as text, and the files OpenCC's converters load.
@@ -691,13 +747,7 @@ target_link_libraries(stub_server PRIVATE speech_service ming3_audio_service
   ming_tts_request gpt_sovits_request)
 target_compile_options(stub_server PRIVATE ${OMNI_WARNINGS})
 set_target_properties(stub_server PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
-
-add_executable(audio_chunk_test EXCLUDE_FROM_ALL tests/audio_chunk_test.cpp)
-target_link_libraries(audio_chunk_test PRIVATE common)
-target_compile_options(audio_chunk_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(audio_chunk_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 # The GPT-SoVITS text frontend up to its models; no checkpoint, its argument is
 # gpt_sovits_text_data, run by mac-ci's native job.
@@ -705,26 +755,20 @@ add_executable(gpt_sovits_text_test EXCLUDE_FROM_ALL tests/gpt_sovits_text_test.
 target_link_libraries(gpt_sovits_text_test PRIVATE gpt_sovits_text)
 target_compile_options(gpt_sovits_text_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(gpt_sovits_text_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 add_dependencies(gpt_sovits_text_test gpt_sovits_text_data)
 
 add_executable(gpt_sovits_generator_test EXCLUDE_FROM_ALL tests/gpt_sovits_generator_test.cpp)
 target_link_libraries(gpt_sovits_generator_test PRIVATE gpt_sovits)
 target_compile_options(gpt_sovits_generator_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(gpt_sovits_generator_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 add_executable(cohere2_realtime_test EXCLUDE_FROM_ALL tests/cohere2_realtime_test.cpp)
 target_link_libraries(cohere2_realtime_test PRIVATE cohere2_asr)
 target_compile_options(cohere2_realtime_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(cohere2_realtime_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
-
-add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
-target_link_libraries(dflash_draft_test PRIVATE common)
-target_compile_options(dflash_draft_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(dflash_draft_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 # The reference cache the voice-cloning models share; no checkpoint, run by
 # mac-ci's native job.
@@ -732,27 +776,13 @@ add_executable(reference_cache_test EXCLUDE_FROM_ALL tests/reference_cache_test.
 target_link_libraries(reference_cache_test PRIVATE common)
 target_compile_options(reference_cache_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(reference_cache_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 add_executable(cosyvoice3_dspark_test EXCLUDE_FROM_ALL tests/cosyvoice3_dspark_test.cpp)
 target_link_libraries(cosyvoice3_dspark_test PRIVATE cosyvoice3)
 target_compile_options(cosyvoice3_dspark_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(cosyvoice3_dspark_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
-
-add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
-target_link_libraries(tokenizer_preference_test PRIVATE common)
-target_compile_options(tokenizer_preference_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(tokenizer_preference_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
-
-# MOSS realtime scheduling (first-preview gate, preview preemption) and its
-# timing lines; no checkpoint, run by mac-ci's native job.
-add_executable(moss_realtime_test EXCLUDE_FROM_ALL tests/moss_realtime_test.cpp)
-target_link_libraries(moss_realtime_test PRIVATE moss_asr)
-target_compile_options(moss_realtime_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(moss_realtime_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 # Compares NEXTN with plain decoding on a small checkpoint
 # (tests/test_ming3_mtp.py); built only on request and never installed.
@@ -760,7 +790,7 @@ add_executable(ming3_mtp_probe EXCLUDE_FROM_ALL tests/ming3_mtp_probe.cpp)
 target_link_libraries(ming3_mtp_probe PRIVATE ming3_audio)
 target_compile_options(ming3_mtp_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(ming3_mtp_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 # Checks ARK-ASR's request budget, windowing and DFlash draft on small
 # checkpoints (tests/test_arkasr_probe.py); built only on request and never installed.
@@ -768,4 +798,4 @@ add_executable(arkasr_probe EXCLUDE_FROM_ALL tests/arkasr_probe.cpp)
 target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(arkasr_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")

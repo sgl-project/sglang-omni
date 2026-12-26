@@ -21,8 +21,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "common/engine.h"
 #include "common/http.h"
-#include "common/layers.h"
 
 namespace omni_server {
 
@@ -150,7 +150,7 @@ Arguments ParseArguments(int argc, char **argv,
     } else if (flag == "--full-precision") {
       // Note (XXXXRT666): loads the weights as stored, without the models'
       // load-time quantization.
-      omni_common::SetLoadTimeQuantization(false);
+      LoadFullPrecision();
     } else if (flag == "--model-kind") {
       value(); // Note (khazic): NamedKind already read it.
     } else if (flag == "--startup-timeout-s") {
@@ -298,8 +298,13 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
       arguments.host + ":" + std::to_string(arguments.port);
   // Note (Jiaxin Deng): each open WebSocket keeps a civetweb worker thread
   // and Voxt opens a VAD stream per stream ID: allow far more than it uses.
+  // note (XXXXRT): civetweb sends a WebSocket message's header and its text
+  // apart, and without tcp_nodelay Linux held the text back for 40 ms, longer
+  // than the audio of one VAD message lasts.
   const char *options[] = {"listening_ports",
                            listening.c_str(),
+                           "tcp_nodelay",
+                           "1",
                            "num_threads",
                            "64",
                            "request_timeout_ms",

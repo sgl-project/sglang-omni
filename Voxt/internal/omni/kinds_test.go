@@ -125,7 +125,7 @@ func TestKinds(t *testing.T) {
 		t.Errorf("whisper bias %+v", b)
 	}
 	moss := again(ASRMoss)
-	if b := moss.ASR.contextBias([]string{"Voxt"}, "names"); b.context != moss.ASR.Instruction || len(b.terms) != 0 || !strings.Contains(b.context, "plain text") {
+	if b := moss.ASR.contextBias([]string{"Voxt"}, "names"); b.context != mossSpeakerLabels || len(b.terms) != 0 {
 		t.Errorf("moss bias %+v", b)
 	}
 	if w := again(ASRWhisperTurbo).ASR; w.tokenBudget(time.Hour) != 1024 || w.tokenBudget(time.Second) != 1024 {
@@ -241,7 +241,7 @@ func TestWhisperFinishCancelsInFlightPreview(t *testing.T) {
 	}
 }
 
-// TestMossLive: MOSS's live preview carries only its plain-text instruction;
+// TestMossLive: MOSS's live preview carries only its instruction;
 // its post-stop Final also carries the dictionary as hotwords.
 func TestMossLive(t *testing.T) {
 	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
@@ -258,7 +258,7 @@ func TestMossLive(t *testing.T) {
 		t.Fatalf("events %+v", evs)
 	}
 	instruction := again(ASRMoss).ASR.Instruction
-	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["prompt"] != instruction+" Hotwords: Zephyria" {
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["prompt"] != instruction+"热词提示：Zephyria" {
 		t.Errorf("finals %+v", finals)
 	}
 	f.rt.Close()
@@ -295,7 +295,7 @@ func TestMossTranscribeHotwords(t *testing.T) {
 		t.Fatal(err)
 	}
 	finals := f.records("final")
-	if len(finals) != 4 || finals[0].Fields["prompt"] != instruction+" Hotwords: Zephyria" || finals[1].Fields["prompt"] != instruction {
+	if len(finals) != 4 || finals[0].Fields["prompt"] != instruction+"热词提示：Zephyria" || finals[1].Fields["prompt"] != instruction {
 		t.Errorf("finals %+v", finals)
 	}
 	if got := finals[2].Fields["prompt"]; !strings.HasPrefix(got, "Transcribe the audio into text. Start each segment") || !strings.HasSuffix(got, " Hotwords: Zephyria") {
@@ -319,7 +319,7 @@ func TestMossHotwordsKeepRecognisedTerms(t *testing.T) {
 		t.Errorf("text = %q", res.Text)
 	}
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Fields["prompt"] != again(ASRMoss).ASR.Instruction+" Hotwords: Zephyria, Voxt" {
+	if len(finals) != 1 || finals[0].Fields["prompt"] != again(ASRMoss).ASR.Instruction+"热词提示：Zephyria, Voxt" {
 		t.Errorf("finals %+v", finals)
 	}
 }
@@ -338,7 +338,20 @@ func TestMossDiarize(t *testing.T) {
 		t.Fatalf("segments %+v", res.Segments)
 	}
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["language"] != "en" {
+	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["independent_chunks"] != "" || finals[0].Fields["language"] != "en" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossFinalIsOneRequest: MOSS's Final sends a long recording whole,
+// for the server to cut at its pauses and decode the chunks together.
+func TestMossFinalIsOneRequest(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	a := f.asr(t, ASRMoss)
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(150*time.Second, 0.3), Format: "pcm"}); err != nil {
+		t.Fatal(err)
+	}
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Samples != 150*16000 || finals[0].Fields["independent_chunks"] != "true" {
 		t.Errorf("finals %+v", finals)
 	}
 }
@@ -381,7 +394,7 @@ func TestWithInstruction(t *testing.T) {
 	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["prompt"] != "another task" {
 		t.Errorf("finals %+v", finals)
 	}
-	if got := again(ASRMoss).ASR.Instruction; !strings.Contains(got, "plain text") {
+	if got := again(ASRMoss).ASR.Instruction; got != mossSpeakerLabels {
 		t.Errorf("the model's Instruction changed: %q", got)
 	}
 	f.rt.Close()

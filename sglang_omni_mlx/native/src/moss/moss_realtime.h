@@ -15,7 +15,7 @@
 #include "common/previewed_realtime.h"
 #include "common/transcription.h"
 #include "common/worker.h"
-#include "moss/moss_transcriber.h"
+#include "moss/moss_text.h"
 #include "nlohmann/json.hpp"
 
 namespace moss {

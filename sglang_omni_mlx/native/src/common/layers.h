@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "common/files.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
@@ -23,9 +24,6 @@ struct QuantizationConfig {
 
 using WeightMap = std::unordered_map<std::string, mlx::core::array>;
 
-// A file's bytes; throws std::runtime_error when it cannot be read.
-std::string ReadFile(const std::filesystem::path &path);
-nlohmann::json ReadJson(const std::filesystem::path &path);
 // A YAML file as JSON, its plain scalars typed as PyYAML's safe loader types
 // them and its quoted scalars kept as strings.
 nlohmann::json ReadYaml(const std::filesystem::path &path);
@@ -153,6 +151,11 @@ mlx::core::array TransposedConvolutionPhases(const mlx::core::array &weight,
 mlx::core::array ConvolveTransposed(const mlx::core::array &x,
                                     const mlx::core::array &phases, int stride,
                                     int kernel_size, int padding = 0);
+
+// Runs bfloat16 matmuls by a matrix of bits in groups of group_size at the
+// three row counts for which MLX's CUDA backend compiles its own kernel (up to
+// 16, 32 and 64), about 30 s of NVRTC each, so that no request waits for them.
+void WarmQuantizedMatmul(int group_size, int bits);
 
 // Folds every batch norm module.norm_name (running statistics, weight, bias)
 // into the module's depthwise_conv before it, giving that convolution a bias,

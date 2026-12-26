@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "common/draft_options.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
@@ -22,29 +23,6 @@ namespace omni_common {
 
 // The group size of the draft's linear layers that --draft-bits quantizes.
 inline constexpr int kDraftQuantizationGroupSize = 64;
-
-enum class DraftPolicy { kAdaptive, kFixed };
-
-DraftPolicy ParseDraftPolicy(const std::string &value);
-
-// A DFlash draft as every server and CLI that takes one reads it, from
-// --draft-model-path DIR, --draft-bits 4|6|8 and --draft-policy
-// adaptive|fixed.
-struct DraftOptions {
-  // Empty decodes without a draft.
-  std::filesystem::path directory;
-  // 0 keeps the weights as stored, otherwise the linear layers are quantized
-  // on load.
-  int quantization_bits = 0;
-  // Adaptive backs off to plain decoding while the draft is slower.
-  DraftPolicy policy = DraftPolicy::kFixed;
-
-  // Setters for the three flags, as ServedKind::flags takes them.
-  std::map<std::string, std::function<void(const std::string &)>> Flags();
-  // Throws std::invalid_argument for bits other than 4, 6 or 8, or for bits
-  // without a draft.
-  void Check() const;
-};
 
 // A Speculators draft checkpoint (DFlash or DSpark) as read from directory.
 struct DraftCheckpoint {
@@ -131,9 +109,8 @@ public:
   // Greedy decoding with the draft: each round the target verifies the block
   // the draft proposed, cut to the tokens max_new_tokens still allows, and
   // commits the accepted tokens plus one more. Tokens go to commit until it
-  // reports the output complete. A positive prefill_step_tokens bounds prompt
-  // chunks, leaving the last token for the first logits; zero prefills the
-  // prompt in one pass.
+  // reports the output complete. A positive prefill_step_tokens bounds the
+  // prompt tokens of each pass; zero prefills the prompt in one.
   DraftStatistics Decode(const Qwen3Decoder &target,
                          const mlx::core::array &embeddings, int max_new_tokens,
                          int prefill_step_tokens,

@@ -435,11 +435,11 @@ func TestWarmSpeech(t *testing.T) {
 	}
 }
 
-// TestOmniWarmOnInstall: where omni.WarmOnInstall (Windows), the
+// TestOmniWarmOnInstall: where omni.WarmOnInstall (CUDA), the
 // Transcribe speech model starts loading once its download ends, not at its
 // first session; elsewhere a download loads nothing.
 func TestOmniWarmOnInstall(t *testing.T) {
-	t.Cleanup(func() { omniWarmOnInstall = omni.WarmOnInstall })
+	t.Cleanup(func() { omniWarmOnInstall = false })
 	fakeOmni(t, omnitest.Opts{})
 	events := omniEvents(t)
 	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast}})
@@ -463,6 +463,7 @@ func TestOmniWarmOnInstall(t *testing.T) {
 	if a.meetMgr == nil {
 		t.Fatal("no meeting manager")
 	}
+	omniWarmOnInstall = true
 	a.meetSnap.State = meeting.StateRecording  // its model is not retired
 	a.modelStatus = map[string]models.Status{} // before: nothing installed
 	a.modelsChanged()
@@ -501,5 +502,26 @@ func TestOmniMeetingHoldNoWait(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the meeting waited for its model to load")
+	}
+}
+
+// TestExportedModels: on Windows the setup guide's pack is the exported
+// speech model, whose programs include the draft, and a choice of the MLX
+// weights that it replaces is a choice of it.
+func TestExportedModels(t *testing.T) {
+	models.UseSystem("windows")
+	t.Cleanup(func() { models.UseSystem("darwin") })
+	a, _ := obTester(t)
+	if got, want := a.obPack(), []string{models.ASRAccurate, models.VADSilero}; !slices.Equal(got, want) {
+		t.Errorf("pack %v, want %v", got, want)
+	}
+	for repo, want := range map[string]string{
+		"mlx-community/Qwen3-ASR-1.7B-8bit":     models.ASRAccurate,
+		"mlx-community/Qwen3-ASR-0.6B-4bit":     models.ASRFast,
+		"OpenMOSS-Team/MOSS-Transcribe-Diarize": models.ASRMoss,
+	} {
+		if got := legacyLocalSpeech("mlx:" + repo); got != want {
+			t.Errorf("%s: %q, want %q", repo, got, want)
+		}
 	}
 }

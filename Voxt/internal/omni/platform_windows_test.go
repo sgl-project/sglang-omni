@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -48,6 +49,59 @@ func TestPlatformEnvKernelCache(t *testing.T) {
 	}
 	if env := platformEnv([]string{"mlx_ptx_cache_dir=C:\\mine"}, bin); env != nil {
 		t.Errorf("overrode the user's folder: %q", env)
+	}
+}
+
+// TestLibraryFolder: the server of exported programs gets a temporary folder of
+// its own, which is gone once it has exited, as is what an earlier Voxt left.
+func TestLibraryFolder(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("LocalAppData", cache)
+	removeOldLibraries = sync.Once{}
+	root := filepath.Join(cache, "Voxt", "executorch-libraries")
+	if err := os.MkdirAll(filepath.Join(root, "left"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := t.TempDir()
+	for _, folder := range []string{"bin", "executorch"} {
+		if err := os.Mkdir(filepath.Join(runtime, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runtime, folder, "qwen3_asr_server.exe"), server, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFake(t, omnitest.Opts{}, func(c *Config) { c.Binary = filepath.Join(runtime, "bin", "qwen3_asr_server.exe") })
+	if err := os.WriteFile(filepath.Join(f.model(ASRFast), "decoder.ptd"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.asr(t, ASRFast).Transcribe(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	folders, err := os.ReadDir(root)
+	if err != nil || len(folders) != 1 || folders[0].Name() == "left" {
+		t.Fatalf("while the server runs: %v, %v", folders, err)
+	}
+	f.rt.mu.Lock()
+	for _, s := range f.rt.servers {
+		s.mu.Lock()
+		if want := "TMP=" + shortPath(filepath.Join(root, folders[0].Name())); s.proc == nil || !slices.Contains(s.proc.cmd.Env, want) {
+			t.Errorf("%s does not get %s", s.spec.ID, want)
+		}
+		s.mu.Unlock()
+	}
+	f.rt.mu.Unlock()
+	f.rt.Close()
+	if folders, err := os.ReadDir(root); err != nil || len(folders) != 0 {
+		t.Errorf("after the server exited: %v, %v", folders, err)
 	}
 }
 

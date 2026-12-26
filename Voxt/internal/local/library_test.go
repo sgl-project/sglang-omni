@@ -50,6 +50,8 @@ func skipWindowsSymlink(t *testing.T) {
 
 func TestLibrary(t *testing.T) {
 	skipWindowsSymlink(t)
+	models.UseSystem("darwin")
+	t.Cleanup(func() { models.UseSystem(runtime.GOOS) })
 	m, hub := openModels(t, models.ASRFast, models.VADSilero, models.LLMTranslate, models.LLMFast, models.ANECohereNano)
 	name := func(id string) string { return "name of " + id }
 	var s Services = NewLibrary(m, Openers{}, name)
