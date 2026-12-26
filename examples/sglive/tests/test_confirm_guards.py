@@ -1551,8 +1551,7 @@ def test_reading_a_title_does_not_act_on_its_words(markup: str) -> None:
         runner = Executor("", "", Tabs([page]), no_events, decline)
         runner.may_act.set()
         action = {"action": "click", "x": 40, "y": 40, "element": label}
-        assert await runner.allowed(dict(action), None)
-        assert not await runner.allowed({**action, "ask": True}, None)
+        assert await runner.allowed(action, None)
 
     run_on_page(f"<style>a,li,div{{{PLACE}}}</style>" + markup, check)
 
@@ -1635,7 +1634,14 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
 
 
 @pytest.mark.parametrize(
-    "label, count", [("Details", 1), ("Pay now", 2), ("Delete forever", 2), ("Send", 2)]
+    "label, count",
+    [
+        ("Details", 0),
+        ("Upgrade", 1),
+        ("Pay now", 2),
+        ("Delete forever", 2),
+        ("Send", 2),
+    ],
 )
 def test_unchanged_retry_reuses_only_an_ordinary_model_question(
     monkeypatch, label, count
@@ -1781,6 +1787,9 @@ def test_paid_or_permanent_action_requires_confirmation(label):
         ("Billing", "Upgrade plan", True),
         ("Free newsletter", "Subscribe", False),
         ("每月 18 元", "立即订阅", True),
+        ("A free letter, sent every month", "Subscribe", False),
+        ("Renews each month until cancelled", "Subscribe", True),
+        ("到期自动续费", "订阅", True),
         ("Start here", "Start free trial", False),
     ],
 )
@@ -1794,5 +1803,33 @@ def test_the_same_control_depends_on_its_context(context, label, asks):
 
     run_on_page(
         f'<h1>{context}</h1><button style="position:fixed;inset:0">{label}</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "page_text,label,asks",
+    [
+        ("Open pull requests", "Send no temperature to Kimi K3 #101", False),
+        ("Open pull requests", "Remove the old browser client #103", False),
+        ("Files changed", "Review changes", False),
+        # The model marked these for a reason that the page or the name confirms.
+        ("Amount due $36.00", "Continue", True),
+        ("This cannot be undone", "OK", True),
+        ("Renews each month", "Confirm", True),
+        ("Inbox", "Delete", True),
+        ("Inbox", "Send", True),
+        ("Start", "Book now", True),
+    ],
+)
+def test_a_mark_without_a_reason_does_not_ask(page_text, label, asks):
+    async def check(page):
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 500, "element": label, "ask": True}
+        assert await runner.allowed(action, None) is not asks
+
+    run_on_page(
+        f'<p>{page_text}</p><button style="position:fixed;inset:0">{label}</button>',
         check,
     )

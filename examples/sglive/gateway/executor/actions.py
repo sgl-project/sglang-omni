@@ -383,7 +383,7 @@ def contextual_risk(name: str, context: str) -> bool:
         return bool(
             PRICE.search(context)
             or re.search(
-                r"\b(?:checkout|billing|credit card)\b|结账|結帳|付款方式",
+                r"\b(?:checkout|billing|credit card|renews?|auto[ -]?renew\w*)\b|结账|結帳|付款方式|续费|續費|续订|續訂",
                 context,
                 re.I,
             )
@@ -395,6 +395,25 @@ def contextual_risk(name: str, context: str) -> bool:
             context,
             re.I,
         )
+    )
+
+
+COSTS = re.compile(
+    r"\b(?:checkout|billing|credit card|payment|price|total|renews?|auto[ -]?renew\w*|permanent(?:ly)?|cannot be undone|irreversibl[ey])\b"
+    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原",
+    re.I,
+)
+
+
+def opens_only(name: str, shown: str) -> bool:
+    """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
+    return not (
+        SENDS.fullmatch(name)
+        # A longer name is a title, such as "Remove the old browser client #103".
+        or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
+        or TRANSACTION.search(name)
+        or PRICE.search(shown)
+        or COSTS.search(shown)
     )
 
 

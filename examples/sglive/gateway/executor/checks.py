@@ -18,6 +18,7 @@ from gateway.executor.actions import (
     is_checkout,
     is_line_delete_key,
     is_risky_key,
+    opens_only,
     presses_enter,
     presses_focused,
     risky_control,
@@ -146,6 +147,21 @@ class PageChecks:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
 
+    async def is_mark_needless(self, action: dict) -> bool:
+        # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
+        name = " ".join(str(action.get("element") or "").split())
+        if action["action"] != "click" or not name:
+            return False
+        elif DESKTOP:
+            shown = "\n".join(str(control["name"]) for control in self.table)
+        else:
+            try:
+                shown = await self.page.evaluate("document.body?.innerText ?? ''")
+            except PlaywrightError:
+                shown = ""
+        # A screen that cannot be read proves nothing.
+        return bool(shown.strip()) and opens_only(name, shown)
+
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
         key_risky = is_risky_key(key)
@@ -162,7 +178,7 @@ class PageChecks:
             key_risky = await self.leaving_loses(key)
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
-            action.get("ask")
+            (action.get("ask") and not await self.is_mark_needless(action))
             or risky_control(str(action.get("element", "")), content=True)
             or key_risky
         )
