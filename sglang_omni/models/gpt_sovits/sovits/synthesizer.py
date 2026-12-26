@@ -43,8 +43,6 @@ TIMBRE_CACHE_BYTES = 1024 * 1024
 # note (XXXXRT666): Finer buckets avoid running the 640x upsampler over long padded tails.
 WAVEFORM_FRAME_CAPACITIES = (128, 192, 256, 320, 384, 448, 544)
 PRIOR_FRAME_CAPACITIES = (192, 320, 448, 544)
-# note (XXXXRT666): Bound the graph pool to the small V2 batches with high host launch cost.
-MAX_WAVEFORM_GRAPH_ROWS = 8
 
 
 @dataclass(kw_only=True)
@@ -246,9 +244,7 @@ class SoVITSSynthesizer(SemanticCodec):
                 model.dec.capture_waveforms(
                     WAVEFORM_FRAME_CAPACITIES,
                     max_batch_size=(
-                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
-                        if config.uses_speaker_embedding
-                        else 1
+                        max_batch_size if config.uses_speaker_embedding else 1
                     ),
                 )
                 if config.uses_speaker_embedding:

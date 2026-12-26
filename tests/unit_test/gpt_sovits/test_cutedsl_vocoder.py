@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The CuTe DSL generator chain against the PyTorch module it stands in for."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+import pytest
+import torch
+
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import supports_cute_dsl
+from sglang_omni.models.gpt_sovits.sovits.decoder import Generator
+from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
+    LOG_MEL_MAXIMUM,
+    LOG_MEL_MINIMUM,
+    MEL_CHANNELS,
+)
+
+pytestmark = [
+    pytest.mark.accelerator,
+    pytest.mark.skipif(
+        not torch.cuda.is_available() or not supports_cute_dsl(torch.device("cuda", 0)),
+        reason="CuTe DSL and an Ampere or newer GPU required",
+    ),
+    pytest.mark.usefixtures("each_kernel_target"),
+]
+
+LATENT_CHANNELS = 192
+TIMBRE_CHANNELS = 16
+
+
+def noise_ratio(actual: torch.Tensor, expected: torch.Tensor) -> float:
+    """Signal to noise in dB."""
+    error = (actual.float() - expected.float()).square().sum()
+    return float(10 * torch.log10(expected.float().square().sum() / error))
+
+
+@pytest.mark.parametrize("channels", [64, 96, 384, 512])
+@torch.inference_mode()
+def test_generator_chain_matches_float32_and_stops_at_each_length(
+    channels: int,
+) -> None:
+    """Wide residual blocks run one convolution a launch, narrow ones up to six."""
+    torch.manual_seed(7)
+    device = torch.device("cuda", 0)
+    generator = Generator(
+        initial_channels=LATENT_CHANNELS,
+        resblock_kernel_sizes=[3, 7, 11],
+        resblock_dilation_sizes=[[1, 3, 5]] * 3,
+        upsample_rates=[4, 2],
+        upsample_initial_channel=channels,
+        upsample_kernel_sizes=[8, 2],
+        timbre_channels=TIMBRE_CHANNELS,
+        has_output_bias=False,
+    ).to(device)
+    lengths = [150, 97, 33, 230, 5]
+    latent = torch.randn(len(lengths), LATENT_CHANNELS, max(lengths), device=device)
+    timbre_bias = torch.randn(len(lengths), channels, 1, device=device)
+    expected = [
+        generator(latent[row : row + 1, :, :frames], timbre_bias[row : row + 1])[0, 0]
+        for row, frames in enumerate(lengths)
+    ]
+    generator.half().use_channels_last()
+    generator.capture_waveforms((160,), max_batch_size=4)
+    latent, timbre_bias = latent.half(), timbre_bias.half()
+    counts = torch.tensor(lengths, dtype=torch.int32, device=device)
+    # note (XXXXRT666): the first replay leaves other frames behind in every row.
+    generator(latent[:3, :, :150].flip(0), timbre_bias[:3])
+    actual = generator(latent[:3, :, :150], timbre_bias[:3], counts[:3])
+    assert actual.shape == (3, 1, 150 * 8)
+    for row, waveform in enumerate(expected[:3]):
+        assert noise_ratio(actual[row, 0, : len(waveform)], waveform) > 40
+    # note (XXXXRT666): five rows, 230 frames and a clipped tail of five are shapes without a graph.
+    actual = generator(latent, timbre_bias, counts)
+    tail = generator(latent[4:, :, :5], timbre_bias[4:])
+    assert actual.shape == (5, 1, 230 * 8) and tail.shape == (1, 1, 5 * 8)
+    for row, waveform in enumerate(expected):
+        assert noise_ratio(actual[row, 0, : len(waveform)], waveform) > 40
+    assert noise_ratio(tail[0, 0], expected[4]) > 40
+
+
+@torch.inference_mode()
+def test_mel_generator_chain_pads_the_channels() -> None:
+    """100 mel channels are no whole number of strips."""
+    torch.manual_seed(7)
+    device = torch.device("cuda", 0)
+    generator = Generator(
+        initial_channels=MEL_CHANNELS,
+        resblock_kernel_sizes=[3, 7, 11],
+        resblock_dilation_sizes=[[1, 3, 5]] * 3,
+        upsample_rates=[4, 2],
+        upsample_initial_channel=128,
+        upsample_kernel_sizes=[8, 2],
+        timbre_channels=0,
+        has_output_bias=True,
+    ).to(device)
+    lengths = [80, 41]
+    mel = torch.empty(2, MEL_CHANNELS, max(lengths), device=device)
+    mel.uniform_(LOG_MEL_MINIMUM, LOG_MEL_MAXIMUM)
+    expected = [
+        generator(mel[row : row + 1, :, :frames], None)[0, 0]
+        for row, frames in enumerate(lengths)
+    ]
+    reference = deepcopy(generator)
+    generator.half()
+    generator.capture_waveforms((96,), max_batch_size=2)
+    counts = torch.tensor(lengths, dtype=torch.int32, device=device)
+    actual = generator(mel, None, counts)
+    for row, waveform in enumerate(expected):
+        assert noise_ratio(actual[row, 0, : len(waveform)], waveform) > 40
+    longer = mel.repeat(1, 1, 2)
+    actual = generator(longer, None)
+    assert noise_ratio(actual, reference(longer, None)) > 40
