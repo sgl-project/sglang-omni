@@ -223,7 +223,7 @@ CLICKED_CONTROL_JS = (
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
     "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
-    "return e.isContentEditable?['editable','']:null}"
+    "return null}"
 )
 
 # Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.
