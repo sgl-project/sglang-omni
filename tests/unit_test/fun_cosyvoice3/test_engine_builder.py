@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -268,3 +269,10 @@ def test_decode_launches_ahead_only_over_fa3_graphs_of_every_batch(
     )
 
     assert builder.enable_async_decode is decodes_ahead
+
+
+def test_every_prefill_is_processed_before_the_next_batch_launches() -> None:
+    # A decode launched earlier reads prompt pages the radix cache is about to replace, and a seed stops repeating.
+    extras = FunCosyVoice3EngineBuilder().extra_scheduler_kwargs()
+
+    assert extras["prefill_drain_below_batch_size"] == sys.maxsize

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import sys
 from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -409,6 +410,8 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         return {
             "should_run_top_priority_stream": current_platform.is_cuda(),
             "enable_async_decode": self.enable_async_decode,
+            # note (XXXXRT): processing a prefill moves the request onto the prompt pages the radix cache already holds. A decode launched before that reads its own last page, which rounds differently from batch to batch, so a seeded request stops repeating.
+            "prefill_drain_below_batch_size": sys.maxsize,
         }
 
     def infra_kwargs(self) -> InfrastructureOptions:
