@@ -131,6 +131,8 @@ What the launch options are for:
 * `SGLANG_VIT_ENABLE_CUDA_GRAPH=1` speeds up the vision encoder. It needs `--enable-precise-embedding-interpolation`: without it the encoder resizes its position embeddings differently and the policy's decisions change.
 * `--mm-io-worker-num 1` keeps one JPEG decoder. With the default of 16 threads, SGLang creates decoders while it serves, and a request can wait for one for several seconds. The first request after a start still waits 1 to 2 s; the gateway sends it when it starts.
 
+For four browsers sharing one H200 with SGLang 1.0.1, try setting `SGLANG_VLM_CACHE_SIZE_MB=128` and adding `--mm-feature-transport cuda_ipc --prefill-decode-interval 0` to the server command. Successive windows often share three frames. The cache lets the encoder reuse their embeddings. Set CUDA IPC explicitly to keep the same transport when caching is on. A zero interval lets the scheduler consider new frames on each round, which can slow down decoding for requests already in flight.
+
 The event log has no cap. When the policy acted on nearly every tick, the prompt grew by up to 230 tokens per second, so an episode like that fills the 65,536-token context after about 5 minutes. From about 28,000 tokens on, 3% of the replies were not valid actions, for example `SUBMIT`, and did nothing. A task in the gateway ends after 120 s, before that point.
 
 ### Side by side with the turn-based executor
