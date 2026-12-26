@@ -48,11 +48,16 @@ from scripts.docs_review.evaluate import (
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
+    Ambiguity,
+    DefectKind,
     MatchQuestion,
     MatchRecord,
+    ReplacedDecision,
     ReplayDefect,
     ScoringProtocol,
     finding_key,
+    label_problem,
+    label_replacements,
     match_by_evidence,
     match_by_lines,
 )
@@ -75,6 +80,15 @@ MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
 LINES_AND_RULE_MATCHING = "file, lines and rule"
+# What a run's baseline.json "matching" field says about the scoring
+# protocol, for runs written before baseline.json recorded scoring_protocol.
+# Only the exact strings replay has written are read; anything else needs
+# --scoring.
+MATCHING_FIELD_PROTOCOLS: dict[str, ScoringProtocol] = {
+    "file and lines": LINES_V1,
+    LINES_AND_RULE_MATCHING: LINES_V1,
+    "evidence-v2: file, lines and wording, one to one": EVIDENCE_V2,
+}
 # The rule ids the review skill lets a finding cite; a labeled defect names
 # one of them so a finding can be matched by rule.
 RULE_IDS = frozenset(
@@ -90,6 +104,12 @@ RULE_IDS = frozenset(
         "OTHER",
     }
 )
+
+
+# Why a saved verdict does not score: the label it names is not scored any
+# more, or a person decided the finding, which wins when both apply.
+TARGET_INVALID = "target_invalid"
+SUSPENDED_BY_DECISION = "suspended_by_decision"
 
 
 class ReplayMaterial(BaseModel):
@@ -123,10 +143,22 @@ class ReplayCase(BaseModel):
     @model_validator(mode="after")
     def check_distinct_defects(self) -> ReplayCase:
         defect_ids = [defect.defect_id for defect in self.labeled_defects]
+        # A retired id never comes back, so a decision or verdict naming it stays stale.
+        still_present = sorted(set(defect_ids) & self.retired_label_ids)
         if len(defect_ids) != len(set(defect_ids)):
             raise ValueError(f"{self.sample_id}: defect ids must be distinct")
+        elif still_present:
+            raise ValueError(
+                f"{self.sample_id}: labels {', '.join(still_present)} are replaced by "
+                "another label and must leave the case"
+            )
         else:
             return self
+
+    @property
+    def retired_label_ids(self) -> set[str]:
+        """Ids of labels that a label of this case replaces."""
+        return set(label_replacements(self.labeled_defects))
 
     @property
     def defects(self) -> list[ReplayDefect]:
@@ -188,20 +220,44 @@ class CaseResult:
     # What the review was given; None for a saved report that never recorded it.
     input_sha256: str | None = None
     match_records: list[MatchRecord] = field(default_factory=list)
-    # Judge verdicts on the extra findings, by finding key: same_defect
-    # (with the defect id), real_defect (held for human review),
-    # not_a_defect (a false positive) or unjudged (the judge failed).
-    # Empty without a judge.
+    # Judge verdicts by finding key: same_defect (with the defect id),
+    # real_defect (held for human review), not_a_defect (a false positive)
+    # or unjudged (the judge failed). Empty without a judge. Every verdict
+    # the run saved is kept, also on findings that no longer need it.
     judgements: dict[str, "Judgement"] = field(default_factory=dict)
+
+    def decided_records(self) -> dict[str, MatchRecord]:
+        """The match records of the findings a person decided, by finding id, whether the decision is still valid or stale."""
+        return {
+            record.finding_id: record
+            for record in self.match_records
+            if record.basis == "person" or record.stale_decision is not None
+        }
+
+    def scoring_judgements(self) -> dict[str, "Judgement"]:
+        """The verdicts the judged figures use: those on extra findings no person decided."""
+        decided = self.decided_records()
+        return {
+            key: self.judgements[key]
+            for key in (finding_key(finding) for finding in self.extra)
+            if key in self.judgements and key not in decided
+        }
 
     def judged_sample(self) -> EvaluationSample:
         """The sample with the judge's verdicts applied to the extra findings.
 
         A finding the judge says reports a labeled defect counts as that
-        defect; one it says is a real unlabeled defect is held for human
-        review and counts neither way; the rest stay false positives. An
-        unjudged finding keeps its strict status, so a failing judge cannot
-        improve the judged figures.
+        defect, and one that reports a label since downgraded to a nit counts
+        neither way, as a person's decision naming it does; one it says is a
+        real unlabeled defect is held for human review and counts neither
+        way; the rest stay false positives. An unjudged finding keeps its
+        strict status, so a failing judge cannot improve the judged figures.
+        Nor can a stale verdict: one that names a label the case no longer
+        scores (deleted, now skip, or replaced) keeps the finding a false
+        positive, and stale_judgements lists it for another look. A person's
+        decision outranks any verdict: a finding a person decided keeps its
+        strict status, a stale decision included, until a person decides it
+        again.
         """
         predicted = [
             d
@@ -209,25 +265,30 @@ class CaseResult:
             if not d.defect_id.startswith("unlabeled-")
         ]
         caught = {d.defect_id for d in predicted}
+        defect_by_id = {d.defect_id: d for d in self.case.defects}
+        nit_ids = {d.defect_id for d in self.case.nits}
+        scoring = self.scoring_judgements()
         unlabeled = 0
         for finding in self.extra:
-            judgement = self.judgements.get(finding_key(finding))
+            judgement = scoring.get(finding_key(finding))
             if (
                 judgement is not None
                 and judgement.verdict == "same_defect"
-                and judgement.defect_id
+                and judgement.defect_id in defect_by_id
             ):
                 if judgement.defect_id not in caught:
-                    defect = next(
-                        d
-                        for d in self.case.defects
-                        if d.defect_id == judgement.defect_id
-                    )
+                    defect = defect_by_id[judgement.defect_id]
                     predicted.append(defect.labeled())
                     caught.add(defect.defect_id)
                 else:
                     pass
-            elif judgement is not None and judgement.verdict == "real_defect":
+            elif judgement is not None and (
+                judgement.verdict == "real_defect"
+                or (
+                    judgement.verdict == "same_defect"
+                    and judgement.defect_id in nit_ids
+                )
+            ):
                 pass
             else:
                 unlabeled += 1
@@ -240,9 +301,95 @@ class CaseResult:
                 )
         return self.sample.model_copy(update={"predicted_defects": predicted})
 
+    def stale_judgements(self) -> list[dict[str, object]]:
+        """The saved verdicts that do not score, each once, with a reason code.
+
+        suspended_by_decision: a person decided the finding (a label, none,
+        or a decision that is now stale), so the decision scores it and the
+        verdict does not; this code wins when both apply. target_invalid: a
+        same_defect verdict on an extra finding names a label the case no
+        longer scores (deleted, now skip, or replaced by a new label); a
+        downgrade to nit keeps the verdict, which then counts neither way.
+        The verdicts themselves stay in the case summary; this says why each
+        one does not apply, so a person or the judge can look again.
+        """
+        decided = self.decided_records()
+        extra_ids = {finding_key(finding) for finding in self.extra}
+        kind_by_id = {d.defect_id: d.kind for d in self.case.labeled_defects}
+        replaced_by = label_replacements(self.case.labeled_defects)
+        stale: list[dict[str, object]] = []
+        for key in dict.fromkeys(finding_key(f) for f in self.report.findings):
+            judgement = self.judgements.get(key)
+            record = decided.get(key)
+            reason: str | None
+            if judgement is None:
+                continue
+            elif record is not None and record.stale_decision is not None:
+                code = SUSPENDED_BY_DECISION
+                reason = (
+                    f"a person's decision on the finding is stale "
+                    f"({record.stale_reason}); it stays a false positive until a "
+                    "person decides it again"
+                )
+            elif record is not None:
+                code = SUSPENDED_BY_DECISION
+                reason = (
+                    "a person decided the finding reports "
+                    f"{record.defect_id or 'no label'}; that decision scores it"
+                )
+            elif key not in extra_ids or judgement.verdict != "same_defect":
+                continue
+            elif judgement.defect_id:
+                code = TARGET_INVALID
+                reason = label_problem(judgement.defect_id, kind_by_id, replaced_by)
+            else:
+                code = TARGET_INVALID
+                reason = "the verdict names no label"
+            if reason is None:
+                continue
+            else:
+                pass
+            stale.append(
+                {
+                    "sample_id": self.case.sample_id,
+                    "head_commit_sha": self.case.head_commit_sha,
+                    "finding_id": key,
+                    "verdict": judgement.verdict,
+                    "defect_id": judgement.defect_id,
+                    "judge_reason": judgement.reason,
+                    "reason_code": code,
+                    "stale_reason": reason,
+                }
+            )
+        return stale
+
+    def stale_match_decisions(self) -> list[dict[str, object]]:
+        """A person's match decisions that name a label the case no longer scores; their findings are asked again in undecided.json."""
+        return [
+            {
+                "sample_id": self.case.sample_id,
+                "head_commit_sha": self.case.head_commit_sha,
+                "finding_id": record.finding_id,
+                "decision": record.stale_decision,
+                "stale_reason": record.stale_reason,
+            }
+            for record in self.match_records
+            if record.stale_decision is not None
+        ]
+
     @property
     def complete(self) -> bool:
         return self.report.execution == "complete"
+
+    @property
+    def findings_sha256(self) -> str | None:
+        """A hash of the scored findings, so a copied run can be told from a repeat."""
+        scored = [f for f in self.report.findings if f not in self.ignored]
+        if not scored:
+            return None
+        else:
+            text = json.dumps([f.model_dump(mode="json") for f in scored])
+            return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def summary(self) -> dict[str, object]:
         return {
@@ -264,6 +411,7 @@ class CaseResult:
             "undecided_count": len(self.undecided),
             "matched_if_credited_count": self.matched_if_credited_count,
             "extra_if_credited_count": self.extra_if_credited_count,
+            "findings_sha256": self.findings_sha256,
             "usage_cost_cents": self.report.usage_cost_cents,
             "latency_seconds": round(self.latency_seconds, 3),
             "request_count": self.request_count,
@@ -337,6 +485,28 @@ def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase
     else:
         pass
     return cases
+
+
+def label_kinds_by_case(
+    cases: list[ReplayCase],
+) -> dict[tuple[str, str], dict[str, DefectKind]]:
+    """Every current label of each case and its kind, by sample id and head commit."""
+    return {
+        (case.sample_id, case.head_commit_sha): {
+            label.defect_id: label.kind for label in case.labeled_defects
+        }
+        for case in cases
+    }
+
+
+def label_replacements_by_case(
+    cases: list[ReplayCase],
+) -> dict[tuple[str, str], dict[str, list[str]]]:
+    """Each retired label id of each case and the labels that replace it, by sample id and head commit."""
+    return {
+        (case.sample_id, case.head_commit_sha): label_replacements(case.labeled_defects)
+        for case in cases
+    }
 
 
 def dataset_fingerprint(cases: list[ReplayCase]) -> str:
@@ -437,11 +607,16 @@ def freeze_dataset(
 def dataset_version(
     cases_path: Path | None, cases: list[ReplayCase]
 ) -> dict[str, object]:
-    """Which frozen version these cases are, or that they differ from it."""
+    """Which frozen version these cases are, or that they differ from it, with the fingerprints of the cases and of their labels."""
     fingerprint = dataset_fingerprint(cases)
+    labels = labels_fingerprint(cases)
     manifest_file = manifest_path(cases_path) if cases_path else None
     if manifest_file is None or not manifest_file.exists():
-        return {"version": "unversioned", "cases_sha256": fingerprint}
+        return {
+            "version": "unversioned",
+            "cases_sha256": fingerprint,
+            "labels_sha256": labels,
+        }
     else:
         pass
     manifest: object = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -451,7 +626,7 @@ def dataset_version(
         version = str(manifest["version"])
     else:
         version = f"{manifest['version']}+modified"
-    return {"version": version, "cases_sha256": fingerprint}
+    return {"version": version, "cases_sha256": fingerprint, "labels_sha256": labels}
 
 
 def commit_is_present(repository: Path, commit_sha: str) -> bool:
@@ -729,6 +904,8 @@ def run_replay(
     """
     output_directory.mkdir(parents=True, exist_ok=True)
     ledger_path.mkdir(parents=True, exist_ok=True)
+    # Before any review: what the reviewer files were when the model was called.
+    dirty_files = reviewer_dirty_files()
     for case in cases:
         ensure_commits(repository, case, remote)
 
@@ -778,7 +955,36 @@ def run_replay(
         reviewer_commit=checkout_commit_sha(),
         judge_model_name=judge_model_name,
         scoring=scoring,
+        reviewer_dirty_files=dirty_files,
     )
+
+
+def matching_description(scoring: ScoringProtocol, require_rule: bool) -> str:
+    """The matching rules a run was scored with, as baseline.json records them."""
+    if scoring == EVIDENCE_V2:
+        return "evidence-v2: file, lines and wording, one to one"
+    elif require_rule:
+        return LINES_AND_RULE_MATCHING
+    else:
+        return "file and lines"
+
+
+def match_decisions_fingerprint(
+    decisions: dict[tuple[str, str], dict[str, str]] | None,
+) -> str | None:
+    """A hash of every decision given, over all the cases the files cover; None without decisions."""
+    if decisions:
+        return hashlib.sha256(
+            json.dumps(
+                sorted(
+                    [*case, *entry]
+                    for case, by_finding in decisions.items()
+                    for entry in by_finding.items()
+                )
+            ).encode()
+        ).hexdigest()
+    else:
+        return None
 
 
 def finish_run(
@@ -794,11 +1000,13 @@ def finish_run(
     judge_model_name: str | None = None,
     scoring: ScoringProtocol = EVIDENCE_V2,
     match_decisions_sha256: str | None = None,
+    scoring_protocol_source: str = "",
     run_id: str | None = None,
+    reviewer_dirty_files: list[str] | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run.
 
-    reviewer_commit and run_id name the run that called the model; a rescore passes them on, and only the scoring fields describe the checkout that scored.
+    reviewer_commit and run_id name the run that called the model; a rescore passes them on, and only the scoring fields describe the checkout that scored. reviewer_dirty_files are the reviewer files that had uncommitted changes when the run called the model (None when that is not known); a rescore passes them on too.
     """
     complete = [result for result in results if result.complete]
     samples = [result.sample for result in complete]
@@ -857,16 +1065,17 @@ def finish_run(
     )
     write_match_files(complete, output_directory)
     baseline = describe_baseline(results, settings)
-    if scoring == EVIDENCE_V2:
-        baseline["matching"] = "evidence-v2: file, lines and wording, one to one"
-    elif require_rule:
-        baseline["matching"] = LINES_AND_RULE_MATCHING
-    else:
-        baseline["matching"] = "file and lines"
+    baseline["matching"] = matching_description(scoring, require_rule)
     baseline["undecided_count"] = sum(len(r.undecided) for r in complete)
     baseline["match_decisions_sha256"] = match_decisions_sha256
     baseline["scoring_code_sha256"] = scoring_code_sha256()
     baseline["reviewer_commit_sha"] = reviewer_commit
+    if reviewer_dirty_files is not None:
+        # The commit alone does not say what ran when reviewer files were edited.
+        baseline["reviewer_files_dirty"] = bool(reviewer_dirty_files)
+        baseline["reviewer_dirty_files"] = reviewer_dirty_files
+    else:
+        pass
     baseline["judge_model_name"] = judge_model_name
     baseline["judge_is_reviewer_model"] = (
         judge_model_name is not None and judge_model_name == baseline["model_name"]
@@ -877,6 +1086,8 @@ def finish_run(
         f"{str(baseline['model_config_sha256'])[:8]}"
     )
     baseline["scoring_protocol"] = scoring
+    if scoring_protocol_source:
+        baseline["scoring_protocol_source"] = scoring_protocol_source
     baseline["scoring_commit_sha"] = checkout_commit_sha()
     baseline["call_cost_cents"] = call_cost_cents
     baseline["dataset"] = dataset or {"version": "unversioned"}
@@ -899,6 +1110,48 @@ def finish_run(
     )
 
 
+def resolve_scoring_protocol(
+    explicit: str | None,
+    baseline: dict[str, object],
+    *,
+    origin: str = "given with --scoring",
+) -> tuple[ScoringProtocol, str]:
+    """The scoring protocol for a saved run, and where it came from.
+
+    In order: the protocol asked for; the run's scoring_protocol; a matching
+    field of an older run that names one protocol; otherwise an error, never
+    a silent default.
+    """
+    recorded = baseline.get("scoring_protocol")
+    matching = baseline.get("matching")
+    historical = (
+        MATCHING_FIELD_PROTOCOLS.get(matching) if isinstance(matching, str) else None
+    )
+    metadata = f"scoring_protocol={recorded!r}, matching={matching!r}"
+    if explicit is not None:
+        if explicit not in (LINES_V1, EVIDENCE_V2):
+            raise ValueError(f"unknown scoring protocol {explicit!r}")
+        source = f"{origin} {explicit}"
+        if (recorded is not None and recorded != explicit) or (
+            matching is not None and historical != explicit
+        ):
+            source += f" (overrides {metadata})"
+        return explicit, source  # type: ignore[return-value]
+    if recorded is not None and recorded not in (LINES_V1, EVIDENCE_V2):
+        raise ValueError(f"unknown scoring_protocol ({metadata}); pass --scoring")
+    if matching is not None and historical is None:
+        raise ValueError(f"unknown matching ({metadata}); pass --scoring")
+    if recorded is not None:
+        if historical is not None and historical != recorded:
+            raise ValueError(
+                f"conflicting scoring settings ({metadata}); pass --scoring"
+            )
+        return recorded, "the run's scoring_protocol"  # type: ignore[return-value]
+    if historical is not None:
+        return historical, f"the run's matching field {matching!r}"
+    raise ValueError("the run records no readable protocol; pass --scoring")
+
+
 def rescore_run(
     cases: list[ReplayCase],
     run_directory: Path,
@@ -907,9 +1160,10 @@ def rescore_run(
     latency_from: Path | None = None,
     require_rule: bool | None = None,
     cases_path: Path | None = None,
-    scoring: ScoringProtocol = EVIDENCE_V2,
+    scoring: ScoringProtocol | None = None,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
+    replaced_decisions: list[ReplacedDecision] | None = None,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -926,6 +1180,9 @@ def rescore_run(
     fresh replay. A report from before runs recorded their input cannot be
     checked beyond its commits and is left out unless
     allow_unverified_inputs is set; coverage.json lists it either way.
+
+    replaced_decisions are stale decisions that a later decision replaced
+    (see resolve_match_decisions); coverage.json lists them when there are any.
     """
     if decisions and scoring == LINES_V1:
         raise ValueError("match decisions need the evidence-v2 scoring")
@@ -943,10 +1200,22 @@ def rescore_run(
         raise ValueError(f"{run_directory}: not a replay output directory")
     else:
         pass
-    if require_rule is None:
-        require_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+    if scoring is None:
+        if (
+            baseline.get("matching") is not None
+            or baseline.get("scoring_protocol") is not None
+        ):
+            resolve_scoring_protocol(None, baseline)
+        scoring = EVIDENCE_V2
+        _, protocol_source = resolve_scoring_protocol(
+            scoring, baseline, origin="rescore default"
+        )
     else:
-        pass
+        _, protocol_source = resolve_scoring_protocol(scoring, baseline)
+    recorded_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+    if scoring == LINES_V1 and recorded_rule and require_rule is False:
+        raise ValueError("cannot disable the recorded rule requirement for lines-v1")
+    require_rule = scoring == LINES_V1 and (recorded_rule or bool(require_rule))
     earlier: dict[str, dict[str, object]] = {}
     if latency_from is not None:
         raw: object = json.loads(
@@ -1019,11 +1288,9 @@ def rescore_run(
         result.input_sha256 = (
             recorded_input if isinstance(recorded_input, str) else None
         )
-        result.judgements = {
-            key: judgement
-            for key, judgement in judgements.items()
-            if key in {finding_key(finding) for finding in result.extra}
-        }
+        # Every saved verdict, also on findings that no longer need it, so that
+        # scoring this output again equals scoring the run.
+        result.judgements = judgements
         write_case_output(output_directory / case.sample_id, result)
         results.append(result)
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -1032,6 +1299,7 @@ def rescore_run(
     reviewer_commit = baseline.get("reviewer_commit_sha")
     judge_model_name = baseline.get("judge_model_name")
     run_id = baseline.get("run_id")
+    dirty_files = baseline.get("reviewer_dirty_files")
     run = finish_run(
         results,
         output_directory,
@@ -1047,19 +1315,13 @@ def rescore_run(
         ),
         scoring=scoring,
         run_id=run_id if isinstance(run_id, str) else None,
-        match_decisions_sha256=(
-            hashlib.sha256(
-                json.dumps(
-                    sorted(
-                        [*case, *entry]
-                        for case, by_finding in decisions.items()
-                        for entry in by_finding.items()
-                    )
-                ).encode()
-            ).hexdigest()
-            if decisions
+        scoring_protocol_source=protocol_source,
+        reviewer_dirty_files=(
+            [str(name) for name in dirty_files]
+            if isinstance(dirty_files, list)
             else None
         ),
+        match_decisions_sha256=match_decisions_fingerprint(decisions),
     )
     known = {case.sample_id for case in cases}
     coverage = {
@@ -1071,7 +1333,23 @@ def rescore_run(
         "unverified_inputs": unverified_inputs,
         "unverified_inputs_scored": allow_unverified_inputs,
         "not_in_cases": sorted(set(by_id) - known),
+        # Saved verdicts and decisions that name a label the case no longer
+        # scores. Their findings stay false positives (a stale decision is
+        # asked again in undecided.json) until someone looks again.
+        "stale_judgements": [
+            entry for result in results for entry in result.stale_judgements()
+        ],
+        "stale_match_decisions": [
+            entry for result in results for entry in result.stale_match_decisions()
+        ],
     }
+    if replaced_decisions:
+        # A later decision replaced a stale one; both are kept so the change can be traced.
+        coverage["replaced_decisions"] = [
+            replacement.model_dump(mode="json") for replacement in replaced_decisions
+        ]
+    else:
+        pass
     (output_directory / "coverage.json").write_text(
         json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
     )
@@ -1093,6 +1371,54 @@ def checkout_commit_sha() -> str | None:
         return completed.stdout.strip() or None
 
 
+# The files whose uncommitted edits change what the reviewer does.
+REVIEWER_FILES = (
+    "scripts/docs_review/agent.py",
+    "scripts/docs_review/audit.py",
+    "scripts/docs_review/collect.py",
+    "scripts/docs_review/memory.md",
+    "scripts/docs_review/models.py",
+    "scripts/docs_review/review.py",
+    "scripts/docs_review/skill.md",
+    "scripts/docs_review/transport.py",
+)
+
+
+def reviewer_dirty_files(repository: Path | None = None) -> list[str] | None:
+    """Reviewer files with uncommitted changes in the checkout, or None outside a git checkout.
+
+    repository defaults to the checkout this code runs from, which is the reviewer a replay calls.
+    """
+    start = repository or Path(__file__).resolve().parent
+    top = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if top.returncode != 0:
+        return None
+    else:
+        status = subprocess.run(
+            [
+                "git",
+                "-C",
+                top.stdout.strip(),
+                "status",
+                "--porcelain",
+                "--",
+                *REVIEWER_FILES,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if status.returncode != 0:
+        return None
+    else:
+        return sorted(line[3:].strip() for line in status.stdout.splitlines() if line)
+
+
 def scoring_code_sha256() -> str:
     """A hash of the scoring modules, which a commit id alone misses when they were edited."""
     directory = Path(__file__).resolve().parent
@@ -1101,6 +1427,45 @@ def scoring_code_sha256() -> str:
         text = (directory / name).read_text(encoding="utf-8")
         digest.update(text.encode("utf-8"))
     return digest.hexdigest()
+
+
+def match_question(
+    case: ReplayCase,
+    finding: Finding,
+    record: MatchRecord,
+    ambiguity: Ambiguity,
+    retired_label_id: str,
+    stale_reason: str,
+) -> MatchQuestion:
+    """What a person is asked about one finding: the labels it is a candidate for, then those of the case that replace retired_label_id.
+
+    A replacing label is shown only when the case scores it, a defect or a nit: one now skip needs adjudicating again itself.
+    """
+    label_by_id = {label.defect_id: label for label in case.labeled_defects}
+    candidate_ids = [candidate.defect_id for candidate in record.candidates]
+    replacing_ids = [
+        defect_id
+        for defect_id in label_replacements(case.labeled_defects).get(
+            retired_label_id, []
+        )
+        if defect_id not in candidate_ids
+        and label_by_id[defect_id].kind in ("defect", "nit")
+    ]
+    return MatchQuestion(
+        sample_id=case.sample_id,
+        head_commit_sha=case.head_commit_sha,
+        finding_id=record.finding_id,
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=finding.line_start,
+        line_end=finding.line_end,
+        quote=finding.quote,
+        claim=finding.claim,
+        ambiguity=ambiguity,
+        labels=[label_by_id[defect_id] for defect_id in candidate_ids + replacing_ids],
+        stale_decision=record.stale_decision or "",
+        stale_reason=stale_reason,
+    )
 
 
 def write_match_files(results: list[CaseResult], output_directory: Path) -> None:
@@ -1114,25 +1479,18 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
     questions: list[dict[str, object]] = []
     for result in results:
         finding_by_id = {finding_key(f): f for f in result.undecided}
-        label_by_id = {d.defect_id: d for d in result.case.labeled_defects}
         for record in result.match_records:
             if record.ambiguity is None:
                 continue
             else:
-                finding = finding_by_id[record.finding_id]
-            question = MatchQuestion(
-                sample_id=result.case.sample_id,
-                head_commit_sha=result.case.head_commit_sha,
-                finding_id=record.finding_id,
-                rule_id=finding.rule_id,
-                file_path=finding.file_path,
-                line_start=finding.line_start,
-                line_end=finding.line_end,
-                quote=finding.quote,
-                claim=finding.claim,
-                ambiguity=record.ambiguity,
-                labels=[label_by_id[c.defect_id] for c in record.candidates],
-            )
+                question = match_question(
+                    result.case,
+                    finding_by_id[record.finding_id],
+                    record,
+                    record.ambiguity,
+                    retired_label_id=record.stale_decision or "",
+                    stale_reason=record.stale_reason or "",
+                )
             questions.append(question.model_dump(mode="json"))
     for name, content in (("matches.json", records), ("undecided.json", questions)):
         (output_directory / name).write_text(
@@ -1322,6 +1680,23 @@ def render_replay(
         lines.append("")
     else:
         pass
+    stale_decisions = [entry for r in complete for entry in r.stale_match_decisions()]
+    if stale_decisions:
+        lines.append(
+            f"{len(stale_decisions)} of the undecided findings carry a person's "
+            "decision that names a label the case no longer scores. They count as "
+            "false positives here and in the judged figures, and are asked again in "
+            "`undecided.json`:"
+        )
+        lines.append("")
+        lines.extend(
+            f"- Stale decision: {entry['sample_id']} {entry['finding_id']}: "
+            f"{entry['decision']}, {entry['stale_reason']}"
+            for entry in stale_decisions
+        )
+        lines.append("")
+    else:
+        pass
     lines.append(evaluation.limitation)
     lines.append("")
     lines.append("## Figures by split")
@@ -1340,9 +1715,14 @@ def render_replay(
     if judged_evaluation is not None and judged_by_split:
         held = sum(
             1
-            for r in results
-            for j in r.judgements.values()
+            for r in complete
+            for j in r.scoring_judgements().values()
             if j.verdict == "real_defect"
+        )
+        set_aside = sum(
+            entry["reason_code"] == SUSPENDED_BY_DECISION
+            for r in complete
+            for entry in r.stale_judgements()
         )
         unjudged = sum(
             finding_key(f) not in r.judgements
@@ -1380,6 +1760,18 @@ def render_replay(
                 lines.append(
                     f"- Unjudged: {r.case.sample_id} {finding_key(f)}: {reason}"
                 )
+        for r in complete:
+            for entry in r.stale_judgements():
+                if entry["reason_code"] == SUSPENDED_BY_DECISION:
+                    lines.append(
+                        f"- Verdict set aside: {entry['sample_id']} "
+                        f"{entry['finding_id']}: {entry['stale_reason']}"
+                    )
+                else:
+                    lines.append(
+                        f"- Stale verdict: {entry['sample_id']} {entry['finding_id']}: "
+                        f"{entry['stale_reason']}; it stays a false positive"
+                    )
         lines.append("")
         lines.append(FIGURES_HEADER)
         lines.append("| --- | --- | --- | --- | --- | --- |")
@@ -1394,6 +1786,12 @@ def render_replay(
             f"{unjudged} findings have no verdict because the judge failed or never saw "
             "them; they stay false positives. The strict "
             "figures above remain the reference until a person confirms."
+            + (
+                f" {set_aside} verdicts are set aside because a person decided their "
+                "findings: the person's decision scores them, also while it is stale."
+                if set_aside
+                else ""
+            )
         )
         lines.append("")
     else:

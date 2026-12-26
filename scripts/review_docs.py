@@ -39,12 +39,31 @@ from scripts.docs_review.adjudicate import (
     write_rows,
 )
 from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
+from scripts.docs_review.audit_labels import load_audit_labels
 from scripts.docs_review.evaluate import (
     EvaluationSample,
     EvaluationThresholds,
     evaluate_samples,
 )
-from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, load_match_decisions
+from scripts.docs_review.experiments import (
+    ExperimentManifest,
+    compare_arms,
+    manifest_from_run,
+    render_comparison,
+)
+from scripts.docs_review.gate import (
+    DEFAULT_GATE_VIEW,
+    DEFAULT_NOISE_MULTIPLIER,
+    EXPERIMENTAL_NOTICE,
+    GATE_VIEWS,
+    GateConfig,
+    evaluate_gate,
+    load_gate_config,
+    load_scored_run,
+    load_view_run,
+    render_gate,
+)
+from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, resolve_match_decisions
 from scripts.docs_review.mine import (
     GhClient,
     clean_case,
@@ -63,8 +82,12 @@ from scripts.docs_review.models import (
     ReviewRequest,
 )
 from scripts.docs_review.replay import (
+    SPLITS,
     compare_runs,
+    dataset_version,
     freeze_dataset,
+    label_kinds_by_case,
+    label_replacements_by_case,
     load_cases,
     load_run,
     rescore_run,
@@ -72,11 +95,24 @@ from scripts.docs_review.replay import (
 )
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
+from scripts.docs_review.sources import (
+    audit_rerun_for_case,
+    load_source_records,
+    recover_run_sources,
+)
 from scripts.docs_review.transport import HttpChatSender
+from scripts.docs_review.views import (
+    MODEL_ONLY_QUESTIONS,
+    load_duplicate_groups,
+    render_views,
+    score_views,
+)
 from scripts.docs_review.visibility import find_visibility_issues
 
 # Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
 NEEDS_HUMAN_EXIT_CODE = 3
+# The fields of a question a person fills in; a question file with any of them set holds answers.
+ANSWER_FIELDS = ("decision", "decided_by", "note")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,6 +192,7 @@ def run_command(argv: list[str] | None) -> int:
     )
     rescore_parser.add_argument("--output-directory", required=True, type=Path)
     add_scoring_argument(rescore_parser)
+    rescore_parser.set_defaults(scoring=None)
     rescore_parser.add_argument(
         "--allow-unverified-inputs",
         action="store_true",
@@ -167,10 +204,143 @@ def run_command(argv: list[str] | None) -> int:
         type=Path,
         action="append",
         default=[],
-        help="A filled-in undecided.json of this or another run; repeat for more.",
+        help="A filled-in undecided.json of this or another run; repeat for more. "
+        "rescore never writes over an undecided.json in its --output-directory "
+        "that is given here or holds an answer, so give another "
+        "--output-directory than the one holding the file.",
     )
     rescore_parser.add_argument("--precision-minimum", type=float, default=0.5)
     rescore_parser.add_argument("--recall-minimum", type=float, default=0.5)
+    sources_parser = subcommands.add_parser(
+        "sources",
+        help="Recover which part of the reviewer produced each finding of a saved run.",
+    )
+    sources_parser.add_argument("--cases", required=True, type=Path)
+    sources_parser.add_argument(
+        "--run", required=True, type=Path, help="Output directory of a replay run."
+    )
+    sources_parser.add_argument("--output", required=True, type=Path)
+    sources_parser.add_argument(
+        "--verify-audit",
+        action="store_true",
+        help="Re-run this checkout's audit offline on each case and compare it with "
+        "the report; needs --repository.",
+    )
+    sources_parser.add_argument("--repository", type=Path)
+    sources_parser.add_argument(
+        "--input-hash-version",
+        choices=("review-input-v1", "review-input-v2"),
+        help="Use review-input-v1 for settings before max_tool_result_bytes. Default: review-input-v2.",
+    )
+    sources_parser.add_argument(
+        "--model-file",
+        type=Path,
+        help="The run's model settings, to also check the review input hash.",
+    )
+    views_parser = subcommands.add_parser(
+        "views",
+        help="Score a saved run as legacy, model_only and audit_only.",
+    )
+    views_parser.add_argument("--cases", required=True, type=Path)
+    views_parser.add_argument("--run", required=True, type=Path)
+    views_parser.add_argument("--output-directory", required=True, type=Path)
+    views_parser.add_argument(
+        "--sources",
+        type=Path,
+        help="finding_sources.json from the sources command; without it the sources "
+        "are recovered by the marker while scoring.",
+    )
+    views_parser.add_argument(
+        "--duplicates",
+        type=Path,
+        help="JSON list of duplicate groups; only confirmed groups merge findings.",
+    )
+    views_parser.add_argument(
+        "--scoring",
+        choices=(EVIDENCE_V2, LINES_V1),
+        default=None,
+        help="How findings are matched to labels. Without it, the run's own "
+        "protocol: baseline.json's scoring_protocol, or for an older run its "
+        "matching field; a run that records neither needs --scoring.",
+    )
+    views_parser.add_argument("--allow-unverified-inputs", action="store_true")
+    views_parser.add_argument(
+        "--audit-labels",
+        type=Path,
+        help="audit_labels.json; audit_only metrics are computed only when every "
+        "sampled case and rule has a final label.",
+    )
+    views_parser.add_argument(
+        "--allow-partial-audit",
+        action="store_true",
+        help="Compute audit_only on the final labels only, marked partial.",
+    )
+    views_parser.add_argument(
+        "--match-decisions",
+        type=Path,
+        action="append",
+        default=[],
+        help="A filled-in model_only_undecided.json, which views writes beside "
+        "views.json while a finding waits for a person in model_only, and which "
+        "holds every question rescore asks on those cases, or an undecided.json; "
+        "repeat for more. views never writes over or removes a question file in "
+        "its --output-directory that is given here or holds an answer, so give "
+        "another --output-directory than the one holding the file.",
+    )
+    views_parser.add_argument("--precision-minimum", type=float, default=0.5)
+    views_parser.add_argument("--recall-minimum", type=float, default=0.5)
+    manifest_parser = subcommands.add_parser(
+        "experiment-manifest",
+        help="Record what an ablation arm ran with, read from its run and git.",
+    )
+    manifest_parser.add_argument("--cases", required=True, type=Path)
+    manifest_parser.add_argument("--run", required=True, type=Path)
+    manifest_parser.add_argument("--experiment-id", required=True)
+    manifest_parser.add_argument("--arm", required=True)
+    manifest_parser.add_argument(
+        "--view",
+        default="model_only",
+        choices=["model_only", "legacy"],
+        help="The view the arms are compared in; audit_only is scored with views "
+        "--audit-labels, never in an ablation.",
+    )
+    add_scoring_argument(manifest_parser)
+    manifest_parser.add_argument(
+        "--repository",
+        type=Path,
+        help="Checkout holding the reviewer commit, to hash skill, memory and tools apart.",
+    )
+    manifest_parser.add_argument(
+        "--declared-change",
+        action="append",
+        default=[],
+        help="A manifest field this arm means to change; repeat for more.",
+    )
+    manifest_parser.add_argument("--output", required=True, type=Path)
+    ablation_parser = subcommands.add_parser(
+        "ablation", help="Compare two arms on the cases both completed."
+    )
+    ablation_parser.add_argument("--cases", required=True, type=Path)
+    ablation_parser.add_argument("--baseline-run", required=True, type=Path)
+    ablation_parser.add_argument("--candidate-run", required=True, type=Path)
+    ablation_parser.add_argument("--baseline-manifest", required=True, type=Path)
+    ablation_parser.add_argument("--candidate-manifest", required=True, type=Path)
+    ablation_parser.add_argument(
+        "--split", default="held_out", choices=["held_out", "calibration", "total"]
+    )
+    ablation_parser.add_argument("--baseline-sources", type=Path)
+    ablation_parser.add_argument("--candidate-sources", type=Path)
+    ablation_parser.add_argument(
+        "--match-decisions", type=Path, action="append", default=[]
+    )
+    ablation_parser.add_argument(
+        "--duplicates",
+        type=Path,
+        help="JSON list of duplicate groups, as for views, applied to both arms; only "
+        "confirmed groups merge findings.",
+    )
+    ablation_parser.add_argument("--allow-unverified-inputs", action="store_true")
+    ablation_parser.add_argument("--output-directory", required=True, type=Path)
     visibility_parser = subcommands.add_parser("check-visibility")
     visibility_parser.add_argument("--cases", required=True, type=Path)
     visibility_parser.add_argument("--repository", required=True, type=Path)
@@ -231,6 +401,7 @@ def run_command(argv: list[str] | None) -> int:
         help="Output directory of a replay run; repeat for each run.",
     )
     compare_parser.add_argument("--output", required=True, type=Path)
+    add_gate_arguments(subcommands.add_parser("gate", description=EXPERIMENTAL_NOTICE))
     parsed = parser.parse_args(argv)
     if parsed.command == "review":
         return run_review_command(parsed)
@@ -240,6 +411,8 @@ def run_command(argv: list[str] | None) -> int:
         return run_mine_command(parsed)
     elif parsed.command == "compare":
         return run_compare_command(parsed)
+    elif parsed.command == "gate":
+        return run_gate_command(parsed)
     elif parsed.command == "freeze":
         manifest = freeze_dataset(
             parsed.cases,
@@ -257,6 +430,14 @@ def run_command(argv: list[str] | None) -> int:
         return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
+    elif parsed.command == "sources":
+        return run_sources_command(parsed)
+    elif parsed.command == "views":
+        return run_views_command(parsed)
+    elif parsed.command == "experiment-manifest":
+        return run_manifest_command(parsed)
+    elif parsed.command == "ablation":
+        return run_ablation_command(parsed)
     elif parsed.command == "check-visibility":
         issues = find_visibility_issues(
             load_cases(parsed.cases), parsed.repository, parsed.target_branch
@@ -538,7 +719,104 @@ def run_compare_command(parsed: argparse.Namespace) -> int:
     return 0
 
 
+def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
+    gate_parser.add_argument(
+        "--baseline-run",
+        action="append",
+        required=True,
+        type=Path,
+        help="One run of the current version: its views output directory (model_only) "
+        "or its rescored output directory (legacy); give at least two independent "
+        "runs, which measure the noise.",
+    )
+    gate_parser.add_argument(
+        "--candidate-run",
+        action="append",
+        required=True,
+        type=Path,
+        help="One run of the changed version, as --baseline-run; repeat for more.",
+    )
+    gate_parser.add_argument("--split", choices=SPLITS, default="held_out")
+    gate_parser.add_argument(
+        "--view",
+        choices=GATE_VIEWS,
+        default=DEFAULT_GATE_VIEW,
+        help="model_only (default), the formal gate: read each run's views.json; "
+        "legacy: read each run's rescored cases.json, to reproduce earlier gate "
+        "reports.",
+    )
+    gate_parser.add_argument(
+        "--noise-multiplier",
+        type=float,
+        default=None,
+        help="Standard deviations of run-to-run noise a change must exceed "
+        f"(default {DEFAULT_NOISE_MULTIPLIER}); with --config, set noise_multiplier "
+        "in the file instead.",
+    )
+    gate_parser.add_argument("--output-directory", required=True, type=Path)
+    gate_parser.add_argument(
+        "--config",
+        type=Path,
+        help="eval-gate-config/1 JSON; without it the gate runs as a dry run with no "
+        "fixed thresholds.",
+    )
+    gate_parser.add_argument(
+        "--cases",
+        type=Path,
+        help="The replay cases the runs were scored on. Paired coverage is measured "
+        "against their cases in the split; without them it is not computable, and a "
+        "configured minimum_paired_coverage is refused.",
+    )
+
+
+def run_gate_command(parsed: argparse.Namespace) -> int:
+    """A dry run always exits 0; an enforced gate exits 0 on pass and 3 otherwise."""
+    if parsed.config is not None and parsed.noise_multiplier is not None:
+        raise ValueError(
+            "--noise-multiplier cannot be combined with --config, which would "
+            "ignore it; set noise_multiplier in the configuration file"
+        )
+    elif parsed.config is not None:
+        # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
+        config = load_gate_config(parsed.config.read_text(encoding="utf-8-sig"))
+    else:
+        config = GateConfig(
+            noise_multiplier=(
+                parsed.noise_multiplier
+                if parsed.noise_multiplier is not None
+                else DEFAULT_NOISE_MULTIPLIER
+            )
+        )
+    load = load_view_run if parsed.view == "model_only" else load_scored_run
+    report = evaluate_gate(
+        config,
+        [load(directory) for directory in parsed.baseline_run],
+        [load(directory) for directory in parsed.candidate_run],
+        parsed.split,
+        dataset=load_cases(parsed.cases) if parsed.cases is not None else None,
+    )
+    output_directory: Path = parsed.output_directory
+    output_directory.mkdir(parents=True, exist_ok=True)
+    (output_directory / "gate.json").write_text(
+        report.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (output_directory / "gate.md").write_text(render_gate(report), encoding="utf-8")
+    print(f"{report.verdict} ({report.mode}): {output_directory / 'gate.md'}")
+    if not report.binding or report.verdict == "pass":
+        return 0
+    else:
+        return NEEDS_HUMAN_EXIT_CODE
+
+
 def run_replay_command(parsed: argparse.Namespace) -> int:
+    # Before anything is written: replay writes undecided.json as rescore does.
+    check_question_file(
+        parsed.output_directory / "undecided.json",
+        [],
+        "replay",
+        "write over it",
+        remedy="give another --output-directory",
+    )
     if parsed.require_rule and parsed.scoring != LINES_V1:
         raise ValueError("--require-rule belongs to --scoring lines-v1")
     else:
@@ -590,8 +868,22 @@ def judge_model(path: Path | None) -> HttpChatSender | None:
 
 
 def run_rescore_command(parsed: argparse.Namespace) -> int:
+    # Before anything is written: the same rule as views for the questions it writes.
+    check_question_file(
+        parsed.output_directory / "undecided.json",
+        parsed.match_decisions,
+        "rescore",
+        "write over it",
+    )
+    cases = load_cases(parsed.cases)
+    # A later file may replace a decision the current labels made stale; rescore records it.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
+    )
     rescore_run(
-        load_cases(parsed.cases),
+        cases,
         parsed.run,
         parsed.output_directory,
         EvaluationThresholds(
@@ -601,8 +893,9 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         latency_from=parsed.latency_from,
         cases_path=parsed.cases,
         scoring=parsed.scoring,
-        decisions=load_match_decisions(parsed.match_decisions),
+        decisions=decisions,
         allow_unverified_inputs=parsed.allow_unverified_inputs,
+        replaced_decisions=replaced,
     )
     coverage = json.loads(
         (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
@@ -613,12 +906,245 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         f"{len(coverage['fresh_replay_required'])} need a fresh replay, "
         f"{len(coverage['unverified_inputs'])} have an input that cannot be verified"
     )
+    if replaced:
+        print(
+            f"{len(replaced)} stale decisions were replaced by later ones; "
+            "coverage.json lists them under replaced_decisions"
+        )
+    else:
+        pass
     undecided: object = json.loads(
         (parsed.output_directory / "undecided.json").read_text(encoding="utf-8")
     )
     assert isinstance(undecided, list)
     print(f"{len(undecided)} findings need a person, in undecided.json")
     print(parsed.output_directory / "replay.md")
+    return 0
+
+
+def run_sources_command(parsed: argparse.Namespace) -> int:
+    if parsed.input_hash_version and (not parsed.verify_audit or not parsed.model_file):
+        raise ValueError("--input-hash-version needs --verify-audit and --model-file")
+    if parsed.verify_audit and parsed.repository is None:
+        raise ValueError("--verify-audit needs --repository")
+    else:
+        pass
+    cases = {case.sample_id: case for case in load_cases(parsed.cases)}
+    settings = read_model(parsed.model_file)
+    records = recover_run_sources(
+        parsed.run,
+        list(cases),
+        (
+            (
+                lambda sample_id: audit_rerun_for_case(
+                    cases[sample_id],
+                    parsed.repository,
+                    settings,
+                    input_hash_version=parsed.input_hash_version or "review-input-v2",
+                )
+            )
+            if parsed.verify_audit
+            else None
+        ),
+    )
+    for record in records.cases:
+        if record.audit_rerun == "matched" and record.input_hash_check == "matched":
+            record.verified_case_input_sha256 = cases[record.sample_id].input_sha256
+    parsed.output.parent.mkdir(parents=True, exist_ok=True)
+    parsed.output.write_text(records.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    reruns: dict[str, int] = {}
+    for case in records.cases:
+        reruns[case.audit_rerun] = reruns.get(case.audit_rerun, 0) + 1
+    print(f"{len(records.cases)} reports; findings by source {records.counts()}")
+    print(f"audit re-run: {reruns}")
+    print(parsed.output)
+    return 0
+
+
+def check_question_file(
+    questions_path: Path,
+    match_decisions: list[Path],
+    command: str,
+    overwrite: str,
+    remedy: str = "give it with --match-decisions and another --output-directory",
+) -> None:
+    """Refuse to go on when writing the questions at questions_path could lose an answer.
+
+    overwrite says what the command does to the file and remedy how to keep it, for the message.
+    """
+    output_directory = questions_path.parent
+    missing = [path for path in match_decisions if not path.is_file()]
+    if questions_path.exists():
+        try:
+            entries: object = json.loads(questions_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            # A file the command cannot read as questions may still hold answers someone typed.
+            entries = None
+    else:
+        entries = []
+    # A note or a name typed before the decision is a person's work as much as the decision.
+    is_answered = not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or any(entry.get(name) for name in ANSWER_FIELDS)
+        for entry in entries
+    )
+    if missing:
+        raise ValueError(
+            f"{missing[0]} is given with --match-decisions but is not a file; give "
+            f"an answered {MODEL_ONLY_QUESTIONS} or undecided.json"
+        )
+    elif questions_path.exists() and any(
+        questions_path.samefile(path) for path in match_decisions
+    ):
+        # Writing the questions again would wipe out the answers given in that very file.
+        # A copy would leave the answers in the directory, which is refused next, so the file must move.
+        raise ValueError(
+            f"{questions_path} is given with --match-decisions, and {command} would "
+            "write over it; move the answered file out of "
+            f"{output_directory} first and give it from there, or give "
+            "another --output-directory"
+        )
+    elif is_answered:
+        raise ValueError(
+            f"{questions_path} holds answers, or cannot be read as questions, and "
+            f"{command} would {overwrite}; {remedy}, or move it out of "
+            f"{output_directory} first"
+        )
+    else:
+        pass
+
+
+def run_views_command(parsed: argparse.Namespace) -> int:
+    questions_path: Path = parsed.output_directory / MODEL_ONLY_QUESTIONS
+    check_question_file(
+        questions_path,
+        parsed.match_decisions,
+        "views",
+        "write over it or remove it",
+    )
+    cases = load_cases(parsed.cases)
+    # The same rule as rescore: a later file may replace a decision the labels made stale.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
+    )
+    result = score_views(
+        cases,
+        parsed.run,
+        EvaluationThresholds(
+            precision_minimum=parsed.precision_minimum,
+            recall_minimum=parsed.recall_minimum,
+        ),
+        parsed.scoring,
+        source_records=(
+            load_source_records(parsed.sources) if parsed.sources is not None else None
+        ),
+        decisions=decisions,
+        duplicate_groups=load_duplicate_groups(parsed.duplicates),
+        allow_unverified_inputs=parsed.allow_unverified_inputs,
+        dataset=dataset_version(parsed.cases, cases),
+        audit_labels=(
+            load_audit_labels(parsed.audit_labels)
+            if parsed.audit_labels is not None
+            else None
+        ),
+        allow_partial_audit=parsed.allow_partial_audit,
+    ).model_copy(update={"replaced_decisions": replaced})
+    parsed.output_directory.mkdir(parents=True, exist_ok=True)
+    (parsed.output_directory / "views.json").write_text(
+        result.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (parsed.output_directory / "views.md").write_text(
+        render_views(result), encoding="utf-8"
+    )
+    if result.model_only_questions:
+        questions_path.write_text(
+            json.dumps(
+                [q.model_dump(mode="json") for q in result.model_only_questions],
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"{len(result.model_only_questions)} findings on the cases model_only "
+            f"scores need a person, in {MODEL_ONLY_QUESTIONS}"
+        )
+    else:
+        # Questions left from an earlier scoring into this directory no longer apply.
+        questions_path.unlink(missing_ok=True)
+    print(parsed.output_directory / "views.md")
+    return 0
+
+
+def run_manifest_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    manifest = manifest_from_run(
+        parsed.run,
+        cases,
+        parsed.experiment_id,
+        parsed.arm,
+        parsed.scoring,
+        parsed.view,
+        dataset_version(parsed.cases, cases),
+        parsed.repository,
+        parsed.declared_change,
+    )
+    parsed.output.parent.mkdir(parents=True, exist_ok=True)
+    parsed.output.write_text(
+        manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        f"{parsed.output}: fill in memory_version, memory_source_pull_requests and "
+        "seed if they apply"
+    )
+    return 0
+
+
+def run_ablation_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    # As in rescore: a later file may replace a decision the current labels made stale.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
+    )
+    comparison = compare_arms(
+        cases,
+        parsed.baseline_run,
+        parsed.candidate_run,
+        # utf-8-sig: the arm's owner edits a manifest by hand, maybe in Notepad.
+        ExperimentManifest.model_validate_json(
+            parsed.baseline_manifest.read_text(encoding="utf-8-sig")
+        ),
+        ExperimentManifest.model_validate_json(
+            parsed.candidate_manifest.read_text(encoding="utf-8-sig")
+        ),
+        parsed.split,
+        EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        baseline_sources=(
+            load_source_records(parsed.baseline_sources)
+            if parsed.baseline_sources is not None
+            else None
+        ),
+        candidate_sources=(
+            load_source_records(parsed.candidate_sources)
+            if parsed.candidate_sources is not None
+            else None
+        ),
+        decisions=decisions,
+        allow_unverified_inputs=parsed.allow_unverified_inputs,
+        replaced_decisions=replaced,
+        duplicate_groups=load_duplicate_groups(parsed.duplicates),
+    )
+    parsed.output_directory.mkdir(parents=True, exist_ok=True)
+    (parsed.output_directory / "comparison.json").write_text(
+        comparison.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (parsed.output_directory / "comparison.md").write_text(
+        render_comparison(comparison), encoding="utf-8"
+    )
+    print(parsed.output_directory / "comparison.md")
     return 0
 
 

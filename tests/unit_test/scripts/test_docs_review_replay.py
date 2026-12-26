@@ -20,6 +20,7 @@ from scripts.docs_review.adjudicate import (
     draft_labels,
     export_findings,
     judge_finding,
+    needs_decision,
     read_rows,
     write_rows,
 )
@@ -30,6 +31,7 @@ from scripts.docs_review.matching import (
     ReplayDefect,
     ScoringProtocol,
     finding_key,
+    match_record,
 )
 from scripts.docs_review.mine import (
     PullRequestRecord,
@@ -69,6 +71,13 @@ from scripts.docs_review.transport import (
     ToolDefinition,
 )
 from scripts.review_docs import main
+from tests.unit_test.fixtures.docs_review_replay import (
+    COOKBOOK_RECIPE,
+    DOCS_MATCH_CODE,
+    GUIDE,
+    make_case,
+    make_finding,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases"
@@ -76,7 +85,6 @@ CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases"
 needs_dataset = pytest.mark.skipif(
     not CASES_PATH.exists(), reason="the benchmark case files are not in this checkout"
 )
-GUIDE = "docs/cookbook/guide.md"
 GUIDE_TEXT = (
     "# Guide cookbook\n"
     "\n"
@@ -88,12 +96,9 @@ GUIDE_TEXT = (
     "\n"
     "The server listens on port 8000.\n"
 )
-CUTOFF = datetime(2026, 11, 22, 15, 20, 39, tzinfo=timezone.utc)
 
 
 CLAIMS_HAVE_EVIDENCE = "CLAIMS_HAVE_EVIDENCE"
-COOKBOOK_RECIPE = "COOKBOOK_RECIPE"
-DOCS_MATCH_CODE = "DOCS_MATCH_CODE"
 
 
 class ScriptedReviewer:
@@ -165,69 +170,8 @@ def sample_budget() -> BudgetConfig:
     )
 
 
-def make_finding(rule_id: str, line_start: int, line_end: int, quote: str) -> Finding:
-    return Finding(
-        rule_id=rule_id,
-        file_path=GUIDE,
-        line_start=line_start,
-        line_end=line_end,
-        quote=quote,
-        claim=f"{rule_id} at {line_start}",
-        evidence_file_path=GUIDE,
-        evidence_line_start=1,
-        evidence_line_end=1,
-        evidence_quote="# Guide cookbook",
-        impact="Readers cannot follow the step.",
-        suggested_fix="Explain where the file comes from.",
-        change_relation="introduced",
-        certainty="supported",
-    )
-
-
 def findings_json(*findings: Finding) -> str:
     return json.dumps([finding.model_dump() for finding in findings])
-
-
-def make_case(
-    base: str,
-    head: str,
-    sample_id: str = "guide",
-    defects: list[ReplayDefect] | None = None,
-    materials: list[ReplayMaterial] | None = None,
-) -> ReplayCase:
-    if defects is None:
-        labeled = [
-            ReplayDefect(
-                defect_id="wheel-lacks-yaml",
-                rule_id=COOKBOOK_RECIPE,
-                accepted_rule_ids=[DOCS_MATCH_CODE],
-                file_path=GUIDE,
-                line_start=3,
-                line_end=7,
-            )
-        ]
-    else:
-        labeled = defects
-    if materials is None:
-        visible = [
-            ReplayMaterial(
-                kind="pull_request",
-                available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
-                body="## Motivation\n\nRewrite the guide.\n",
-            )
-        ]
-    else:
-        visible = materials
-    return ReplayCase(
-        sample_id=sample_id,
-        pull_request_number=7,
-        base_commit_sha=base,
-        head_commit_sha=head,
-        review_cutoff_time=CUTOFF,
-        labeled_defects=labeled,
-        materials=visible,
-        ignored_rule_ids=[CONTRIBUTOR_CHECKLIST],
-    )
 
 
 def replay(
@@ -1956,6 +1900,110 @@ def test_labels_without_extensions_serialize_as_in_v1() -> None:
         and dumped["additional_anchors"][0]["line_start"] == 20
     )
     assert ReplayDefect.model_validate(dumped) == extended
+
+
+def test_cases_without_replaced_ids_keep_the_fingerprints_they_had() -> None:
+    """Frozen versions have no replaced ids, so their dataset and label fingerprints must not move."""
+    anchored = anchored_defect().model_copy(update={"origin": "human_review"})
+    nit = ReplayDefect(
+        defect_id="c3",
+        file_path=GUIDE,
+        line_start=9,
+        line_end=9,
+        kind="nit",
+        note="wording",
+    )
+    plain = make_case(BASE_SHA, HEAD_SHA)
+    extended = make_case(BASE_SHA, HEAD_SHA, defects=[anchored, nit])
+
+    # Computed with the code before labels could replace one another.
+    assert (dataset_fingerprint([plain]), labels_fingerprint([plain])) == (
+        "2f165e34b18fc3a17743d5cd2baf06bc68dbbef5d5f9627d1ea3cda26c50c22e",
+        "e80f81d51e015a652dc91b5e4a65126e83927e2fb95ae676df94b2fbc16a4b6c",
+    )
+    assert (dataset_fingerprint([extended]), labels_fingerprint([extended])) == (
+        "881a25c5d46ff7efaabaee55694a34cc97b3c9b88d5f9a009221ab0b65b82fdf",
+        "7fa7450f574dbde8d3a4a898b28bdceffb5ef7d8129f725d612324cb0226debe",
+    )
+    assert all("replaces" not in d.model_dump(mode="json") for d in (anchored, nit))
+
+
+def test_a_replacing_label_keeps_the_link_and_its_retired_ids_out_of_the_case(
+    tmp_path: Path,
+) -> None:
+    """A label whose meaning changed gets a new id; the case records which ids it retired and refuses to keep them."""
+    new = ReplayDefect(
+        defect_id="c1-v3",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+        note="The recipe installs the wrong wheel.",
+        replaces=["c1", "c1-v2"],
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[new])
+    cases_dir = tmp_path / "cases"
+    write_cases(cases_dir, [case])
+
+    [loaded] = load_cases(cases_dir)
+    manifest = freeze_dataset(cases_dir, "v-next", datetime(2026, 12, 25))
+
+    assert loaded == case and loaded.labeled_defects[0].replaces == ["c1", "c1-v2"]
+    assert manifest["cases_sha256"] == dataset_fingerprint([case])
+    # The link is part of the labels, so it shows in both fingerprints.
+    unlinked = make_case(
+        BASE_SHA, HEAD_SHA, defects=[new.model_copy(update={"replaces": []})]
+    )
+    assert labels_fingerprint([case]) != labels_fingerprint([unlinked])
+    assert dataset_fingerprint([case]) != dataset_fingerprint([unlinked])
+    old = new.model_copy(update={"defect_id": "c1", "replaces": []})
+    with pytest.raises(ValueError, match="c1 are replaced by another label"):
+        make_case(BASE_SHA, HEAD_SHA, defects=[new, old])
+    with pytest.raises(ValueError, match="cannot replace itself"):
+        ReplayDefect.model_validate(
+            {**new.model_dump(mode="json"), "replaces": ["c1-v3"]}
+        )
+
+
+def test_neither_mining_nor_the_findings_worksheet_brings_a_retired_label_back() -> (
+    None
+):
+    """A comment or finding whose label was retired for a new one used to be asked and added again under its old id."""
+    finding = make_finding(DOCS_MATCH_CODE, 20, 20, "q")
+    retired_comment = ReplayDefect(
+        defect_id="c11",
+        file_path=GUIDE,
+        line_start=6,
+        line_end=6,
+        kind="unadjudicated",
+        note="r: flag",
+    )
+    replacement = ReplayDefect(
+        defect_id="c11-v2",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=6,
+        line_end=6,
+        note="The flag is renamed in the parser.",
+        replaces=["c11", f"f{finding_key(finding)}"],
+    )
+    draft = make_case(BASE_SHA, HEAD_SHA, sample_id="pr7-r1", defects=[retired_comment])
+    adjudicated = draft.model_copy(update={"labeled_defects": [replacement]})
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[replacement])
+    row = finding_row("guide", "defect", None).model_copy(
+        update={"finding_id": finding_key(finding)}
+    )
+
+    [merged] = merge_cases([adjudicated], [draft])
+    asked = needs_decision(
+        case, finding, match_record(finding, "false_positive", "none")
+    )
+    calibration = apply_findings([case], [row], "s")
+
+    assert [d.defect_id for d in merged.labeled_defects] == ["c11-v2"]
+    assert asked is False
+    assert [d.defect_id for d in case.labeled_defects] == ["c11-v2"]
+    assert calibration.decided == 0
 
 
 def finding_row(

@@ -473,12 +473,12 @@ def needs_decision(
 ) -> bool:
     """Whether no label settles this finding yet.
 
-    Sharing lines with a label is not enough when the run recorded its matches: a finding the matching rules or a person kept apart from that label is a new one. A skip label settles a finding only when it describes the same problem.
+    Sharing lines with a label is not enough when the run recorded its matches: a finding the matching rules or a person kept apart from that label is a new one. A skip label settles a finding only when it describes the same problem, and a label of its own that was retired for a replacing label settles it too.
     """
     own_label_id = f"f{finding_key(finding)}"
     if record is None:
         return not any(label.accepts(finding) for label in case.labeled_defects)
-    elif any(
+    elif own_label_id in case.retired_label_ids or any(
         label.defect_id == own_label_id
         or any(anchor.source == own_label_id for anchor in label.additional_anchors)
         for label in case.labeled_defects
@@ -658,7 +658,9 @@ def apply_findings(
         else:
             pass
         defect_id = f"f{row.finding_id}"
-        if any(d.defect_id == defect_id for d in case.labeled_defects):
+        if defect_id in case.retired_label_ids or any(
+            d.defect_id == defect_id for d in case.labeled_defects
+        ):
             continue
         else:
             pass
