@@ -174,6 +174,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.deferred_delegate: asyncio.Task | None = None
         self.confirm_declined = False
         self.stop_generation = 0
+        # The stop that physical input asked for, until it begins.
+        self.input_stop: asyncio.Task[None] | None = None
+        # Escape among the input it covers makes it the key stop.
+        self.input_stop_reason = "user input"
         self.speech_generation = 0
         self.input_generation = 0
         self.consumed_speech_reason: str | None = None

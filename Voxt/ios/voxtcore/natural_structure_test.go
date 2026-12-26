@@ -103,7 +103,7 @@ func TestTranscribeSharedStructureRulesRespectFlagAndUserRulesOrder(t *testing.T
 		t.Fatalf("did not expect structure rules when Structure=false")
 	}
 	enOn := captureSystem("First the UI is clean. Second paragraphing feels natural.", "en", true, "")
-	if !strings.Contains(enOn, "Adapt structure to length") || !strings.Contains(enOn, "blank lines") {
+	if !strings.Contains(enOn, "Adapt to length") || !strings.Contains(enOn, "blank lines") {
 		t.Fatalf("expected shared compose English structure rules, got: %q", enOn)
 	}
 }

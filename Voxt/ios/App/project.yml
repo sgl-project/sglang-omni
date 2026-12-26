@@ -25,6 +25,9 @@ settings:
 packages:
   VoxtKit:
     path: ../VoxtKit
+  KotoCore:
+    url: https://github.com/jt-wang/kotocore.git
+    exactVersion: 0.7.0
 targets:
   Voxt:
     type: application
@@ -32,13 +35,38 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        excludes:
+          - ShortcutTemplates
+          - ShortcutLinks.json
+      - path: Resources/ShortcutLinks.json
+        buildPhase: resources
+      - path: Resources/ShortcutTemplates
+        type: folder
+        optional: true
+      - path: LiveActivity/VoxtLiveActivityIntents.swift
     dependencies:
       - package: VoxtKit
         product: VoxtUI
       - package: VoxtKit
         product: VoxtKit
+      - package: VoxtKit
+        product: VoxtBridge
+      - package: KotoCore
+        product: KotoLiveActivityKit
+      - package: KotoCore
+        product: KotoSessionKit
       - target: VoxtKeyboardExtension
+      - target: VoxtLiveActivityExtension
     preBuildScripts:
+      - name: Generate open-source licenses
+        script: |
+          export PATH="$PATH:/usr/local/go/bin:/opt/homebrew/bin:$HOME/go/bin"
+          python3 "$SRCROOT/../../scripts/generate-licenses.py" --platform ios
+        basedOnDependencyAnalysis: false
+      - name: Generate Apple Shortcuts templates
+        script: |
+          python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates"
+        basedOnDependencyAnalysis: false
       - name: Build the Go core
         script: exec "$SRCROOT/../scripts/build-core.sh" xcode
         basedOnDependencyAnalysis: false
@@ -46,9 +74,10 @@ targets:
       base:
         PRODUCT_NAME: Voxt
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID)
-        MARKETING_VERSION: 0.1.0
-        CURRENT_PROJECT_VERSION: 1
-        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) VOXT_MAIN_APP
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 130
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: NO # the pre-build step writes ../build
@@ -58,6 +87,7 @@ targets:
         INFOPLIST_FILE: Support/Voxt-Info.plist
         CODE_SIGN_ENTITLEMENTS: Support/Voxt.entitlements
         INFOPLIST_KEY_CFBundleDisplayName: Voxt
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
@@ -65,6 +95,7 @@ targets:
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Voxt recognises your speech with Apple's speech recognition, on this iPhone when you choose so.
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/../build/iphoneos
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/../build/iphonesimulator
+        "OTHER_LDFLAGS[sdk=iphone*]": $(inherited) -lsqlite3
         # The Go core is built for arm64 only: the simulator on Apple silicon.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     scheme:
@@ -84,14 +115,44 @@ targets:
       base:
         PRODUCT_NAME: VoxtKeyboardExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).keyboard
-        MARKETING_VERSION: 0.1.0
-        CURRENT_PROJECT_VERSION: 1
-        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 130
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Support/Keyboard-Info.plist
         CODE_SIGN_ENTITLEMENTS: Support/Keyboard.entitlements
+        INFOPLIST_KEY_CFBundleDisplayName: Voxt
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  # Zero-Go Live Activity Widget Extension powered by KotoLiveActivityKit (WANG-316).
+  VoxtLiveActivityExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LiveActivity
+      - path: Resources
+        includes:
+          - "*.lproj/Localizable.strings"
+    dependencies:
+      - package: KotoCore
+        product: KotoLiveActivityKit
+      - package: VoxtKit
+        product: VoxtDesign
+      - package: VoxtKit
+        product: VoxtBridge
+    settings:
+      base:
+        PRODUCT_NAME: VoxtLiveActivityExtension
+        PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).liveactivity
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 130
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Support/LiveActivity-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Support/LiveActivity.entitlements
         INFOPLIST_KEY_CFBundleDisplayName: Voxt
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Drives the app in the simulator against a fake server (see the file).
