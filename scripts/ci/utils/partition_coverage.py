@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that CPU partitions run every test of an unpartitioned collection exactly once."""
+"""Check that the final CPU shard attempts together select and run the unpartitioned collection, including test multiplicities."""
 
 from __future__ import annotations
 
@@ -292,7 +292,7 @@ def verify_coverage(
         pass
     if duplicated:
         report.errors.append(
-            "More than one shard selected the same test: "
+            "The shards selected tests more often than unpartitioned pytest collected them: "
             + format_node_ids("duplicated test(s)", duplicated)
         )
     else:
@@ -422,7 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     title = "CPU partition coverage: " + (
         "FAILED"
         if errors
-        else "each collected test was selected by exactly one shard, and every shard ran all of its tests and passed"
+        else "the final shard attempts together selected each collected test as often as unpartitioned pytest collected it, and ran all of their selected tests and passed"
     )
     summary = "\n".join(
         [

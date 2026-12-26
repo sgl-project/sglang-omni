@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Contracts for the check that the CPU shards run every collected test exactly once."""
+"""Contracts for the check that the final CPU shard attempts select and run the unpartitioned collection, including test multiplicities."""
 
 from __future__ import annotations
 

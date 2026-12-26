@@ -603,7 +603,7 @@ jobs:
             ${{ runner.temp }}/unit-test.xml
             ${{ runner.temp }}/omni-ci-retry/
 
-  # note (onedaydayy): a hook that selects tests after the partition runs on each shard's own list and can drop a test from every shard; this job fails the run unless the shards select exactly the tests of unpartitioned collection.
+  # note (onedaydayy): a hook that selects tests after the partition runs on each shard's own list and can drop a test from every shard; this job fails the run unless the shards' final attempts together select the tests of the unpartitioned collection, each as often as it is collected.
   unit-test-cpu-coverage:
     name: unit-test-cpu-coverage
     needs: [preflight, unit-test-cpu]
@@ -640,7 +640,7 @@ jobs:
           pattern: cpu-coverage-*
           path: ${{ runner.temp }}/partition-coverage
 
-      - name: Check that the shards ran every selected test exactly once
+      - name: Check the final shard attempts against the unpartitioned collection
         run: |
           if [ -f scripts/ci/utils/partition_coverage.py ]; then
             python3 scripts/ci/utils/partition_coverage.py --partitions 8 "$RUNNER_TEMP/partition-coverage"
