@@ -667,6 +667,92 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await self.gateway.on_mic(bytes(4096))
         self.assertIsNone(self.gateway.pending)
 
+    def slow_to_end(self, ended: asyncio.Event) -> asyncio.Task[None]:
+        """A task whose cancellation takes a while, like a held button or the paste grace of a typed text."""
+
+        async def holding() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                ended.set()
+
+        return asyncio.create_task(holding())
+
+    async def test_a_burst_of_physical_input_stops_once(self) -> None:
+        """A busy loop ran a burst of hook callbacks before the first stop began; every further stop reported
+        stopped while the task was still ending."""
+        ended = asyncio.Event()
+        stopped: list[tuple[str, bool]] = []
+
+        async def broadcast(event: dict) -> None:
+            if event["type"] == "stopped":
+                stopped.append((event["reason"], ended.is_set()))
+            else:
+                pass
+
+        self.gateway.broadcast = broadcast
+        self.gateway.task = self.slow_to_end(ended)
+        await asyncio.sleep(0)
+        for _ in range(5):
+            self.gateway.on_input(False)
+        await asyncio.wait_for(ended.wait(), timeout=5)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(stopped, [("user input", True)])
+
+    async def test_escape_in_a_burst_still_reports_the_key(self) -> None:
+        """One stop covers a burst; with an Escape in it, the client is told the stop key was pressed."""
+        reasons: list[str] = []
+
+        async def broadcast(event: dict) -> None:
+            if event["type"] == "stopped":
+                reasons.append(event["reason"])
+            else:
+                pass
+
+        ended = asyncio.Event()
+        self.gateway.broadcast = broadcast
+        self.gateway.task = self.slow_to_end(ended)
+        await asyncio.sleep(0)
+        self.gateway.on_input(False)
+        self.gateway.on_input(True)
+        self.gateway.on_input(False)
+        await asyncio.wait_for(ended.wait(), timeout=5)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(reasons, ["key"])
+
+    async def test_input_during_a_stop_still_stops_the_next_task(self) -> None:
+        ended = asyncio.Event()
+        self.gateway.task = self.slow_to_end(ended)
+        await asyncio.sleep(0)
+        self.gateway.on_input(False)
+        await asyncio.sleep(0)
+        # The first stop has begun and is waiting for the old task; the user starts something new and taps.
+        follow_up = self.gateway.task = self.slow_to_end(asyncio.Event())
+        self.gateway.on_input(False)
+        await asyncio.wait_for(ended.wait(), timeout=5)
+        await asyncio.wait([follow_up], timeout=5)
+        self.assertTrue(follow_up.cancelled())
+
+    async def test_a_stop_cancelled_before_it_began_does_not_block_the_next(
+        self,
+    ) -> None:
+        """Only loop shutdown cancels a queued stop before it begins; the finished task it leaves must not block later input."""
+        self.gateway.task = self.slow_to_end(asyncio.Event())
+        self.gateway.on_input(False)
+        queued = self.gateway.input_stop
+        self.assertIsNotNone(queued)
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        self.gateway.on_input(False)
+        self.assertIsNot(self.gateway.input_stop, queued)
+        self.assertIsNotNone(self.gateway.input_stop)
+        await self.gateway.input_stop
+        self.assertIsNone(self.gateway.task)
+
     async def test_voice_stop_never_awaits_itself(self) -> None:
         await self.send({"type": "text", "text": "停下来"})
         await asyncio.wait_for(self.gateway.pending, timeout=5)
