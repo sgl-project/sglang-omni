@@ -93,6 +93,9 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import NODE_STAGE_MAX_OPEN_SESSIONS
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
+COMPONENT_STAGE_FACTORY_PATH = (
+    "sglang_omni.models.streaming_cascade.session.create_scheduler"
+)
 NODE_FIELDS = frozenset({"name", "inputs"})
 INPUT_FORMATS = frozenset({PCM16, IMAGE_FRAME, SESSION_CONTROL})
 INSTRUCTIONS_FIELD = "system_prompt"
@@ -823,7 +826,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                         name=name,
                         process="cascade",
                         terminal=True,
-                        factory_path="sglang_omni.models.streaming_cascade.session.create_scheduler",
+                        factory_path=COMPONENT_STAGE_FACTORY_PATH,
                     )
                 )
             else:
@@ -844,6 +847,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         validate_fused_endpoint_graph(graph)
         self.check_pause_marks()
         return self
+
+    def session_append_batching_stage_factories(self) -> Mapping[str, str]:
+        return {
+            node_name: COMPONENT_STAGE_FACTORY_PATH
+            for node_name, node in self.session_nodes.items()
+            if node.kind is not None and COMPONENTS.kind(node.kind).should_batch_appends
+        }
 
     def check_pause_marks(self) -> None:
         """A recognizer's turn_end_judge ends a turn early only when a control edge takes its speech.pause.complete to the vad node, and that edge carries nothing without the judge, so a profile with one of them fails at load instead of changing nothing."""
@@ -872,10 +882,10 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         nodes = {}
         for name, node in self.session_nodes.items():
             inputs = []
+            component_kind = COMPONENTS.kind(node.kind) if node.kind else None
             consumes = (
-                COMPONENTS.kind(node.kind).consumes
-                | {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}
-                if node.kind
+                component_kind.consumes | {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}
+                if component_kind is not None
                 else None
             )
             for entry in node.inputs:
@@ -909,6 +919,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             nodes[name] = SessionNode(
                 stages=(name,) if node.kind else tuple(node.stages),
                 inputs=tuple(inputs),
+                should_batch_appends=(
+                    component_kind is not None and component_kind.should_batch_appends
+                ),
                 controls=tuple(
                     entry.edge()
                     for entry in node.inputs
