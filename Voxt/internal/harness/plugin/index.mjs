@@ -282,11 +282,17 @@ export function promptHistory() {
 export function compactReads(request) {
   if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
   const { messages } = request;
+  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
     if (message.role === 'assistant') {
       calls.clear();
+      const [reply] = message.content;
+      if (index < current && message.content.length === 1 && reply?.type === 'text' &&
+          typeof reply.text === 'string' && reply.text.length >= 512) {
+        reads.push({ index, text: reply.text, kind: 'reply' });
+      }
       for (const block of message.content) {
         if (block?.type === 'tool-call' && block.id) calls.set(block.id, calls.has(block.id) ? null : block);
       }
@@ -297,6 +303,11 @@ export function compactReads(request) {
     calls.delete(message.toolCallId);
     if (!call || message.isError !== false || message.content.length !== 1 ||
         message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
+    if (call.name === 'bash' && index < current) {
+      const text = message.content[0].text;
+      if (text.length >= 512) reads.push({ index, text, kind: 'command output' });
+      continue;
+    }
     if (call.name !== 'read' && call.name !== 'voxt_browser') continue;
     let args;
     try { args = JSON.parse(call.arguments); } catch { continue; }
@@ -314,21 +325,22 @@ export function compactReads(request) {
     projected ??= messages.slice();
     projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
   }
-  // Keep recent reads from completed turns within a shared UTF-8 budget.
+  // Keep recent large text blocks from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results under the turn limit.
-  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
   let remaining = 48 * 1024;
   const seen = new Map();
   for (let i = reads.length - 1; i >= 0; i--) {
-    const { index, browser, target, text } = reads[i];
+    const { index, browser, target, text, kind } = reads[i];
     if (index < current) {
       const size = Buffer.byteLength(text);
       if (size > remaining) {
-        replace(index, '[Earlier read omitted to limit context. Read again if needed.]');
+        replace(index, kind ? '[Earlier ' + kind + ' omitted to limit context.]' :
+          '[Earlier read omitted to limit context. Read again if needed.]');
         continue;
       }
       remaining -= size;
     }
+    if (kind) continue;
     const key = JSON.stringify([browser, target, text]);
     const later = seen.get(key);
     if (later === undefined) seen.set(key, index);

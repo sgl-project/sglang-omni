@@ -123,3 +123,22 @@ test('limit earlier file and page results by UTF-8 bytes while keeping the curre
   });
   assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
 });
+
+test('bound old command output and plain replies without changing tool calls or current work', () => {
+  const large = 'x'.repeat(60000);
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: large }] };
+  const reply = { role: 'assistant', content: [{ type: 'text', text: large }] };
+  const command = id => read(id, large, { command: 'git log' }, 'bash');
+  const failed = command('failed');
+  failed[1].isError = true;
+  const messages = [user, ...command('old'), reply, ...failed, user, ...command('live'), reply];
+  const original = structuredClone(messages);
+  const { messages: projected } = compactReads({ sessionId: 'root', messages });
+  assert.deepEqual(messages, original);
+  assert.match(projected[2].content[0].text, /command output omitted/);
+  assert.equal(projected[2].toolCallId, 'old');
+  assert.match(projected[3].content[0].text, /reply omitted/);
+  messages.forEach((msg, i) => {
+    if (i !== 2 && i !== 3) assert.equal(projected[i], msg);
+  });
+});

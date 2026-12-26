@@ -188,16 +188,23 @@ func TestInspectRetries(t *testing.T) {
 }
 
 func TestBrowserReadVariants(t *testing.T) {
-	for _, period := range []int{1, 2, 3} {
+	for _, period := range []int{1, 2, 3, 4, 8} {
 		s := New(Config{})
 		for i := range 3 * period {
-			step := Step{sessionID: "main", Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/%d#item-%d","value":%d}`, i%period, i, i)}
+			step := Step{sessionID: "main", Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/%d?x=%d#item-%d","value":%d}`, i%period, i, i, i)}
 			if s.repeatedRead(step, fmt.Sprint(i%period)) != (i == 3*period-1) {
 				t.Fatalf("period %d, read %d", period, i)
 			}
 			if s.repeatedRead(Step{sessionID: "main", Tool: "read"}, "another tool") {
 				t.Fatal("stopped on other tool")
 			}
+		}
+	}
+	s := New(Config{})
+	for i := range 12 {
+		step := Step{Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/?page=%d"}`, i)}
+		if s.repeatedRead(step, fmt.Sprintf("page %d", i)) {
+			t.Fatal("stopped on new page content")
 		}
 	}
 }

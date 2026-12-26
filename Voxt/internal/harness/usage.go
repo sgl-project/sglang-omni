@@ -102,10 +102,12 @@ func (s *Session) repeatedRead(step Step, text string) bool {
 	}
 	fields := []string{step.Tool, args.Action}
 	if args.Action == "read" {
-		// Fragments and unused control fields can change on identical reads.
+		// Compare the page path and the actual result. Query parameters,
+		// fragments and unused control fields may change on identical reads.
 		// The result hash still distinguishes different views of a web app.
 		if step.Tool == "voxt_browser" {
 			address, _, _ := strings.Cut(args.URL, "#")
+			address, _, _ = strings.Cut(address, "?")
 			fields = append(fields, address)
 		} else {
 			fields = append(fields, args.App)
@@ -132,7 +134,7 @@ func (s *Session) observe(sessionID string, current observation, unchanged bool)
 			current.result = prev.result
 		}
 	}
-	const maxPeriod = 3
+	const maxPeriod = 8
 	if len(history) == 3*maxPeriod {
 		history = history[1:]
 	}
