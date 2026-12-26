@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 import numpy as np
@@ -31,15 +31,19 @@ from sglang_omni.models.streaming_cascade.base import (
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    INTERRUPT,
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
+    RESUME_OUTPUT,
     SPEECH_ERROR,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
     TURN_DONE,
+    YIELD_OUTPUT,
     chunk_language,
     chunk_style,
     control_type,
@@ -78,6 +82,18 @@ def has_chinese_characters(sentence: str) -> bool:
 
 
 CJK_LANGUAGES = frozenset({"Chinese", "Cantonese", "Japanese", "Korean"})
+QWEN3_TTS_LANGUAGES = (
+    "Chinese",
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Portuguese",
+    "Russian",
+    "Spanish",
+)
 KANA = re.compile("[\u3040-\u30ff]")
 HANGUL = re.compile("[\uac00-\ud7af]")
 LATIN_WORD = re.compile(r"[A-Za-z]+")
@@ -95,15 +111,17 @@ class SpeechReference(BaseModel):
 
 
 class OpenAISpeechSynthesizerConfig(ComponentConfig):
-    """Sentence-chunked `/v1/audio/speech` streaming PCM, one request per sentence.
+    """Sentence-chunked /v1/audio/speech streaming PCM, one request per sentence.
 
-    `language` is the service's language tag: empty leaves it to the
-    service, `auto` follows the language the recognizer heard from the
+    language is the service's language tag: empty leaves it to the
+    service, auto follows the language the recognizer heard from the
     user except in a sentence whose script contradicts it and carries most of
     it, which is tagged by its script, and any other name tags every sentence
-    without Chinese characters. Without a known user language `auto` tags by
-    script like `English`. A sentence tagged English reaches the service with
-    its numbers read out as words. sentence_pause_ms of silence goes before
+    without Chinese characters. Without a known user language auto tags by
+    script like English. A sentence tagged English reaches the service with
+    its numbers read out as words. supported_languages are the tags the
+    service takes, Qwen3-TTS's by default; under language="auto" a dialog's
+    language must be one of them. sentence_pause_ms of silence goes before
     the audio of each sentence after the reply's first audio, but not inside a
     sentence cut by max_sentence_words, after a title such as Dr., or after
     a sentence end inside a screen block that skip_screen_blocks leaves out,
@@ -116,6 +134,10 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     stray </screen>.
     """
 
+    session_fields: ClassVar[frozenset[str]] = frozenset(
+        {"voice", "language", "sentence_pause_ms"}
+    )
+
     kind: Literal["openai_speech"] = "openai_speech"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str
@@ -124,6 +146,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     reference_text: str = ""
     styles: dict[str, SpeechReference] = Field(default_factory=dict)
     language: str = ""
+    supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES
     max_sentence_words: int = Field(default=24, gt=0)
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
@@ -134,7 +157,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
 class TurnSpeaker(Replier):
     """Speaks each reply's text deltas as they stream and ends the turn after its audio.
 
-    `speak_reply` turns one reply's deltas into emitted audio; an `interrupt`
+    speak_reply turns one reply's deltas into emitted audio; an interrupt
     control of that turn cancels it and the rest of the reply's text is dropped.
     A tool_call chunk holds one speech of its own turn as a whole: its text is
     emitted as a text delta for the nodes that follow the spoken words, and a
@@ -172,6 +195,7 @@ class TurnSpeaker(Replier):
                 fields[REPLY_TRUNCATED] = True
             else:
                 pass
+            emit(control_chunk(REPLY_SYNTHESIZED, turn=turn))
             emit(control_chunk(TURN_DONE, turn=turn, **fields))
 
         async def speak_then_end(turn: int) -> None:
@@ -292,12 +316,76 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
         self.session_language: str | None = None
+        self.reply_admission_enabled = False
+        self.held_reply_turn: int | None = None
+        self.fenced_reply_through = -1
+        self.reply_admission_changed = asyncio.Event()
 
     def adopt(self, previous: StreamComponent) -> None:
         if isinstance(previous, OpenAISpeechSynthesizer):
             self.session_language = previous.session_language
+            self.reply_admission_enabled = previous.reply_admission_enabled
+            self.held_reply_turn = previous.held_reply_turn
+            self.fenced_reply_through = previous.fenced_reply_through
         else:
             pass
+
+    def enable_reply_admission(self) -> None:
+        self.reply_admission_enabled = True
+
+    def reply_admission_blocked(self, turn: int) -> bool:
+        return turn <= self.fenced_reply_through or self.held_reply_turn == turn
+
+    async def wait_for_reply_admission(self, turn: int) -> None:
+        while self.reply_admission_enabled and self.reply_admission_blocked(turn):
+            self.reply_admission_changed.clear()
+            await self.reply_admission_changed.wait()
+
+    async def apply_reply_admission(self, event: TimedChunk) -> None:
+        command = control_type(event)
+        if event.turn is None or command not in (
+            YIELD_OUTPUT,
+            RESUME_OUTPUT,
+            INTERRUPT,
+        ):
+            raise ValueError("reply admission requires a named output control")
+        elif not self.reply_admission_enabled:
+            raise RuntimeError("reply admission is not enabled for this component")
+        else:
+            pass
+        if command == YIELD_OUTPUT:
+            if event.turn > self.fenced_reply_through:
+                self.held_reply_turn = event.turn
+            else:
+                pass
+        elif command == RESUME_OUTPUT:
+            if self.held_reply_turn == event.turn:
+                self.held_reply_turn = None
+            else:
+                pass
+        elif command == INTERRUPT:
+            self.fenced_reply_through = max(self.fenced_reply_through, event.turn)
+            if (
+                self.held_reply_turn is not None
+                and self.held_reply_turn <= self.fenced_reply_through
+            ):
+                self.held_reply_turn = None
+            else:
+                pass
+        else:
+            pass
+        self.reply_admission_changed.set()
+
+    async def control(self, event: TimedChunk) -> None:
+        if (
+            self.reply_admission_enabled
+            and control_type(event) == INTERRUPT
+            and event.turn is not None
+        ):
+            await self.apply_reply_admission(event)
+        else:
+            pass
+        await super().control(event)
 
     def sentence_language(self, sentence: str) -> str:
         """The language tag of one sentence."""
@@ -347,14 +435,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         deltas: AsyncIterator[TimedChunk],
         delta_styles: list[tuple[int, str | None]],
     ) -> AsyncIterator[TimedChunk]:
-        """The reply's deltas, recording the user language they carry and, in delta_styles, the reply offset each delta starts at with its style."""
+        """The reply's deltas, recording the user language they carry (a delta without one means the dialog knows none for this reply, such as after its configured language is cleared) and, in delta_styles, the reply offset each delta starts at with its style."""
         text_start = 0
         async for chunk in deltas:
-            language = chunk_language(chunk)
-            if language is not None:
-                self.session_language = language
-            else:
-                pass
+            self.session_language = chunk_language(chunk)
             delta_styles.append((text_start, chunk_style(chunk)))
             text_start += len(chunk.payload["text"])
             yield chunk
@@ -367,6 +451,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             "voice": self.config.voice,
             "input": sentence,
             "response_format": "pcm",
+            "sample_rate": self.sample_rate_hz,
             "stream": True,
         }
         if language is not None:
@@ -478,6 +563,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     for text_start, delta_style in reversed(delta_styles)
                     if text_start <= spoken_start
                 )
+                await self.wait_for_reply_admission(turn)
                 async for samples in self.speak(sentence, language, style):
                     if is_pause_due:
                         audio_ms += pause_samples * 1000 / self.sample_rate_hz

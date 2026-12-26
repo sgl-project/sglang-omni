@@ -490,7 +490,7 @@ func TestCleanupSoftDeadlineNoRawTranscriptDoesNotFabricateResult(t *testing.T) 
 	h := newHarness(t, &fakeFile{text: "  "}, model, cleanupLatencyConfig(clock, true))
 	h.speak(h.start(), 3)
 	end := h.rec.wait(t)
-	if end.Result != "" || end.Problem == nil || end.Problem.Code != ProblemNoSpeech || clock.timerCount() != 0 || len(h.text.pastes()) != 0 {
+	if end.Result != "" || end.Problem == nil || end.Problem.Code != ProblemNoWords || clock.timerCount() != 0 || len(h.text.pastes()) != 0 {
 		t.Fatalf("end %+v, timers %d, pasted %q", end, clock.timerCount(), h.text.pastes())
 	}
 }
@@ -746,20 +746,4 @@ func TestEarlyCleanupCancelledBeforeDeadlineCannotDeliver(t *testing.T) {
 			t.Fatalf("cancelled early cleanup acquired a result: %+v", snapshot)
 		}
 	}
-}
-
-type sequencedCleanupFile struct {
-	mu    sync.Mutex
-	texts []string
-	calls int
-}
-
-func (provider *sequencedCleanupFile) Caps() asr.Caps { return asr.Caps{File: true} }
-
-func (provider *sequencedCleanupFile) Transcribe(context.Context, asr.FileRequest) (asr.Result, error) {
-	provider.mu.Lock()
-	defer provider.mu.Unlock()
-	text := provider.texts[min(provider.calls, len(provider.texts)-1)]
-	provider.calls++
-	return asr.Result{Text: text, Model: "sequenced"}, nil
 }

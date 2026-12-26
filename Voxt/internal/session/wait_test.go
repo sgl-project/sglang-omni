@@ -66,3 +66,30 @@ func TestWaitingAfterStop(t *testing.T) {
 		t.Errorf("end %+v", end)
 	}
 }
+
+// TestModelStartAfterStop: a speech model still starting at Stop does not
+// use up recognition's limit (behavior.md 5.5a).
+func TestModelStartAfterStop(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		open, start time.Duration
+		state       State
+	}{
+		{"its own start bound", 400 * time.Millisecond, time.Minute, Done},
+		{"none", time.Hour, 0, Failed}, // the limit still bounds an Open that never answers
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeStreamer{final: "late", openWait: tc.open, start: tc.start}
+			h := newHarness(t, st, nil, func(c *Config, _ *settings.Settings) {
+				c.WaitNote, c.ASRTimeout, c.ASRPerSecond = 30*time.Millisecond, 50*time.Millisecond, time.Nanosecond
+			})
+			id := h.start()
+			h.rec.waitFor(t, "waiting for the model", func(s Snapshot) bool { return s.Waiting == WaitModel })
+			h.m.Stop(id)
+			if end := h.rec.wait(t); end.State != tc.state || tc.state == Done && end.Result != "late" ||
+				tc.state == Failed && (end.Problem == nil || end.Problem.Code != ProblemASR) {
+				t.Errorf("end %+v, want %s", end, tc.state)
+			}
+		})
+	}
+}

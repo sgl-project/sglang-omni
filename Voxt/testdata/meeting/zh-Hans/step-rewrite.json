@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -22,16 +22,16 @@
       false,
       false
     ],
-    "title": "试一试改写",
-    "subtitle": "改写按你说的写一段内容，或者修改选中的文字。按快捷键（或点“开始”），说一句想写的内容。",
+    "title": "试一试提问",
+    "subtitle": "提问按你说的写一段内容，或者修改选中的文字。按快捷键（或点“开始”），说一句想写的内容。",
     "recording": false,
     "try": {
       "prefix": "ob-rw",
       "shortcut": {
         "present": true,
-        "feature_title": "改写",
+        "feature_title": "提问",
         "text": "⌃ 右 ⌥",
-        "how": "按一下开始，再按一下停止。",
+        "how": "按一下开始，再按一下停止",
         "accessibility_warning": false,
         "keyboard": {
           "visible": true,

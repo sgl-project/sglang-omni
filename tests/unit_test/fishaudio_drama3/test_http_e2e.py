@@ -36,7 +36,7 @@ from tests.unit_test.fishaudio_drama3.test_prompt import (
 )
 from tests.utils import server_log_file, start_server_from_cmd, stop_server
 
-pytestmark = pytest.mark.accelerator
+pytestmark = [pytest.mark.accelerator, pytest.mark.serial]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # The public S2-Pro codec decodes every frame to exactly this many samples.

@@ -1,0 +1,20 @@
+{
+  "name": "sglive-page-open",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "已打开，麦克风已关闭",
+    "hint": "点悬浮条上的麦克风就能说话，也可以在那里打字",
+    "can_close": true,
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "⌃⌥S"
+    },
+    "model": "OpenAI · gpt-4.1",
+    "examples": [
+      "“打开 Safari，查一下杭州的天气”",
+      "“新建一条备忘录，写三个晚饭的主意”",
+      "“打开下载文件夹里最新的 PDF”"
+    ]
+  }
+}

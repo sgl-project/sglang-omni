@@ -214,10 +214,13 @@ func TestPaste(t *testing.T) {
 		f := testFamily(t, &now)
 		r := f.Runtime()
 		ctx := context.Background()
-		during := false
-		if err := r.Paste(ctx, func() error { during = readFile(t, f).Pasting; return nil }); err != nil || !during {
-			t.Errorf("pasting during the paste: %v %v", during, err)
+		first := r.BeginPaste(ctx)
+		second := r.BeginPaste(ctx)
+		first()
+		if !readFile(t, f).Pasting {
+			t.Error("the first restore cleared the second paste")
 		}
+		second()
 		if readFile(t, f).Pasting {
 			t.Error("pasting after the paste")
 		}
@@ -227,7 +230,8 @@ func TestPaste(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		r.Paste(ctx, func() error { return nil })
+		finish := r.BeginPaste(ctx)
+		finish()
 		if d := time.Since(start); d < famruntime.PasteWait-50*time.Millisecond || d > 2*time.Second {
 			t.Errorf("waited %v for a paste that does not end", d)
 		}
@@ -243,7 +247,8 @@ func TestPaste(t *testing.T) {
 			cleared <- time.Now()
 		}()
 		start = time.Now()
-		r.Paste(ctx, func() error { return nil })
+		finish = r.BeginPaste(ctx)
+		finish()
 		done := time.Now()
 		switch at := <-cleared; {
 		case done.Before(at) && done.Sub(start) < famruntime.PasteWait-50*time.Millisecond:

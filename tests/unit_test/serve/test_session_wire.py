@@ -6,23 +6,33 @@ import msgpack
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.proto.session import SessionLimits, TimedChunk
-from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.types import Capabilities
-from sglang_omni.serve.session_wire import register_session_wire
+from sglang_omni.serve.session_wire import SESSION_WIRE_PATH, register_session_wire
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 
 class FakeClient(FakeSessionClient):
     """Hears every append as a partial transcript and refuses the seqs in reject_once once each."""
 
-    def __init__(self, *, reject_once: frozenset[int] = frozenset()) -> None:
+    def __init__(
+        self,
+        *,
+        reject_once: frozenset[int] = frozenset(),
+        is_running: bool = True,
+    ) -> None:
         super().__init__()
         self.reject_once = set(reject_once)
+        self.is_running = is_running
+
+    def health(self) -> dict[str, bool]:
+        return {"running": self.is_running}
 
     async def append_session(self, session_identity, chunk):
         if chunk.seq in self.reject_once:
@@ -44,7 +54,7 @@ class FakeClient(FakeSessionClient):
 def connect(client, limits=SessionLimits()):
     app = FastAPI()
     app.state.client = client
-    register_session_wire(app, limits=limits)
+    register_session_wire(app, limits=limits, readiness_denial=lambda: None)
     return TestClient(app).websocket_connect("/v1/session")
 
 
@@ -200,3 +210,43 @@ def test_the_app_opens_sessions_with_the_realtime_deployment_session_limits():
         open_session(websocket)
     _, limits, _ = client.opened[0]
     assert limits == SessionLimits(idle_timeout_s=5.0)
+
+
+@pytest.mark.parametrize(
+    ("server_status", "backend_running"),
+    [
+        (ServerStatus.STARTING, True),
+        (ServerStatus.UP, False),
+    ],
+)
+def test_session_wire_admission_waits_until_server_is_ready(
+    server_status: ServerStatus, backend_running: bool
+) -> None:
+    client = FakeClient(is_running=backend_running)
+    deployment = RealtimeDeployment(
+        Capabilities(),
+        adapter_factory=lambda: None,
+    )
+    app = create_app(client, model_name="test", realtime_deployment=deployment)
+    app.state.server_status = server_status
+    test_client = TestClient(app)
+
+    with pytest.raises(WebSocketDenialResponse) as exc_info:
+        with test_client.websocket_connect(SESSION_WIRE_PATH):
+            pytest.fail("unready session connections must be denied before upgrade")
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.json() == {
+        "error": {"code": "unavailable", "message": "instance is not ready"}
+    }
+    assert client.opened == []
+
+    app.state.server_status = ServerStatus.UP
+    client.is_running = True
+    with test_client.websocket_connect(SESSION_WIRE_PATH) as websocket:
+        opened = open_session(websocket)
+        assert opened["op"] == "opened"
+        send(websocket, {"op": "close"})
+        assert receive(websocket) == {"op": "closed"}
+
+    assert len(client.opened) == 1

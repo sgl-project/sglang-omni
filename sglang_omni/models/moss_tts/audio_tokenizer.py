@@ -15,6 +15,7 @@ from typing import TypedDict
 
 import torch
 import torch.nn.functional as F
+import torchaudio
 from torch import nn
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from typing_extensions import Unpack
@@ -48,6 +49,7 @@ from sglang_omni.models.weight_loader import (
     load_weights_by_prefix,
     resolve_model_path,
 )
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.json import JsonValue
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,15 @@ def attention_backend_label(resolution: AttentionBackendResolution) -> str:
     else:
         pass
     return f"{resolution.backend} (fallback: {resolution.fallback_reason})"
+
+
+def codec_autocast_enabled(device: torch.device, dtype: torch.dtype | None) -> bool:
+    """Whether the codec runs under compute-dtype autocast on device."""
+
+    if device.type in ("cuda", "xpu"):
+        return dtype in (torch.float16, torch.bfloat16)
+    else:
+        return device.type == "cpu" and dtype is torch.bfloat16
 
 
 class MossAudioTokenizerV1FeedForward(nn.Module):
@@ -1340,7 +1351,7 @@ class ResidualLFQ(nn.Module):
         input_lengths: torch.Tensor,
         num_quantizers: int | None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        with torch.autocast(device_type="cuda", enabled=False):
+        with torch.autocast(device_type=z.device.type, enabled=False):
             z = self.input_proj(z.float()).float()
             batch_size, _, max_time = z.shape
             mask = torch.arange(max_time, device=z.device).expand(
@@ -1711,11 +1722,11 @@ class MossAudioEncoder:
         self,
         paths: Sequence[str | PathLike[str]],
     ) -> list[tuple[torch.Tensor, int]]:
-        import torchaudio
-
         waveforms = []
         for path in paths:
-            waveform, sample_rate = torchaudio.load(path)
+            waveform, sample_rate = load_with_torchaudio(
+                str(path), source_name="reference"
+            )
             if int(sample_rate) != self.sample_rate:
                 waveform = torchaudio.functional.resample(
                     waveform=waveform,
@@ -1809,8 +1820,6 @@ class MossAudioEncoder:
             else:
                 pass
         if int(sample_rate) != self.sample_rate:
-            import torchaudio
-
             waveform = torchaudio.functional.resample(
                 waveform=waveform,
                 orig_freq=int(sample_rate),
@@ -2343,10 +2352,7 @@ class MossAudioTokenizerVocoder(MossAudioTokenizerStreamingModule):
         # note (Zhang Yiyang): Match the source codec's autocast boundary,
         # including FP32 LayerNorm. Casting decoder weights/inputs to BF16
         # alone changes streaming PCM.
-        autocast_enabled = (
-            codes.device.type == "cuda"
-            and self.compute_dtype in (torch.float16, torch.bfloat16)
-        ) or (codes.device.type == "cpu" and self.compute_dtype is torch.bfloat16)
+        autocast_enabled = codec_autocast_enabled(codes.device, self.compute_dtype)
         hidden = self.quantizer.decode_codes(codes).to(
             dtype=torch.float32 if autocast_enabled else self.decoder_dtype
         )

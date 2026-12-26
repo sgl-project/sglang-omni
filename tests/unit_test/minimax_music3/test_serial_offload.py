@@ -9,13 +9,18 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
 import pytest
 import torch
+from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.mem_cache.prefill_budget import PrefillBudget
+from sglang.srt.model_executor.cuda_graph_config import Backend
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 try:
@@ -26,6 +31,14 @@ except ModuleNotFoundError as failure:
     else:
         configure_subprocess = None
         torch_memory_saver = None
+
+try:
+    from torch_memory_saver.testing_utils import get_and_print_gpu_memory
+except ModuleNotFoundError as failure:
+    if failure.name not in ("torch_memory_saver", "torch_memory_saver.testing_utils"):
+        raise
+    else:
+        get_and_print_gpu_memory = None
 
 from sglang_omni.models.minimax_music3.acoustic import (
     AcousticStreamState,
@@ -43,8 +56,12 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     SerialOffloadCoordinator,
     get_coordinator,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
+)
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    build_sglang_server_args,
 )
 from sglang_omni.scheduling.stage_residency import StageResidency
 from sglang_omni.scheduling.weight_cache import (
@@ -52,16 +69,27 @@ from sglang_omni.scheduling.weight_cache import (
     SHARD_BYTES,
     RuntimeWeights,
     StagingRing,
+    writable_cache_directory,
 )
+from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 
 @pytest.mark.parametrize("enable_serial_offload", [False, True])
 @pytest.mark.parametrize("disable_cuda_graph", [False, True])
 def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
+    monkeypatch: pytest.MonkeyPatch,
     enable_serial_offload: bool,
     disable_cuda_graph: bool,
 ) -> None:
-    builder = MiniMaxMusic3EngineBuilder(enable_serial_offload=enable_serial_offload)
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: True,
+        raising=False,
+    )
+    builder = MiniMaxMusic3EngineBuilder(
+        enable_serial_offload=enable_serial_offload, enable_async_decode=True
+    )
     overrides = build_generation_batch_overrides(
         server_args_overrides={
             "max_running_requests": 16,
@@ -97,6 +125,68 @@ def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
         assert overrides["max_running_requests"] == 32
         assert overrides["enable_torch_compile"] is True
         assert overrides["disable_overlap_schedule"] is False
+
+
+@pytest.mark.parametrize(
+    ("graph_survives_remap", "decode_backend"),
+    [(True, Backend.FULL), (False, Backend.DISABLED)],
+)
+def test_offload_resolves_decode_eager_where_graphs_cannot_replay_after_remap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    graph_survives_remap: bool,
+    decode_backend: str,
+) -> None:
+    """An explicit graph backend outranks disable_cuda_graph in SGLang, so it re-enabled capture."""
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: graph_survives_remap,
+        raising=False,
+    )
+    builder = MiniMaxMusic3EngineBuilder(
+        enable_serial_offload=True, enable_async_decode=True
+    )
+    overrides = build_generation_batch_overrides(
+        server_args_overrides={
+            "cuda_graph_backend_decode": "full",
+            "cuda_graph_config": {"decode": {"backend": "full"}},
+        },
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    builder.adjust_overrides(overrides)
+
+    server_args = build_sglang_server_args(
+        write_mini_llama_checkpoint(tmp_path),
+        context_length=2048,
+        device="cuda",
+        **overrides,
+    )
+
+    cuda_graph_config = resolution_result(server_args, "cuda_graph_config")
+    assert cuda_graph_config.decode.backend == decode_backend
+
+
+def test_offload_refuses_a_breakable_acoustic_graph_that_cannot_replay_after_remap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", torch.backends.cudnn.enabled)
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: False,
+        raising=False,
+    )
+
+    with pytest.raises(ValueError, match="cannot be combined with serial offload"):
+        MiniMaxMusic3AcousticDecoder(
+            "unresolved",
+            device="cpu",
+            dtype="bfloat16",
+            fp32_flex_attention=None,
+            breakable_cuda_graph=True,
+            serial_offload=True,
+        )
 
 
 def registered_coordinator() -> SerialOffloadCoordinator:
@@ -188,28 +278,61 @@ def test_residency_cycles_restore_values_without_replacing_tied_parameters() -> 
         assert torch.equal(parameter, expected)
 
 
+MEMORY_SAVER_DEVICES = [
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available() or torch_memory_saver is None,
+            reason="CUDA and torch_memory_saver are required",
+        ),
+    ),
+    pytest.param(
+        "xpu",
+        marks=pytest.mark.skipif(
+            not torch.xpu.is_available() or get_and_print_gpu_memory is None,
+            reason="Intel XPU and torch_memory_saver are required",
+        ),
+    ),
+]
+
+
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch_memory_saver is None,
-    reason="CUDA and torch_memory_saver are required",
-)
+@pytest.mark.serial
+@pytest.mark.parametrize("device_type", MEMORY_SAVER_DEVICES)
 @pytest.mark.parametrize("source", ["ram", "mmap"])
-def test_cuda_cycles_release_physical_memory_and_replay_graph_without_recapture(
-    tmp_path: Path, source: Literal["ram", "mmap"]
+def test_offload_cycles_release_physical_memory_and_keep_weight_addresses(
+    tmp_path: Path, device_type: str, source: Literal["ram", "mmap"]
 ) -> None:
-    run_memory_saver_subprocess("run_cuda_offload_cycles", str(tmp_path), source)
+    if source == "mmap":
+        try:
+            writable_cache_directory(str(tmp_path))
+        except ValueError:
+            pytest.skip("the runtime weight cache needs non-tmpfs storage")
+    else:
+        pass
+    run_memory_saver_subprocess(
+        device_type, "run_offload_cycles", device_type, str(tmp_path), source
+    )
 
 
-def run_memory_saver_subprocess(function_name: str, *arguments: str) -> None:
+def run_memory_saver_subprocess(
+    device_type: str, function_name: str, *arguments: str
+) -> None:
+    """XPU hooks the allocator in-process; only CUDA needs the preload library."""
     assert configure_subprocess is not None
-    with configure_subprocess():
+    with configure_subprocess() if device_type == "cuda" else nullcontext():
         process = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import runpy, sys; "
-                "runpy.run_path(sys.argv[1])[sys.argv[2]](*sys.argv[3:])",
-                str(Path(__file__).resolve()),
+                "import sys; "
+                "from tests.unit_test.fixtures.offload_memory_probe import "
+                "run_offload_cycles, run_sleep_with_concurrent_compute; "
+                "probe = {"
+                "'run_offload_cycles': run_offload_cycles, "
+                "'run_sleep_with_concurrent_compute': run_sleep_with_concurrent_compute, "
+                "}; "
+                "probe[sys.argv[1]](*sys.argv[2:])",
                 function_name,
                 *arguments,
             ],
@@ -218,50 +341,6 @@ def run_memory_saver_subprocess(function_name: str, *arguments: str) -> None:
             timeout=180,
         )
     assert process.returncode == 0, process.stdout + process.stderr
-
-
-def run_cuda_offload_cycles(cache_dir: str, source: Literal["ram", "mmap"]) -> None:
-    device = torch.device("cuda:0")
-    tag = f"test_music3_{source}"
-    with torch_memory_saver.region(tag=tag, enable_cpu_backup=False):
-        model = torch.nn.Linear(4096, 4096, bias=False).to(device)
-    expected = model.weight.detach().clone()
-    address = model.weight.data_ptr()
-    staging_ring = StagingRing(device)
-    assert sum(buffer.numel() for buffer in staging_ring.buffers) <= 2 * SHARD_BYTES
-    residency = StageResidency(
-        {"model": model},
-        device,
-        tags=(tag,),
-        source=source,
-        cache_dir=cache_dir,
-        staging_ring=staging_ring,
-    )
-    inputs = torch.ones((2, 4096), device=device)
-    graph = torch.cuda.CUDAGraph()
-    capture_stream = torch.cuda.Stream()
-    capture_stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(capture_stream), torch.no_grad():
-        model(inputs)
-    capture_stream.synchronize()
-    with torch.cuda.graph(graph), torch.no_grad():
-        output = model(inputs)
-    graph.replay()
-    torch.cuda.synchronize()
-    expected_output = output.clone()
-    for _ in range(3):
-        torch.cuda.synchronize()
-        free_before, _ = torch.cuda.mem_get_info(device)
-        residency.sleep()
-        free_after, _ = torch.cuda.mem_get_info(device)
-        assert free_after - free_before >= model.weight.nbytes
-        assert model.weight.device == device
-        assert model.weight.data_ptr() == address
-        residency.wake()
-        assert torch.equal(model.weight, expected)
-        graph.replay()
-        torch.cuda.synchronize()
-        assert torch.equal(output, expected_output)
 
 
 def test_ar_abort_releases_only_its_owner_before_handoff() -> None:
@@ -350,7 +429,7 @@ def test_resident_music3_imports_without_memory_saver() -> None:
             "MiniMaxMusic3AcousticDecoder; "
             "from sglang_omni.models.minimax_music3.engine_builder import "
             "MiniMaxMusic3EngineBuilder; "
-            "assert not MiniMaxMusic3EngineBuilder().enable_serial_offload",
+            "assert not MiniMaxMusic3EngineBuilder(enable_async_decode=True).enable_serial_offload",
         ],
         capture_output=True,
         text=True,
@@ -426,45 +505,17 @@ def test_acoustic_compute_requires_a_completed_handoff() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch_memory_saver is None,
-    reason="CUDA and torch_memory_saver are required",
-)
-def test_sleep_waits_for_compute_on_another_cuda_stream() -> None:
-    run_memory_saver_subprocess("run_sleep_with_concurrent_compute")
-
-
-def run_sleep_with_concurrent_compute() -> None:
-    device = torch.device("cuda:0")
-    with torch_memory_saver.region(tag="test_music3_stream", enable_cpu_backup=False):
-        model = torch.nn.Linear(256, 256, bias=False).to(device)
-    expected = model.weight.detach().cpu().clone()
-    residency = StageResidency(
-        {"module": model},
-        device,
-        tags=("test_music3_stream",),
-        staging_ring=StagingRing(device),
+@pytest.mark.parametrize("device_type", MEMORY_SAVER_DEVICES)
+def test_sleep_waits_for_compute_on_another_stream(device_type: str) -> None:
+    run_memory_saver_subprocess(
+        device_type, "run_sleep_with_concurrent_compute", device_type
     )
-    residency.sleep()
-    residency.wake()
-    compute_stream = torch.cuda.Stream(device=device)
-    completed = torch.cuda.Event()
-    with torch.cuda.stream(compute_stream):
-        torch.cuda._sleep(
-            10_000_000
-        )  # noqa: leading-underscore  # upstream CUDA test API
-        output = model(torch.eye(256, device=device))
-        completed.record()
-
-    residency.sleep()
-
-    assert completed.query()
-    torch.testing.assert_close(output.cpu(), expected.T)
 
 
-def test_scheduler_admits_only_the_owning_cfg_pair(
+def test_capacity_query_does_not_claim_or_change_ar_ownership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Computing capacity claimed an owner before any pair entered a batch."""
     coordinator = registered_coordinator()
     monkeypatch.setattr(
         "sglang_omni.models.minimax_music3.scheduler.get_coordinator",
@@ -472,6 +523,17 @@ def test_scheduler_admits_only_the_owning_cfg_pair(
     )
     scheduler = MiniMaxMusic3Scheduler.__new__(MiniMaxMusic3Scheduler)
     scheduler.max_prefill_tokens = 100
+    scheduler.page_size = 1
+    scheduler.tree_cache = SimpleNamespace(
+        supports_mamba=lambda: False, evictable_size=lambda: 0
+    )
+    allocator = SimpleNamespace(
+        page_size=1,
+        available_size=lambda: 1000,
+        request_slot_reserve=lambda **kwargs: 0,
+    )
+    allocator.create_prefill_budget = lambda cache: PrefillBudget(allocator, cache)
+    scheduler.token_to_kv_pool_allocator = allocator
     monkeypatch.setattr(scheduler, "get_num_allocatable_reqs", lambda count: 4)
     queue = [
         Req(
@@ -485,12 +547,18 @@ def test_scheduler_admits_only_the_owning_cfg_pair(
     running_batch = ScheduleBatch.__new__(ScheduleBatch)
     running_batch.reqs = []
 
-    assert scheduler.pair_admission_limit(queue, running_batch) == 2
-    assert scheduler.pair_admission_limit(queue[2:], running_batch) == 0
-    coordinator.begin_dit_handoff("first")
-    assert scheduler.pair_admission_limit(queue[2:], running_batch) == 0
-    coordinator.end_dit_handoff("first")
-    assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+    with get_context().override_server_args(prefill_max_requests=None):
+        assert scheduler.pair_admission_limit(queue, running_batch) == 4
+        assert coordinator.owner_request_id is None
+        assert coordinator.try_acquire_ar("first")
+        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert coordinator.owner_request_id == "first"
+        coordinator.begin_dit_handoff("first")
+        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert coordinator.owner_request_id == "first"
+        coordinator.end_dit_handoff("first")
+        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert coordinator.owner_request_id is None
 
 
 @pytest.mark.parametrize("source", ["mmap", "ram"])

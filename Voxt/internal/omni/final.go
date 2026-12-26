@@ -35,9 +35,16 @@ var loopback = &http.Client{Transport: &http.Transport{
 //
 // note (chenye): guessAutoLanguage opts into server-side language-header
 // and transcript guesses for a whole, auto-language Final.
+//
+// heard: the live preview wrote words for this audio, so Silero is not
+// asked about it (speechFree) and a dictation does not wait for it at
+// Stop. The preview invents words for noise too, so a whole recording of
+// noise is still recognised: whether to send that one is the session's
+// to say (its gate, #4695).
 type prior struct {
 	text, session     string
 	guessAutoLanguage bool
+	heard             bool
 }
 
 // finalRequest is one request of a Final.
@@ -49,6 +56,10 @@ type finalRequest struct {
 	layout    string
 	preview   bool  // a provisional request with faster disconnect detection
 	known     prior // what the live session has of the audio
+	// pieceEnd is the sample a piece of the live session's recording ends
+	// at (0: not a piece): the session decodes it from its Final's start
+	// and moves that start here.
+	pieceEnd int
 }
 
 // finalResult is a request's answer.
@@ -98,6 +109,9 @@ func (r finalRequest) body(model string) (*bytes.Buffer, string) {
 	}
 	if r.known.session != "" {
 		field("realtime_session", r.known.session)
+		if r.pieceEnd > 0 {
+			field("realtime_piece_end", itoa(r.pieceEnd))
+		}
 		if r.known.guessAutoLanguage && r.language == "" && r.known.text == "" && !r.preview {
 			field("guess_auto_language", "true")
 		}

@@ -4,12 +4,13 @@ import (
 	"context"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
-// listMarks may stand between the terms of an echoed list; sentenceEnds
-// end the sentence before one.
+// listMarks and sentenceEnds may stand between echoed dictionary terms;
+// sentenceEnds also end the speech before an echoed tail.
 const (
 	listMarks    = ",，、;；/ \t\n　"
 	sentenceEnds = "。.!！?？\n…"
@@ -17,12 +18,13 @@ const (
 
 // echoTail finds the context's terms Qwen3-ASR may have echoed at the
 // end of a request's text (behavior.md 3.6a): after the last sentence (or
-// as the whole text), a sentence made only of terms, with list marks
-// between them. Speech that ends with a term does not match ("我们用
-// Omni。"): the term is not a sentence of its own. It returns where the
-// sentence starts, its terms, and whether it is certainly an echo: at
-// least two terms, in the context's order. cut < 0: none. A text the
-// token budget cut off (cutOff) may end in a part of a term.
+// as the whole text), one or more sentences made only of terms, with list
+// or sentence marks between them. Speech that ends with a term does not
+// match ("我们用 Omni。"): the term is not a sentence of its own. It
+// returns where the echoed tail starts, its terms, and whether it is
+// certainly an echo: at least two terms, in the context's order. cut < 0:
+// none. A text the token budget cut off (cutOff) may end in a part of a
+// term.
 func echoTail(text string, terms []string, cutOff bool) (cut int, found []string, certain bool) {
 	originalRunes := []rune(text)
 	canonicalText, sourceEnds := lang.CanonicalChineseWithOffsets(text)
@@ -39,22 +41,23 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 			}
 		}
 	}
-	pos := skipBack(rs, len(rs), listMarks+sentenceEnds)
+	sepMarks := listMarks + sentenceEnds
+	pos := skipBack(rs, len(rs), sepMarks)
 	if cutOff {
 		from := pos
-		for from > 0 && !strings.ContainsRune(listMarks, rs[from-1]) {
+		for from > 0 && !strings.ContainsRune(sepMarks, rs[from-1]) {
 			from--
 		}
 		part := string(folded[from:pos])
 		for _, k := range keys {
 			if from > 0 && part != "" && len(part) < len(string(k)) && strings.HasPrefix(string(k), part) {
-				pos = skipBack(rs, from, listMarks)
+				pos = skipBack(rs, from, sepMarks)
 				break
 			}
 		}
 	}
 	var idx []int // indexes in terms, from the end
-	start := pos
+	validCut, validCount := -1, 0
 	for {
 		best, bestStart := -1, 0
 		for i, k := range keys {
@@ -65,20 +68,21 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 		if best < 0 {
 			break
 		}
-		idx, start = append(idx, best), bestStart
-		next := skipBack(rs, start, listMarks)
-		if next == start {
+		idx = append(idx, best)
+		c := skipBack(rs, bestStart, " \t　")
+		if c == 0 || strings.ContainsRune(sentenceEnds, rs[c-1]) {
+			validCut, validCount = c, len(idx)
+		}
+		next := skipBack(rs, bestStart, sepMarks)
+		if next == bestStart {
 			break
 		}
 		pos = next
 	}
-	if len(idx) == 0 {
+	if validCount == 0 {
 		return -1, nil, false
 	}
-	c := skipBack(rs, start, " \t　")
-	if c > 0 && !strings.ContainsRune(sentenceEnds, rs[c-1]) {
-		return -1, nil, false
-	}
+	idx = idx[:validCount]
 	certain = len(idx) >= 2
 	found = make([]string, len(idx))
 	for i, f := range idx {
@@ -87,12 +91,12 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 			certain = false
 		}
 	}
-	if c == 0 {
+	if validCut == 0 {
 		return 0, found, certain
 	}
 	originalEnd := len(originalRunes)
-	if c-1 < len(sourceEnds) {
-		originalEnd = sourceEnds[c-1]
+	if validCut-1 < len(sourceEnds) {
+		originalEnd = sourceEnds[validCut-1]
 	}
 	return len(string(originalRunes[:originalEnd])), found, certain
 }
@@ -172,8 +176,10 @@ func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unico
 // trimEcho is a request's text without the context's terms echoed at
 // its end (echoTail; cutOff: the token budget ended the text). The
 // evidence is the same audio recognised without the context (plain):
-//   - the terms stay when plain writes one of them more often than the
-//     text before them does (the speech has it);
+//   - when plain writes one of the matched terms more often than the
+//     text before them does (the speech has it), the sentence starting
+//     the tail stays and any echoed term sentences after it are checked
+//     against the same plain recognition;
 //   - a certain echo goes otherwise (also when plain fails);
 //   - one that may be speech goes when plain holds fewer words than the
 //     text before the terms and half of theirs (it heard nothing more),
@@ -183,28 +189,88 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	if cut < 0 {
 		return text
 	}
-	kept := strings.TrimSpace(text[:cut])
 	plainReq := req
 	plainReq.context = ""
 	plainReq.known.guessAutoLanguage = false
 	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
-	drop := certain
-	switch {
-	case err != nil:
-	case heardAgain(plain.text, kept, found):
-		drop = false
-	case !certain:
-		said := 0
-		for _, f := range found {
-			said += spokenTokens(f)
+	noSpeechChecked, silent := false, false
+	isSilent := func() bool {
+		if !noSpeechChecked {
+			noSpeechChecked = true
+			silent = a.noSpeech(ctx, req.pcm)
 		}
-		drop = 2*spokenTokens(plain.text) < 2*spokenTokens(kept)+said || a.noSpeech(ctx, req.pcm)
+		return silent
 	}
-	if !drop {
-		return text
+	for {
+		kept := strings.TrimSpace(text[:cut])
+		drop := certain
+		heard := err == nil && heardAgain(plain.text, kept, found)
+		switch {
+		case err != nil:
+		case heard:
+			drop = false
+		case !certain:
+			said := 0
+			for _, f := range found {
+				said += spokenTokens(f)
+			}
+			drop = 2*spokenTokens(plain.text) < 2*spokenTokens(kept)+said || isSilent()
+		}
+		if drop {
+			a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed after the speech", a.spec.ID, len(found))
+			return kept
+		}
+		if !heard {
+			return text
+		}
+		next := nextSentence(text, cut)
+		if next <= cut || next >= len(text) {
+			return text
+		}
+		relCut, relFound, relCertain := echoTail(text[next:], terms, cutOff)
+		if relCut < 0 {
+			return text
+		}
+		cut, found, certain = next+relCut, relFound, relCertain
 	}
-	a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed after the speech", a.spec.ID, len(found))
-	return kept
+}
+
+// nextSentence returns the byte offset after the sentence that starts at
+// or after from (len(text) when none follows).
+func nextSentence(text string, from int) int {
+	rest := text[from:]
+	offset := from
+	for len(rest) > 0 {
+		r, size := utf8.DecodeRuneInString(rest)
+		if !strings.ContainsRune(sentenceEnds+" \t　", r) {
+			break
+		}
+		rest = rest[size:]
+		offset += size
+	}
+	for len(rest) > 0 {
+		r, size := utf8.DecodeRuneInString(rest)
+		rest = rest[size:]
+		offset += size
+		if r == '.' && len(rest) > 0 {
+			nextR, _ := utf8.DecodeRuneInString(rest)
+			if latinWord(nextR) {
+				continue
+			}
+		}
+		if strings.ContainsRune(sentenceEnds, r) {
+			for len(rest) > 0 {
+				r, size = utf8.DecodeRuneInString(rest)
+				if !strings.ContainsRune(sentenceEnds, r) {
+					break
+				}
+				rest = rest[size:]
+				offset += size
+			}
+			return offset
+		}
+	}
+	return len(text)
 }
 
 // heardAgain says whether plain writes one of terms more often than kept

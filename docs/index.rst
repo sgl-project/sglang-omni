@@ -98,10 +98,17 @@ Scroll sideways for more updates.
 
    <ul class="omni-news" role="list" tabindex="0" aria-label="News and latest blogs">
      <li>
-       <a href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md">
+       <a href="https://www.sglang.io/blog/voxt-dictation">
          <img class="omni-news-logo" src="https://raw.githubusercontent.com/sgl-project/sglang-omni/main/Voxt/resources/icon.png" alt="" loading="lazy">
-         <strong>Voxt 2.0.3: Open-source voice input for Mac</strong>
-         <time datetime="2026-11-10">November 10, 2026</time>
+         <strong>Voxt 2.2.0: Recognizing speech and editing text as you dictate</strong>
+         <time datetime="2026-12-09">December 9, 2026</time>
+       </a>
+     </li>
+     <li>
+       <a href="https://www.sglang.io/blog/tts-as-a-tool">
+         <img class="omni-news-logo" src="_static/image/sgl-omni-logo.svg" alt="" loading="lazy">
+         <strong>Speaking Is an Action: Turning TTS into a Tool for Interactive Models</strong>
+         <time datetime="2026-11-24">November 24, 2026</time>
        </a>
      </li>
      <li>
@@ -112,10 +119,10 @@ Scroll sideways for more updates.
        </a>
      </li>
      <li>
-       <a href="https://github.com/sgl-project/sglang-omni/releases/tag/v0.2.0">
+       <a href="https://github.com/sgl-project/sglang-omni/releases/tag/v0.3.0">
          <img class="omni-news-logo" src="_static/image/sgl-omni-logo.svg" alt="" loading="lazy">
-         <strong>SGLang-Omni v0.2.0</strong>
-         <time datetime="2026-10-27">October 27, 2026</time>
+         <strong>SGLang-Omni v0.3.0</strong>
+         <time datetime="2026-12-15">December 15, 2026</time>
        </a>
      </li>
      <li>
@@ -187,23 +194,31 @@ Community & Resources
    :maxdepth: 2
    :caption: Cookbook
 
-   cookbook/companies/qwen.md
-   cookbook/companies/openmoss.md
-   cookbook/companies/openai.md
-   cookbook/companies/nvidia.md
+   cookbook/companies/autoark_ai.md
+   cookbook/companies/bilibili.md
+   cookbook/companies/boson_ai.md
+   cookbook/companies/cohere.md
+   cookbook/companies/dots_studio.md
+   cookbook/companies/adventists_ai.md
+   cookbook/companies/fireredteam.md
    cookbook/companies/fish_audio.md
    cookbook/companies/fun_audio_llm.md
-   cookbook/companies/openbmb.md
-   cookbook/companies/boson_ai.md
-   cookbook/companies/minimax.md
-   cookbook/companies/map.md
+   cookbook/companies/google_deepmind.md
+   cookbook/companies/higurashi_ai.md
    cookbook/companies/inclusionai.md
+   cookbook/companies/map.md
+   cookbook/companies/minimax.md
+   cookbook/companies/mistral_ai.md
+   cookbook/companies/nvidia.md
+   cookbook/companies/openai.md
+   cookbook/companies/openbmb.md
+   cookbook/companies/openmoss.md
+   cookbook/companies/qwen.md
+   cookbook/companies/soul_ai_lab.md
    cookbook/companies/tencent.md
    cookbook/companies/zyphra.md
-   cookbook/companies/autoark_ai.md
-   cookbook/companies/mistral_ai.md
-   cookbook/companies/dots_studio.md
-   cookbook/companies/fireredteam.md
+   cookbook/companies/amphion.md
+   cookbook/companies/other.md
 
 .. toctree::
    :hidden:
@@ -225,25 +240,10 @@ Community & Resources
 
 .. toctree::
    :hidden:
-   :maxdepth: 1
+   :maxdepth: 2
    :caption: Developer Reference
 
-   developer_reference/main.md
-   developer_reference/contribution_guide.md
-   Native MLX <developer_reference/mlx/index>
-   developer_reference/apiserver_design.md
-   developer_reference/pipeline.md
-   developer_reference/config.md
-   developer_reference/adding_parameters.md
-   developer_reference/communication.md
-   developer_reference/reference_encode_service.md
-   developer_reference/profiler.md
-   developer_reference/qwen3_asr_concurrency_profile.md
-   developer_reference/full_duplex_guide.md
-   developer_reference/tts_bench.md
-   developer_reference/tts_model_integration.md
-   developer_reference/asr_bench.md
-   developer_reference/omni_offline_bench.md
-   developer_reference/rl_admin_control.md
-   developer_reference/ci_labels.md
-   developer_reference/bump_version.md
+   developer_reference/sections/architecture_and_runtime.md
+   developer_reference/sections/model_and_feature_guides.md
+   developer_reference/sections/benchmarks_and_profiling.md
+   developer_reference/sections/contributing_and_ci.md

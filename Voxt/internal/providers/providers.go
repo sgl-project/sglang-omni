@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,11 +143,39 @@ func Missing(p settings.Provider, hasKey bool) string {
 	return ""
 }
 
-// Ready lists the setups that can be used now, in the presets' order.
+// IDs are the language model services' ids in the page's order: the
+// presets', with the custom servers added beside "custom" right after it.
+func IDs(s settings.Settings) []string {
+	var out []string
+	for _, pr := range llm.Presets() {
+		out = append(out, pr.ID)
+		if pr.ID != llm.Custom {
+			continue
+		}
+		for _, p := range s.Providers.LLM {
+			if p.ID != llm.Custom && llm.IsCustom(p.ID) {
+				out = append(out, p.ID)
+			}
+		}
+	}
+	return out
+}
+
+// NextCustom is the id of another custom server: the first "custom-N"
+// not saved.
+func NextCustom(s settings.Settings) string {
+	for n := 2; ; n++ {
+		if id := llm.Custom + "-" + strconv.Itoa(n); !slices.ContainsFunc(s.Providers.LLM, func(p settings.Provider) bool { return p.ID == id }) {
+			return id
+		}
+	}
+}
+
+// Ready lists the setups that can be used now, in the page's order (IDs).
 func Ready(s settings.Settings, hasKey func(id string) bool) []settings.Provider {
 	var out []settings.Provider
-	for _, pr := range llm.Presets() {
-		if p, ok := Setup(s, pr.ID); ok && Missing(p, hasKey(p.ID)) == "" {
+	for _, id := range IDs(s) {
+		if p, ok := Setup(s, id); ok && Missing(p, hasKey(p.ID)) == "" {
 			out = append(out, p)
 		}
 	}
@@ -242,6 +271,23 @@ func Test(ctx context.Context, p settings.Provider, key string, client *http.Cli
 	}
 	res.Err = err
 	return res
+}
+
+// TestPictures checks that a setup's model sees pictures: one small request
+// with a generated picture (llm.Sight).
+func TestPictures(ctx context.Context, p settings.Provider, key string, client *http.Client) TestResult {
+	res := TestResult{At: time.Now()}
+	b, err := NewLLM(p, key, client)
+	if err == nil {
+		res.Latency, err = llm.Sight(ctx, b)
+	}
+	res.Err = err
+	return res
+}
+
+// PicturesLog is TestLog for TestPictures.
+func PicturesLog(p settings.Provider, res TestResult, key string) (level, msg string) {
+	return testLog(fmt.Sprintf("picture test of remote language model %s (model %s)", p.ID, Model(p)), res, key)
 }
 
 // Models lists the models a setup's server has (llm.OpenAI.Models).

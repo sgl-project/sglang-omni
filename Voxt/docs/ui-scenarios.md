@@ -1,12 +1,12 @@
 # UI 场景：2.0.1 上线的功能
 
-每个场景写明：用户从哪里开始、做什么、界面上应该看到什么，以及容易出错的边界情况。“覆盖”一项列出已经检查这个场景的自动测试（`go test -run <名字> .`）和 [manual-test.md](manual-test.md) 的小节；修改这些功能的界面时，先对照这里的“应看到”，再跑对应的测试。功能本身的说明见 [CHANGELOG.md](../CHANGELOG.md) 的 2.0.1 一节，行为与 1.x 的对照见 [behavior.md](behavior.md)。
+每个场景写明：用户从哪里开始、做什么、界面上应该看到什么，以及容易出错的边界情况。“覆盖”一项列出已经检查这个场景的自动测试（`go test -run <名字> ./app`）和 [manual-test.md](manual-test.md) 的小节；修改这些功能的界面时，先对照这里的“应看到”，再跑对应的测试。功能本身的说明见 [CHANGELOG.md](../CHANGELOG.md) 的 2.0.1 一节，行为与 1.x 的对照见 [behavior.md](behavior.md)。
 
 ## S1. 设置一个远程语言模型
 
 - **起点**：刚装好，语音识别模型已下载，还没有语言模型。首页的通知卡片写着要先设置语言模型。
 - **操作**：点通知卡片上的按钮，进入语言模型页 → 在“在线服务”里点 DeepSeek → 粘贴 API key、选模型 → 点“测试” → 保存。
-- **应看到**：测试连接后在对话框里显示结果；保存后 DeepSeek 卡片显示模型名，设置 → 转录、设置 → 翻译、设置 → 改写的模型菜单里出现 DeepSeek，通知卡片消失。
+- **应看到**：测试连接后在对话框里显示结果；保存后 DeepSeek 卡片显示模型名，转录、翻译、改写页的模型菜单里出现 DeepSeek，通知卡片消失。
 - **边界**：在对话框外点一下或按 Esc 不会丢掉刚粘贴的 key；出错提示里不会出现 key；key 只保存在钥匙串里。
 - **覆盖**：`TestRemotePage`、`TestRemoteModelEndToEnd`、`TestRemoteErrorKeepsNoKey`、`TestOnboardingLanguageModelGuide`；手测 1.6b、9.10。
 
@@ -29,7 +29,7 @@
 ## S4. 设置一个远程语音识别服务
 
 - **起点**：想用云端识别，例如豆包。
-- **操作**：语音识别模型页 → 远程服务 → 豆包 → 填 key 和 App ID → 测试 → 保存，在设置 → 转录里选它，转录一句。
+- **操作**：语音识别模型页 → 远程服务 → 豆包 → 填 key 和 App ID → 测试 → 保存，在转录页选它，转录一句。
 - **应看到**：豆包、阿里云百炼、Gemini 在说话时实时显示文字（标有“实时”），其他服务在停止后出结果；设置好的服务出现在每个功能的语音识别模型菜单里，排在本机模型之后。
 - **边界**：OpenAI Transcribe、阶跃星辰、智谱指向本机的服务（例如本机的 Whisper）时不需要 key；Mac 上没有语音识别模型时自动用设置好的远程服务；词典的词条作为热词或提示发给服务（小米 MiMo 不接收）；隐私说明里列出这些服务会收到音频。
 - **覆盖**：`TestRemoteSpeechDoubaoFlash`、`TestLegacySpeechServicesKnown`、`TestPrivacyNamesSpeechServices`；手测 9.12、8.4。
@@ -77,18 +77,18 @@
 ## S10. 写一份个人词典
 
 - **起点**：用户有一张自己的写法表（标准写法、可能听成、条件），原来分别粘贴在转录、翻译、改写的提示词里。
-- **操作**：词典页 → 切到“个人词典” → 把表格粘贴进编辑框 → 打开设置 → 转录、设置 → 翻译或设置 → 改写 → “你的规则” → “语言模型收到什么”。
-- **应看到**：内容自动保存，重启后还在；对应功能分节显示该功能实际发出的整条请求：你的规则、个人词典、术语表（开关打开时的启用词条）、输入和最后发出的消息，个人词典紧跟在任务规则后面；关掉“加到语言模型的提示词里”后整条请求里没有它。
+- **操作**：词典页 → 切到“个人词典” → 把表格粘贴进编辑框 → 打开转录、翻译、改写任一功能页 → “你的规则” → “语言模型收到什么”。
+- **应看到**：内容自动保存，重启后还在；功能页显示该功能实际发出的整条请求：你的规则、个人词典、术语表（开关打开时的启用词条）、输入和最后发出的消息，个人词典紧跟在任务规则后面；关掉“加到语言模型的提示词里”后整条请求里没有它。
 - **边界**：编辑框为空、开关关掉或词典总开关关掉时都不发送；语音识别从来不收到它；原有词条和别名照常生效；用户自己写了完整提示词时也只加一次；200 行的表格整页滚动，不在编辑框里另出一个滚动条。
 - **覆盖**：`TestDictionaryNotes`、`TestPersonalDictionary`、`TestGoldenDictionary`、`TestDictionaryKeepsThePrefix`、`TestDictionaryMarkdown`、`TestDictionaryNotesUpgrade`；截图 `page-dictionary-notes*`。
 
 ## S11. 语言模型太慢时直接用识别原文
 
 - **起点**：录了一段长话，语言模型半天没整理完。
-- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时点“用识别原文”，或按取消键（默认 Esc）。另试：语言模型页 → “等待语言模型”选 5 分钟。
+- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时按取消键（默认 Esc）；整理写进卡片时，也可以点卡片上的“用识别原文”。另试：设置文件里 `models.llmWait` 改成 `5m`（界面上没有这一项）。
 - **应看到**：马上插入识别原文，没有警告；历史记一条成功的记录。选了等待时长后，模型慢也会等到这个时长；语音翻译超时后插入识别原文并提示“语言模型没有及时响应”。
-- **边界**：改写在处理时没有这个按钮，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也没有；没有按钮时浮窗照旧让鼠标穿过。
-- **覆盖**：`TestSkipLLMPill`、`TestSkipLLMEndToEnd`、`TestLLMWaitRow`、`TestLLMWaitSavedCustom`、`TestLLMWaitNoLimit`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
+- **边界**：改写不适用，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也不适用；整理超过 10 秒，浮窗只多出 ×，点它是取消。
+- **覆盖**：`TestSkipLLMEndToEnd`、`TestLLMWaitSavedCustom`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
 
 ## S11b. 听写整理时换思考强度
 
@@ -96,7 +96,15 @@
 - **操作**：说一段话，停止录音，浮窗显示“整理中”时点“用识别原文”后面的“思考”，在浮窗里选“关闭”。
 - **应看到**：按钮上写着当前强度；选完后浮窗关上，模型用这个强度把同样的话重新整理，只插入一次结果；语言模型页里这个服务的“思考”设置不变。
 - **边界**：浮窗开着时按取消键先关浮窗，再按才是用识别原文；重选后仍可点“用识别原文”；翻译、改写处理中也有同一个按钮（#3957），改写的小窗能点；不支持思考设置的服务没有这个按钮；菜单第一行写服务设置的强度（如“高（默认）”），不写“按设置”，语言模型页改了设置菜单跟着变；中英文界面按钮都在浮窗内。
-- **覆盖**：`TestPillThinkingLevel`、`TestPillThinkingLevelEndToEnd`、`TestThinkingDefaultNamed`；`internal/session` 的 `TestRethink`；截图 `overlay-composing-think*`。
+- **覆盖**（12-22 起收音条不显示思考胶囊，spec 4.2）：`TestPillThinkingLevelEndToEnd`、`TestThinkingDefaultNamed`；`internal/session` 的 `TestRethink`；截图 `overlay-composing-think*`。
+
+## S11c. 设置 SGLive
+
+- **起点**：这个 Voxt 自带 SGLive，还没有打开过。
+- **操作**：设置 → SGLive，打开“使用 SGLive”（关着时只有这个开关和一句说明） → 没有服务时点“添加 AI 服务…”，保存 key 后回来 → 选模型，等检查结束 → 看两段说明，分别点“允许” → 选快捷键 → 点“打开”。
+- **应看到**：每一步没做完时，“打开”是灰的，旁边写着先做什么。模型菜单列出每个 SGLive 能用的服务的所有预设模型；选择后先显示“正在检查…”，通过后才换成这个模型。用在线语音识别服务时才有第二段说明，写明麦克风打开时听到的所有声音都会发给它。点“打开”后悬浮条出现，麦克风是关闭的。
+- **边界**：打开开关不会打开悬浮条或麦克风；连不上、key 被拒、不能看图片、请求被拒、超时各有不同的提示，原来的模型不变；检查时换一个模型会取消前一次检查；换模型、换语音识别服务或它们的地址后要重新允许；整理文字和任务用的模型不变；快捷键和别的功能冲突时有提示；缺系统权限时只列出缺的那一项和“打开系统设置”；语音识别模型可用时不显示它，不可用时有一行说明和“打开模型”；检查通过时不提示；不带 SGLive 的 Voxt 没有这一栏。
+- **覆盖**：`TestSGLiveSwitch`、`TestSGLiveModelList`、`TestSGLiveNoUsableService`、`TestSGLiveModelCheck`、`TestSGLiveConsents`、`TestSGLiveOpenButton`、`TestSGLiveShortcutSetting`；`internal/llm` 的 `TestSight`；截图 `settings-sglive-*`。
 
 ## S12. 回答写到一半停下来
 

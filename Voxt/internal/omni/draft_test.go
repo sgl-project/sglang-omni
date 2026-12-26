@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,28 @@ func TestDraft(t *testing.T) {
 				t.Errorf("without the draft: %+v", launches)
 			}
 		})
+	}
+}
+
+func TestUnloadDuringDraftWarmup(t *testing.T) {
+	var f *fake
+	f = newFake(t, omnitest.Opts{}, func(c *Config) {
+		log := c.Log
+		c.Log = func(level, msg string) {
+			// Unload after ready but before the warm-up takes its lease.
+			// The draft directory still exists until deletion finishes.
+			if strings.Contains(msg, " ready on ") && !f.logged(" ready on ") {
+				f.rt.Unload(ASRFast)
+			}
+			log(level, msg)
+		}
+	})
+	f.asr(t, ASRFast).WithDraft(t.TempDir()).Warm()
+	eventually(t, "warm-up finished", func() bool {
+		return f.logged("stopped warming "+ASRFast) || len(f.records("launch")) > 1
+	})
+	if got := len(f.records("launch")); got != 1 {
+		t.Fatalf("warm-up relaunched the unloaded draft: %d launches", got)
 	}
 }
 

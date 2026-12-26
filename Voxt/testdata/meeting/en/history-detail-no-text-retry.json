@@ -7,21 +7,20 @@
     "kind": "transcribe",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "1 entry",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
     "rows": [
       {
         "id": "history-retry",
-        "title": "No text",
+        "title": "Nothing came through",
         "failed_title": true,
-        "meta": "5 minutes ago · Notes · 0:08",
+        "meta": "Transcribe in Notes, 5 min ago · Can retry",
         "selected": true,
         "copy_text": "",
         "raw_copy_text": "",
@@ -33,17 +32,16 @@
           "label": "Retry",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": ""
-        },
-        "marks": null
+          "stage_text": ""
+        }
       }
     ],
     "detail": {
       "id": "history-retry",
-      "error_text": "",
-      "error_detail": "",
-      "error_warning": false,
+      "meta": "Transcribe in Notes, 5 min ago",
+      "failed": "Nothing came through",
+      "reason": "The speech model heard no words. The microphone may have been muted.",
+      "text_blocks": null,
       "can_reveal": true,
       "retry": {
         "available": true,
@@ -52,77 +50,47 @@
         "label": "Retry",
         "disabled": false,
         "stage": "",
-        "stage_text": "",
-        "tooltip": ""
+        "stage_text": ""
       },
-      "recording_kept_text": "Recording kept until Jan 3 15:04 because recognition failed.",
-      "text_blocks": null,
+      "retry_button": "Retry",
+      "kept": "The recording is kept until Jan 3, so you can retry.",
       "transcript": true,
-      "sections": [
+      "facts": [
         {
-          "title": "Details",
-          "facts": [
-            {
-              "label": "Time",
-              "value": "Jan 2 14:59",
-              "empty": false
-            },
-            {
-              "label": "App",
-              "value": "Notes",
-              "empty": false
-            },
-            {
-              "label": "Delivery",
-              "value": "Inserted",
-              "empty": false
-            },
-            {
-              "label": "Speech recognition",
-              "value": "Fixture speech model",
-              "empty": false
-            },
-            {
-              "label": "Sound optimisation",
-              "value": "Hum filtered, volume +1.5 dB",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "Fixture language model",
-              "empty": false
-            },
-            {
-              "label": "App rule",
-              "value": "Fixture rule (app)",
-              "empty": false
-            }
-          ]
+          "label": "Time",
+          "value": "Jan 2 14:59"
         },
         {
-          "title": "Timing",
-          "facts": [
-            {
-              "label": "Recording",
-              "value": "7.5 s, 2.5 s sent",
-              "empty": false
-            },
-            {
-              "label": "Recognition",
-              "value": "850 ms",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "1.2 s",
-              "empty": false
-            },
-            {
-              "label": "Total",
-              "value": "2.4 s",
-              "empty": false
-            }
-          ]
+          "label": "App rule",
+          "value": "Fixture rule (app)"
+        },
+        {
+          "label": "Speech model",
+          "value": "Fixture speech model"
+        },
+        {
+          "label": "Language model",
+          "value": "Fixture language model"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered, volume +1.5 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Polishing",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
         }
       ]
     }
