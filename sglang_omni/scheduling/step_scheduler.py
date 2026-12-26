@@ -181,7 +181,7 @@ class StepScheduler:
             self.outbox.put(OutgoingMessage(request_id, "result", data=result.output))
 
     def admit_messages(self) -> None:
-        while True:
+        while self.running:
             try:
                 message = self.inbox.get_nowait()
             except queue.Empty:
@@ -247,7 +247,7 @@ class StepScheduler:
                     request_id = candidate
                 else:
                     pass
-            if request_id is None:
+            if request_id is None or not self.running:
                 return
             else:
                 pass

@@ -207,6 +207,27 @@ def test_cancelled_queued_requests_are_released_while_work_is_active(
             release.set()
 
 
+def test_stop_during_admission_skips_later_requests_and_model_steps() -> None:
+    """Stopping while building a task still admitted the next request and ran a step."""
+    trace: list[str] = []
+    first = Task("first", 1, trace)
+    later = Task("later", 1, trace)
+
+    def stop_during_build(task: Task) -> Task:
+        scheduler.stop()
+        return task
+
+    scheduler = scheduler_for()
+    scheduler.build_task = stop_during_build
+    submit(scheduler, first)
+    submit(scheduler, later)
+    scheduler.start()
+
+    assert trace == []
+    assert first.closed == [True]
+    assert later.closed == []
+
+
 @pytest.mark.parametrize("stop_before_start", [False, True])
 def test_stop_at_idle_boundary_exits_without_another_request(
     stop_before_start: bool, monkeypatch: pytest.MonkeyPatch
