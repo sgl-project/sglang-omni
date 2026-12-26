@@ -2,7 +2,7 @@
 
 [NVIDIA-NemotronLabs-VoiceChat-11B](https://huggingface.co/nvidia/NVIDIA-NemotronLabs-VoiceChat-11B) is an 11B end-to-end full-duplex speech-to-speech model. It is frame-locked at 12.5 Hz: every 80 ms of caller audio advances a Fast Conformer perception encoder, a Nemotron-H thinker that emits one text token and one function token per frame, an EAR-TTS talker that turns each text token into 31 RVQ codes, and an RVQ-VAE codec that renders the codes to 22.05 kHz audio. The model decides when to speak; there is no external VAD.
 
-SGLang-Omni supports offline recordings and live duplex conversations over `/v1/realtime`.
+SGLang-Omni supports offline recordings and live duplex conversations over `/v1/realtime`. This page covers offline use, the session server and its rules, tool calling and the limits. The session protocol is in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
 
 ## Prerequisites
 
@@ -18,9 +18,37 @@ The checkpoint ships neither an HF tokenizer nor the backbone `config.json`; bot
 hf download nvidia/NVIDIA-Nemotron-Nano-9B-v2 config.json tokenizer.json tokenizer_config.json special_tokens_map.json
 ```
 
-If they are missing and the Hub is unreachable, start-up fails with an error naming the repo and this command.
+If they are missing and the Hub is unreachable, start-up fails when it loads them.
 
-The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline example, the run peaks at about 129 GB: the talker engine reserves `mem_fraction_static=0.35` (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower `--talker.engine.mem_fraction_static` if the GPU is smaller or shared; the perception encoder and codec need only a few GB each.
+The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline example, the offline pipeline peaks at about 129 GB: the talker engine reserves `mem_fraction_static=0.35` (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower `--talker.engine.mem_fraction_static` if the GPU is smaller or shared; the perception encoder and codec need only a few GB each.
+
+The `session` variant reserves memory differently. Its thinker engine takes `mem_fraction_static=0.40` and its talker engine `0.25`, and each engine gets `max_sessions + 1` request slots. `max_sessions` is 1 by default; `--max_sessions` changes it. The KV pool is sized for each engine separately. While an engine's fraction equals its default (0.40 thinker, 0.25 talker) and it sets neither `kv_cache_bytes` nor `max_total_tokens`, its KV pool holds `(max_sessions + 1) × 6144` positions. Otherwise the engine uses its own `max_total_tokens`, or the session stage default of 16,384 positions if it sets none. With `max_sessions` of 2 or more, that default is smaller than `(max_sessions + 1) × 6144`.
+
+## Server configuration
+
+The offline example under [Running the offline example](#running-the-offline-example) starts no server; it starts the four stages itself and sends one request through an in-process client. Live conversations use the `session` variant, which serves only `/v1/realtime` and refuses to start without `--enable-realtime`:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path nvidia/NVIDIA-NemotronLabs-VoiceChat-11B --variant session \
+  --enable-realtime --port 8000
+```
+
+Until the four stages have loaded, the port refuses connections. Then `/health` answers HTTP 503 until the server has run one silent warmup conversation, and HTTP 200 after. `SGLANG_OMNI_WARMUP_TIMEOUT` (seconds, default 600) bounds the warmup and `--skip-server-warmup` skips it; the first conversation then compiles its kernels on live audio and can fail with `session append timed out`. Wait in another terminal until this returns HTTP 200:
+
+```bash
+curl -fS http://localhost:8000/health
+```
+
+To hold a first conversation, start the guide's browser demo against this server:
+
+```bash
+python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
+```
+
+Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) has the same readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
+
+The next two paragraphs describe the offline pipeline. On CUDA, the `session` variant captures both the thinker's and the talker's decode step as CUDA graphs by default.
 
 On CUDA the talker captures its decode step as a CUDA graph by default; the thinker, and the talker on other platforms, decode eagerly. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
 
@@ -85,6 +113,14 @@ Larger chunks trade playback arrival frequency for fewer decoder calls. Measure 
 
 ## Realtime conversation
 
+The `session` variant serves live conversations on `/v1/realtime`. Its rules beyond the shared protocol:
+
+- Audio is 16 kHz mono PCM16 in and 22.05 kHz out, in 80 ms units; the server pads a trailing partial unit.
+- `instructions` are refused; the model keeps its checkpoint's system prompt.
+- `response.cancel` and `conversation.item.truncate` are not supported: the capabilities report `supports_cancel` and `supports_truncate` as `false`, and the [browser demo](../developer_reference/full_duplex_guide.md#browser-demo)'s stop button is a local mute.
+- `max_sessions` conversations run at a time, 1 by default; further connections get HTTP 503.
+- A conversation that fills its 6144 positions ends with `context_exhausted`; see [Known limitations](#known-limitations).
+
 VoiceChat also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
 
 ## Offline request parameters
@@ -125,9 +161,15 @@ Keep the realtime audio stream running, including silence while waiting for a re
 - A conversation holds at most 6144 positions in the thinker and in the talker: the system prompt, then one per 80 ms frame, so about eight minutes; a duplex session that reaches it ends with `context_exhausted`. The checkpoint was trained on conversations of at most about two minutes, and context beyond that may not be retained reliably.
 - Single speaker (`Aria`, the checkpoint's baked-in prompt latents).
 - Classifier-free guidance is off (`guidance_scale=0`) although the checkpoint config enables it at 0.2.
-- Talker output is not bit-identical to NeMo's offline script even with deterministic sampling on both sides (about 82 % of quantizer cells and 63 of 150 frames agree on a 12 s fixture; transcripts and amplitude envelopes match). Known causes: the backbone and KV cache run in bfloat16 because SGLang's attention backends and `sgl_kernel`'s Gemma RMSNorm have no fp32 path, while NeMo runs the whole talker in fp32; NeMo's offline script enables classifier-free guidance by default; and NeMo's offline recipe walks the system-prompt region before frame 0 (realtime convention here; see `prompt_region_steps`). The thinker is frame-exact with NeMo.
+- Talker output is not bit-identical to NeMo's offline script even with deterministic sampling on both sides (about 82 % of quantizer cells and 63 of 150 frames agree on a 12 s fixture; transcripts and amplitude envelopes match). Known causes: the backbone and KV cache run in bfloat16 because SGLang's attention backends and `sgl_kernel`'s Gemma RMSNorm have no fp32 path, while NeMo runs the whole talker in fp32; NeMo's offline script enables classifier-free guidance by default; and NeMo's offline recipe walks the system-prompt region before frame 0 (realtime convention here). The thinker is frame-exact with NeMo.
 - NeMo decodes the perception encoder's flush row as a 151st frame; this pipeline computes it but does not decode it, so replies are one frame (80 ms) shorter.
 
 ## Tests
 
 `tests/unit_test/nemotron_voicechat/` runs on CPU without weights: request frame counts, streaming codec equivalence with whole-utterance decoding, and checkpoint-shim isolation.
+
+The session variant and tool calling are covered by `test_duplex_config.py`, `test_duplex_realtime.py`, `test_duplex_ar.py`, `test_duplex_hooks.py`, `test_duplex_decode_promotion.py`, `test_tools.py` and the session codec cases in `test_streaming_codec.py`. Together they cover session capacity and warmup, the WebSocket framing, the per-session adapter and hook state, decode promotion, and the tool protocol. Cases that need a CUDA or Intel GPU carry the `accelerator` marker; on a CPU-only host, deselect them with `-m "not accelerator"` as CI does.
+
+```bash
+pytest tests/unit_test/nemotron_voicechat/ -q -m "not accelerator"
+```
