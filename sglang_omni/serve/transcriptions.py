@@ -128,6 +128,15 @@ class LongAudioAdmission:
             pass
         self.active -= 1
 
+    def release_after_cancelled_upload(
+        self, planning: asyncio.Task[ChunkPlan | None]
+    ) -> None:
+        self.release()
+        if not planning.cancelled() and (error := planning.exception()) is not None:
+            logger.debug(f"Planning a cancelled long upload failed: {error}")
+        else:
+            pass
+
     def acquire_or_reject(self) -> None:
         if self.try_acquire():
             return
@@ -406,7 +415,16 @@ def register_transcriptions(app: FastAPI) -> None:
         try:
             plan: ChunkPlan | None = None
             if admitted:
-                plan = await plan_admitted_upload(audio_bytes, chunking)
+                # note (shichangs): Cancelling the HTTP task cannot stop the worker thread holding the waveform.
+                planning = asyncio.create_task(
+                    plan_admitted_upload(audio_bytes, chunking)
+                )
+                try:
+                    plan = await asyncio.shield(planning)
+                except asyncio.CancelledError:
+                    planning.add_done_callback(admission.release_after_cancelled_upload)
+                    admitted = False
+                    raise
             else:
                 pass
             if plan is None and admitted:

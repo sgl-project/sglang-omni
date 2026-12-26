@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import struct
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
@@ -3061,6 +3062,55 @@ def test_long_audio_past_the_admission_cap_is_rejected_before_decoding(
             assert admission.active == 0
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_cancelled_upload_holds_admission_until_decode_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling a long upload let another decode start while the first still held its waveform."""
+    app = chunking_app(
+        ChunkRecordingTranscriptionClient(), max_concurrent_long_audio_requests=1
+    )
+    loop = asyncio.get_running_loop()
+    decoded = asyncio.Event()
+    resume_decode = threading.Event()
+    released = asyncio.Event()
+    first_upload = wav_upload(2.5)
+    plan_audio_chunks = transcriptions.plan_audio_chunks
+    release = app.state.long_audio_admission.release
+
+    def pause_first_decode(
+        audio_bytes: bytes, chunking: ResolvedAudioChunking
+    ) -> ChunkPlan | None:
+        plan = plan_audio_chunks(audio_bytes, chunking)
+        if audio_bytes == first_upload:
+            loop.call_soon_threadsafe(decoded.set)
+            assert resume_decode.wait(timeout=15)
+        else:
+            pass
+        return plan
+
+    def record_release() -> None:
+        release()
+        released.set()
+
+    monkeypatch.setattr(transcriptions, "plan_audio_chunks", pause_first_decode)
+    monkeypatch.setattr(app.state.long_audio_admission, "release", record_release)
+    async with asyncio.timeout(10), asgi_client(app) as client:
+        first = asyncio.create_task(post_transcription(client, first_upload))
+        try:
+            await decoded.wait()
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            rejected = await post_transcription(client, wav_upload(2.0))
+            assert rejected.status_code == 503
+        finally:
+            resume_decode.set()
+        await released.wait()
+        retry = await post_transcription(client, wav_upload(2.0))
+        assert retry.status_code == 200
 
 
 def test_long_audio_admission_is_released_when_a_chunk_fails() -> None:
