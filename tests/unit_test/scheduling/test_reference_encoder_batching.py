@@ -6,6 +6,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import time
+import weakref
 from typing import Any
 
 import pytest
@@ -182,6 +183,32 @@ def test_max_batch_size_caps_the_forward() -> None:
                 future.result(timeout=10)
         assert max(hook.batch_sizes) <= 2
         assert sum(hook.batch_sizes) == 6
+    finally:
+        service.close()
+
+
+def test_idle_worker_releases_completed_reference_batch() -> None:
+    """An idle encoder must not retain the previous input or raw output behind the cache."""
+    input_released = threading.Event()
+    output_released = threading.Event()
+
+    class Reference(str):
+        pass
+
+    class TrackingHook(BatchHook):
+        def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
+            artifacts = super().encode_batch(items)
+            weakref.finalize(items[0], input_released.set)
+            weakref.finalize(artifacts[0], output_released.set)
+            return artifacts
+
+    service = make_service(TrackingHook(), max_batch_wait_ms=0)
+    try:
+        result = service.get_or_encode(Reference("voice"))
+        assert input_released.wait(timeout=2)
+        assert output_released.wait(timeout=2)
+        assert torch.equal(service.get_or_encode("voice"), result)
+        assert service.stats()["hits"] == 1
     finally:
         service.close()
 
