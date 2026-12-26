@@ -386,8 +386,10 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if addresses and addresses != await self.addresses(action):
+        if sensitive and not DESKTOP and addresses != await self.addresses(action):
             raise PlaywrightError("The confirmation target changed")
+        else:
+            pass
         if (
             MACOS
             and sensitive
