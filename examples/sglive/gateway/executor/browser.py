@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
+from gateway import timing
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     CLICKED_CONTROL_JS,
@@ -494,6 +495,7 @@ class BrowserActions:
         late = True
         return sent
 
+    @timing.timed("screenshot", "bytes")
     async def capture(self) -> bytes:
         await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
@@ -1124,6 +1126,7 @@ class BrowserActions:
                 pass
         return shot
 
+    @timing.timed("settle")
     async def settle(
         self,
         task: str,

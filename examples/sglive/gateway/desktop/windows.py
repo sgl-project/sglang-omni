@@ -13,6 +13,7 @@ from ctypes import wintypes
 from pathlib import PureWindowsPath
 
 import comtypes
+from gateway import timing
 from gateway.bar.state import BarProcess
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
@@ -992,6 +993,7 @@ class DesktopPage:
         ):
             raise PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE)
 
+    @timing.timed("screenshot", "bytes")
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
@@ -1025,6 +1027,7 @@ class DesktopPage:
     async def title(self) -> str:
         return window_title(self.foreground()) or "Windows desktop"
 
+    @timing.timed("elements", "count")
     async def elements(self) -> list[dict]:
         """Read foreground controls and visible taskbar app buttons."""
         from gateway.desktop import uia

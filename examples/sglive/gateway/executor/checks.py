@@ -7,6 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from typing import Awaitable
 
+from gateway import timing
 from gateway.executor.actions import (
     LEAVES,
     RISKY,
@@ -315,6 +316,7 @@ class PageChecks:
             except PlaywrightError:
                 return []
 
+    @timing.timed("guard")
     async def allowed(
         self,
         action: dict,
