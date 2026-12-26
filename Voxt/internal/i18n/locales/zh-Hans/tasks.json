@@ -44,6 +44,8 @@
   "Could not finish undoing the change. Check the folder and backup.": "撤销未完成，请检查任务文件夹和备份",
   "Show previous versions": "查看历史版本",
   "Voxt could not save the original file. This edit was blocked.": "Voxt 未能备份原文件，已阻止这次修改",
+  "Voxt could not confirm whether the task received your follow-up.": "Voxt 无法确认任务是否收到你的补充指令",
+  "Check what already happened and give new instructions to avoid submitting twice.": "请先核对已执行的操作，再给出新指令，以免重复提交",
   "Voxt could not confirm that all background processes stopped.": "Voxt 无法确认后台进程是否已全部停止",
   "Could not back up the task folder. Check the backup limits in Settings › Tasks. The request was not sent.": "任务文件夹备份失败，请求未发送。请到“设置 › 任务”查看备份限制。",
   "Return to the original field and selection, or copy the result.": "请回到原来的输入框，恢复光标位置或选区，或者直接复制结果",
