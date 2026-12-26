@@ -239,7 +239,13 @@ class SessionRuntime:
                     "output_modalities", self.capabilities.output_modalities
                 )
             )
-            self.output_buffer.emit(event, producing_unit, modalities)
+            # note (shichangs): A slow sender only needs the unit's timing and identity.
+            output_unit = (
+                replace(producing_unit, pcm=b"", images=())
+                if producing_unit is not None
+                else None
+            )
+            self.output_buffer.emit(event, output_unit, modalities)
             self.mark_activity()
 
     def enqueue_playback_control(self, event: PlaybackControl) -> None:
@@ -710,7 +716,11 @@ class SessionRuntime:
             self.next_unit_index += 1
             self.open_unit_samples = 0
             receipt = replace(
-                unit, start_sample=unit_start_sample, real_samples=unit_samples
+                unit,
+                start_sample=unit_start_sample,
+                real_samples=unit_samples,
+                pcm=b"",
+                images=(),
             )
         else:
             self.open_unit_start_sample = unit_start_sample
@@ -766,6 +776,7 @@ class SessionRuntime:
                 unit,
                 start_sample=self.open_unit_start_sample,
                 real_samples=self.open_unit_samples,
+                pcm=b"",
             )
             self.next_unit_index += 1
             self.open_unit_samples = 0
