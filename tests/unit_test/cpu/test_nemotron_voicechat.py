@@ -15,6 +15,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.models.nemotron_voicechat import duplex_config, engine_builder
+from sglang_omni.models.nemotron_voicechat.codec import ConvNeXtBlock
 from sglang_omni.models.nemotron_voicechat.config import NemotronVoiceChatPipelineConfig
 from sglang_omni.models.nemotron_voicechat.duplex_config import (
     NemotronVoiceChatDuplexPipelineConfig,
@@ -197,6 +198,20 @@ def test_mamba_steps_follow_the_recurrence() -> None:
         )
         torch.testing.assert_close(actual, expected, atol=0.05, rtol=0.02)
     assert torch.equal(scan_state[1], unused_slot)
+
+
+@torch.inference_mode()
+def test_codec_block_matches_its_pointwise_convolutions() -> None:
+    torch.manual_seed(0)
+    block = ConvNeXtBlock(channels=8, kernel_size=7)
+    block.norm.weight.normal_()
+    block.norm.bias.normal_()
+    hidden = torch.randn(2, 8, 20)
+
+    normalized = block.norm(block.dwconv(torch.nn.functional.pad(hidden, (6, 0))))
+    expected = hidden + block.pwconv2(block.act(block.pwconv1(normalized)))
+
+    torch.testing.assert_close(block(hidden), expected)
 
 
 def test_talker_head_norm_accepts_split_heads() -> None:
