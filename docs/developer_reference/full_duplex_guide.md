@@ -42,6 +42,8 @@ curl --fail http://localhost:8000/v1/realtime/capabilities
 
 A session server accepts only realtime sessions; serve the model's default pipeline for chat completions, `/generate` or offline recordings.
 
+The `session` variant of [LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md#streaming-sessions) is not a voice strategy of this page: it takes video frames and text, has no audio, and is served on `/v1/session` only.
+
 ### Native Full Duplex: MiniCPM-o
 
 [MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is served for full duplex with its `session` variant; [MiniCPM-o](../cookbook/minicpm_o.md) covers its installation and chat usage.
