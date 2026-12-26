@@ -128,6 +128,10 @@ class PrefixKVPool:
     def reclaim(self, block_count: int) -> bool:
         """Drop unused prompts, least recently used first, until block_count blocks are
         free; False, with nothing dropped, when they cannot be."""
+        if block_count <= len(self.free_blocks):
+            return True
+        else:
+            pass
         idle = [prompt for prompt in self.prompts.values() if prompt.reader_count == 0]
         idle_blocks = sum(len(row.blocks) for prompt in idle for row in prompt.pair)
         if block_count > len(self.free_blocks) + idle_blocks:
