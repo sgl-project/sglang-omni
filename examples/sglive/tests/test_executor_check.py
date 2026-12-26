@@ -272,10 +272,29 @@ def test_not_given_is_missing_when_an_action_follows(
             "done I found no price.",
             "- the price | not on this page | not given\nscroll 500",
             "done The page does not say the price.",
-            "- the price | on no page | not given\ndone",
+            "- the price | on no page | not given\ndone The page does not say the price.",
         ],
         check,
         PLAIN,
+    )
+
+
+def test_a_fact_marked_not_given_cannot_confirm_a_guessed_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Not finished. Missing: the price."
+
+    run_script(
+        monkeypatch,
+        ["done 99 dollars.", "- the price | absent | not given\ndone"],
+        check,
+        PLAIN,
+        events=events,
     )
 
 
@@ -294,6 +313,31 @@ def test_what_the_page_does_not_say_counts_once_the_user_is_told(
         ],
         check,
         PAGE,
+    )
+
+
+@pytest.mark.parametrize(
+    "first, report",
+    [("done Sent.", "Not confirmed: Sent."), ("done", "Not confirmed.")],
+)
+def test_a_bare_done_without_a_list_cannot_confirm_a_guess(
+    monkeypatch: pytest.MonkeyPatch, first: str, report: str
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") is None
+        assert events[-1]["status"] == "stuck"
+        assert answer is None
+        assert events[-1]["answer"] == report
+        assert "had no such lines" in texts[2]
+
+    run_script(
+        monkeypatch,
+        [first, "done", "done"],
+        check,
+        PAGE,
+        events=events,
     )
 
 

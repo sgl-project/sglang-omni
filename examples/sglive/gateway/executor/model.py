@@ -174,7 +174,7 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
 
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
-    missing = missing_rows(rows, answering=not held)
+    missing = missing_rows(rows)
     answer = (
         f'Not finished: I stopped before "{held}" to avoid repeating an action. Check the result before trying again.'
         if held

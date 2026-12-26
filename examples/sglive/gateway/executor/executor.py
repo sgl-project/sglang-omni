@@ -1118,9 +1118,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pass
                         if checked_done is not None:
                             listed = list_rows(self.last_reply)
-                            if action["action"] == "done":
-                                # The model can answer directly, but a negative check rules out its earlier guess.
-                                if missing_rows(listed, answering=True):
+                            if action["action"] == "done" and (
+                                action.get("answer") or listed
+                            ):
+                                # Only a new answer can tell the user that the page does not give a fact.
+                                if missing_rows(
+                                    listed, answering=bool(action.get("answer"))
+                                ):
                                     await self.emit(
                                         {
                                             "type": "done",
@@ -1144,7 +1148,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     {
                                         "type": "done",
                                         "status": "stuck",
-                                        "answer": f"Not confirmed: {guessed}",
+                                        "answer": (
+                                            f"Not confirmed: {guessed}"
+                                            if guessed
+                                            else "Not confirmed."
+                                        ),
                                     }
                                 )
                                 return None
