@@ -20,13 +20,19 @@ namespace {
 constexpr size_t kWindowSamples = 30 * kSampleRate;
 // Voxt's final pass cuts a recording at this length.
 constexpr float kLongestChunkSeconds = 1200.0f;
-// The encoder's window. A shorter chunk would hardly free any room.
-constexpr float kShortestChunkSeconds = 30.0f;
+// The longest recording that independent chunks leave whole.
+constexpr float kShortestChunkSeconds = 65.0f;
 // A second of audio takes 13.2 rows of the cache, and its speech and speaker
 // tags at most 8.
 constexpr float kCacheRowsPerSecond = 22.0f;
 // Between the dictionary's terms in Voxt's prompt.
 constexpr std::string_view kTermSeparator = ", ";
+
+struct FittedPrompt {
+  std::optional<std::string> text;
+  // What it takes of the cache, without audio.
+  int rows = 0;
+};
 
 } // namespace
 
@@ -40,30 +46,27 @@ struct MossTranscriber::Engine {
         decoder(directory, settings) {}
 
   // A long dictionary can fill the cache. Its terms come last, the ones that
-  // the user changed last first, so the end goes until a window of audio fits.
-  std::optional<std::string>
-  FittingPrompt(const std::optional<std::string> &prompt) const {
-    const auto fits = [&](size_t length) {
-      const float free_rows = static_cast<float>(
-          cache_length -
-          static_cast<int>(
-              text.PromptIds(0, prompt->substr(0, length)).size()));
-      return free_rows >= kShortestChunkSeconds * kCacheRowsPerSecond;
-    };
-    if (!prompt.has_value() || fits(prompt->size())) {
-      return prompt;
-    } else {
+  // the user changed last first, so the end goes until a whole chunk fits.
+  FittedPrompt Fit(const std::optional<std::string> &prompt) const {
+    const int most_rows =
+        cache_length -
+        static_cast<int>(kShortestChunkSeconds * kCacheRowsPerSecond);
+    FittedPrompt fitted{prompt, PromptRows(prompt)};
+    while (fitted.rows > most_rows) {
+      const size_t end = fitted.text->rfind(
+          kTermSeparator, fitted.text->size() * most_rows / fitted.rows);
+      if (end == std::string::npos) {
+        break;
+      } else {
+      }
+      fitted.text->resize(end);
+      fitted.rows = PromptRows(fitted.text);
     }
-    std::vector<size_t> ends;
-    for (size_t end = prompt->find(kTermSeparator); end != std::string::npos;
-         end = prompt->find(kTermSeparator, end + 1)) {
-      ends.push_back(end);
-    }
-    const auto first_too_long =
-        std::partition_point(ends.begin(), ends.end(), fits);
-    return first_too_long == ends.begin()
-               ? prompt
-               : prompt->substr(0, *(first_too_long - 1));
+    return fitted;
+  }
+
+  int PromptRows(const std::optional<std::string> &prompt) const {
+    return static_cast<int>(text.PromptIds(0, prompt).size());
   }
 
   const int audio_token_id;
@@ -105,7 +108,7 @@ void MossTranscriber::PrefillWindow(const std::vector<float> &samples,
   const omni_executorch::EncodedAudio audio = engine_->encoder.Encode(
       {samples.begin(), samples.begin() + kWindowSamples});
   std::vector<int> prompt_ids =
-      engine_->text.PromptIds(audio.row_count, engine_->FittingPrompt(prompt));
+      engine_->text.PromptIds(audio.row_count, engine_->Fit(prompt).text);
   // A longer recording goes on after the last row.
   while (prompt_ids.back() != engine_->audio_token_id) {
     prompt_ids.pop_back();
@@ -155,11 +158,10 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
   } else {
   }
   MossOptions chunk_options = options;
-  chunk_options.prompt = engine_->FittingPrompt(options.prompt);
-  const size_t prompt_rows =
-      engine_->text.PromptIds(0, chunk_options.prompt).size();
-  const float free_rows = static_cast<float>(engine_->cache_length) -
-                          static_cast<float>(prompt_rows);
+  const FittedPrompt prompt = engine_->Fit(options.prompt);
+  chunk_options.prompt = prompt.text;
+  const float free_rows =
+      static_cast<float>(engine_->cache_length - prompt.rows);
   const std::vector<AudioChunk> chunks =
       FinalPassChunks(samples, options,
                       std::clamp(free_rows / kCacheRowsPerSecond,
