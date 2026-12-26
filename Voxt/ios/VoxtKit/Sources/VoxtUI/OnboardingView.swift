@@ -604,7 +604,10 @@ private struct ConnectAIStep: View {
                                         }
                                     }
                                 } label: {
-                                    VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
+                                    let label = model.settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        ? L("Select provider")
+                                        : model.llmDisplayName
+                                    VoxtActionChip(label, trailingSymbol: "chevron.down", style: .outlined)
                                 }
                             }
 
@@ -668,12 +671,13 @@ private struct ConnectAIStep: View {
                                 }
                                 HStack(spacing: VoxtSpacing.sp2) {
                                     TextField(
-                                        selectedPreset?.defaultModel ?? L("Model ID"),
+                                        selectedPreset == nil ? L("Select a provider first") : L("Model ID"),
                                         text: Binding(
                                             get: { model.settings.languageModel.model },
                                             set: { model.settings.languageModel.model = $0 }
                                         )
                                     )
+                                    .disabled(selectedPreset == nil)
                                     #if os(iOS)
                                     .textInputAutocapitalization(.never)
                                     #endif
@@ -733,7 +737,7 @@ private struct ConnectAIStep: View {
                                 }
                             }
                             .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
-                            .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .disabled(testing || selectedPreset == nil || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                             .accessibilityIdentifier("onboarding.testAI")
 
                             if let testMessage {
@@ -941,8 +945,7 @@ private struct ConnectAIStep: View {
     }
 
     private var activeModelDisplayValue: String {
-        let cur = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cur.isEmpty ? (selectedPreset?.defaultModel ?? "") : cur
+        model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func refreshOnboardingModels() {

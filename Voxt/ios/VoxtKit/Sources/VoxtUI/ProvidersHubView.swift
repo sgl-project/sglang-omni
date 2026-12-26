@@ -801,7 +801,7 @@ struct ProviderAccountDetailView: View {
     @State private var defaultModelID = ""
     @State private var initialSavedModelID = ""
     @State private var hasHydrated = false
-    @State private var selectedRegion: AIProviderRegion = .defaultRegion()
+    @State private var selectedRegion: AIProviderRegion? = nil
     @State private var supportsSpeech = false
     @State private var supportsLanguage = true
     @State private var showAdvanced = false
@@ -844,7 +844,7 @@ struct ProviderAccountDetailView: View {
     }
 
     private var activeRegionEndpoints: AIProviderRegion.RegionEndpoints? {
-        guard supportsDualRegion else { return nil }
+        guard supportsDualRegion, let selectedRegion else { return nil }
         return AIProviderRegion.endpoints(for: resolvedProviderID, region: selectedRegion)
     }
 
@@ -890,21 +890,30 @@ struct ProviderAccountDetailView: View {
                 .disabled(providersLocked)
 
                 if supportsDualRegion {
-                    Picker(L("Region"), selection: $selectedRegion) {
-                        Text(L("China Mainland")).tag(AIProviderRegion.china)
-                        Text(L("International")).tag(AIProviderRegion.international)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("provider.detail.region")
-                    .onChange(of: selectedRegion) { _, next in
-                        guard !isHydrating else { return }
-                        if let ep = AIProviderRegion.endpoints(for: resolvedProviderID, region: next) {
-                            llmBaseURL = ep.llmBaseURL
-                            if let speechEP = ep.speechEndpoint {
-                                speechEndpoint = speechEP
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                        Text(L("Select your account region"))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        NeutralRegionSelector(
+                            providerID: resolvedProviderID,
+                            selection: $selectedRegion,
+                            accessibilityPrefix: "provider.detail.region"
+                        ) { next in
+                            guard !isHydrating else { return }
+                            if let ep = AIProviderRegion.endpoints(for: resolvedProviderID, region: next) {
+                                llmBaseURL = ep.llmBaseURL
+                                if let speechEP = ep.speechEndpoint {
+                                    speechEndpoint = speechEP
+                                }
                             }
                         }
+                        if selectedRegion == nil {
+                            Text(L("Select your account region before saving."))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
 
                 if isCustom {
@@ -1095,7 +1104,11 @@ struct ProviderAccountDetailView: View {
                         save()
                     }
                     .buttonStyle(.voxt(.primary, size: .compact))
-                    .disabled(providersLocked || (isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(
+                        providersLocked
+                        || (supportsDualRegion && selectedRegion == nil)
+                        || (isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    )
                     .accessibilityIdentifier("provider.detail.save")
 
                     if liveAccount != nil {
@@ -1108,7 +1121,7 @@ struct ProviderAccountDetailView: View {
                             }
                         }
                         .buttonStyle(.voxt(.secondary, size: .compact))
-                        .disabled(testing)
+                        .disabled(testing || (supportsDualRegion && selectedRegion == nil))
                     }
                 }
 
@@ -1197,7 +1210,7 @@ struct ProviderAccountDetailView: View {
                 VoxtSectionHeader(L("Credentials"))
                     .textCase(nil)
             } footer: {
-                if let ep = activeRegionEndpoints {
+                if let selectedRegion, let ep = activeRegionEndpoints {
                     let regionName = selectedRegion == .china ? L("China Mainland") : L("International")
                     if supportsSpeech && supportsLanguage {
                         Text(L("Currently using %@ (%@). This key is shared automatically between Speech models and Language models.", regionName, ep.hostLabel))
@@ -1303,11 +1316,16 @@ struct ProviderAccountDetailView: View {
                         initialSavedModelID = resolvedModel
                     }
                     if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
-                        selectedRegion = AIProviderRegion.inferredRegion(
-                            providerID: existing.providerID,
-                            llmBaseURL: existing.llmBaseURL,
-                            speechEndpoint: existing.speechEndpoint
-                        )
+                        if !existing.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || !existing.speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            selectedRegion = AIProviderRegion.inferredRegion(
+                                providerID: existing.providerID,
+                                llmBaseURL: existing.llmBaseURL,
+                                speechEndpoint: existing.speechEndpoint
+                            )
+                        } else {
+                            selectedRegion = nil
+                        }
                     }
                 } else if let entry {
                     supportsSpeech = entry.speechPresetID != nil
@@ -1315,12 +1333,9 @@ struct ProviderAccountDetailView: View {
                     // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
                     apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
                     if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
-                        let region = AIProviderRegion.defaultRegion()
-                        selectedRegion = region
-                        if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
-                            llmBaseURL = ep.llmBaseURL
-                            speechEndpoint = ep.speechEndpoint ?? ""
-                        }
+                        selectedRegion = nil
+                        llmBaseURL = ""
+                        speechEndpoint = ""
                     }
                 }
                 hasHydrated = true
@@ -1837,6 +1852,73 @@ struct ProviderAccountDetailView: View {
 
 /// Modal sheet launched from `Providers` top-right `+` (or `Add another account`)
 /// to add an OpenAI-compatible gateway OR an additional account for any built-in provider.
+/// Neutral two-card region selector with zero default selection and zero suggested badge.
+private struct NeutralRegionSelector: View {
+    let providerID: String
+    @Binding var selection: AIProviderRegion?
+    let accessibilityPrefix: String
+    let onSelect: (AIProviderRegion) -> Void
+    @Environment(\.voxtTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: VoxtSpacing.sp2) {
+            regionCard(.china, title: L("China Mainland"))
+            regionCard(.international, title: L("International"))
+        }
+        .accessibilityIdentifier(accessibilityPrefix)
+    }
+
+    @ViewBuilder
+    private func regionCard(_ region: AIProviderRegion, title: String) -> some View {
+        let isSelected = selection == region
+        let host = AIProviderRegion.endpoints(for: providerID, region: region)?.hostLabel ?? ""
+        Button {
+            VoxtHaptics.selection()
+            selection = region
+            onSelect(region)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(theme.colors.ink.color)
+                    }
+                }
+                if !host.isEmpty {
+                    Text(verbatim: host)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+            .background(
+                theme.colors.elevatedCard.color,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? theme.colors.ink.color : theme.colors.border.color,
+                        lineWidth: isSelected ? 1.5 : VoxtBorder.hairline
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(accessibilityPrefix).\(region.rawValue)")
+    }
+}
+
 struct AddProviderAccountSheet: View {
     @ObservedObject var model: AppModel
     var preselectedEntry: AIProviderEntry? = nil
@@ -1850,7 +1932,7 @@ struct AddProviderAccountSheet: View {
     @State private var speechEndpoint = ""
     @State private var appID = ""
     @State private var modelID = ""
-    @State private var selectedRegion: AIProviderRegion = .defaultRegion()
+    @State private var selectedRegion: AIProviderRegion? = nil
     @State private var supportsLanguage = true
     @State private var supportsSpeech = false
     @State private var errorMessage: String?
@@ -1908,15 +1990,24 @@ struct AddProviderAccountSheet: View {
                             .foregroundStyle(theme.colors.textSecondary.color)
                     } else {
                         if supportsDualRegion {
-                            Picker(L("Region"), selection: $selectedRegion) {
-                                Text(L("China Mainland")).tag(AIProviderRegion.china)
-                                Text(L("International")).tag(AIProviderRegion.international)
+                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                Text(L("Select your account region"))
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                NeutralRegionSelector(
+                                    providerID: selectedProviderID,
+                                    selection: $selectedRegion,
+                                    accessibilityPrefix: "provider.add.region"
+                                ) { next in
+                                    applyRegionDefaults(providerID: selectedProviderID, region: next)
+                                }
+                                if selectedRegion == nil {
+                                    Text(L("Select your account region before saving."))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
                             }
-                            .pickerStyle(.segmented)
-                            .accessibilityIdentifier("provider.add.region")
-                            .onChange(of: selectedRegion) { _, next in
-                                applyRegionDefaults(providerID: selectedProviderID, region: next)
-                            }
+                            .padding(.vertical, 2)
                         }
                         if isCustom || selectedEntry?.keyOptional == true {
                             TextField(L("Base URL, https://…/v1"), text: $baseURL)
@@ -2099,21 +2190,18 @@ struct AddProviderAccountSheet: View {
                     selectedProviderID = preselectedEntry.id
                 }
                 if supportsDualRegion {
-                    selectedRegion = AIProviderRegion.defaultRegion()
-                    applyRegionDefaults(providerID: selectedProviderID, region: selectedRegion)
+                    selectedRegion = nil
+                    baseURL = ""
+                    speechEndpoint = ""
                 }
             }
             .onDisappear {
                 showAPIKey = false
             }
             .onChange(of: selectedProviderID) { _, next in
-                if AIProviderRegion.supportsDualRegion(providerID: next) {
-                    selectedRegion = AIProviderRegion.defaultRegion()
-                    applyRegionDefaults(providerID: next, region: selectedRegion)
-                } else {
-                    baseURL = ""
-                    speechEndpoint = ""
-                }
+                selectedRegion = nil
+                baseURL = ""
+                speechEndpoint = ""
             }
         }
     }
@@ -2127,6 +2215,7 @@ struct AddProviderAccountSheet: View {
 
     private var canSubmit: Bool {
         if isCodex { return true }
+        if supportsDualRegion && selectedRegion == nil { return false }
         if isCustom {
             let hasURL = !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

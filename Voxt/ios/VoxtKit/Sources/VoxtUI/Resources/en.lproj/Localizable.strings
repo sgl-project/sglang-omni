@@ -790,7 +790,6 @@
 "Refresh summary" = "Refresh summary";
 "Regenerate" = "Regenerate";
 "Regenerate summary" = "Regenerate summary";
-"Region" = "Region";
 "Remote speech service" = "Remote speech service";
 "Remove On-Device ANE?" = "Remove On-Device ANE?";
 "Remove provider" = "Remove provider";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "No language model configured for summaries.";
 "No language model is configured." = "No language model is configured.";
 "Unsupported language model auth: %@" = "Unsupported language model auth: %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "Select a configured speech model before recording, or switch to Apple Speech.";
+"Select a configured language model before recording, or turn off cleanup." = "Select a configured language model before recording, or turn off cleanup.";
+"No speech models are enabled for this provider yet." = "No speech models are enabled for this provider yet.";
+"No language models are enabled for this provider yet." = "No language models are enabled for this provider yet.";
+"Select your account region" = "Select your account region";
+"Select your account region before saving." = "Select your account region before saving.";
+"Select provider" = "Select provider";
+"Select a provider first" = "Select a provider first";

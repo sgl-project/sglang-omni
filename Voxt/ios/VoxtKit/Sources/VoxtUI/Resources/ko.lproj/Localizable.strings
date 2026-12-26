@@ -790,7 +790,6 @@
 "Refresh summary" = "요약 새로고침";
 "Regenerate" = "다시 생성";
 "Regenerate summary" = "요약 다시 생성";
-"Region" = "리전";
 "Remote speech service" = "원격 음성 인식 서비스";
 "Remove On-Device ANE?" = "기기 내 ANE를 제거할까요?";
 "Remove provider" = "제공자 제거";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "요약용 언어 모델이 설정되지 않았습니다.";
 "No language model is configured." = "언어 모델이 설정되지 않았습니다.";
 "Unsupported language model auth: %@" = "지원되지 않는 언어 모델 인증 방식: %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "녹음 전에 설정된 음성 인식 모델을 선택하거나 Apple Speech로 전환하세요.";
+"Select a configured language model before recording, or turn off cleanup." = "녹음 전에 설정된 언어 모델을 선택하거나 정리를 끄세요.";
+"No speech models are enabled for this provider yet." = "이 제공자에 활성화된 음성 인식 모델이 아직 없습니다.";
+"No language models are enabled for this provider yet." = "이 제공자에 활성화된 언어 모델이 아직 없습니다.";
+"Select your account region" = "계정 지역 선택";
+"Select your account region before saving." = "저장 전에 계정 지역을 선택하세요.";
+"Select provider" = "제공자 선택";
+"Select a provider first" = "먼저 제공자를 선택하세요";

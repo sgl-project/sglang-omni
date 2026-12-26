@@ -790,7 +790,6 @@
 "Refresh summary" = "要約を更新";
 "Regenerate" = "再生成";
 "Regenerate summary" = "要約を再生成";
-"Region" = "リージョン";
 "Remote speech service" = "リモート音声認識サービス";
 "Remove On-Device ANE?" = "デバイス内 ANE を削除しますか？";
 "Remove provider" = "プロバイダーを削除";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "要約用の言語モデルが設定されていません。";
 "No language model is configured." = "言語モデルが設定されていません。";
 "Unsupported language model auth: %@" = "未対応の言語モデル認証方式: %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "録音前に設定済みの音声認識モデルを選択するか、Apple Speech に切り替えてください。";
+"Select a configured language model before recording, or turn off cleanup." = "録音前に設定済みの言語モデルを選択するか、整形をオフにしてください。";
+"No speech models are enabled for this provider yet." = "このプロバイダではまだ音声認識モデルが有効になっていません。";
+"No language models are enabled for this provider yet." = "このプロバイダではまだ言語モデルが有効になっていません。";
+"Select your account region" = "アカウントのリージョンを選択";
+"Select your account region before saving." = "保存前にアカウントのリージョンを選択してください。";
+"Select provider" = "プロバイダを選択";
+"Select a provider first" = "先にプロバイダを選択してください";

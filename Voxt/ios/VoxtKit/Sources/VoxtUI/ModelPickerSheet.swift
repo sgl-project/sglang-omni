@@ -457,6 +457,7 @@ struct ActiveSpeechPickerSheet: View {
     var onSelectInheritDefault: (() -> Void)? = nil
     var onSelect: ((SpeechModelSelection) -> Void)? = nil
     var selectedSelection: SpeechModelSelection? = nil
+    var headerNotice: String? = nil
 
     private static let appleSpeechSectionID = "__apple_speech__"
     private static let localANESectionID = "__local_ane__"
@@ -533,13 +534,20 @@ struct ActiveSpeechPickerSheet: View {
     }
 
     private var activeModelID: String {
-        let raw = model.settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? (model.speechPreset?.defaultModel ?? "") : raw
+        model.settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
         NavigationStack {
             List {
+                if let notice = headerNotice, !notice.isEmpty, query.isEmpty {
+                    Section {
+                        VoxtNotice(tone: .neutral, message: notice)
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+
                 Section {
                     HStack(spacing: VoxtSpacing.sp2) {
                         Image(systemName: "magnifyingglass")
@@ -741,7 +749,7 @@ struct ActiveSpeechPickerSheet: View {
                                                 size: 22,
                                                 cornerRadius: 5
                                             )
-                                            Text(verbatim: "\(model.accountDisplayName(account)) (\(max(visibleModels.count, 1)))")
+                                            Text(verbatim: "\(model.accountDisplayName(account)) (\(visibleModels.count))")
                                                 .font(.system(size: 13.5, weight: .semibold))
                                                 .foregroundStyle(theme.colors.textPrimary.color)
                                             Spacer()
@@ -757,7 +765,33 @@ struct ActiveSpeechPickerSheet: View {
 
                                 if !isCollapsed {
                                     if visibleModels.isEmpty {
-                                        remoteSpeechRow(account: account, slotID: slotID, modelID: "")
+                                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                            Text(L("No speech models are enabled for this provider yet."))
+                                                .voxtText(.footnote)
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                            NavigationLink {
+                                                ProviderModelCatalogView(model: model, accountID: account.id)
+                                            } label: {
+                                                HStack {
+                                                    Text(L("Manage models"))
+                                                        .font(.system(size: 13.5, weight: .semibold))
+                                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                                    Spacer()
+                                                    Image(systemName: "arrow.right")
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                                }
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 9)
+                                                .background(theme.colors.elevatedCard.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.vertical, 4)
                                     } else {
                                         let showAll = !query.isEmpty || expandedAllAccountIDs.contains(account.id) || visibleModels.count <= 6
                                         let slice = showAll ? visibleModels : Array(visibleModels.prefix(5))
@@ -1106,6 +1140,7 @@ struct ActiveLanguagePickerSheet: View {
     var onSelectInheritDefault: (() -> Void)? = nil
     var onSelect: ((LanguageModelSelection) -> Void)? = nil
     var selectedSelection: LanguageModelSelection? = nil
+    var headerNotice: String? = nil
 
     @State private var search = ""
     @State private var collapsedAccountIDs: Set<String> = []
@@ -1134,13 +1169,20 @@ struct ActiveLanguagePickerSheet: View {
     }
 
     private var activeModelID: String {
-        let raw = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? (model.preset?.defaultModel ?? "") : raw
+        model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
         NavigationStack {
             List {
+                if let notice = headerNotice, !notice.isEmpty, query.isEmpty {
+                    Section {
+                        VoxtNotice(tone: .neutral, message: notice)
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+
                 Section {
                     HStack(spacing: VoxtSpacing.sp2) {
                         Image(systemName: "magnifyingglass")
@@ -1363,7 +1405,7 @@ struct ActiveLanguagePickerSheet: View {
                                                     size: 22,
                                                     cornerRadius: 5
                                                 )
-                                                Text(verbatim: "\(model.accountDisplayName(account)) (\(max(visibleModels.count, 1)))")
+                                                Text(verbatim: "\(model.accountDisplayName(account)) (\(visibleModels.count))")
                                                     .font(.system(size: 13.5, weight: .semibold))
                                                     .foregroundStyle(theme.colors.textPrimary.color)
                                                 Spacer()
@@ -1379,7 +1421,33 @@ struct ActiveLanguagePickerSheet: View {
 
                                     if !isCollapsed {
                                         if visibleModels.isEmpty {
-                                            remoteLanguageRow(account: account, slotID: slotID, modelID: "")
+                                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                                Text(L("No language models are enabled for this provider yet."))
+                                                    .voxtText(.footnote)
+                                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                                NavigationLink {
+                                                    ProviderModelCatalogView(model: model, accountID: account.id)
+                                                } label: {
+                                                    HStack {
+                                                        Text(L("Manage models"))
+                                                            .font(.system(size: 13.5, weight: .semibold))
+                                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                                        Spacer()
+                                                        Image(systemName: "arrow.right")
+                                                            .font(.system(size: 12, weight: .semibold))
+                                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                                    }
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 9)
+                                                    .background(theme.colors.elevatedCard.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                            .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                                    )
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.vertical, 4)
                                         } else {
                                             let showAll = !query.isEmpty || expandedAllAccountIDs.contains(account.id) || visibleModels.count <= 6
                                             let slice = showAll ? visibleModels : Array(visibleModels.prefix(5))

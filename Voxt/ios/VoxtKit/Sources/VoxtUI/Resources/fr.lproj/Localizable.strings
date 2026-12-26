@@ -790,7 +790,6 @@
 "Refresh summary" = "Actualiser le résumé";
 "Regenerate" = "Régénérer";
 "Regenerate summary" = "Régénérer le résumé";
-"Region" = "Région";
 "Remote speech service" = "Service vocal distant";
 "Remove On-Device ANE?" = "Supprimer ANE local ?";
 "Remove provider" = "Supprimer le fournisseur";
@@ -1211,3 +1210,11 @@
 "No language model configured for summaries." = "Aucun modèle de langage configuré pour les résumés.";
 "No language model is configured." = "Aucun modèle de langage n’est configuré.";
 "Unsupported language model auth: %@" = "Authentification de modèle de langage non prise en charge : %@";
+"Select a configured speech model before recording, or switch to Apple Speech." = "Choisissez un modèle vocal configuré avant d’enregistrer, ou passez à Apple Speech.";
+"Select a configured language model before recording, or turn off cleanup." = "Choisissez un modèle de langage configuré avant d’enregistrer, ou désactivez la mise en forme.";
+"No speech models are enabled for this provider yet." = "Aucun modèle vocal n’est encore activé pour ce fournisseur.";
+"No language models are enabled for this provider yet." = "Aucun modèle de langage n’est encore activé pour ce fournisseur.";
+"Select your account region" = "Sélectionnez la région de votre compte";
+"Select your account region before saving." = "Sélectionnez la région de votre compte avant d’enregistrer.";
+"Select provider" = "Sélectionner un fournisseur";
+"Select a provider first" = "Sélectionnez d’abord un fournisseur";
