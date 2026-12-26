@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
@@ -839,6 +839,8 @@ class BrowserActions:
                 await select.press("Escape")
             else:
                 pass
+            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
+            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
@@ -866,16 +868,30 @@ class BrowserActions:
                     None,
                 )
             if match is None:
+                if picker_open:
+                    await select.evaluate(close_picker)
+                else:
+                    pass
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )
             if greyed[1 + labels.index(match)]:
+                if picker_open:
+                    await select.evaluate(close_picker)
+                else:
+                    pass
                 raise PlaywrightError(
                     f"the option {match!r} is greyed out; something else may have to be turned on or chosen first"
                 )
             else:
                 pass
             await select.select_option(label=match, timeout=5000)
+            if picker_open:
+                # The option can open another page, and then there is no picker left to close.
+                with suppress(PlaywrightError):
+                    await select.evaluate(close_picker)
+            else:
+                pass
         elif kind == "scroll":
             if "x" in action:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
