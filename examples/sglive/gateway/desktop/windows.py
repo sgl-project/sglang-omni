@@ -9,6 +9,7 @@ import os
 import time
 from collections.abc import Callable
 from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
 import comtypes
@@ -17,7 +18,7 @@ from gateway.desktop.system_prompts import (
     windows_system_asks,
 )
 from gateway.desktop.windows_volume import set_muted, set_volume
-from gateway.executor.actions import split_shortcut
+from gateway.executor.actions import RISKY, presses_focused, split_shortcut
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
@@ -900,6 +901,44 @@ def taskbar_owns_point(taskbar: int, point: tuple[int, int]) -> bool:
     return bool(hit_window and user32.GetAncestor(hit_window, GA_ROOT) == taskbar)
 
 
+@dataclass(frozen=True)
+class WindowsHit:
+    runtime_id: tuple[int, ...]
+    chain: tuple[tuple[int, ...], ...]
+    disabled: bool = False
+    is_page: bool = False
+
+
+def _on_grid(x: object, y: object) -> bool:
+    return (
+        isinstance(x, (int, float))
+        and isinstance(y, (int, float))
+        and 0 <= x <= 1000
+        and 0 <= y <= 1000
+    )
+
+
+def _hit_entry(info: dict | None) -> tuple[WindowsHit, str] | None:
+    if info is None:
+        return None
+    labels = tuple(info.get("labels") or ())
+    risky = (text for text in labels if RISKY.search(text))
+    label = next(risky, labels[0] if labels else "")
+    runtime_id = tuple(info.get("runtime_id") or ())
+    chain = tuple(tuple(item) for item in (info.get("chain") or ()) if item)
+    if runtime_id and runtime_id not in chain:
+        chain = (runtime_id, *chain)
+    return (
+        WindowsHit(
+            runtime_id=runtime_id,
+            chain=chain,
+            disabled=bool(info.get("disabled")),
+            is_page=bool(info.get("is_page")),
+        ),
+        label,
+    )
+
+
 class DesktopPage:
     url = "desktop://windows"
 
@@ -1016,6 +1055,88 @@ class DesktopPage:
             )
         except Exception:
             return ""
+
+    def screen_point(self, x: float, y: float) -> tuple[int, int]:
+        width, height = self.mouse.size
+        px = max(0, min(width - 1, int(x / 1000 * width)))
+        py = max(0, min(height - 1, int(y / 1000 * height)))
+        return px, py
+
+    async def _hit_point(self, x: object, y: object) -> tuple[WindowsHit, str] | None:
+        if not _on_grid(x, y):
+            return None
+        width, height = self.mouse.size
+        if width <= 0 or height <= 0:
+            return None
+        from gateway.desktop import uia
+
+        px, py = self.screen_point(x, y)
+        try:
+            info = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.hit_point, px, py
+            )
+        except (comtypes.COMError, OSError):
+            return None
+        return _hit_entry(info)
+
+    async def _hit_focused(self) -> tuple[WindowsHit, str] | None:
+        from gateway.desktop import uia
+
+        try:
+            info = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.hit_focused
+            )
+        except (comtypes.COMError, OSError):
+            return None
+        return _hit_entry(info)
+
+    async def action_hits(
+        self, target: int, action: dict
+    ) -> tuple[tuple[WindowsHit, str] | None, ...]:
+        """Inspect the Windows UIA controls an action will press before confirmation or dispatch."""
+        kind = action["action"]
+        if kind in ("click", "double_click"):
+            return (await self._hit_point(action.get("x"), action.get("y")),)
+        if kind == "drag":
+            start = await self._hit_point(action.get("x"), action.get("y"))
+            end = await self._hit_point(action.get("to_x"), action.get("to_y"))
+            return (start, end)
+        if presses_focused(action):
+            return (await self._hit_focused(),)
+        return ()
+
+    @staticmethod
+    def same_hits(target: int, before: tuple, after: tuple) -> bool:
+        """Whether the Windows controls hit after confirmation still match those approved."""
+        if before == after:
+            return True
+        if len(before) != len(after):
+            return False
+
+        def is_same(first, second) -> bool:
+            if first == second:
+                return True
+            if not (first and second):
+                return False
+            first_hit, first_label = first
+            second_hit, second_label = second
+            if first_hit.is_page or second_hit.is_page:
+                return False
+            if RISKY.search(second_label) and not RISKY.search(first_label):
+                return False
+            first_ids = set(first_hit.chain)
+            if first_hit.runtime_id:
+                first_ids.add(first_hit.runtime_id)
+            second_ids = set(second_hit.chain)
+            if second_hit.runtime_id:
+                second_ids.add(second_hit.runtime_id)
+            if first_ids and second_ids and not first_ids.isdisjoint(second_ids):
+                return first_label == second_label or not (
+                    first_label and second_label and RISKY.search(second_label)
+                )
+            return False
+
+        return all(is_same(a, b) for a, b in zip(before, after, strict=True))
 
     def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
         self.leave_system_prompts()
