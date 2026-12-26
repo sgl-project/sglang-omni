@@ -14,7 +14,11 @@ from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstrea
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.models.nemotron_voicechat import engine_builder
+from sglang_omni.models.nemotron_voicechat import duplex_config, engine_builder
+from sglang_omni.models.nemotron_voicechat.config import NemotronVoiceChatPipelineConfig
+from sglang_omni.models.nemotron_voicechat.duplex_config import (
+    NemotronVoiceChatDuplexPipelineConfig,
+)
 from sglang_omni.models.nemotron_voicechat.duplex_stages import (
     TalkerBuilder,
     ThinkerBuilder,
@@ -26,6 +30,10 @@ from sglang_omni.models.nemotron_voicechat.engine_builder import (
 )
 from sglang_omni.models.nemotron_voicechat.talker import HeadRMSNorm
 from sglang_omni.models.nemotron_voicechat.thinker import NemotronVoiceChatForCausalLM
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -222,6 +230,35 @@ def test_function_head_reads_amx_packed_weights() -> None:
 
 
 @pytest.mark.parametrize(
+    ("is_cpu", "written_tokens", "kv_cache_bytes", "expected"),
+    [
+        (True, None, None, 3 * duplex_config.CONTEXT_LENGTH),
+        (True, 4096, None, 4096),
+        (True, None, 2 * 1024**3, None),
+        (False, None, None, None),
+    ],
+)
+def test_cpu_kv_pool_holds_one_context_per_running_request(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    written_tokens: int | None,
+    kv_cache_bytes: int | None,
+    expected: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: is_cpu)
+    overrides: dict[str, object] = {
+        "max_running_requests": 3,
+        "max_total_tokens": written_tokens,
+    }
+
+    with stage_kv_cache_budget("talker", kv_cache_bytes):
+        NemotronVoiceChatTalkerEngineBuilder().adjust_overrides(overrides)
+        consume_stage_kv_cache_bytes()
+
+    assert overrides["max_total_tokens"] == expected
+
+
+@pytest.mark.parametrize(
     ("builder", "expected"),
     [
         (NemotronVoiceChatEngineBuilder(), None),
@@ -252,3 +289,19 @@ def test_cpu_engine_refuses_what_its_kernels_cannot_run(
         NemotronVoiceChatEngineBuilder().validate_before_infrastructure(
             ServerArgs(model_path="unused", dtype=dtype)
         )
+
+
+@pytest.mark.parametrize(
+    "config_class",
+    [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
+)
+def test_cpu_engines_take_no_gpu_share(
+    config_class: (
+        type[NemotronVoiceChatPipelineConfig]
+        | type[NemotronVoiceChatDuplexPipelineConfig]
+    ),
+) -> None:
+    config = config_class(model_path="unused")
+    engines = [config.stage_named(name).engine for name in ("thinker", "talker")]
+
+    assert [engine.mem_fraction_static for engine in engines] == [None, None]

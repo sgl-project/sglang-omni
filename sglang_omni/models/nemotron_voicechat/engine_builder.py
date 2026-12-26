@@ -49,6 +49,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -139,6 +140,18 @@ class VoiceChatEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "trust_remote_code": False,
         }
         return defaults
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         if not current_platform.is_cpu():

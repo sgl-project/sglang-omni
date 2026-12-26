@@ -14,11 +14,14 @@ from sglang_omni.models.nemotron_voicechat.duplex_config import (
     NemotronVoiceChatDuplexPipelineConfig,
     NemotronVoiceChatToolPipelineConfig,
 )
+from sglang_omni.platforms import current_platform
 
 # The ckpt is all saved in float32.
 MODEL_DTYPE = "float32"
 PREPROCESSING_MAX_CONCURRENCY = 4
 CODE2WAV_MAX_BATCH_SIZE = 16
+# On CPU the engine's token cap sizes the KV pool; a GPU share of host memory leaves the NUMA budget no headroom.
+TALKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.35
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.nemotron_voicechat.stages"
 
@@ -78,7 +81,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
             # talker's own layers cast themselves back to float32.
             factory=FactoryArgs(dtype="bfloat16"),
             gpu=0,
-            engine=EngineArgs(mem_fraction_static=0.35),
+            engine=EngineArgs(mem_fraction_static=TALKER_MEMORY_FRACTION),
             wait_for=["perception"],
             merge_fn="sglang_omni.models.nemotron_voicechat.request_builders.merge_for_talker",
             can_accept_stream_before_payload=True,

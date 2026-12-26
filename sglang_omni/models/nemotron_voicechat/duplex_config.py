@@ -24,6 +24,7 @@ from sglang_omni.config.tools import (
     tool_implementations,
 )
 from sglang_omni.models.nemotron_voicechat.payload_types import VOICECHAT_FORMAT
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import TOOL_CALL, TOOL_RESPONSE
 
@@ -33,8 +34,9 @@ TOOL_STAGE = "tool"
 VOICECHAT_NODE = "voicechat"
 DEFAULT_MAX_SESSIONS = 1
 CONTEXT_LENGTH = 6144
-THINKER_MEMORY_FRACTION = 0.40
-TALKER_MEMORY_FRACTION = 0.25
+# On CPU the token caps size the KV pools; a GPU share of host memory leaves the NUMA budget no headroom.
+THINKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.40
+TALKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.25
 
 
 def stages() -> list[StageConfig]:
