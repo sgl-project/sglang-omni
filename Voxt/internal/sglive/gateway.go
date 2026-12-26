@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -54,10 +55,14 @@ type RequestShape struct {
 }
 
 // FindGateway finds the gateway in the app's resources, where
-// scripts/build-sglive.sh puts it.
+// scripts/build-sglive.sh and build-sglive-windows.sh put it.
 func FindGateway(resources string) (Gateway, bool) {
-	for _, dir := range []string{"sglive", filepath.Join("darwin-arm64", "sglive")} {
-		program := filepath.Join(resources, dir, "bin", "python3.12")
+	python := filepath.Join("bin", "python3.12")
+	if runtime.GOOS == "windows" {
+		python = "python.exe"
+	}
+	for _, dir := range []string{"sglive", filepath.Join(runtime.GOOS+"-"+runtime.GOARCH, "sglive")} {
+		program := filepath.Join(resources, dir, python)
 		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
 			return Gateway{Program: program}, true
 		}
@@ -69,12 +74,13 @@ func FindGateway(resources string) (Gateway, bool) {
 // to reach the network: it can hold keys.
 func (g Gateway) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, g.Program, append([]string{"-I", "-B", "-m", "gateway"}, args...)...)
-	needed := []string{"HOME", "USER", "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+	needed := append([]string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, systemVariables...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return !slices.Contains(needed, strings.ToUpper(name))
 	})
-	cmd.Env = append(cmd.Env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+	cmd.Env = append(cmd.Env, "PATH="+systemPath())
+	cmd.SysProcAttr = noConsole
 	cmd.WaitDelay = time.Second // a child of the gateway can hold its output open
 	return cmd
 }
