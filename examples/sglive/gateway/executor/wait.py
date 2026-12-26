@@ -48,6 +48,7 @@ class WaitPace:
     action_effect_sample: ScreenSample | None = None
     effect_needs_spatial_change: bool = False
     progress_credit: bool = False
+    late_wake_used: bool = False
     last_wake_change: VisualChange | None = None
     observed_at: float | None = None
 
@@ -101,6 +102,7 @@ class WaitPace:
         self.saved_wait_s = 0.0
         self.pressure = 0
         self.progress_credit = True
+        self.late_wake_used = False
         self._clear_action()
 
     def _observe_action_effect(self, sample: ScreenSample) -> None:
@@ -212,7 +214,6 @@ class WaitPace:
         protect_decision_budget = (
             FINAL_DECISION_RESERVE <= self.remaining_steps <= FINAL_DECISION_RESERVE + 1
             and self.episode_saved_wait_s > hard_limit_s
-            and pending_effect
             and self.action_surface is not None
             and self.action_surface == self.surface
             and not self.progress_credit
@@ -220,20 +221,21 @@ class WaitPace:
         )
         if protect_decision_budget:
             deadline += WAIT_TIMEOUT_S
+        probe_while_pending = pending_effect or protect_decision_budget
         first_delay_s = WAIT_FIRST_WAKE_S * 2 ** (
-            0 if pending_effect else self.pressure
+            0 if probe_while_pending else self.pressure
         )
         regular_first_poll = entered + first_delay_s
         next_poll = (
             regular_first_poll
-            if can_probe and (pending_effect or self.pressure < MAX_WAIT_PRESSURE)
+            if can_probe and (probe_while_pending or self.pressure < MAX_WAIT_PRESSURE)
             else deadline
         )
         # A weak wake does not establish that strong progress is slow.
         fast_probe_pending = (
             can_probe
             and post_action_surface is None
-            and not pending_effect
+            and not probe_while_pending
             and self.pressure == 1
             and previous_wake_change is VisualChange.WEAK
         )
@@ -262,6 +264,7 @@ class WaitPace:
             pass
         released = None
         used_progress_credit = False
+        observed_late_effect = False
         while True:
             await sleep(max(0, min(next_poll, deadline) - monotonic()))
             remaining = deadline - monotonic()
@@ -324,7 +327,7 @@ class WaitPace:
                         or spatial_visual_change(evidence, sample)
                     )
                 )
-                confirms_first_late_progress = (
+                first_late_observation = (
                     post_action_surface is None
                     and self.action_surface is not None
                     and self.action_surface == self.surface
@@ -342,9 +345,12 @@ class WaitPace:
                         or spatial_visual_change(baseline, sample)
                     )
                 )
-                confirms_progress = (
-                    confirms_existing_progress or confirms_first_late_progress
-                )
+                if first_late_observation:
+                    self.action_effect_sample = sample
+                    self.effect_needs_spatial_change = True
+                    observed_late_effect = True
+                else:
+                    pass
             now = monotonic()
             if accelerated_probe and now + CREDIT_TOLERANCE_S < first_poll:
                 next_poll = first_poll
@@ -369,7 +375,7 @@ class WaitPace:
                 strong_only and change is VisualChange.WEAK
             ):
                 continue
-            elif confirms_progress:
+            elif confirms_existing_progress:
                 self._start_episode()
             else:
                 pass
@@ -392,11 +398,25 @@ class WaitPace:
             )
             if protect_decision_budget and not use_progress_credit:
                 release_at = max(release_at, deadline)
-            if use_progress_credit or (
-                now + CREDIT_TOLERANCE_S >= release_at
-                and (
-                    not coalesce_weak
-                    or probe_started + CREDIT_TOLERANCE_S >= weak_not_before
+            projected_episode_debt = max(
+                0.0, self.episode_saved_wait_s + WAIT_TIMEOUT_S - (now - entered)
+            )
+            use_late_wake = (
+                first_late_observation
+                and not self.late_wake_used
+                and not use_progress_credit
+                and now + CREDIT_TOLERANCE_S < release_at
+                and projected_episode_debt <= MAX_SAVED_WAIT_S + CREDIT_TOLERANCE_S
+            )
+            if (
+                use_progress_credit
+                or use_late_wake
+                or (
+                    now + CREDIT_TOLERANCE_S >= release_at
+                    and (
+                        not coalesce_weak
+                        or probe_started + CREDIT_TOLERANCE_S >= weak_not_before
+                    )
                 )
             ):
                 if now < ordinary_deadline:
@@ -406,6 +426,10 @@ class WaitPace:
                 released = sample
                 self.last_wake_change = change
                 used_progress_credit = use_progress_credit
+                if use_late_wake:
+                    self.late_wake_used = True
+                else:
+                    pass
                 break
             elif not strong_only:
                 next_poll = min(next_poll, max(now, release_at))
@@ -420,7 +444,11 @@ class WaitPace:
             0.0, self.episode_saved_wait_s + episode_delta_s
         )
         self.progress_credit = False
-        if self.last_wake_change is VisualChange.WEAK:
+        if self.last_wake_change is VisualChange.WEAK or (
+            released is not None
+            and observed_late_effect
+            and self.action_effect_sample is not None
+        ):
             self.action_pending = False
         else:
             self._clear_action()
