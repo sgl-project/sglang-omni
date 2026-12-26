@@ -617,6 +617,53 @@ def test_spec_stage_stop_retains_communication_until_inflight_work_drains(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("is_stream_metadata", [False, True])
+def test_tensor_paths_preserve_literal_keys(is_stream_metadata: bool) -> None:
+    """Literal keys that look like nested paths must keep their own tensors."""
+
+    async def run() -> None:
+        relay = FakeRelay()
+        tensor_fields = {
+            "features.audio": torch.tensor([1]),
+            "features": {"audio": torch.tensor([2])},
+            "codes[0]": torch.tensor([3]),
+            "codes": [torch.tensor([4])],
+            "": {"hidden": torch.tensor([5])},
+            "hidden": torch.tensor([6]),
+            "[key:0]": torch.tensor([7]),
+            "layers": {1: torch.tensor([8]), "1": torch.tensor([9])},
+        }
+        if is_stream_metadata:
+            data_reference, operations = await stage_io.write_stream_chunk(
+                relay,
+                request_id="req-1",
+                data=torch.tensor([0]),
+                target_stage="talker",
+                from_stage="thinker",
+                chunk_id=0,
+                metadata=tensor_fields,
+                transport=TransportKind.SHM,
+            )
+            for operation in operations:
+                await operation.wait_for_completion()
+            _, metadata = await stage_io.read_stream_chunk(
+                relay, DataRef.from_dict(data_reference.to_dict())
+            )
+            assert tensor_equal(metadata, tensor_fields)
+        else:
+            payload = make_stage_payload(data=tensor_fields)
+            data_reference, operation = await stage_io.write_payload(
+                relay, payload.request_id, payload, transport=TransportKind.SHM
+            )
+            await operation.wait_for_completion()
+            restored = await stage_io.read_payload(
+                relay, payload.request_id, DataRef.from_dict(data_reference.to_dict())
+            )
+            assert tensor_equal(restored.data, tensor_fields)
+
+    asyncio.run(run())
+
+
 def test_relay_payload_and_cross_gpu_stream_contracts() -> None:
     """Preserves tensor payload round-trips and stream control-before-wait ordering."""
 
@@ -1581,6 +1628,18 @@ def test_stage_receives_same_gpu_direct_cuda_ipc_payload(monkeypatch) -> None:
         assert control_plane.sent_to_stage == []
 
     asyncio.run(run())
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_tensor_paths_preserve_literal_keys() -> None:
+    """Direct IPC must distinguish a literal dotted key from a nested tensor."""
+    tensor_fields = {
+        "features.audio": torch.tensor([1], device="cuda:0"),
+        "features": {"audio": torch.tensor([2], device="cuda:0")},
+    }
+    header, tensors = stage_io.extract_cuda_tensors(tensor_fields)
+    assert tensor_equal(stage_io.restore_tensors(header, tensors), tensor_fields)
 
 
 @pytest.mark.accelerator

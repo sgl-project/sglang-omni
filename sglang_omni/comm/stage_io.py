@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import pickle
+from collections.abc import Hashable
 from dataclasses import dataclass, fields, is_dataclass
 from multiprocessing.reduction import ForkingPickler
 from typing import Protocol, overload
@@ -75,6 +76,21 @@ def relay_device(relay: Relay) -> str:
     return device
 
 
+def tensor_mapping_path(
+    parent_path: str, mapping_key: Hashable, entry_index: int
+) -> str:
+    """Reserve a separate path component for keys that could mimic nesting or indexing."""
+    if (
+        isinstance(mapping_key, str)
+        and mapping_key
+        and "." not in mapping_key
+        and "[" not in mapping_key
+    ):
+        return f"{parent_path}.{mapping_key}" if parent_path else mapping_key
+    else:
+        return f"{parent_path}[key:{entry_index}]"
+
+
 @overload
 def extract_tensors(
     obj: dict[str, object], path: str = ""
@@ -101,8 +117,8 @@ def extract_tensors(
         pass
     if isinstance(obj, dict):
         out, tensors = {}, {}
-        for key, value in obj.items():
-            child_path = f"{path}.{key}" if path else key
+        for entry_index, (key, value) in enumerate(obj.items()):
+            child_path = tensor_mapping_path(path, key, entry_index)
             out[key], child_tensors = extract_tensors(value, child_path)
             tensors.update(child_tensors)
         return out, tensors
@@ -142,8 +158,8 @@ def extract_cuda_tensors(
         pass
     if isinstance(obj, dict):
         out, tensors = {}, {}
-        for key, value in obj.items():
-            child_path = f"{path}.{key}" if path else key
+        for entry_index, (key, value) in enumerate(obj.items()):
+            child_path = tensor_mapping_path(path, key, entry_index)
             out[key], child_tensors = extract_cuda_tensors(value, child_path)
             tensors.update(child_tensors)
         return out, tensors
