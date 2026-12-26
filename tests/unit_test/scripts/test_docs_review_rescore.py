@@ -1911,3 +1911,62 @@ def test_a_question_file_with_only_a_note_or_a_name_is_kept(
         f"--output-directory, or move it out of {out} first\n"
     )
     assert files_in(out) == before
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param(FLAG_DEFECT, id="label deleted"),
+        pytest.param(
+            [*FLAG_DEFECT, FLAG_OLD.model_copy(update={"kind": "skip"})],
+            id="label now skip",
+        ),
+        pytest.param(
+            [
+                *FLAG_DEFECT,
+                flag_label("flag-new", note=OTHER_NOTE, replaces=["flag-old"]),
+            ],
+            id="label replaced",
+        ),
+    ],
+)
+def test_a_rescore_of_a_rescore_keeps_every_verdict_on_a_stale_decision(
+    tmp_path: Path, now: list[ReplayDefect]
+) -> None:
+    """Every kind of saved verdict on a finding whose person's decision went stale stays on record and set aside through a rescore of a rescore, which scores as the first rescore does: the person's stale decision never lets the verdict score again."""
+    case = make_case("a" * 40, "b" * 40, defects=AT_DECISION)
+    relabeled = case.model_copy(update={"labeled_defects": now})
+    for name, verdict in VERDICTS.items():
+        run = synthetic_run(tmp_path / name / "run", case, {FLAG_KEY: verdict})
+        once, twice = tmp_path / name / "once", tmp_path / name / "twice"
+        for source, out in ((run, once), (once, twice)):
+            rescore_run(
+                [relabeled],
+                source,
+                out,
+                THRESHOLDS,
+                scoring=EVIDENCE_V2,
+                decisions=decide(case, "flag-old"),
+            )
+
+        for file in ("evaluation.json", "cases.json", "matches.json", "undecided.json"):
+            assert (twice / file).read_bytes() == (once / file).read_bytes(), (
+                name,
+                file,
+            )
+        coverage = [read_json(out / "coverage.json") for out in (once, twice)]
+        for entry in coverage:
+            assert isinstance(entry, dict)
+            entry.pop("rescored_from")
+        assert coverage[0] == coverage[1], name
+        rows = read_json(twice / "cases.json")
+        evaluation = read_json(twice / "evaluation.json")
+        assert isinstance(rows, list) and isinstance(evaluation, dict)
+        assert rows[0]["judgements"] == {FLAG_KEY: verdict}, name
+        assert figures(evaluation["judged"]["total"]) == figures(
+            evaluation["total"]
+        ), name
+        assert [
+            (e["finding_id"], e["reason_code"])
+            for e in coverage[1]["stale_judgements"]  # type: ignore[index]
+        ] == [(FLAG_KEY, "suspended_by_decision")], name
