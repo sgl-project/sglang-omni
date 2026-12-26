@@ -17,10 +17,13 @@ TOOL_WAIT_S = 90.0
 DIRECT_TOOLS = frozenset({"delegate"})
 MAX_CALLS_PER_ROUND = 2
 MAX_RESULT_CHARACTERS = 1500
-TOOL_CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.S)
-FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)</function>", re.S)
-PARAMETER = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>", re.S)
-OPEN_FUNCTION = re.compile(r"<function=([^>\s]+)>")
+TOOL_CALL_OPEN = "<tool_call>"
+TOOL_CALL_CLOSE = "</tool_call>"
+FUNCTION_OPEN_PREFIX = "<function="
+FUNCTION_CLOSE = "</function>"
+PARAMETER_OPEN_PREFIX = "<parameter="
+PARAMETER_CLOSE = "</parameter>"
+WHITESPACE_PATTERN = re.compile(r"\s")
 # Where instructions split into pieces: after a sentence or clause end
 INSTRUCTION_PIECE = re.compile(r"(?<=[。！？；;])|(?<=[.!?])(?=\s)")
 # A clause that claims a result, or says the assistant cannot look it up: held until the thought (and its calls) are complete
@@ -32,7 +35,7 @@ RESULT_CLAIM = re.compile(
     r"|real-time (data|information|access)",
     re.I,
 )
-TOOL_MARKUP = re.compile(r"<\s*/?\s*(tool_call|function\b|function=|parameter)")
+TOOL_MARKUP = re.compile(r"<(?:\s*/\s*|\s*)(tool_call|function\b|function=|parameter)")
 # The second half of a call split over two clauses: "(approve=True)"
 TOOL_ARGUMENTS = re.compile(r"^\s*\(\s*\w+\s*=")
 TOOL_CALLED = re.compile(r"\[\s*called\b")
@@ -124,20 +127,122 @@ def fit_value(value: object, schema: object) -> object:
         return value
 
 
+def find_open_tag(text: str, prefix: str, start: int = 0) -> tuple[str, int] | None:
+    """Find the first <prefix NAME> tag with non-empty, whitespace-free NAME in linear time."""
+    cursor = start
+    text_length = len(text)
+    prefix_length = len(prefix)
+    next_gt = -1
+    next_whitespace = -1
+    while cursor < text_length:
+        open_index = text.find(prefix, cursor)
+        if open_index == -1:
+            return None
+        else:
+            pass
+        name_start = open_index + prefix_length
+        if next_gt < name_start:
+            next_gt = text.find(">", name_start)
+            if next_gt == -1:
+                return None
+            else:
+                pass
+        else:
+            pass
+        if next_gt == name_start:
+            cursor = name_start + 1
+            continue
+        else:
+            pass
+        if next_whitespace < name_start:
+            whitespace_match = WHITESPACE_PATTERN.search(text, name_start, next_gt)
+            next_whitespace = (
+                whitespace_match.start() if whitespace_match is not None else next_gt
+            )
+        else:
+            pass
+        if next_whitespace < next_gt:
+            cursor = next_whitespace + 1
+        else:
+            return text[name_start:next_gt], next_gt + 1
+    return None
+
+
+def extract_tool_call_blocks(text: str) -> list[str]:
+    """Extract non-overlapping <tool_call>...</tool_call> payloads in linear time."""
+    blocks: list[str] = []
+    cursor = 0
+    open_length = len(TOOL_CALL_OPEN)
+    close_length = len(TOOL_CALL_CLOSE)
+    while True:
+        open_index = text.find(TOOL_CALL_OPEN, cursor)
+        if open_index == -1:
+            break
+        else:
+            pass
+        body_start = open_index + open_length
+        close_index = text.find(TOOL_CALL_CLOSE, body_start)
+        if close_index == -1:
+            break
+        else:
+            pass
+        blocks.append(text[body_start:close_index])
+        cursor = close_index + close_length
+    return blocks
+
+
+def parse_function_block(block: str) -> tuple[str, str] | None:
+    """Return (function_name, inner_body) for the first <function=...>...</function> in linear time."""
+    opened = find_open_tag(block, FUNCTION_OPEN_PREFIX)
+    if opened is None:
+        return None
+    else:
+        pass
+    name, body_start = opened
+    close_index = block.find(FUNCTION_CLOSE, body_start)
+    if close_index == -1:
+        return None
+    else:
+        return name, block[body_start:close_index]
+
+
+def extract_parameters(text: str) -> list[tuple[str, str]]:
+    """Extract non-overlapping <parameter=...>...</parameter> pairs in linear time."""
+    parameters: list[tuple[str, str]] = []
+    cursor = 0
+    close_length = len(PARAMETER_CLOSE)
+    while True:
+        opened = find_open_tag(text, PARAMETER_OPEN_PREFIX, cursor)
+        if opened is None:
+            break
+        else:
+            pass
+        key, value_start = opened
+        close_index = text.find(PARAMETER_CLOSE, value_start)
+        if close_index == -1:
+            break
+        else:
+            pass
+        parameters.append((key, text[value_start:close_index]))
+        cursor = close_index + close_length
+    return parameters
+
+
 def parse_calls(text: str) -> list[dict[str, object]]:
     """The tool calls in the thinker's text, in its XML form or as JSON inside <tool_call>."""
     calls: list[dict[str, object]] = []
-    for block in TOOL_CALL.findall(text):
-        match = FUNCTION.search(block)
-        if match is not None:
+    for block in extract_tool_call_blocks(text):
+        parsed_function = parse_function_block(block)
+        if parsed_function is not None:
+            function_name, function_body = parsed_function
             arguments: dict[str, object] = {}
-            for key, raw in PARAMETER.findall(match.group(2)):
+            for key, raw in extract_parameters(function_body):
                 raw = raw.strip()
                 try:
                     arguments[key] = json.loads(raw)
                 except ValueError:
                     arguments[key] = raw
-            calls.append({"name": match.group(1).strip(), "arguments": arguments})
+            calls.append({"name": function_name.strip(), "arguments": arguments})
             continue
         else:
             pass
@@ -227,13 +332,13 @@ def finished_call(text: str, tools: Sequence[Mapping[str, object]]) -> str | Non
         return None
     else:
         pass
-    match = OPEN_FUNCTION.search(body)
-    if match is None:
+    opened = find_open_tag(body, FUNCTION_OPEN_PREFIX)
+    if opened is None:
         return None
     else:
         pass
-    declared = declared_parameters(tools, match.group(1))
-    written = {key for key, _ in PARAMETER.findall(body)}
+    declared = declared_parameters(tools, opened[0])
+    written = {key for key, _ in extract_parameters(body)}
     if "</function>" in body:
         return text + "\n</tool_call>"
     elif declared and declared <= written:

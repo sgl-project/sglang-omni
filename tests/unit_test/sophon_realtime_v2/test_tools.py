@@ -2,6 +2,7 @@
 """Client tools and per-session engine options of a Sophon-Realtime v2 session."""
 
 import asyncio
+import time
 
 import numpy as np
 
@@ -10,6 +11,7 @@ from sglang_omni.models.sophon_realtime_v2.config import engine_options
 from sglang_omni.models.sophon_realtime_v2.reply import Reply, ReplyOptions, Voice
 from sglang_omni.models.sophon_realtime_v2.tools import (
     chat_tools,
+    finished_call,
     fit_arguments,
     parse_calls,
     tool_mark,
@@ -279,3 +281,37 @@ def test_any_tool_can_be_silent() -> None:
     # get_weather is a silent tool, not a direct one: nothing is said after the call and the thinker does not go on.
     assert texts == []
     assert len(brain.rounds_seen) == 1 and reply.thought.is_silent
+
+
+def test_tool_markup_parsers_handle_unclosed_and_spaced_tags_in_linear_time() -> None:
+    tools = chat_tools([WEATHER])
+    nested_call = (
+        "<tool_call><function=bad name><function=get_weather>"
+        "<parameter=city>Paris</parameter></function></tool_call>"
+    )
+    unclosed_calls = "<tool_call>" * 5000
+    unclosed_params = (
+        "<tool_call><function=get_weather>"
+        + "<parameter=city>" * 5000
+        + "</function></tool_call>"
+    )
+    unclosed_function = "<tool_call>" + "<function=get_weather" * 5000 + " >"
+    spaced_markup = "<" + " " * 20000 + "x"
+    max_elapsed_seconds = 0.5
+
+    parsed_nested = parse_calls(nested_call)
+    start_seconds = time.perf_counter()
+    empty_calls = parse_calls(unclosed_calls)
+    empty_params = parse_calls(unclosed_params)
+    unfinished = finished_call(unclosed_function, tools)
+    mark = tool_mark(spaced_markup, tools)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert parsed_nested == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert empty_calls == []
+    assert empty_params == [{"name": "get_weather", "arguments": {}}]
+    assert unfinished is None
+    assert mark is None
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"sophon_realtime_v2 tool parsers took {elapsed_seconds:.3f}s"

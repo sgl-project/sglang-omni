@@ -38,8 +38,6 @@ TOOL_CALL_END = "</tool_call>"
 INKLING_CALL_HEAD = re.compile(
     r'\s*\{\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"args"\s*:\s*(?=\{)'
 )
-# What may still close an Inkling call at the end of the payload that arrived: the brace that closes the payload, and whitespace around it.
-INKLING_CALL_TAIL = re.compile(r"\s*\}?\s*\Z")
 # An Inkling control token as a continued assistant message writes it, with its name captured.
 INKLING_CONTROL_TOKEN = re.compile(r"<\|([a-z_]+)\|>")
 INKLING_MESSAGE_MODEL = "<|message_model|>"
@@ -342,7 +340,7 @@ class StreamingInklingOutputParser(InklingOutputParser):
         else:
             pass
         arguments = payload[self.arguments_start :]
-        end = INKLING_CALL_TAIL.search(arguments).start()
+        end = len(arguments.rstrip().removesuffix("}").rstrip())
         if end > self.sent_length:
             delta.tool_calls.append(
                 self.call_piece(arguments=arguments[self.sent_length : end])

@@ -248,7 +248,7 @@ class Speech:
 
 # The arguments of a call up to the opening quote of its text value, with any scalar arguments written before it.
 TEXT_VALUE_START = re.compile(
-    r'\s*\{(?:\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[^,{}\[\]"]+)\s*,)*\s*"text"\s*:\s*"'
+    r'\s*\{(?:\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[^,{}\[\]"\s]+(?:\s+[^,{}\[\]"\s]+)*)\s*,)*\s*"text"\s*:\s*"'
 )
 HIGH_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89abAB][0-9a-fA-F]{2}")
 

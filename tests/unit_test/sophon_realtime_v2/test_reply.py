@@ -2,6 +2,7 @@
 """A Sophon-Realtime v2 reply thinks while it speaks: clauses, held conclusions, fillers, the thought budget, and what the talker is given."""
 
 import asyncio
+import time
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from sglang_omni.models.sophon_realtime_v2.backend import Conversation, Piece
 from sglang_omni.models.sophon_realtime_v2.reply import (
     BUDGET_CLOSE,
+    SENTENCE_END,
     Reply,
     ReplyOptions,
     Thought,
@@ -223,3 +225,21 @@ def test_fill_once_holds_quietly_instead_of_a_lead_in_already_heard() -> None:
     # The session has heard that lead-in: the reply waits for the thought and says the answer.
     assert result.fillers == []
     assert texts == ["So the answer is 391."]
+
+
+def test_sentence_end_handles_long_punctuation_runs_in_linear_time() -> None:
+    solid_dots = "." * 20000 + "a"
+    spaced_dots = ". " * 15000 + "a"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    solid_match = SENTENCE_END.search(solid_dots)
+    spaced_match = SENTENCE_END.search(spaced_dots)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert SENTENCE_END.search("Done...") is not None
+    assert solid_match is None
+    assert spaced_match is None
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"SENTENCE_END took {elapsed_seconds:.3f}s on long punctuation runs"

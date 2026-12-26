@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import time
+
 import inflect
 import pytest
 from opencc import OpenCC
@@ -138,3 +140,56 @@ def test_english_normalization_spells_out_numbers_money_and_times(
 ) -> None:
     """Rows fixed earlier misreadings: an a.m. added to every time, a pause dropped at ; : ， and a curly apostrophe, "to -5" read as "tonegative", a crash on (5$), $,5 and £,5, "5. 6" read as "fifth, six" and 1990s read as seconds."""
     assert normalize_english_text(text, inflect.engine()) == expected
+
+
+def test_english_normalization_handles_long_comma_runs_in_linear_time() -> None:
+    engine = inflect.engine()
+    comma_count = 15000
+    raw_text = "1" + "," * comma_count + "a"
+    expected_text = "one,a"
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    normalized = normalize_english_text(raw_text, engine)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert normalized == expected_text
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"normalize_english_text took {elapsed_seconds:.3f}s on {len(raw_text)} chars"
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_sentences"),
+    [
+        pytest.param("1-2/3", ["一减三分之二"], id="signed-fraction-after-digit"),
+        pytest.param("-5℃", ["零下五度"], id="negative-celsius-temperature"),
+        pytest.param("1-2%", ["一减百分之二"], id="signed-percentage-after-digit"),
+    ],
+)
+def test_chinese_normalization_preserves_signed_fractions_and_percentages(
+    traditional_to_simplified: OpenCC,
+    raw_text: str,
+    expected_sentences: list[str],
+) -> None:
+    normalized = normalize_chinese_sentences(raw_text, traditional_to_simplified)
+
+    assert normalized == expected_sentences
+
+
+def test_chinese_normalization_handles_long_digit_runs_in_linear_time(
+    traditional_to_simplified: OpenCC,
+) -> None:
+    digit_count = 12000
+    raw_text = "1" * digit_count + "中"
+    expected_sentences = ["幺" * digit_count + "中"]
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    normalized = normalize_chinese_sentences(raw_text, traditional_to_simplified)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert normalized == expected_sentences
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"normalize_chinese_sentences took {elapsed_seconds:.3f}s on {len(raw_text)} chars"

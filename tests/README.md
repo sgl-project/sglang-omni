@@ -108,6 +108,8 @@ tests/
     │   ├── test_arch_override.py
     │   ├── test_jit_warmup.py
     │   └── test_prefill_cuda_graph_usage.py
+    ├── amphionlive/
+    │   └── test_text_processing.py
     ├── audar_tts/
     │   └── test_pipeline.py
     ├── qwen3_omni/

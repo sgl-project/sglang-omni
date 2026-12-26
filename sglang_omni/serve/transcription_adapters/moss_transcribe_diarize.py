@@ -28,13 +28,10 @@ logger = logging.getLogger(__name__)
 _TIMESTAMP_TOLERANCE_S = 5.0
 
 _SPECIAL_TOKEN_RE = re.compile(r"<\|(?:im_start|im_end|endoftext)\|>")
-_SEGMENT_RE = re.compile(
+SEGMENT_HEADER_PATTERN = re.compile(
     r"\[(?P<start>\d+(?:\.\d+)?)\]\s*\[(?P<speaker>S\d{2,})\]"
-    r"(?P<text>.*?)"
-    r"\s*\[(?P<end>\d+(?:\.\d+)?)\]"
-    r"(?=\s*(?:\[\d+(?:\.\d+)?\]\s*\[S\d{2,}\]|$))",
-    re.DOTALL,
 )
+TRAILING_END_TIMESTAMP_PATTERN = re.compile(r"\[(?P<end>\d+(?:\.\d+)?)\]\Z")
 
 
 @register_transcription_adapter("MossTranscribeDiarize")
@@ -98,19 +95,68 @@ class MossTranscribeDiarizeAdapter(TranscriptionAdapter):
 
     @staticmethod
     def parse_segments(text: str) -> list[TranscriptionSegment]:
+        headers = list(SEGMENT_HEADER_PATTERN.finditer(text))
+        if not headers:
+            return []
+        else:
+            pass
+        closing_markers: list[tuple[int, int, str]] = []
+        header_count = len(headers)
+        for header_index in range(header_count):
+            gap_start = headers[header_index].end()
+            gap_end = (
+                headers[header_index + 1].start()
+                if header_index + 1 < header_count
+                else len(text)
+            )
+            trimmed_end = gap_end
+            while trimmed_end > gap_start and text[trimmed_end - 1].isspace():
+                trimmed_end -= 1
+            if trimmed_end > gap_start and text[trimmed_end - 1] == "]":
+                open_bracket = text.rfind("[", gap_start, trimmed_end)
+                if open_bracket != -1:
+                    end_match = TRAILING_END_TIMESTAMP_PATTERN.match(
+                        text, open_bracket, trimmed_end
+                    )
+                    if end_match is not None:
+                        closing_markers.append(
+                            (open_bracket, header_index + 1, end_match.group("end"))
+                        )
+                    else:
+                        pass
+                else:
+                    pass
+            else:
+                pass
         segments: list[TranscriptionSegment] = []
-        for segment_id, match in enumerate(_SEGMENT_RE.finditer(text)):
-            speaker = match.group("speaker")
-            body = match.group("text").strip()
+        header_index = 0
+        closing_index = 0
+        closing_count = len(closing_markers)
+        while header_index < header_count and closing_index < closing_count:
+            header = headers[header_index]
+            while (
+                closing_index < closing_count
+                and closing_markers[closing_index][0] < header.end()
+            ):
+                closing_index += 1
+            if closing_index >= closing_count:
+                break
+            else:
+                pass
+            end_start, next_header_index, end_value = closing_markers[closing_index]
+            speaker = header.group("speaker")
+            body = text[header.end() : end_start].strip()
             segment_text = f"[{speaker}]{body}" if body else f"[{speaker}]"
             segments.append(
                 TranscriptionSegment(
-                    id=segment_id,
-                    start=round(float(match.group("start")), 2),
-                    end=round(float(match.group("end")), 2),
+                    id=len(segments),
+                    start=round(float(header.group("start")), 2),
+                    end=round(float(end_value), 2),
                     text=segment_text,
                 )
             )
+            header_index = next_header_index
+            closing_index += 1
         return segments
 
     @staticmethod
