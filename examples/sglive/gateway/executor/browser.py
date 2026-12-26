@@ -711,10 +711,19 @@ class BrowserActions:
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
             # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
-            labels, picker_open = await select.evaluate(
+            labels, greyed, picker_open = await select.evaluate(
                 "e=>[[...e.options].map(o=>o.label),"
+                # As Playwright judges it, which waits for a greyed dropdown or option until its timeout.
+                "[e,...e.options].map(n=>n.matches(':disabled')"
+                "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
             )
+            if greyed[0]:
+                raise PlaywrightError(
+                    "the dropdown is greyed out; something else may have to be turned on or chosen first"
+                )
+            else:
+                pass
             if picker_open:
                 await select.press("Escape")
             else:
@@ -749,7 +758,13 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )
-            await select.select_option(label=match)
+            if greyed[1 + labels.index(match)]:
+                raise PlaywrightError(
+                    f"the option {match!r} is greyed out; something else may have to be turned on or chosen first"
+                )
+            else:
+                pass
+            await select.select_option(label=match, timeout=5000)
         elif kind == "scroll":
             if "x" in action:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
