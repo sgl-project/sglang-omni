@@ -369,6 +369,48 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         self.page.keyboard.type.assert_not_awaited()
         router.assert_awaited_once()
+        self.assertEqual(router.await_args.args[4], [])
+
+    async def test_reconnect_during_speech_cleanup_starts_with_fresh_memory(
+        self,
+    ) -> None:
+        """A new browser saw the previous visitor's words and then lost its own during TTS cleanup."""
+        gateway = self.gateway
+        gateway.tts = AsyncMock()
+        route = AsyncMock(return_value={"action": "look"})
+
+        async def reconnect(reason: str, **options: bool) -> None:
+            if reason == "disconnect":
+                gateway.start_text("Check the weather", 0.0)
+                await gateway.pending
+            else:
+                pass
+
+        async def answer(task: str) -> str:
+            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+            return "Sunny"
+
+        gateway.tts.cancel.side_effect = reconnect
+        with (
+            patched("session", "DESKTOP", False),
+            patch.object(routing, "route_request", route),
+            patch.object(routing.Executor, "run", side_effect=answer),
+        ):
+            for confirming in (False, True):
+                gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
+                if confirming:
+                    gateway.task = asyncio.create_task(asyncio.Event().wait())
+                    gateway.pending_confirm = asyncio.get_running_loop().create_future()
+                else:
+                    pass
+                await self.send({"type": "hello"})
+                route.assert_awaited_once()
+                self.assertEqual(route.await_args.args[4], [])
+                self.assertEqual(
+                    gateway.memory.lines(),
+                    ['User: "Check the weather"', "  you: done Sunny"],
+                )
+                route.reset_mock()
 
     async def test_latency_summary_preserves_sample_order(self) -> None:
         self.assertIsNone(self.gateway.summary()["route_ms"])
@@ -1038,12 +1080,6 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = Gateway()
         await self.gateway.http.aclose()
 
-    async def held(self, audio: bytes) -> bytes:
-        self.gateway.pending = asyncio.create_task(asyncio.sleep(10))
-        self.gateway.pending_audio = audio
-        self.gateway.hold()
-        return self.gateway.carried
-
     async def test_a_stop_after_carried_speech_is_heard_alone(self) -> None:
         """Joined to the sentence before it, the stop came back after a comma and the task ran on."""
         gateway, routed, cut = self.gateway, AsyncMock(), []
@@ -1093,8 +1129,48 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(gateway.executor.may_act.is_set())
 
     async def test_steady_noise_cannot_grow_the_carried_audio(self) -> None:
-        self.assertEqual(await self.held(b"\0" * 64), b"\0" * 64)
-        self.assertEqual(await self.held(bytes(speech.MAX_CARRIED_BYTES + 2)), b"")
+        """A sound every 5 s, each before the last one is transcribed, is cut once the limit is passed."""
+        gateway, sizes = self.gateway, []
+        loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
+        gateway.broadcast = AsyncMock()
+
+        async def transcribe(pcm: bytes) -> str:
+            sizes.append(len(pcm))
+            await asyncio.sleep(10)
+            return ""
+
+        with patch.object(gateway, "transcribe", transcribe):
+            for chunk in ([loud] * 39 + [silent] * 5) * 12:
+                await gateway.on_mic(chunk)
+                await asyncio.sleep(0)
+        gateway.pending.cancel()
+        self.assertGreater(max(sizes), speech.MAX_CARRIED_BYTES)
+        self.assertLess(max(sizes), 2 * speech.MAX_CARRIED_BYTES)
+
+    async def test_a_long_sentence_survives_the_sounds_right_after_it(self) -> None:
+        """14 s of speech were dropped without a message when one cough, or two, came before the transcript."""
+        gateway, sizes = self.gateway, []
+        loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
+        gateway.broadcast = AsyncMock()
+
+        async def transcribe(pcm: bytes) -> str:
+            sizes.append(len(pcm))
+            await asyncio.sleep(10)
+            return ""
+
+        said = ([loud] * 9 + [silent]) * 11
+        with patch.object(gateway, "transcribe", transcribe):
+            for chunk in said + [silent] * 5:
+                await gateway.on_mic(chunk)
+                await asyncio.sleep(0)
+            for _ in range(3):
+                sizes.clear()
+                for chunk in [loud] + [silent] * 5:
+                    await gateway.on_mic(chunk)
+                    await asyncio.sleep(0)
+                self.assertGreater(max(sizes), len(b"".join(said)) + len(loud))
+        gateway.pending.cancel()
+        self.assertGreater(len(b"".join(said)), speech.MAX_CARRIED_BYTES)
 
     async def test_the_last_client_leaving_drops_its_audio(self) -> None:
         self.gateway.carried = self.gateway.pending_audio = b"old"

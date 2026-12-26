@@ -31,7 +31,7 @@ type llmDebugUI struct {
 	filled             string // the preset the prompt was filled from
 	prompt             string // as edited here
 	input, instruction string
-	skipped            map[string]bool // Lab's test: the layers left out, by id
+	skipped            map[string]bool // the instructions' test: the layers left out, by id
 }
 
 // llmDebugState adds the controller's in-flight and completed run state.
@@ -40,7 +40,7 @@ type llmDebugState struct {
 	running bool
 	res     *llmDebugResult
 	run     int // counts up to drop the answer of a run that no longer matters
-	// Lab's test: the app it was in, and what its answer is of.
+	// The instructions' test: the app it was in, and what its answer is of.
 	app, ran string
 }
 
@@ -113,11 +113,12 @@ func (a *app) llmDebugInput(u *llmDebugUI, p llmDebugPreset, prompt string) comp
 
 // runLLMDebug sends u's text as p's request to setup, off the main thread.
 func (a *app) runLLMDebug(u *llmDebugState, p llmDebugPreset, setup settings.Provider) {
-	a.sendLLMDebug(u, a.llmDebugInput(&u.llmDebugUI, p, u.prompt), setup)
+	a.sendLLMDebug(u, a.llmDebugInput(&u.llmDebugUI, p, u.prompt), setup, nil)
 }
 
-// sendLLMDebug sends in to setup and leaves the answer in u.
-func (a *app) sendLLMDebug(u *llmDebugState, in compose.Input, setup settings.Provider) {
+// sendLLMDebug sends in to setup and leaves the answer in u, as the model
+// wrote it unless tidy is set.
+func (a *app) sendLLMDebug(u *llmDebugState, in compose.Input, setup settings.Provider, tidy func(in compose.Input, out compose.Output, answer string) string) {
 	out, err := compose.Build(in)
 	if err != nil {
 		u.res = &llmDebugResult{err: err.Error()}
@@ -146,6 +147,9 @@ func (a *app) sendLLMDebug(u *llmDebugState, in compose.Input, setup settings.Pr
 				return
 			}
 			u.running = false
+			if tidy != nil {
+				resp.Text = tidy(in, out, resp.Text)
+			}
 			u.res = &llmDebugResult{answer: resp.Text, took: resp.Latency, msgs: msgs, usage: resp.Usage}
 			if err != nil {
 				u.res.err = errText(err)

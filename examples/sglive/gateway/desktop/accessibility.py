@@ -7,6 +7,7 @@ import ctypes
 import time
 from collections import deque
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
 import AppKit
@@ -58,6 +59,8 @@ OPTIONAL_ATTRIBUTE_ERRORS = (
     AX.kAXErrorNoValue,
     AX.kAXErrorNotImplemented,
 )
+# How far a rebuilt field may move, in points, and still be the same field.
+REBUILT_FIELD_SHIFT = 2
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -239,16 +242,21 @@ def holds_switch(element: AXUIElementRef) -> bool:
     return bool(stack)
 
 
-def page_urls(element: AXUIElementRef) -> Iterator[str]:
-    """The addresses of the page an element is in and of the pages around it; none for the browser's own controls."""
+def web_pages(element: AXUIElementRef) -> Iterator[AXUIElementRef]:
+    """The page an element is in and the pages around it; none for the browser's own controls."""
     for _ in range(MAX_VISITS):
         if attribute(element, "AXRole") == "AXWebArea":
-            url = attribute(element, "AXURL")
-            if url is not None:
-                yield str(url)
+            yield element
         element = attribute(element, "AXParent")
         if element is None:
             break
+
+
+def page_urls(element: AXUIElementRef) -> Iterator[str]:
+    for page in web_pages(element):
+        url = attribute(page, "AXURL")
+        if url is not None:
+            yield str(url)
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
@@ -459,8 +467,9 @@ def press_control(
     held: bool = False,
     *,
     chromium: bool = False,
+    check_only: bool = False,
 ) -> bool:
-    """Check the control and press it. False when the caller should use the pointer."""
+    """Check the control and press it. False when the caller should use the pointer. check_only: press nothing."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -533,6 +542,8 @@ def press_control(
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
+    if check_only:
+        return True
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
         if error == AX.kAXErrorActionUnsupported and not labelled:
@@ -599,6 +610,63 @@ def is_text_field(element: AXUIElementRef | None) -> bool:
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class TextFieldPlace:
+    """Where a text field was when it had the focus, as nothing can be read from it once its page has replaced it."""
+
+    element: AXUIElementRef
+    role: str
+    name: str
+    rect: Rectangle
+    text: str
+    window: AXUIElementRef | None
+    pages: tuple[tuple[AXUIElementRef, str], ...]
+
+
+def text_field_place(element: AXUIElementRef) -> TextFieldPlace | None:
+    role = attribute(element, "AXRole")
+    if role not in TEXT_ROLES:
+        return None
+    else:
+        name = explicit_label(element)
+        rect = bounds(element)
+        text = attribute(element, "AXValue")
+    if not name or rect is None or text is None:
+        return None
+    else:
+        return TextFieldPlace(
+            element=element,
+            role=role,
+            name=name,
+            rect=rect,
+            text=str(text),
+            window=attribute(element, "AXWindow"),
+            pages=tuple(
+                (page, str(attribute(page, "AXURL"))) for page in web_pages(element)
+            ),
+        )
+
+
+def is_rebuilt_field(before: TextFieldPlace, element: AXUIElementRef) -> bool:
+    """Whether a page replaced a text field with this one, as a search box does when its suggestions open."""
+    error, _ = AX.AXUIElementCopyAttributeValue(before.element, "AXRole", None)
+    # An app that is only slow answers kAXErrorCannotComplete, and its field is still there.
+    is_gone = error in (AX.kAXErrorInvalidUIElement, *OPTIONAL_ATTRIBUTE_ERRORS)
+    after = text_field_place(element) if is_gone else None
+    return (
+        after is not None
+        and (after.role, after.name) == (before.role, before.name)
+        # A chat can open another conversation at the same address, with its box in the same place.
+        and after.text == before.text
+        and (after.window, after.pages) == (before.window, before.pages)
+        and all(
+            abs(new - old) <= REBUILT_FIELD_SHIFT
+            for new, old in zip(after.rect, before.rect)
+        )
+        and is_text_field(element)
+    )
+
+
 def accepts_text(
     element: AXUIElementRef,
     role: str | None,
@@ -649,6 +717,13 @@ def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> 
         raise PlaywrightError("Secure input is active; take over manually")
     else:
         pass
+
+
+def is_in_page(element: AXUIElementRef) -> bool:
+    """Whether a web page has the element, in any app; the address bar and native fields have no such attribute."""
+    return (
+        optional_attribute(element, "AXDOMIdentifier", for_typing=True)[1] is not None
+    )
 
 
 def insert(element: AXUIElementRef, text: str) -> bool:

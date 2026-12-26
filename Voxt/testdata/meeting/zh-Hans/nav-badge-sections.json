@@ -4,13 +4,6 @@
   "shell_nav": {
     "footer": [
       {
-        "path": "/lab",
-        "title": "Lab",
-        "keys": "⌘6",
-        "changed": true,
-        "selected": false
-      },
-      {
         "path": "/settings",
         "title": "设置",
         "keys": "⌘,",
@@ -26,19 +19,19 @@
             "title": "首页",
             "keys": "⌘1",
             "selected": true
-          }
-        ]
-      },
-      {
-        "id": "Saved",
-        "title": "已保存",
-        "pages": [
+          },
           {
             "path": "/history",
             "title": "历史",
             "keys": "⌘2",
             "selected": false
-          },
+          }
+        ]
+      },
+      {
+        "id": "Features",
+        "title": "功能",
+        "pages": [
           {
             "path": "/meetings",
             "title": "会议",
@@ -49,7 +42,7 @@
       },
       {
         "id": "Resources",
-        "title": "我的",
+        "title": "跨功能",
         "pages": [
           {
             "path": "/dictionary",
@@ -83,10 +76,6 @@
       {
         "path": "/dictionary",
         "num": 5
-      },
-      {
-        "path": "/lab",
-        "num": 6
       }
     ],
     "settings": {

@@ -441,7 +441,7 @@ func keyedLabel(c *ui.Context, label, key string, keys bool) {
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).SingleLine()
 		if keys && key != "" {
-			ui.Text(c, key).FontSize(11).Opacity(0.55).SingleLine()
+			ui.Text(c, i18n.Keys(key)).FontSize(11).Opacity(0.55).SingleLine()
 		}
 	})
 }

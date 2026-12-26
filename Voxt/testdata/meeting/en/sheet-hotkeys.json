@@ -35,8 +35,8 @@
             "title": "Command palette"
           },
           {
-            "keys": "⌘1 … ⌘6",
-            "title": "Home, History, Notes, Meetings, Dictionary, Lab"
+            "keys": "⌘1 … ⌘5",
+            "title": "Home, History, Notes, Meetings, Dictionary"
           },
           {
             "keys": "⌘,",

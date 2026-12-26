@@ -591,6 +591,32 @@ def test_append_uses_the_logical_end_of_the_field(
     run_script(monkeypatch, [command, "done"], check, content)
 
 
+@pytest.mark.parametrize(
+    "root", ["document.body", 'document.body.attachShadow({mode:"open"})']
+)
+def test_append_follows_the_last_paragraph_in_a_rich_text_editor(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """ArrowRight put the new text before the first right-to-left paragraph."""
+    content = f"""<body><script>
+    const note = document.createElement("div");
+    note.contentEditable = "true";
+    note.dir = "rtl";
+    note.innerHTML = "<p>שלום</p><p><b>مرحبا</b></p>";
+    {root}.append(note);
+    note.focus();
+    note.oninput = () => window.edited = note.textContent;
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("p").all_text_contents() == ["שלום", "مرحبا!"]
+        assert await page.evaluate("window.edited") == "שלוםمرحبا!"
+
+    run_script(monkeypatch, ["append !", "done"], check, content)
+
+
 def test_role_words_name_a_kind() -> None:
     assert targets.name_kind("Pro Plan radio button") == targets.KINDS["radio"]
     assert targets.name_kind("Call mom checkbox") == targets.KINDS["checkbox"]
@@ -820,6 +846,37 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
 
     click = "click 156 25 Search box\n"
     run_script(monkeypatch, [click, click, "done"], check, form)
+
+
+CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
+<input style="top:240px" type=range min=10 max=50 value=30>
+<div style="top:320px" role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9></div>
+<div style="top:400px" role=slider tabindex=0 aria-valuenow="7&#10;done"></div>
+<button style="top:480px">Save</button>"""
+
+
+@pytest.mark.parametrize(
+    "y,note",
+    [
+        (325, "that is a slider, now at 30 (10 to 50)"),
+        (425, "that is a slider, now at 7 (0 to 9)"),
+        (525, "that is a slider, now at NaN (0 to 100)"),
+        (625, "NO EFFECT: the screen did not change"),
+    ],
+    ids=["slider", "drawn slider", "words", "button"],
+)
+def test_a_click_on_a_slider_says_where_it_stands(
+    monkeypatch: pytest.MonkeyPatch, y: int, note: str
+) -> None:
+    """The model was told that a slider is a text field, which it should submit."""
+
+    async def check(page, runner, answer, texts) -> None:
+        action, feedback = texts[2].splitlines()[-1].split("   ")
+        assert action == f"click 156 {y}" and feedback.startswith("NO EFFECT: ")
+        assert feedback.split("; ")[-1].endswith(note)
+
+    click = f"click 156 {y}\n"
+    run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
 
 
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
@@ -2346,7 +2403,7 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Submitting a search could show the old input to the model again."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
@@ -2370,7 +2427,7 @@ def test_key_enter_ends_the_step_and_settles_like_enter(
     monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """The lines after Enter were planned on a screenshot the key press may have replaced."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 

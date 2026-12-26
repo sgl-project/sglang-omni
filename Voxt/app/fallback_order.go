@@ -1,6 +1,6 @@
 package main
 
-// If one fails (Settings → AI and speech): the AI services asked one after
+// If one fails (Settings → Models): the AI services asked one after
 // another when a feature's own fails, in the user's order. One left is no
 // switching at all (settings' Models.LLMSwitch, LLMOrder, LLMSkip).
 

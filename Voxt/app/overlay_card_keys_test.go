@@ -330,6 +330,25 @@ func TestReturnReplacesWithThePointerElsewhere(t *testing.T) {
 	}
 }
 
+// TestReturnReplacesInAChatApp: a chat app keeps the letters typed in it, also
+// with the pointer on the card, but Return still replaces the text selected there.
+func TestReturnReplacesInAChatApp(t *testing.T) {
+	a, fs, _, pasted := newAnswerKeyTest(t)
+	slack := proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}
+	a.front = slack
+	snap(a, session.Snapshot{ID: "chat", Target: slack, State: session.Recording})
+	snap(a, session.Snapshot{ID: "chat", Target: slack, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
+	a.syncHotkeys()
+	copyID, insertID := configuredCardKeys(fs)
+	if copyID != "" || insertID == "" {
+		t.Fatalf("a replacement waits in Slack: copy %q, insert %q", copyID, insertID)
+	}
+	fireAnswerKey(a, insertID)
+	if len(*pasted) != 1 {
+		t.Errorf("Return pasted %v", *pasted)
+	}
+}
+
 // TestCopyClosesTheCard: Copy ends a Transcribe or Translate card, wherever
 // it was going: it closes and only Copied shows. An Ask card stays. Off the
 // card C is the app's.
@@ -550,7 +569,7 @@ func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
 // Return until the user clicks into a text field of Voxt.
 func TestReturnGoesToAFieldClickedLater(t *testing.T) {
 	a, fs, tt := newTestApp(t)
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	snap(a, session.Snapshot{ID: "over", State: session.Recording})
 	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import string
@@ -90,16 +91,19 @@ MESSAGE_THANKS_RULE = (
     'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
     'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
 )
-PROGRESS_RULE = (
-    "\nprogress: the user asks only for an update on the task you are doing, in any language. This includes how "
-    "far along you are (做到哪一步了, ¿cómo vas?), whether you have finished (are you done yet?) and how much "
-    "time you expect to need (还要多久). Questions about the screen (what percentage does the download show?) "
-    "need look. If the user also asks for new work or a change of plan, route that instruction. A quoted or "
-    "dictated question (输入你做完了吗) is part of the text to type."
+# Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
+ROUTE_LIMIT_S = 60
+
+# Exact stop words never get here: is_stop ends the task as soon as they are transcribed.
+STOP_TASK_RULE = (
+    "\nstop: you are doing a task now, and the user tells you to end it right away, in any wording or language, and asks "
+    "for nothing else (算了不用了, 先到这儿吧, 剩下的我自己来, forget it, that's enough, leave it, I'll do it myself). For such "
+    "words this comes before the rule for ignore. It is not stop when the words are for another person, named or not: "
+    "ignore. Nor when they say what to do now, how to go on differently, or when to finish later (算了，改搜 vLLM; not that "
+    "one, the second; 做完这个再停), or when what should end is something on the {target} and not your task (让音乐停下, pause "
+    "the video, cancel the download): look. Thanks, praise and agreement do not end the task."
 )
-PROGRESS_TOOL = tool(
-    "progress", "Report progress on your current task without interrupting it", {}
-)
+STOP_TASK_TOOL = tool("stop", "End the task you are doing now", {})
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -519,6 +523,93 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
+async def ask_router(
+    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+) -> object:
+    try:
+        async with asyncio.timeout(ROUTE_LIMIT_S):
+            response = await http.post(
+                f"{base_url}/chat/completions", json=body, headers=executor_headers()
+            )
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout(
+            f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
+        ) from exc
+    return response.raise_for_status().json()
+
+
+WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
+
+TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
+TASK_PROMPT = (
+    "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. The "
+    "agent does only this task until it is done or stopped. Decide what the newly heard words are to this task. They are "
+    "a speech transcript, so a word can be misheard (for example {vocabulary}). Answer with exactly one word: change, "
+    "stop, progress, other or ignore.\n"
+    "change: the words say how this task should be done or what it should produce: a correction, a detail, a limit, an "
+    "addition, a next part, a question about what the task finds, or giving it up for something else that they name.\n"
+    "stop: the user wants the task to end and names nothing to do instead.\n"
+    "progress: the user asks how far the task is.\n"
+    "other: a request to the computer that has nothing to do with this task.\n"
+    "ignore: not meant for the agent: talk with a person who is there or on the phone, a remark, thoughts, thanks, a filler.\n"
+    "Judge by the task and not by the form of the words: a short phrase that fits into the task is a change, and a "
+    "command that only a person could follow is ignore. When it is unclear whether the words concern the task, ignore."
+)
+
+
+async def judge_for_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None = None,
+) -> str:
+    """What words spoken during a screen task are to that task, as one of TASK_WORDS."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    said = "\n".join(f'- "{words}"' for words in task_words)
+    body = {
+        "model": model,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        "messages": [
+            {
+                "role": "system",
+                "content": TASK_PROMPT.format(target=target, vocabulary=vocabulary),
+            },
+            {
+                "role": "user",
+                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
+                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+                f'{screen}\nHeard now: "{text}"',
+            },
+        ],
+    }
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    content = str(message.get("content") or "").split("</think>")[-1].lower()
+    words = re.findall(r"[a-z]+", content)
+    found = {word for word in words if word in TASK_WORDS}
+    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
+    if not found or choices[0].get("finish_reason") == "length":
+        return "ignore"
+    elif words[0] in found:
+        return words[0]
+    else:
+        return found.pop() if len(found) == 1 else "ignore"
+
+
 async def route_request(
     http: httpx.AsyncClient,
     base_url: str,
@@ -531,7 +622,7 @@ async def route_request(
     is_same_window: bool = True,
     is_dictation_mode: bool = False,
     *,
-    allow_progress: bool = False,
+    allow_stop: bool = False,
 ) -> dict:
     if not is_dictation_mode and (route := instant(text)) is not None:
         return route
@@ -551,9 +642,9 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
-        if allow_progress:
-            prompt += PROGRESS_RULE
-            tools = [*tools, PROGRESS_TOOL]
+        if allow_stop:
+            prompt += STOP_TASK_RULE
+            tools = [*tools, STOP_TASK_TOOL]
         else:
             pass
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
@@ -589,12 +680,7 @@ async def route_request(
             },
         ],
     }
-    response = await http.post(
-        f"{base_url}/chat/completions",
-        json=with_reasoning(body, reasoning),
-        headers=executor_headers(),
-    )
-    reply = response.raise_for_status().json()
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -612,6 +698,15 @@ async def route_request(
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         content = message.get("content") or ""
+        # Note (Jiaxin Deng): Kimi K3 often writes this tool's name instead of calling it, and a remark became a task.
+        if (
+            "ignore" in active_parameters
+            and isinstance(content, str)
+            and WRITTEN_IGNORE.fullmatch(content)
+        ):
+            return {"action": "ignore"}
+        else:
+            pass
         xml_calls = (
             TOOL_CALL.findall(content.split("</think>")[-1])
             if isinstance(content, str)

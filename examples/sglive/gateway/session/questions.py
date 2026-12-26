@@ -40,6 +40,7 @@ class Questions:
             return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        await self.hooks.on_confirm_request(action)
         monitor = self.input_monitor()
         if monitor is not None:
             # The question is answered with a click on the client's own window, which is not a takeover.
@@ -54,7 +55,9 @@ class Questions:
                 }
             )
             result = await self.pending_confirm
-            if not result:
+            if result:
+                self.resume_unheard()
+            else:
                 self.confirm_declined = True
             return result
         finally:
@@ -199,6 +202,7 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
+                self.resume_unheard()
         finally:
             if self.question_replying is pending:
                 self.question_replying = None

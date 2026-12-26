@@ -7,13 +7,26 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from functools import cached_property
+from math import ceil, floor
 
 from gateway.executor.options import STYLE
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
 MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
+PACING_THUMBNAIL_SIZE = (128, 80)
+STRONG_RGB_CHANGE = 0.5
+MIN_ACTION_CHANGE = 2.0
+ACTION_TO_BACKGROUND_RATIO = 2.0
+NormalizedRegion = tuple[float, float, float, float]
+
+
+class VisualChange(Enum):
+    UNCHANGED = auto()
+    WEAK = auto()
+    STRONG = auto()
 
 
 @dataclass
@@ -28,6 +41,14 @@ class ScreenSample:
     @cached_property
     def thumbnail(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+    @cached_property
+    def pacing_thumbnail(self) -> Image.Image:
+        return (
+            Image.open(io.BytesIO(self.data))
+            .convert("RGB")
+            .resize(PACING_THUMBNAIL_SIZE)
+        )
 
 
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
@@ -67,6 +88,163 @@ def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> s
     return (
         f"{left * 1000 // width} {top * 1000 // height} to "
         f"{right * 1000 // width} {bottom * 1000 // height}"
+    )
+
+
+def rgb_mean_difference(difference: Image.Image) -> float:
+    return sum(ImageStat.Stat(difference).mean) / 3
+
+
+def classify_wait_change(
+    before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
+) -> VisualChange:
+    if before.data == after.data:
+        return VisualChange.UNCHANGED
+    elif (
+        not looks_same(before, after)
+        or rgb_mean_difference(
+            ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+        )
+        >= STRONG_RGB_CHANGE
+    ):
+        return VisualChange.STRONG
+    elif not strong_only and small_change(before, after):
+        return VisualChange.WEAK
+    else:
+        return VisualChange.UNCHANGED
+
+
+def action_visual_effect(
+    before: ScreenSample,
+    after: ScreenSample,
+    region: NormalizedRegion | None,
+) -> bool:
+    if before.data == after.data or region is None:
+        return False
+    else:
+        difference = ImageChops.difference(
+            before.pacing_thumbnail, after.pacing_thumbnail
+        )
+        minimum = max(
+            MIN_ACTION_CHANGE,
+            ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
+        )
+        left, top, right, bottom = region
+        width, height = difference.size
+        local = difference.crop(
+            (
+                floor(left * width),
+                floor(top * height),
+                ceil(right * width),
+                ceil(bottom * height),
+            )
+        )
+        return rgb_mean_difference(local) >= minimum
+
+
+def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    if before.data == after.data:
+        return False
+    else:
+        pass
+
+    difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+    bounds = difference.getbbox()
+    if bounds is None:
+        return False
+    else:
+        pass
+
+    mean = rgb_mean_difference(difference)
+    return rgb_mean_difference(difference.crop(bounds)) >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def structural_residual(before: ScreenSample, after: ScreenSample) -> Image.Image:
+    x, y = before.thumbnail, after.thumbnail
+    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
+    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
+    residual = ImageChops.difference(signed, local_median)
+    residual = residual.point(lambda level: min(255, 2 * level))
+    return ImageChops.darker(residual, ImageChops.difference(x, y))
+
+
+def structural_change(residual: Image.Image) -> bool:
+    mean = ImageStat.Stat(residual).mean[0]
+    if mean >= MIN_ACTION_CHANGE:
+        return True
+    else:
+        pass
+    bounds = residual.getbbox()
+    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def ordinary_settle_ready(
+    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+) -> bool:
+    if classify_wait_change(before, after, strong_only=True) is not VisualChange.STRONG:
+        return False
+    else:
+        pass
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    elif region is not None:
+        left, top, right, bottom = region
+        width, height = residual.size
+        bounds = (
+            floor(left * width),
+            floor(top * height),
+            ceil(right * width),
+            ceil(bottom * height),
+        )
+        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return False
+        elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
+            return True
+        else:
+            difference = ImageChops.difference(
+                before.pacing_thumbnail, after.pacing_thumbnail
+            )
+            return rgb_mean_difference(
+                difference.crop(bounds)
+            ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
+    else:
+        return False
+
+
+def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    """Detect localized structural or chromatic visual progress."""
+    if before.data == after.data:
+        return False
+    elif localized_visual_change(before, after):
+        return True
+    else:
+        pass
+
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    else:
+        pass
+
+    # A meaningful local color transition may be obscured by unrelated luminance changes.
+    a = before.pacing_thumbnail.convert("YCbCr")
+    b = after.pacing_thumbnail.convert("YCbCr")
+    difference = ImageChops.lighter(
+        ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
+        ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
+    )
+    mean = ImageStat.Stat(difference).mean[0]
+    bounds = difference.getbbox()
+    return (
+        mean >= STRONG_RGB_CHANGE
+        and bounds is not None
+        and ImageStat.Stat(difference.crop(bounds)).mean[0]
+        >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
     )
 
 
@@ -158,6 +336,10 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+CONTROL_NOTES = {
+    "field": FIELD_NOTE,
+    "slider": "; that is a slider, now at {}",
+}
 
 OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
 STOPPED_NOTE = (

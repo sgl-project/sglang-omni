@@ -262,7 +262,7 @@ func (a *app) frontChanged(front proto.App) {
 	}
 	a.lastOther = front
 	a.meetingTabFront(front) // meeting_detect.go
-	if a.currentPage() == "app-enhancement" {
+	if a.shownPath() == appRulesPath {
 		a.refreshPreview(false)
 	}
 }
