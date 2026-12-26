@@ -7,49 +7,14 @@
     "shown_path": "/settings/permissions",
     "sections": [
       {
+        "id": "models",
+        "title": "Models",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "transcribe",
-        "title": "Transcribe",
-        "english": "Transcribe dictation clean-up shortcut"
-      },
-      {
-        "id": "translate",
-        "title": "Translate",
-        "english": "Translate target language shortcut"
-      },
-      {
-        "id": "rewrite",
-        "title": "Rewrite",
-        "english": "Rewrite answer shortcut"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
-      },
-      {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
       },
       {
         "id": "shortcuts",
@@ -57,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -68,18 +43,63 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting instructions rules test"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Tasks",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "How it works",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "App rules",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "Experiments",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "permissions": {
@@ -99,18 +119,17 @@
         "status": "Not allowed",
         "allowed": false,
         "known": true,
-        "ask": true,
+        "ask": false,
         "open": true
       },
       "system_audio": {
         "permission_id": "systemAudio",
         "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-        "status": "Unknown",
+        "status": "Not asked yet",
         "allowed": false,
-        "known": false,
-        "tip": "macOS does not let apps read this permission. Check it in System Settings.",
+        "known": true,
         "ask": true,
-        "open": true
+        "open": false
       },
       "speech_recognition": {
         "permission_id": "speechRecognition",
@@ -119,7 +138,16 @@
         "allowed": false,
         "known": true,
         "ask": true,
-        "open": true
+        "open": false
+      },
+      "screen_recording": {
+        "permission_id": "screenRecording",
+        "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        "status": "Not allowed",
+        "allowed": false,
+        "known": true,
+        "ask": true,
+        "open": false
       }
     }
   }

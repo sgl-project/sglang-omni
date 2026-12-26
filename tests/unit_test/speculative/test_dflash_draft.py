@@ -182,6 +182,8 @@ def make_draft_model() -> ReducedVocabularyDFlashDraftModel:
     draft_model.projector_type = None
     draft_model.is_nemotron_35_draft = False
     draft_model.fc = nn.Linear(2, 2, bias=False)
+    draft_model.fc_tp_columns = None
+    draft_model.layers = nn.ModuleList()
     draft_model.lm_head = nn.Linear(2, 3, bias=False)
     draft_model.register_buffer(
         "draft_to_target_token_ids", torch.empty(3, dtype=torch.long)

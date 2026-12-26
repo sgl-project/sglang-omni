@@ -21,6 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from speech_api import (
+    check_repeated_voice,
+    corpus_reference,
     open_speech_stream,
     request_states,
     speak,
@@ -40,6 +42,8 @@ SAMPLE_RATE = 44100
 FRAME_BYTES = 2048 * 2
 # A corpus clip to clone and its transcript.
 REFERENCE_CLIP = "0066_en_mid"
+# Clips no other test clones: two of one voice, then another voice's.
+VOICE_CLIPS = ["0009_en_short", "0011_en_short", "0012_en_short"]
 SENTENCE = "Please remember to bring your passport and boarding pass to the airport."
 # Note (Jiaxin Deng): with seed 3 this is 129 frames, about 11 s to generate
 # on an M5, well inside REQUEST_TIMEOUT_SECONDS.
@@ -91,16 +95,6 @@ def data_url(wav: bytes) -> str:
 
 def wav_data_url(sample_rate: int, seconds: float = 0.5) -> str:
     return data_url(wav_bytes(sample_rate, seconds))
-
-
-def reference_audio() -> tuple[str, str]:
-    """The reference clip as a WAV data: URL, and its transcript."""
-    clip = Path(DATA_ROOT) / "corpus" / "v1" / "clips" / f"{REFERENCE_CLIP}.wav"
-    manifest = Path(__file__).resolve().parent / "corpus" / "manifest.jsonl"
-    rows = map(json.loads, manifest.read_text().splitlines())
-    transcript = next(row["reference"] for row in rows if row["id"] == REFERENCE_CLIP)
-    encoded = base64.b64encode(clip.read_bytes()).decode()
-    return f"data:audio/wav;base64,{encoded}", transcript.lower()
 
 
 @pytest.fixture(scope="module")
@@ -241,7 +235,7 @@ def test_fish_ignores_unsupported_fields_left_empty(
 
 
 def test_fish_clones_a_reference_voice(fish_server: Server, asr_server: Server) -> None:
-    audio, transcript = reference_audio()
+    audio, transcript = corpus_reference(REFERENCE_CLIP)
     status, headers, pcm = speak(
         fish_server,
         {
@@ -266,6 +260,16 @@ def test_fish_seed_repeats_its_speech(fish_server: Server) -> None:
     assert first[0] == second[0] == other[0] == 200
     assert first[2] == second[2]
     assert first[2] != other[2]
+
+
+def test_fish_repeats_a_voice_of_two_references(fish_server: Server) -> None:
+    references = [
+        {"audio": audio, "text": transcript}
+        for audio, transcript in map(corpus_reference, VOICE_CLIPS)
+    ]
+    check_repeated_voice(
+        fish_server, {"references": references[:2]}, {"references": references[2:]}
+    )
 
 
 def test_fish_masks_a_seed_to_31_bits(fish_server: Server) -> None:

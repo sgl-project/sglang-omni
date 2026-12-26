@@ -14,7 +14,7 @@ import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
@@ -47,11 +47,13 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
+from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
 )
-from sglang_omni.utils.gpu_memory import gpu_startup_lock
+from sglang_omni.utils.gpu_memory import StartupLockWaitCallback, gpu_startup_lock
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.ipc_weights import prepare_weight_share_process_compat
 from sglang_omni.utils.logging import configure_dependency_loggers
@@ -67,12 +69,12 @@ logger = logging.getLogger(__name__)
 class StageLaunchConfig:
     """Resolved launch metadata for one logical stage instance.
 
-    ``StageWorkerProcessSpec`` is the OS-process payload. A worker process may
+    StageWorkerProcessSpec is the OS-process payload. A worker process may
     carry multiple launch configs for colocated non-TP stages, while TP ranks
     each get their own launch config and process.
 
     All string references (factory, merge_fn) are dotted import
-    paths resolved by the child via :func:`import_string`.
+    paths resolved by the child via import_string.
     """
 
     # Identity
@@ -105,6 +107,8 @@ class StageLaunchConfig:
     kv_cache_bytes: int | None = None
     total_reserve_bytes: int | None = None
     enforce_total_reserve: bool = True
+    # Whether the stage drives an SGLang engine, so its process holds a KV cache.
+    holds_kv_cache: bool = False
 
     # Routing: static next stage(s)
     next_stages: str | list[str] | None = None
@@ -142,6 +146,8 @@ class StageLaunchConfig:
     is_stream_receiver: bool = False
     can_accept_stream_before_payload: bool = False
     disable_direct_cuda_ipc_payload: bool = False
+    torch_profiler_owner: bool = False
+    torch_profiler_process_has_owner: bool = False
 
     # Same-process full payload wiring
     same_process_targets: set[str] = field(default_factory=set)
@@ -203,14 +209,30 @@ class StageWorkerProcessSpec:
     failure_event: Event | None = field(default=None, repr=False, compare=False)
 
 
-def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
+def get_process_placement_env(
+    spec: StageWorkerProcessSpec, env: Mapping[str, str] | None
+) -> dict[str, str]:
+    """Env placing the whole process, which only CPU does."""
+    if not current_platform.is_cpu():
+        return {}
+    else:
+        return current_platform.get_process_placement_env(
+            spec.process_name, list(spec.stage_specs), env=env
+        )
+
+
+def get_worker_process_env(
+    spec: StageWorkerProcessSpec, env: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """Return the spawn-time env overrides for *spec*.
 
-    Hard invariant: a TP stage (``tp_size > 1``) must own its OS process
+    Hard invariant: a TP stage (tp_size > 1) must own its OS process
     exclusively. Its CUDA env remap and NCCL settings depend on being the sole
     tenant, so mixing a TP stage with any other stage in the same process group
     is a placement bug. A stage that owns native child processes also owns its
     process, which the platform may narrow to that stage's GPUs.
+
+    On CPU the platform also places the whole process, since CPU has no device index to place a stage with.
     """
     native = [s for s in spec.stage_specs if s.allow_child_processes]
     if native and len(spec.stage_specs) > 1:
@@ -218,16 +240,13 @@ def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
             "A stage that owns native child processes must own its OS process"
         )
     elif native:
-        env = current_platform.get_stage_process_env(native[0])
-        return {**env, NATIVE_GPUS_NARROWED_ENV: "true"} if env else {}
+        stage_env = current_platform.get_stage_process_env(native[0])
+        narrowed = {NATIVE_GPUS_NARROWED_ENV: "true"} if stage_env else {}
+        return {**stage_env, **narrowed, **get_process_placement_env(spec, env)}
     else:
         pass
     tp_stages = [s for s in spec.stage_specs if s.tp_size > 1]
-    if not tp_stages:
-        return {}
-    else:
-        pass
-    if len(tp_stages) > 1 or len(spec.stage_specs) > 1:
+    if tp_stages and (len(tp_stages) > 1 or len(spec.stage_specs) > 1):
         raise AssertionError(
             f"Process {spec.process_name!r} mixes a TP stage with other "
             "stages; TP stages must own their OS process exclusively. "
@@ -235,7 +254,10 @@ def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
         )
     else:
         pass
-    return current_platform.get_stage_process_env(tp_stages[0])
+    stage_env = (
+        current_platform.get_stage_process_env(tp_stages[0]) if tp_stages else {}
+    )
+    return {**stage_env, **get_process_placement_env(spec, env)}
 
 
 @contextmanager
@@ -246,16 +268,42 @@ def spawn_affinity(spec: StageWorkerProcessSpec) -> Generator[None, None, None]:
     that thread's mask, so every thread the child creates, including pools
     started while it imports its stages, stays on the planned CPUs.
     """
-    launcher_cpus = None if spec.cpu_affinity is None else os.sched_getaffinity(0)
-    if launcher_cpus is not None:
-        os.sched_setaffinity(0, spec.cpu_affinity)
+    planned_cpus = spec.cpu_affinity
+    on_cpu = current_platform.is_cpu()
+    if on_cpu:
+        planned_cpus = current_platform.get_process_cpu_mask(os.environ) or planned_cpus
     else:
         pass
+    if not planned_cpus:
+        yield
+        return
+    else:
+        pass
+    launcher_cpus = os.sched_getaffinity(0)
+    target_cpus = launcher_cpus & set(planned_cpus) if on_cpu else set(planned_cpus)
+    if not target_cpus:
+        logger.warning(
+            f"Process {spec.process_name} plans CPUs outside the launcher's allowed CPUs; starting it unbound."
+        )
+        yield
+        return
+    else:
+        pass
+    previous_launcher_env = os.environ.get(LAUNCHER_CPUS_ENV)
+    if on_cpu:
+        # The child reads the topology before narrowing itself, but it inherits this narrowed mask.
+        os.environ[LAUNCHER_CPUS_ENV] = ",".join(map(str, sorted(launcher_cpus)))
+    else:
+        pass
+    os.sched_setaffinity(0, target_cpus)
     try:
         yield
     finally:
-        if launcher_cpus is not None:
-            os.sched_setaffinity(0, launcher_cpus)
+        os.sched_setaffinity(0, launcher_cpus)
+        if on_cpu and previous_launcher_env is None:
+            os.environ.pop(LAUNCHER_CPUS_ENV, None)
+        elif on_cpu:
+            os.environ[LAUNCHER_CPUS_ENV] = previous_launcher_env
         else:
             pass
 
@@ -287,23 +335,9 @@ def patched_spawn_env(
                 env_default_updates[key] = value
             else:
                 pass
-    default_threads = env_default_updates.get("OMP_NUM_THREADS", "")
-    if (
-        spec.cpu_affinity is not None
-        and default_threads.isdigit()
-        and int(default_threads) > len(spec.cpu_affinity)
-        and not any(
-            "OMP_NUM_THREADS" in stage_spec.written_env
-            for stage_spec in spec.stage_specs
-        )
-    ):
-        # note (Richard Wang): a derived default sized for the whole host would
-        # put more threads than CPUs on a bound process. Written values still win.
-        env_default_updates["OMP_NUM_THREADS"] = str(len(spec.cpu_affinity))
-    else:
-        pass
-
-    worker_process_env = get_worker_process_env(spec)
+    worker_process_env = get_worker_process_env(
+        spec, {**os.environ, **env_default_updates}
+    )
     compat_env_defaults = get_gpu_compat_env_defaults(
         {
             **os.environ,
@@ -311,6 +345,43 @@ def patched_spawn_env(
             **worker_process_env,
         }
     )
+    on_cpu = current_platform.is_cpu()
+    bound_cpus = (
+        current_platform.get_process_cpu_mask(
+            {**os.environ, **env_default_updates, **worker_process_env}
+        )
+        if on_cpu
+        else None
+    )
+    launcher_cpus = os.sched_getaffinity(0) if on_cpu else set()
+    caps = []
+    for cpus in (spec.cpu_affinity, bound_cpus):
+        if cpus:
+            # The spawn narrows to the planned CPUs the launcher may use, and starts unbound when none are.
+            usable = (set(cpus) & launcher_cpus) or launcher_cpus
+            caps.append(len(usable) if on_cpu else len(cpus))
+        else:
+            pass
+    if on_cpu and spec.cpu_threads is not None:
+        caps.append(spec.cpu_threads)
+    else:
+        pass
+    thread_cap = min(caps) if caps else None
+    planned_threads = env_default_updates.get("OMP_NUM_THREADS", "")
+    if (
+        thread_cap is not None
+        and planned_threads.isdigit()
+        and int(planned_threads) > thread_cap
+        and not any(
+            "OMP_NUM_THREADS" in stage_spec.written_env
+            for stage_spec in spec.stage_specs
+        )
+    ):
+        # note (Richard Wang): a derived default sized for the whole host would
+        # put more threads than CPUs on a bound process. Written values still win.
+        env_default_updates["OMP_NUM_THREADS"] = str(thread_cap)
+    else:
+        pass
     updates = {
         **env_default_updates,
         **compat_env_defaults,
@@ -323,7 +394,11 @@ def patched_spawn_env(
         and "OMP_NUM_THREADS" not in os.environ
         and "OMP_NUM_THREADS" not in updates
     ):
-        updates["OMP_NUM_THREADS"] = str(spec.cpu_threads)
+        updates["OMP_NUM_THREADS"] = str(
+            spec.cpu_threads
+            if thread_cap is None
+            else min(spec.cpu_threads, thread_cap)
+        )
         updates["SGLANG_OMNI_OMP_FROM_CPU_PLAN"] = "1"
         omp_source = "cpu_plan_fallback"
     else:
@@ -414,7 +489,7 @@ class StageGroup:
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def process_start_attempts(self) -> set[str]:
-        """Return process names whose ``Process.start()`` was called."""
+        """Return process names whose Process.start() was called."""
         return set(
             self._process_start_attempts
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -714,6 +789,10 @@ def stage_process_main(
     log = logging.getLogger(f"stage_workers.{spec.process_name}")
 
     try:
+        if current_platform.is_cpu():
+            current_platform.prepare_worker_process()
+        else:
+            pass
         for stage_spec in spec.stage_specs:
             prepare_accelerator_environment(stage_spec, log)
         apply_gpu_compat_env_defaults()
@@ -813,15 +892,15 @@ def run_process(
     """Construct and drive all stages owned by one OS process.
 
     Multi-stage semantics (since the topology PR):
-    - All stages in ``spec.stage_specs`` share this OS process and one asyncio
-      event loop. ``asyncio.gather`` runs them concurrently; **if any stage
-      raises, the whole process exits** and ``MultiProcessPipelineRunner``'s
-      ``_monitor_children`` will fail-all in-flight requests on the
+    - All stages in spec.stage_specs share this OS process and one asyncio
+      event loop. asyncio.gather runs them concurrently; **if any stage
+      raises, the whole process exits** and MultiProcessPipelineRunner's
+      _monitor_children will fail-all in-flight requests on the
       coordinator. There is no per-stage failure isolation inside one process
       group.
-    - Scheduler construction is serialized by :func:`gpu_startup_lock` per GPU
-      inside :func:`_construct_scheduler` — so when N stages on the same GPU
-      live in this process, cold-start time degrades from ``max`` to ``sum``
+    - Scheduler construction is serialized by gpu_startup_lock per GPU
+      inside _construct_scheduler — so when N stages on the same GPU
+      live in this process, cold-start time degrades from max to sum
       across them.
     """
     local_dispatcher = LocalStageDispatcher()
@@ -848,6 +927,10 @@ def run_process(
     # note (Richard Wang): each finished torch.compile frame counts as startup
     # progress, since a cold compile and autotune can run for many minutes.
     def on_compile_end(_args: CallbackArgs) -> None:
+        report_startup_progress(spec)
+
+    # note (Yuanfan Chen): a process queued on its GPU's startup lock is not stalled, and the process holding the lock still answers to its own deadline.
+    def on_startup_lock_wait() -> None:
         report_startup_progress(spec)
 
     callback_handler.register_end_callback(on_compile_end)
@@ -896,6 +979,8 @@ def run_process(
                         if spec.failure_event is not None
                         else None
                     ),
+                    startup_lock_wait_callback=on_startup_lock_wait,
+                    process_cache_owner=spec.stage_specs[0].stage_name,
                 )
             )
             report_startup_progress(spec)
@@ -988,8 +1073,6 @@ def reclaim_process_gpu_memory(
         pass
     gc.collect()
     try:
-        import torch
-
         if current_platform.is_cpu():
             return
         else:
@@ -1028,6 +1111,9 @@ def construct_stage(
     log: logging.Logger,
     local_dispatcher: LocalStageDispatcher | None = None,
     process_failure_callback: ProcessFailureCallback | None = None,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    process_cache_owner: str | None = None,
 ) -> Stage:
     gpu_id = spec.gpu_id
     # A stage whose native engine owns subprocesses never computes in this
@@ -1048,7 +1134,10 @@ def construct_stage(
         spec.tp_size,
     )
 
-    scheduler = construct_scheduler(spec, gpu_id, log)
+    stage_caches = StageCacheRegistry()
+    scheduler = construct_scheduler(
+        spec, gpu_id, log, startup_lock_wait_callback, stage_caches=stage_caches
+    )
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
@@ -1224,6 +1313,8 @@ def construct_stage(
         input_handler=input_handler,
         comm_config=spec.comm_config,
         scheduler=scheduler,
+        stage_caches=stage_caches,
+        process_cache_owner=process_cache_owner,
         project_payload=project_payload or None,
         stream_targets=spec.stream_targets or None,
         get_stream_done_targets=get_stream_done_targets,
@@ -1234,6 +1325,8 @@ def construct_stage(
         local_dispatcher=local_dispatcher,
         can_accept_stream_before_payload=spec.can_accept_stream_before_payload,
         disable_direct_cuda_ipc_payload=spec.disable_direct_cuda_ipc_payload,
+        torch_profiler_owner=spec.torch_profiler_owner,
+        torch_profiler_process_has_owner=spec.torch_profiler_process_has_owner,
         tp_fanout=tp_fanout,
         is_terminal=spec.is_terminal,
         replica_topology=spec.replica_topology or None,
@@ -1273,8 +1366,6 @@ def apply_total_reserve_cap(
         return
     else:
         pass
-    import torch
-
     if not torch.cuda.is_available():
         return
     else:
@@ -1299,12 +1390,16 @@ def construct_scheduler(
     spec: StageLaunchConfig,
     gpu_id: int | None,
     log: logging.Logger,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    stage_caches: StageCacheRegistry | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
 
     from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 
     apply_total_reserve_cap(spec, gpu_id, log)
+    # Module-level caches belong to the process, even if one stage imports them first.
     factory = import_string(spec.factory)
     factory_args = apply_typed_stage_kwargs(
         factory,
@@ -1322,19 +1417,24 @@ def construct_scheduler(
     )
 
     def _invoke() -> StageScheduler:
-        if kv_cache_bytes is None:
-            return factory(**factory_args)
-        else:
-            pass
-        with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
-            return factory(**factory_args)
+        cache_scope = (
+            stage_cache_scope(stage_caches)
+            if stage_caches is not None
+            else nullcontext()
+        )
+        with cache_scope:
+            if kv_cache_bytes is None:
+                return factory(**factory_args)
+            else:
+                with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
+                    return factory(**factory_args)
 
     if gpu_id is None:
         return _invoke()
     else:
         pass
 
-    with gpu_startup_lock(int(gpu_id)) as lock_path:
+    with gpu_startup_lock(int(gpu_id), startup_lock_wait_callback) as lock_path:
         log.info(f"Acquired GPU startup lock for stage {spec.stage_name}: {lock_path}")
         return _invoke()
 

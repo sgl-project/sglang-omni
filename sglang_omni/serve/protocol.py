@@ -24,7 +24,7 @@ from sglang_omni.client.audio import (
     MIN_AUDIO_OUTPUT_SAMPLE_RATE,
 )
 from sglang_omni.client.types import UsageInfo
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 
 SpeechOutputSampleRate = Annotated[
     int,
@@ -65,20 +65,103 @@ class SpecTokensDetails(BaseModel):
         return data
 
 
+class TranscriptionHypothesis(BaseModel):
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
+
+    text: str
+    cum_logprob: float
+    score: float
+    finish_reason: str
+    token_ids: list[int] = Field(default_factory=list)
+    token_logprobs: list[float] = Field(default_factory=list)
+    words: list[TranscriptWord] | None = None
+
+
+class TranscriptionChunkProbabilities(BaseModel):
+    """Start-of-transcript probabilities for one decoded chunk of a long upload."""
+
+    start: float
+    end: float
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+
+    @model_serializer(mode="wrap")
+    def drop_unset_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        data = handler(self)
+        for field_name in ("no_speech_prob", "language_probability"):
+            if data.get(field_name) is None:
+                data.pop(field_name, None)
+            else:
+                pass
+        return data
+
+
 class SglExt(BaseModel):
     """Response-level extension fields outside the OpenAI schema."""
 
-    spec_tokens_details: SpecTokensDetails
+    spec_tokens_details: SpecTokensDetails | None = None
+    n_best: list[TranscriptionHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+    # The language language_probability is for, which a client leaving language unset learns here.
+    language: str | None = None
+    chunk_probabilities: list[TranscriptionChunkProbabilities] | None = None
+
+    @model_serializer(mode="wrap")
+    def drop_unset_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        data = handler(self)
+        for field_name in (
+            "spec_tokens_details",
+            "n_best",
+            "no_speech_prob",
+            "language_probability",
+            "language",
+            "chunk_probabilities",
+        ):
+            if data.get(field_name) is None:
+                data.pop(field_name, None)
+            else:
+                pass
+        return data
 
 
 def build_sglext(
     return_spec_tokens_details: bool,
     spec_tokens_details: SpecTokensDetailsDict | None,
+    n_best: list[TranscriptionHypothesis] | None = None,
+    no_speech_prob: float | None = None,
+    language_probability: float | None = None,
+    language: str | None = None,
+    chunk_probabilities: list[TranscriptionChunkProbabilities] | None = None,
 ) -> SglExt | None:
-    if return_spec_tokens_details and spec_tokens_details is not None:
-        return SglExt(spec_tokens_details=SpecTokensDetails(**spec_tokens_details))
-    else:
+    details = (
+        SpecTokensDetails(**spec_tokens_details)
+        if return_spec_tokens_details and spec_tokens_details is not None
+        else None
+    )
+    resolved_chunk_probabilities = chunk_probabilities or None
+    if (
+        details is None
+        and n_best is None
+        and no_speech_prob is None
+        and language_probability is None
+        and language is None
+        and resolved_chunk_probabilities is None
+    ):
         return None
+    else:
+        return SglExt(
+            spec_tokens_details=details,
+            n_best=n_best,
+            no_speech_prob=no_speech_prob,
+            language_probability=language_probability,
+            language=language,
+            chunk_probabilities=resolved_chunk_probabilities,
+        )
 
 
 class ChatMessage(BaseModel):
@@ -146,6 +229,7 @@ class ChatCompletionRequest(BaseModel):
     top_k: int | None = None
     min_p: float | None = None
     repetition_penalty: float | None = None
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
@@ -215,6 +299,8 @@ class ChatCompletionChoice(BaseModel):
     index: int = 0
     message: dict[str, object]
     finish_reason: str | None = "stop"
+    # {"content": [{token, token_id, logprob, top_logprobs}, ...]} when the model reports text log-probabilities.
+    logprobs: dict[str, object] | None = None
 
 
 class ChatCompletionResponse(BaseModel):
@@ -269,7 +355,7 @@ class ChatCompletionStreamResponse(BaseModel):
 
 
 class RolloutSamplingParams(BaseModel):
-    """Typed sampling params for ``POST /generate``."""
+    """Typed sampling params for POST /generate."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -286,7 +372,7 @@ class RolloutSamplingParams(BaseModel):
 
 
 class RolloutMessage(BaseModel):
-    """Chat message for ``POST /generate`` (role and content required)."""
+    """Chat message for POST /generate (role and content required)."""
 
     role: str = Field(min_length=1)
     content: str | list[object]
@@ -351,8 +437,8 @@ TOKEN_ID_STORAGE_BOUND = 1 << 63
 
 
 class RolloutGenerateRequest(BaseModel):
-    """Rollout request for ``POST /generate``; set exactly one of
-    ``input_ids``, ``prompt``, ``messages``."""
+    """Rollout request for POST /generate; set exactly one of
+    input_ids, prompt, messages."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -424,7 +510,7 @@ class GenerateMetaInfo(BaseModel):
 
 
 class GenerateResponse(BaseModel):
-    """Response body for ``POST /generate``."""
+    """Response body for POST /generate."""
 
     text: str = ""
     audio: GenerateAudio | None = None
@@ -516,6 +602,12 @@ class CreateSpeechRequest(BaseModel):
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
 
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
+
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
 
@@ -559,6 +651,11 @@ class SpeechBatchItem(BaseModel):
     prepend_silence: object = None
     condition_buckets: object = None
     condition_values: object = None
+    cfg_value: object = None
+    inference_timesteps: object = None
+    min_len: object = None
+    streaming_prefix_len: object = None
+    reference_mode: object = None
     stage_params: object = None
 
 
@@ -599,6 +696,11 @@ class CreateSpeechBatchRequest(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -683,6 +785,11 @@ class SpeechStreamSessionConfig(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -722,6 +829,8 @@ class TranscriptionResponse(BaseModel):
     usage: TranscriptionUsage | None = None
     finish_reason: str | None = None
     sglext: SglExt | None = None
+    # How many keyterms reached the model; absent when the request sent none.
+    applied_keyterms: int | None = None
 
 
 class TranscriptionSegment(BaseModel):
@@ -734,7 +843,7 @@ class TranscriptionSegment(BaseModel):
 
 
 class TranscriptionVerboseResponse(BaseModel):
-    """OpenAI-compatible ``verbose_json`` transcription response."""
+    """OpenAI-compatible verbose_json transcription response."""
 
     task: str = "transcribe"
     language: str | None = None
@@ -744,6 +853,7 @@ class TranscriptionVerboseResponse(BaseModel):
     usage: TranscriptionUsage | None = None
     finish_reason: str | None = None
     sglext: SglExt | None = None
+    applied_keyterms: int | None = None
 
 
 class TranscriptionTextDeltaEvent(BaseModel):

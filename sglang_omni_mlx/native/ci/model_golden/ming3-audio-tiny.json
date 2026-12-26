@@ -21,11 +21,6 @@
  },
  "devices": {
   "Apple M4 Pro": {
-   "metrics": {
-    "wer_en": 0.01623,
-    "cer_zh": 0.05417,
-    "mer_mixed": 0.09426
-   },
    "clips": {
     "0000_en_short": {
      "text": "Socrates begins the _Timaeus_ with a summary of the _Republic_.",

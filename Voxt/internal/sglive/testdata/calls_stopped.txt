@@ -1,0 +1,12 @@
+< {"type": "ready", "screen": "client"}
+> {"pid":1,"screen":true,"type":"hello"}
+> {"app":"Slack","id":"r1","text":"开始听写，今天天气不错","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "开始听写，今天天气不错", "partial": false}
+< {"request": "r1", "type": "dictation", "on": true, "typing": true}
+< {"request": "r1", "type": "action_started", "action_id": 3, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}}
+< {"request": "r1", "type": "call", "call_id": "c1", "name": "act", "arguments": {"action": "type", "text": "今天天气不错"}}
+> {"type":"stop"}
+> {"call_id":"c1","output":{"message":"The task was stopped.","reason":"stopped","result":"refused"},"type":"call_result"}
+< {"type": "ended", "request": "r1"}
+< {"type": "dictation", "on": false}
+< {"type": "stopped", "reason": "button", "gateway_ms": 0.22, "summary": {"speech_end_to_first_action_ms": {"n": 2, "p50": 1.0, "p90": 1.0}, "action_interval_ms": null, "interrupt_to_stop_ms": {"n": 1, "p50": 0.2, "p90": 0.2}, "asr_ms": null, "route_ms": null, "model_ms": {"n": 2, "p50": 0.0, "p90": 0.0}, "prompt_tokens": null, "cached_tokens": null, "context_characters": null, "warm_up_asr_ms": null}}

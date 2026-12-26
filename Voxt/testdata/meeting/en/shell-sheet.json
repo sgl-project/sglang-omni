@@ -7,6 +7,14 @@
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
+      "footer": [
+        {
+          "path": "/settings",
+          "title": "Settings",
+          "keys": "⌘,",
+          "selected": false
+        }
+      ],
       "groups": [
         {
           "id": "",
@@ -32,49 +40,30 @@
             {
               "path": "/notes",
               "title": "Notes",
+              "keys": "⌘3",
               "selected": false
             },
             {
               "path": "/meetings",
               "title": "Meetings",
-              "selected": false
-            },
-            {
-              "path": "/app-enhancement",
-              "title": "App enhancement",
-              "keys": "⌘6",
+              "keys": "⌘4",
               "selected": false
             }
           ]
         },
         {
           "id": "Resources",
-          "title": "Resources",
+          "title": "Across features",
           "pages": [
             {
               "path": "/dictionary",
               "title": "Dictionary",
+              "keys": "⌘5",
               "selected": false
             },
             {
               "path": "/snippets",
               "title": "Snippets",
-              "selected": false
-            }
-          ]
-        },
-        {
-          "id": "System",
-          "title": "System",
-          "pages": [
-            {
-              "path": "/logs",
-              "title": "Logs",
-              "selected": false
-            },
-            {
-              "path": "/settings",
-              "title": "Settings",
               "selected": false
             }
           ]
@@ -91,20 +80,16 @@
           "num": 2
         },
         {
-          "path": "/transcribe",
+          "path": "/notes",
           "num": 3
         },
         {
-          "path": "/translate",
+          "path": "/meetings",
           "num": 4
         },
         {
-          "path": "/rewrite",
+          "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/app-enhancement",
-          "num": 6
         }
       ],
       "settings": {
@@ -140,7 +125,7 @@
             },
             {
               "keys": "⌃ Right ⌥",
-              "title": "Rewrite"
+              "title": "Ask"
             },
             {
               "keys": "⌃⌥V",
@@ -156,12 +141,8 @@
               "title": "Command palette"
             },
             {
-              "keys": "⌘1  ⌘2",
-              "title": "Home, History"
-            },
-            {
-              "keys": "⌘3 … ⌘6",
-              "title": "Transcribe, Translate, Rewrite, App enhancement"
+              "keys": "⌘1 … ⌘5",
+              "title": "Home, History, Notes, Meetings, Dictionary"
             },
             {
               "keys": "⌘,",

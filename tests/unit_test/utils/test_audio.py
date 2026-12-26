@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import struct
 import sys
@@ -326,6 +327,15 @@ def test_load_audio_fast_path_resamples(monkeypatch) -> None:
     assert samples.shape == (1600,)
 
 
+def test_unusual_rate_does_not_retain_a_large_resample_kernel() -> None:
+    waveform, rate = audio.decode_audio(sine_wav_bytes(sample_rate=15984))
+    before = audio.resample_kernel.cache_info()
+    samples = audio.cached_resample(waveform, rate, 16000, None)
+    expected = audio.torchaudio.functional.resample(waveform, rate, 16000)
+    np.testing.assert_allclose(samples.numpy(), expected.numpy())
+    assert audio.resample_kernel.cache_info() == before
+
+
 @pytest.mark.parametrize("encoding", [MULAW, ALAW])
 def test_load_audio_fast_path_decodes_g711_wav(monkeypatch, encoding: str) -> None:
     """A mu-law or A-law WAV needed torchaudio, so it failed wherever torchaudio could not decode."""
@@ -388,7 +398,7 @@ def test_load_audio_falls_back_for_24bit_pcm() -> None:
 
 
 def test_load_audio_falls_back_for_non_wav_bytes() -> None:
-    assert audio.try_fast_wav_decode(b"\xffnot a wav" * 10, 16000) is None
+    assert audio.try_fast_wav_decode(b"\xffnot a wav" * 10) is None
     assert not audio.is_riff_wav(b"ID3\x04" + b"\x00" * 20)
 
 
@@ -405,3 +415,26 @@ def test_load_audio_decodes_the_8khz_telephony_fixtures() -> None:
     np.testing.assert_array_equal(from_raw, from_wav)
     correlation = np.corrcoef(from_raw, original)[0, 1]
     assert correlation > 0.98
+
+
+def test_models_decode_audio_files_through_the_shared_loader() -> None:
+    """torchaudio.load needs FFmpeg for TorchCodec; load_with_torchaudio falls back to soundfile."""
+    package = Path(audio.__file__).resolve().parents[1]
+    direct_loads = []
+    for path in sorted(package.rglob("*.py")):
+        if path == Path(audio.__file__).resolve():
+            continue
+        else:
+            pass
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "load"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "torchaudio"
+            ):
+                direct_loads.append(f"{path.relative_to(package.parent)}:{node.lineno}")
+            else:
+                pass
+    assert direct_loads == []

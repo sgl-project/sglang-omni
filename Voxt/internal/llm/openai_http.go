@@ -21,7 +21,7 @@ var UserAgent = "Voxt"
 
 // send POSTs body (GETs when body is nil) and returns the response when
 // the status is 2xx, else an *Error from the body. The key goes in the
-// Authorization header only.
+// Authorization header only (x-api-key for the Messages API).
 func (o *OpenAI) send(ctx context.Context, url string, body any, model string, timeout time.Duration) (*http.Response, error) {
 	method, b := http.MethodGet, []byte(nil)
 	if body != nil {
@@ -60,7 +60,13 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}
 		}
-		if token != "" {
+		switch {
+		case o.messagesAPI():
+			req.Header.Set("anthropic-version", anthropicVersion)
+			if token != "" {
+				req.Header.Set("x-api-key", token)
+			}
+		case token != "":
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := o.client.Do(req)
@@ -196,6 +202,46 @@ func (o *OpenAI) remember(token string) {
 	}
 }
 
+type chatError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"` // string, number or null
+}
+
+// Only known identifiers and HTTP error codes may reach logs from an answer.
+func (e chatError) status() (int, string) {
+	code, _ := e.Code.(string)
+	if n, ok := e.Code.(float64); ok {
+		code = strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	for _, name := range []string{code, e.Type} {
+		switch name {
+		case "insufficient_quota", "rate_limit_exceeded", "rate_limit_error":
+			return 429, name
+		case "invalid_api_key", "authentication_error", "account_deactivated":
+			return 401, name
+		case "invalid_request_error", "context_length_exceeded", "model_not_found":
+			return 400, name
+		case "server_error", "api_error":
+			return 500, name
+		}
+	}
+	if n, err := strconv.Atoi(code); err == nil && n >= 400 && n < 600 && (e.Type != "" || e.Message != "") {
+		return n, strconv.Itoa(n)
+	}
+	return 0, ""
+}
+
+func (o *OpenAI) chatFailure(r oaResponse) *Error {
+	var e chatError
+	if json.Unmarshal(r.Error, &e) == nil {
+		if status, reason := e.status(); status != 0 {
+			return HTTPError(o.preset.ID, r.Model, status, reason, 0).with("reason", reason)
+		}
+	}
+	return HTTPError(o.preset.ID, r.Model, 500, string(o.hide(r.Error)), 0)
+}
+
 // errorDetail pulls the message out of the usual error bodies:
 // {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…}.
 func errorDetail(raw []byte) string {
@@ -212,11 +258,7 @@ func errorDetail(raw []byte) string {
 		if json.Unmarshal(v.Error, &s) == nil {
 			return s
 		}
-		var o struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    any    `json:"code"`
-		}
+		var o chatError
 		if json.Unmarshal(v.Error, &o) == nil {
 			parts := []string{}
 			for _, p := range []any{o.Type, o.Code, o.Message} {

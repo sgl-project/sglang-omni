@@ -240,8 +240,8 @@ class NcclRelay(Relay):
             pass
 
         if rank is None:
-            rank = int(os.environ.get("RANK", 0))
-            world_size = int(os.environ.get("WORLD_SIZE", 2))
+            rank = int(os.environ.get("RANK", "0"))
+            world_size = int(os.environ.get("WORLD_SIZE", "2"))
         else:
             pass
 

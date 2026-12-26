@@ -6,7 +6,7 @@ Voxt moves an existing dictionary into the active Default profile. Its entries k
 
 The Dictionary page can create, rename, delete, and switch profiles. The active profile is selected on the page. Deleting the active profile selects a remaining one. Voxt does not delete the last profile.
 
-A profile contains the entries on the Terms view. Imports, exports, selected-text additions, and accepted suggestions apply to the active profile. The Personal dictionary Markdown and Speech context remain shared across profiles.
+A profile contains the entries on the Terms view. Imports, exports, and accepted suggestions apply to the active profile. The Personal dictionary Markdown and Speech context remain shared across profiles.
 
 ## Switch from the command line
 

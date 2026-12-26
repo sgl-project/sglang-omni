@@ -1,6 +1,6 @@
 # Installation — NPU
 
-Install SGLang-Omni on ARM64 Linux with Ascend A3 or A2 / 910B devices.
+Install SGLang-Omni on ARM64 Linux with Ascend A3, A2 / 910B, or 950 / A5 devices.
 Choose the Docker image for your device or install into an existing Ascend environment.
 
 ## Prerequisites
@@ -35,17 +35,17 @@ Use an ARM64 Linux host with Docker and Ascend A3 devices.
 
 Pull the image matching your hardware from Huawei Cloud SWR:
 
-- **Release:** use `v<version>-cann9.0.0-a3` for deployments, replacing
+- **Release:** use `v<version>-cann9.1.0-a3` for deployments, replacing
   `v<version>` with a published version tag.
-- **Development:** use `main-cann9.0.0-a3` for the latest published development
+- **Development:** use `main-cann9.1.0-a3` for the latest published development
   build. Scheduled or manual publications update this rolling tag.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.0.0-a3
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-a3
 
 # Development (A3):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-a3
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
 
 docker pull "$IMAGE"
 ```
@@ -90,19 +90,22 @@ relative to the visible devices (`gpu: 0` selects the first visible device).
 
 ### A2 / 910B image installation
 
+<details>
+<summary>Show installation instructions</summary>
+
 Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.
 
 **1. Pull the image**
 
-Use `v<version>-cann9.0.0-910b` for a release, or
-`main-cann9.0.0-910b` for the latest published development build.
+Use `v<version>-cann9.1.0-910b` for a release, or
+`main-cann9.1.0-910b` for the latest published development build.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.0.0-910b
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-910b
 
 # Development (A2 / 910B):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-910b
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
 
 docker pull "$IMAGE"
 ```
@@ -139,6 +142,59 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 When selecting another device, update both `/dev/davinci0` and
 `ASCEND_RT_VISIBLE_DEVICES`. Pipeline device indices are relative to the
 visible devices (`gpu: 0` selects the first visible device).
+
+</details>
+
+### 950 / A5 image installation
+
+<details>
+<summary>Show installation instructions</summary>
+
+Use an ARM64 Linux host with Docker and Ascend 950 / A5 devices.
+
+**1. Pull the image**
+
+Use `v<version>-cann9.1.0-950` for a release, or `main-cann9.1.0-950` for the latest published development build.
+
+```bash
+# Release (replace v<version> with a published version):
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-950
+
+# Development (950 / A5):
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-950
+
+docker pull "$IMAGE"
+```
+
+For reproducible deployments, set `IMAGE` to `swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni@sha256:<digest>`.
+
+**2. Start the container**
+
+Set `MODEL_DIR` to your model directory. The example exposes device 0; adjust device IDs and driver paths for your host. Use `--privileged` only on a trusted host; production deployments should use restricted device access.
+
+```bash
+MODEL_DIR=<your_own_path>
+docker run --rm -it --name omni-npu \
+  --privileged --network host --shm-size 8g \
+  --device /dev/davinci0 \
+  --device /dev/davinci_manager \
+  --device /dev/devmm_svm --device /dev/hisi_hdc \
+  -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
+  -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
+  -v /usr/local/sbin:/usr/local/sbin:ro \
+  -v /etc/ascend_install.info:/etc/ascend_install.info:ro \
+  -v "$MODEL_DIR:/models:ro" \
+  -e ASCEND_RT_VISIBLE_DEVICES=0 \
+  -e OMP_NUM_THREADS=8 \
+  "$IMAGE" bash
+
+# Inside the container:
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+```
+
+When selecting another device, update both `/dev/davinci0` and `ASCEND_RT_VISIBLE_DEVICES`. Pipeline device indices are relative to the visible devices (`gpu: 0` selects the first visible device).
+
+</details>
 
 <a id="option-b-manual-install"></a>
 
@@ -260,10 +316,58 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
-### MiniMax-Music3
+For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6.
 
-Use this command to launch MiniMax-Music3 on Ascend NPU:
+Stage environment settings are defaults: an existing value in the launching shell takes precedence. Leave the three queue variables unset in the shell (including any `TASK_QUEUE_ENABLE=1` exported for another model). The following command clears them for this launch and scopes level 2 to the Speech worker, keeping the Thinker and Talker NPU decode graphs on their graph-compatible settings.
 
 ```bash
-sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --dit_dav.factory.compile_acoustic False --minimax_music3_ar.engine.enable_deterministic_inference False
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_cuda_graph false \
+    --speech.env.PER_STREAM_QUEUE 1 \
+    --speech.env.TASK_QUEUE_ENABLE 2 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
 ```
+
+Do not export queue level 2 globally. To compare against level 1, change only `--speech.env.TASK_QUEUE_ENABLE 2` to `--speech.env.TASK_QUEUE_ENABLE 1`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics). Check playback metrics and audio quality on your target workload; the C4 result does not establish a benefit at every concurrency or dtype.
+
+### MiniCPM-o full-duplex CPU affinity
+
+If the server can run on several NUMA nodes, test whether keeping the four stage workers on one node reduces latency. Inspect the launching shell's CPU list and the host topology inside the serving container. Find the selected NPU's `Bus-Id` in `npu-smi info` and replace the example PCI address below with that value.
+
+```bash
+taskset -pc $$
+lscpu -e=CPU,CORE,SOCKET,NODE
+npu-smi info
+NPU_PCI_BUS_ID=0000:89:00.0
+cat "/sys/bus/pci/devices/${NPU_PCI_BUS_ID,,}/numa_node"
+cat "/sys/bus/pci/devices/${NPU_PCI_BUS_ID,,}/local_cpulist"
+```
+
+Choose CPU IDs from the shell's allowed list on a single node. If the device reports a node, start with allowed CPUs on that node that also appear in `local_cpulist`. With `numa_node` set to `-1`, compare candidate nodes on your host. Pick one hardware thread per physical core (one row per socket and core pair) and set `SERVER_CPUS` to that list. For example, `SERVER_CPUS=88-150:2` selected every second CPU from 88 through 150 on one Ascend 910 host with a 32-CPU quota. CPU numbering and quotas vary.
+
+Apply `taskset` to the server at launch. Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` identical in both runs. With `OMP_NUM_THREADS` unset, a smaller CPU mask can also reduce the number of OpenMP threads assigned by the worker's fallback plan. This example sets all three values to 1 as in the reference run, uses [Speech Flow graph replay](../cookbook/minicpm_o.md#ascend-npu) and disables the sliding window for a short benchmark.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  taskset -c "${SERVER_CPUS:?Select CPUs from the allowed list}" \
+  python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --max_sessions 4 --port 8000 \
+    --window.sliding_window_mode off \
+    --speech.enable_chunk_npu_graph true --speech.enable_chunk_cuda_graph false \
+    --talker.env.PER_STREAM_QUEUE 1 --talker.env.TASK_QUEUE_ENABLE 1 \
+    --talker.env.ASCEND_LAUNCH_BLOCKING 0 \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Workers inherit the CPU list. This leaves memory placement to the OS and reserves no cores. Check that each worker's `OMP_NUM_THREADS` matches across both runs in the `Worker spawn environment` logs. For each worker PID in the `StageGroup` startup logs, run `taskset -apc PID` to check the affinity of all its threads.
+
+Run the same [serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics) from a separate shell with `--concurrency 1,4`. Compare fresh starts with and without the `taskset` line, keeping all other settings fixed. Check first audio and unit lag alongside deadline misses, playback underruns and single-session latency. To restore inherited affinity, remove the `taskset` line and restart.
+
+### MiniMax-Music3
+
+See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.

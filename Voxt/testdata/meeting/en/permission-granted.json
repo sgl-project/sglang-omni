@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -23,7 +23,7 @@
       false
     ],
     "title": "Permissions",
-    "subtitle": "Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings → Permissions.",
+    "subtitle": "Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings › Permissions.",
     "recording": false,
     "permissions": {
       "ask_required": false,
@@ -55,14 +55,13 @@
         "ask_tooltip": ""
       },
       "system_audio": {
-        "code": "unknown",
-        "text": "Unknown",
+        "code": "notDetermined",
+        "text": "Not asked yet",
         "ok": false,
         "can_ask": true,
-        "can_open": true,
+        "can_open": false,
         "ask_action": "systemAudio",
-        "ask_tooltip": "Adds Voxt to the list in System Settings",
-        "tip": "macOS does not let apps read this permission. Check it in System Settings."
+        "ask_tooltip": "Adds Voxt to the list in System Settings"
       }
     },
     "footer": {
