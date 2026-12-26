@@ -36,6 +36,11 @@ from sglang.srt.managers.schedule_batch import (
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 
+from sglang_omni.models.qwen3_asr.audio_lengths import (
+    QWEN3_ASR_MAX_INPUT_SECONDS,
+    QWEN3_ASR_OUTPUT_TOKENS_PER_SECOND,
+    qwen3_asr_num_audio_tokens,
+)
 from sglang_omni.models.qwen3_asr.encoder_service import Qwen3ASRPreLMEncoderService
 from sglang_omni.preprocessing.resource_connector import media_http_error
 from sglang_omni.preprocessing.text import TemplateMessage, split_content_parts
@@ -53,11 +58,6 @@ from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 from sglang_omni.utils.audio import AudioDecodeError, audio_item_identity
 
 from . import mrope_fast_path
-from .audio_lengths import (
-    QWEN3_ASR_MAX_INPUT_SECONDS,
-    QWEN3_ASR_OUTPUT_TOKENS_PER_SECOND,
-    qwen3_asr_num_audio_tokens,
-)
 from .languages import resolve_language
 
 logger = logging.getLogger(__name__)
