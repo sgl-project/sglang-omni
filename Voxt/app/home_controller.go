@@ -39,17 +39,18 @@ type homeState struct {
 // last build's, homePageModel reuses the state instead of rebuilding it
 // every frame.
 type homeViewCacheKey struct {
-	settings    uint64
-	gen         int
-	err         string
-	readiness   homeReadinessKey
-	minute      int64
-	location    string
-	zoneOffset  int
-	locale      string
-	activityGen int
-	loading     bool
-	language    homeModelViewState
+	settings     uint64
+	gen          int
+	err          string
+	readiness    homeReadinessKey
+	minute       int64
+	location     string
+	zoneOffset   int
+	locale       string
+	activityGen  int
+	activityPage int
+	loading      bool
+	language     homeModelViewState
 }
 
 // homeReadinessKey is the comparable part of homeReadinessInput: the
@@ -96,8 +97,10 @@ func (u *homeUsage) addRecent(item recentItem) {
 	}
 }
 
-// readHomeUsage reads the newest results, the features among them, and how many there are, up to homeNewResults.
-func readHomeUsage(ctx context.Context, h store.History) (homeUsage, error) {
+// readHomeUsage reads recent results and recognition times for the last 26 weeks.
+func readHomeUsage(ctx context.Context, h store.History, now time.Time) (homeUsage, error) {
+	y, m, d := now.Date()
+	since := time.Date(y, m, d, 0, 0, 0, 0, now.Location()).AddDate(0, 0, -7*26)
 	usage := homeUsage{used: map[string]bool{}}
 	const page = 500
 	for off := 0; ; off += page {
@@ -106,8 +109,15 @@ func readHomeUsage(ctx context.Context, h store.History) (homeUsage, error) {
 			return usage, err
 		}
 		for _, entry := range entries {
+			if usage.count >= homeNewResults && entry.CreatedAt.Before(since) {
+				return usage, nil
+			}
 			if entry.Status != store.StatusDone || strings.TrimSpace(entry.Result) == "" {
 				continue
+			}
+			if entry.ASRMS > 0 && !entry.CreatedAt.Before(since) {
+				usage.asrMS += entry.ASRMS
+				usage.asrCount++
 			}
 			if usage.recent[3].id == "" {
 				usage.addRecent(recentItem{id: entry.ID, kind: string(entry.Kind), title: entry.Result, source: entry.AppName, at: entry.CreatedAt})
@@ -115,7 +125,7 @@ func readHomeUsage(ctx context.Context, h store.History) (homeUsage, error) {
 			usage.count++
 			usage.used[string(entry.Kind)] = true
 		}
-		if len(entries) < page || usage.count >= homeNewResults {
+		if len(entries) < page {
 			return usage, nil
 		}
 	}
@@ -130,13 +140,14 @@ func (a *app) loadHome() {
 	h := a.lib.store.History()
 	notes, meetings := a.lib.store.Notes(), a.lib.store.Meetings()
 	dictionary, docs := a.lib.store.Dictionary(), a.lib.store.Documents()
+	now := a.now()
 	keep := a.prefs.Privacy.KeepHistory
 	showNotes := keep && !a.prefs.Features.IsHidden("notes")
 	showMeetings := keep && !a.prefs.Features.IsHidden("meetings")
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		usage, err := readHomeUsage(ctx, h)
+		usage, err := readHomeUsage(ctx, h, now)
 		if err == nil && showNotes {
 			if list, e := notes.List(ctx); e == nil {
 				usage.used["notes"] = len(list) > 0
@@ -202,13 +213,13 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 		settings: a.settingsRevision, gen: a.hm.gen, err: a.hm.err,
 		readiness: homeReadinessKeyFor(readiness),
 		minute:    now.Unix() / 60, location: now.Location().String(), zoneOffset: zoneOffset, locale: i18n.Locale(),
-		activityGen: a.act.gen, loading: !a.hm.read, language: a.homeLanguageStatus(),
+		activityPage: a.act.page, activityGen: a.act.gen, loading: !a.hm.read, language: a.homeLanguageStatus(),
 	}
 	if key != a.hm.viewKey {
 		a.hm.view = buildHomeViewState(i18n.CurrentTranslator(), homeViewStateInput{
 			KeepHistory: a.prefs.Privacy.KeepHistory, Error: a.hm.err, Features: a.prefs.Features,
 			Readiness: buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, readiness), Now: now,
-			Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
+			ActivityPage: key.activityPage, Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
 			Loading: key.loading, Language: key.language, OpenAtLogin: a.prefs.General.LaunchAtLogin, Hidden: a.prefs.Appearance.HomeHidden,
 			SidebarHidden: a.prefs.Appearance.SidebarHidden, SGLiveAvailable: sgliveShipped(),
 		})

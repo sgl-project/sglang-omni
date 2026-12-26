@@ -101,9 +101,9 @@ func TestSystemAppearanceIsPreserved(t *testing.T) {
 	checkBackground := func(dark bool) {
 		t.Helper()
 		frames(tt)
-		want := ui.Hex("#f3f7f5")
+		want := ui.Hex("#ffffff")
 		if dark {
-			want = ui.Hex("#0f1a19")
+			want = ui.Hex("#151515")
 		}
 		got := tt.Image().RGBAAt(windowWidth-4, windowHeight-4)
 		if got.R != want.R || got.G != want.G || got.B != want.B {
@@ -146,20 +146,20 @@ func TestColoursAreTheDesign(t *testing.T) {
 		on        ui.Color
 		tolerance int
 	}{
-		{"light text", light.Text, "#2B3735", light.Raised, 1},
-		{"light icon buttons", light.Text70, "#56605E", light.Raised, 1},
-		{"light description", light.Text2, "#868E8C", light.Raised, 1},
-		{"light group name", light.Text3, "#9FA4A3", light.Raised, 1},
-		{"dark text", dark.Text, "#CAD6D4", dark.Bg, 1},
-		{"dark icon buttons", dark.Text70, "#A3B0AD", dark.Bg, 1},
-		{"dark description", dark.Text2, "#798583", dark.Bg, 1},
-		{"dark group name", dark.Text3, "#64706E", dark.Bg, 1},
-		{"light window", light.Bg, "#F3F7F5", light.Bg, 0},
-		{"dark window", dark.Bg, "#0F1A19", dark.Bg, 0},
-		{"light green", light.Accent, "#007E68", light.Bg, 0},
-		{"dark green", dark.Accent, "#2BCFAC", dark.Bg, 0},
+		{"light text", light.Text, "#2E2E2E", light.Raised, 1},
+		{"light icon buttons", light.Text70, "#585858", light.Raised, 1},
+		{"light description", light.Text2, "#888888", light.Raised, 1},
+		{"light group name", light.Text3, "#A0A0A0", light.Raised, 1},
+		{"dark text", dark.Text, "#D8D8D8", dark.Bg, 1},
+		{"dark icon buttons", dark.Text70, "#B0B0B0", dark.Bg, 1},
+		{"dark description", dark.Text2, "#848484", dark.Bg, 1},
+		{"dark group name", dark.Text3, "#6D6D6D", dark.Bg, 1},
+		{"light window", light.Bg, "#FFFFFF", light.Bg, 0},
+		{"dark window", dark.Bg, "#151515", dark.Bg, 0},
+		{"light green", light.Accent, "#0D9384", light.Bg, 0},
+		{"dark green", dark.Accent, "#2BB3A3", dark.Bg, 0},
 		{"light green text", light.AccentInk, "#007E68", light.Bg, 0},
-		{"dark green text", dark.AccentInk, "#5DF0CE", dark.Bg, 0},
+		{"dark green text", dark.AccentInk, "#2BB3A3", dark.Bg, 0},
 		{"light Lab", light.Lab, "#6B4FD8", light.Bg, 0},
 		{"dark Lab", dark.Lab, "#B3A3FF", dark.Bg, 0},
 	} {

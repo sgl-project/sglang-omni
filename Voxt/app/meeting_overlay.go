@@ -138,11 +138,11 @@ func b2f(on bool) float32 {
 func meetingModeIcon(mode string) icons.Icon {
 	switch mode {
 	case "captions", "subtitles":
-		return icons.LineCaptions
+		return icons.Subtitles
 	case "recording":
-		return icons.LineWaveform
+		return icons.Soundwave
 	}
-	return icons.LinePeople
+	return icons.Dialog
 }
 
 // meetingCardRow is the card's one row. Only the dot shows by itself; the
@@ -216,7 +216,7 @@ func meetingCardRow(c *ui.Context, state meetingOverlayViewState, model meetingO
 			if memo {
 				mode("")
 			}
-			if pill && press("mt-unfold", icons.LineUnfold, i18n.T("Expand"), k.Ink(.7)).Clicked() {
+			if pill && press("mt-unfold", icons.Maximize, i18n.T("Expand"), k.Ink(.7)).Clicked() {
 				actions.setMeetingOverlayCollapsed(false)
 			}
 			if state.Translates {
@@ -224,24 +224,24 @@ func meetingCardRow(c *ui.Context, state meetingOverlayViewState, model meetingO
 				if state.TargetTitle != "" {
 					ink = k.AccentInk
 				}
-				icon := icons.LineTranslate
+				icon := icons.Global
 				if meetingCardTextButton(c.Key("mt-target"), &icon, state.TargetTitle, i18n.T("Translate each line"), ink, false).Shrink(1).Tooltip(i18n.T("Translate each line")).Checked(local.menu == meetingMenuTarget).Clicked() {
 					actions.toggleMeetingMenu(meetingMenuTarget)
 				}
 			}
 			if !state.Starting {
-				label, icon := i18n.T("Pause"), icons.LinePause
+				label, icon := i18n.T("Pause"), icons.Pause
 				if state.Paused {
-					label, icon = i18n.T("Resume"), icons.LinePlay
+					label, icon = i18n.T("Resume"), icons.Play
 				}
 				if press("mt-pause", icon, label, k.Ink(.7)).Clicked() {
 					actions.meetingPauseResume()
 				}
 			}
-			if press("mt-end", icons.LineStop, i18n.T("Stop and save"), k.Danger).Clicked() {
+			if press("mt-end", icons.Stop, i18n.T("Stop and save"), k.Danger).Clicked() {
 				actions.requestMeetingFinish()
 			}
-			if press("mt-more", icons.LineMore, i18n.T("More"), k.Ink(.7)).Checked(local.menu == meetingMenuMore).Clicked() {
+			if press("mt-more", icons.MenuDots, i18n.T("More"), k.Ink(.7)).Checked(local.menu == meetingMenuMore).Clicked() {
 				actions.toggleMeetingMenu(meetingMenuMore)
 			}
 		})
@@ -299,7 +299,7 @@ func meetingCardTextButton(c *ui.Context, icon *icons.Icon, text, label string, 
 			cardNote(c, text).TextColor(ink).SingleLine().Ellipsis("…").MinWidth(0)
 		}
 		if chevron {
-			ui.Icon(c, icons.LineDown.Linear).Size(13, 13).TextColor(ink.Alpha(.6)).Shrink(0)
+			ui.Icon(c, icons.AltArrowDown.Linear).Size(13, 13).TextColor(ink.Alpha(.6)).Shrink(0)
 		}
 	})
 }
@@ -308,7 +308,7 @@ func meetingCardTextButton(c *ui.Context, icon *icons.Icon, text, label string, 
 func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height int, actions meetingOverlayActions) {
 	k := tok(c.Theme())
 	ui.Row(c.Key("mt-problem")).Height(float32(height)).Shrink(0).Margin(0, 10-layout.Border, 8).Padding(0, 8, 0, 10).Gap(8).Radius(8).Background(k.Ink(.05)).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icons.LineAlert.Linear).Size(13, 13).TextColor(k.Warning).Shrink(0)
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(13, 13).TextColor(k.Warning).Shrink(0)
 		cardNote(c, problem.Text).FixedLineHeight(meetingCardSubH).TextColor(k.Text).Grow(1).MinWidth(0)
 		if problem.Action != "" {
 			allow := ui.ButtonBase(c.Key("mt-problem-act")).Height(20).Padding(0, 4).Radius(6).Center().Shrink(0).Label(problem.Action)
@@ -329,7 +329,7 @@ func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meeti
 	case state.Saved:
 		ui.Row(c.Key("mt-saved")).Height(meetingCardBtnH).Shrink(0).Margin(0, 10-layout.Border, 12, meetingCardPadX-layout.Border).Gap(8).AlignItems(ui.Center).Children(func() {
 			cardRow(c, i18n.T("Saved to Meetings")).SingleLine().Grow(1).MinWidth(0)
-			if state.CanKeepRecording && meetingCardButton(c.Key("mt-keep"), &icons.LineMicrophone, i18n.T("Continue recording"), meetingButtonPlain).Clicked() {
+			if state.CanKeepRecording && meetingCardButton(c.Key("mt-keep"), &icons.VoxtMicrophone, i18n.T("Continue recording"), meetingButtonPlain).Clicked() {
 				actions.keepMeetingRecording()
 			}
 			if meetingCardButton(c.Key("mt-open"), nil, i18n.T("Open"), meetingButtonPrimary).Clicked() {
@@ -529,7 +529,7 @@ func meetingMenuRow(c *ui.Context, icon *icons.Icon, name, hint string, chosen, 
 	return button.Children(func() {
 		ui.Box(c).Width(14).Shrink(0).Center().Children(func() {
 			if chosen {
-				ui.Icon(c, icons.LineCheck.Linear).Size(11, 11).TextColor(ink).Shrink(0)
+				ui.Icon(c, icons.Check.Linear).Size(11, 11).TextColor(ink).Shrink(0)
 			}
 		})
 		if icon != nil {

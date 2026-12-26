@@ -52,5 +52,11 @@
   "Share to X": "分享到 X",
   "Picture copied. Press %s in your LinkedIn post to paste it.": "图片已复制，在 LinkedIn 帖子里按 %s 粘贴",
   "Picture copied. Press %s in your post on X to paste it.": "图片已复制，在 X 的帖子里按 %s 粘贴",
-  "Start speaking": "开始说话"
+  "Start speaking": "开始说话",
+  "characters a minute": "字/分钟",
+  "Draw a hat": "画一顶帽子",
+  "Share a card of Voxt and you": "分享一张你和 Voxt 的卡片",
+  "Previous card": "上一张",
+  "Next card": "下一张",
+  "Card %d of %d": "第 %d 张，共 %d 张"
 }

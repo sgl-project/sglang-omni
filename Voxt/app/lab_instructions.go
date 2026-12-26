@@ -100,7 +100,7 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, open, skip func())
 			ui.Text(c, strconv.Itoa(n)).FontSize(px(t, fsMicro)).TextColor(k.Text3).Width(px(t, 14)).Shrink(0)
 			ui.Text(c, layer.Title).FontWeight(500).SingleLine().Shrink(0)
 			if layer.Locked {
-				ui.Icon(c, icons.LineLock.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.34)).Shrink(0)
+				ui.Icon(c, icons.ShieldCheck.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.34)).Shrink(0)
 			}
 			ui.Spacer(c)
 			truncText(c, layer.Value).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55))
@@ -108,13 +108,13 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, open, skip func())
 			next := ui.Box(c).Size(px(t, chevron), px(t, chevron)).Shrink(0)
 			if !layer.Fixed {
 				next.Children(func() {
-					ui.Icon(c, icons.LineForward.Linear).Size(px(t, chevron), px(t, chevron)).TextColor(k.Ink(.45))
+					ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, chevron), px(t, chevron)).TextColor(k.Ink(.45))
 				})
 			}
 		})
-		icon, tip := icons.LineEye, i18n.T("Leave out when testing")
+		icon, tip := icons.Eye, i18n.T("Leave out when testing")
 		if layer.Skipped {
-			icon, tip = icons.LineEyeOff, i18n.T("Include when testing")
+			icon, tip = icons.EyeClosed, i18n.T("Include when testing")
 		}
 		eye := iconButtonSized(c.Key("eye"), icon, tip, eyeSize, 13).Label(i18n.T("Include %s when testing", layer.Title)).Checked(!layer.Skipped).
 			Absolute().Right(px(t, 10+chevron+10)).Top(px(t, (38-eyeSize)/2))

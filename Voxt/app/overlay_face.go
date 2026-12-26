@@ -367,7 +367,7 @@ func pillQuote(c *ui.Context, quote string) {
 	ui.Row(c.Key("ov-quote")).Width(quoteChipW(full)).Height(layout.QuoteH).Shrink(1).MinWidth(min(quoteChipW(full), layout.QuoteMinW)).
 		Padding(0, layout.QuotePadX).AlignItems(ui.Center).Clip().Radius(vRadiusKey).Background(k.Fill).
 		Label(i18n.T("Selected: %s", quote)).Children(func() {
-		ui.Icon(c, icons.LineSnippets.Linear).Size(12, 12).TextColor(k.Text3).Margin(0, layout.QuoteIconW-12, 0, 0).Shrink(0)
+		ui.Icon(c, icons.TextSquare.Linear).Size(12, 12).TextColor(k.Text3).Margin(0, layout.QuoteIconW-12, 0, 0).Shrink(0)
 		ui.RichText(c, spans...).NoWrap().Shrink(0)
 	})
 }

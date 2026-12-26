@@ -177,7 +177,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	var tools func()
 	if inline && task.Give != "" {
 		tools = func() {
-			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.LineInsert, true) {
+			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Import, true) {
 				actions.insertTaskAnswer(task.ID)
 			}
 			if task.Result != nil && task.Result.Mail != nil {

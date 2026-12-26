@@ -94,7 +94,6 @@
   "macOS asks for each in turn: the microphone, then Accessibility.": "macOS 会依次询问：先是麦克风，然后是辅助功能",
   "Windows asks for the microphone the first time you record.": "Windows 会在你第一次录音时询问麦克风权限",
   "Adds Voxt to the list in System Settings": "把 Voxt 加入系统设置中的列表",
-  "%.1f s": "%.1f 秒",
   "Also used by %s (%s)": "%s 的“%s”也在用",
   "Clean-up %s": "整理 %s",
   "Recognition %s": "识别 %s",

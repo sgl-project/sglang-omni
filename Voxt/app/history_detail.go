@@ -98,7 +98,7 @@ func historyFactList(c *ui.Context, facts []historyFactViewState, local *history
 			Label(i18n.T("Times and settings")).Expanded(local.facts)
 		toggle.Children(func() {
 			ui.Text(c, i18n.T("Times and settings")).FontSize(px(t, 12)).TextColor(k.Ink(.55))
-			chevron := ui.Icon(c, icons.LineForward.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.55))
+			chevron := ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.55))
 			if local.facts {
 				chevron.Rotate(90)
 			}
@@ -130,7 +130,7 @@ func detailBlock(c *ui.Context, key, name, copyLabel string, copyText, body func
 			}
 			body()
 		})
-		b := iconButtonSized(c.Key("copy"), icons.LineCopy, copyLabel, 22, 13)
+		b := iconButtonSized(c.Key("copy"), icons.Copy, copyLabel, 22, 13)
 		if !block.Hovered() && !b.Focused() {
 			b.Opacity(0)
 		}

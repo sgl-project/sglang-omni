@@ -1,7 +1,7 @@
 package main
 
 // Home (/home): what is still to set up, the models in use, the last
-// results, one thing to try next, and the last 30 days.
+// results and the activity calendar.
 
 import (
 	"slices"
@@ -16,7 +16,7 @@ import (
 
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBar(c, i18n.T("Home"), "", func() {
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() {
 		dropButton(c.Key("home-sidebar"), icons.SidebarMinimalistic, i18n.T("Customize sidebar")).Menu(func(menu *ui.Menu) {
 			homeSidebarMenu(menu, state.Sidebar, actions)
 		})
@@ -31,7 +31,7 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			homeModels(c, state, actions)
 			homeRecent(c, state, actions)
 			homeNext(c, state, actions)
-			homeMonth(c, state, actions)
+			homeActivitySection(c, state, actions)
 		})
 	})
 }
@@ -141,9 +141,9 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 	}, func() {
 		groupCard(c).Row().Wrap().Padding(px(t, sp1)).Children(func() {
 			for _, model := range state.Models {
-				ic, path := icons.LineMicrophone, "/settings/models"
+				ic, path := icons.VoxtMicrophone, "/settings/models"
 				if model.ID == "home-llm" {
-					ic, path = icons.LineSparkles, "/settings/language-models"
+					ic, path = icons.Cloud, "/settings/language-models"
 				}
 				col := k.Success
 				switch model.Status {
@@ -314,29 +314,5 @@ func homeNext(c *ui.Context, state *homeViewState, actions homeActions) {
 		if iconButtonSized(c.Key("hide"), icons.Close, i18n.T("Not now"), 28, 14).Clicked() {
 			actions.hideHomeNext(next.ID)
 		}
-	})
-}
-
-// homeMonth is the last 30 days in three numbers, and the days Voxt was used.
-func homeMonth(c *ui.Context, state *homeViewState, actions homeActions) {
-	if state.Activity == nil || !state.KeepHistory || !state.Activity.Any {
-		return
-	}
-	t := c.Theme()
-	homeSection(c, "home-month", i18n.T("Last 30 days"), func() {
-		if ghostButton(c.Key("share"), i18n.T("Share")).Clicked() {
-			actions.openInsightsShare()
-		}
-	}, func() {
-		groupCard(c).Row().Wrap().GapX(px(t, 26)).GapY(px(t, 14)).Padding(px(t, 14), px(t, sp4)).AlignItems(ui.Center).Children(func() {
-			for i, stat := range state.Activity.Stats {
-				ui.Column(c.Key(i)).Gap(px(t, 2)).Shrink(0).Label(stat.Value + " " + stat.Label).Children(func() {
-					ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).FontFeatures("tnum").SingleLine()
-					caption(c, stat.Label).SingleLine()
-				})
-			}
-			ui.Spacer(c)
-			homeActivityGrid(c, state.Activity)
-		})
 	})
 }

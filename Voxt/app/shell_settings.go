@@ -42,9 +42,9 @@ type settingsForm struct {
 func settingsSectionIcon(id string) icons.Icon {
 	switch id {
 	case "languages":
-		return icons.LineGlobe
+		return icons.Settings
 	case "general":
-		return icons.LineList
+		return icons.ClipboardList
 	case "models":
 		return modelsIcon
 	case "language-models":
@@ -52,9 +52,9 @@ func settingsSectionIcon(id string) icons.Icon {
 	case "permissions":
 		return permissionsIcon
 	case "audio":
-		return icons.LineMicrophone
+		return icons.VoxtMicrophone
 	case "shortcuts":
-		return icons.LineKeyboard
+		return icons.Keyboard
 	case "transcribe":
 		return transcribeIcon
 	case "translate":
@@ -68,19 +68,19 @@ func settingsSectionIcon(id string) icons.Icon {
 	case "sglive":
 		return sgliveIcon
 	case "how-it-works":
-		return icons.LineFlask
+		return icons.TestTube
 	case "app-enhancement":
 		return appEnhancementIcon
 	case "experiments":
-		return icons.LineSliders
+		return icons.Tuning2
 	case "appearance":
-		return icons.LineContrast
+		return icons.Pallete2
 	case "privacy":
-		return icons.LineLock
+		return icons.ShieldCheck
 	case "storage":
-		return icons.LineStorage
+		return icons.Database
 	}
-	return icons.LineInfo
+	return icons.InfoCircle
 }
 
 // applyTheme sets the frame's theme from the appearance settings: a
@@ -297,7 +297,7 @@ func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsD
 							b.Background(k.Hover)
 						}
 						b.Children(func() {
-							ui.Icon(c, settingsSectionIcon(id).Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.6)).Shrink(0)
+							ui.Icon(c, settingsSectionIcon(id).Get(cur == id)).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.6)).Shrink(0)
 							ui.Text(c, name).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 						})
 						if b.Clicked() {

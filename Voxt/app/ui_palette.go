@@ -7,18 +7,16 @@ import (
 )
 
 // defaultPalette is settings.DefaultPalette: views do not import settings.
-// The saved identifier stays compatible with earlier profiles; the colour
-// it stands for is the prototype's green.
 const defaultPalette = "#0d9384"
 
 var defaultLightTokens = makeTokens(false, brand{
-	accent: ui.Hex("#007E68"), hover: ui.Hex("#00715D"), pressed: ui.Hex("#006653"), on: ui.Hex("#FFFFFF"),
-	ink: ui.Hex("#007E68"), live: ui.Hex("#12B896"), soft: ui.RGBA(0, 126, 104, .13),
+	accent: ui.Hex("#0D9384"), hover: ui.Hex("#0B8174"), pressed: ui.Hex("#0A7064"), on: ui.Hex("#FFFFFF"),
+	ink: ui.Hex("#007E68"), live: ui.Hex("#0D9384"), soft: ui.RGBA(13, 147, 132, .12),
 })
 
 var defaultDarkTokens = makeTokens(true, brand{
-	accent: ui.Hex("#2BCFAC"), hover: ui.Hex("#3ADCB9"), pressed: ui.Hex("#24B898"), on: ui.Hex("#03201A"),
-	ink: ui.Hex("#5DF0CE"), live: ui.Hex("#5DF0CE"), soft: ui.RGBA(43, 207, 172, .18),
+	accent: ui.Hex("#2BB3A3"), hover: ui.Hex("#4BBEB1"), pressed: ui.Hex("#25988B"), on: ui.Hex("#06201C"),
+	ink: ui.Hex("#2BB3A3"), live: ui.Hex("#2BB3A3"), soft: ui.RGBA(43, 179, 163, .12),
 })
 
 func paletteTokens(hex string, dark bool) *tokens {

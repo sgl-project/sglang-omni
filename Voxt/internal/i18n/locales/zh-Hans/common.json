@@ -426,7 +426,6 @@
   "Open Dictionary": "打开词典页",
   "Recordings": "录音",
   "%d min": "%d 分钟",
-  "characters a minute": "字/分钟",
   "App rule": "应用规则",
   "Try Translate": "试一试翻译",
   "Ready": "就绪",
@@ -562,5 +561,7 @@
   "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
   "SGLive settings": "SGLive 设置",
   "Check again": "重新检查",
-  "Search": "搜索"
+  "Search": "搜索",
+  "%.1f s": "%.1f 秒",
+  "30 days": "30 天"
 }

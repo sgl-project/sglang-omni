@@ -2,6 +2,7 @@
   "name": "home-history-off-empty",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": false,
     "slogan": {
       "before": "Press ",
@@ -42,20 +43,32 @@
       }
     ],
     "activity": {
-      "any": false,
       "stats": [
         {
           "value": "0",
-          "label": "characters spoken"
+          "label": "Today"
+        },
+        {
+          "value": "0",
+          "label": "30 days"
         },
         {
           "value": "—",
-          "label": "saved compared with typing"
+          "label": "Per minute"
         },
         {
           "value": "—",
-          "label": "characters a minute"
+          "label": "Latency"
         }
+      ],
+      "weekdays": [
+        "S",
+        "M",
+        "T",
+        "W",
+        "T",
+        "F",
+        "S"
       ],
       "weeks": [
         [
@@ -873,7 +886,32 @@
             "future": true
           }
         ]
-      ]
+      ],
+      "months": [
+        {
+          "week": 4,
+          "label": "Sep"
+        },
+        {
+          "week": 8,
+          "label": "Oct"
+        },
+        {
+          "week": 12,
+          "label": "Nov"
+        },
+        {
+          "week": 17,
+          "label": "Dec"
+        },
+        {
+          "week": 21,
+          "label": "Jan"
+        }
+      ],
+      "levels": 4,
+      "can_back": false,
+      "can_forward": false
     },
     "models": [
       {

@@ -1,9 +1,6 @@
 package main
 
-// Home's Insights, above Activity: what Voxt has written for the user,
-// the time it saved, their speed and the time they spoke, with Share,
-// which opens the cards of them (insights_deck.go).
-
+// Number and unit layout shared by the insights cards.
 import (
 	"github.com/egoist/mygo/ui"
 )
