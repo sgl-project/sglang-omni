@@ -137,7 +137,7 @@ func TestModelTrimsUpload(t *testing.T) {
 }
 
 // TestModelHearsNoSpeech: loud audio the model takes for no speech is
-// sent nowhere.
+// sent nowhere, and kept for Retry: the model may be wrong.
 func TestModelHearsNoSpeech(t *testing.T) {
 	file := &fakeFile{text: "never"}
 	h := newHarness(t, file, nil, nil)
@@ -145,8 +145,11 @@ func TestModelHearsNoSpeech(t *testing.T) {
 	id := h.start()
 	h.speak(id, 20)
 	end := h.rec.wait(t)
-	if end.Problem == nil || end.Problem.Code != ProblemNoSpeech || file.calls != 0 {
+	if end.Problem == nil || end.Problem.Code != ProblemNoWords || file.calls != 0 {
 		t.Fatalf("end %+v, %d uploads", end, file.calls)
+	}
+	if e := h.hist.all(); len(e) != 1 || !end.Recording {
+		t.Errorf("kept %+v, recording %v", e, end.Recording)
 	}
 }
 

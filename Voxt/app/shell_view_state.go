@@ -17,10 +17,11 @@ type shellViewState struct {
 	Scale float64 `json:"scale"`
 	// AccentPalette is the chosen colour ("#0d9384"); Transparent clears
 	// the window's root fill (the transparent theme).
-	AccentPalette string   `json:"accent_palette,omitempty"`
-	Transparent   bool     `json:"transparent,omitempty"`
-	Still         bool     `json:"still"` // no animations: tests and snapshots, Reduce motion
-	Toasts        []string `json:"toasts,omitempty"`
+	AccentPalette string      `json:"accent_palette,omitempty"`
+	Transparent   bool        `json:"transparent,omitempty"`
+	Still         bool        `json:"still"` // no animations: tests and snapshots, Reduce motion
+	Toasts        []string    `json:"toasts,omitempty"`
+	Undos         []undoToast `json:"undos,omitempty"`
 
 	Nav     *navViewState           `json:"nav,omitempty"`
 	Notices []noticeViewState       `json:"notices,omitempty"`
@@ -37,8 +38,16 @@ type shellViewState struct {
 	SettingsOpen bool `json:"settings_open"` // the toasts move to the dialog's foot
 }
 
+// undoToast is a toast that offers to take back what it tells of.
+type undoToast struct {
+	Text string `json:"text"`
+	Undo func() `json:"-"`
+}
+
 // openingViewState is the first-use opening at one frame: how long it has
 // played (opening.go draws each part's progress from it).
 type openingViewState struct {
 	Elapsed time.Duration `json:"elapsed"`
+	// Outfit is the hat of the day (home.OutfitOn), "" for none.
+	Outfit string `json:"outfit,omitempty"`
 }

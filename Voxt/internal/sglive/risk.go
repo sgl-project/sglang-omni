@@ -15,6 +15,8 @@ import (
 var risky = regexp.MustCompile(strings.NewReplacer("W", `[^\p{L}\p{N}_]`, "S", `[\s\v\x{1c}-\x{1f}\x{85}\p{Z}]`).Replace(
 	`(?i)send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|(?:^|W)place (?:your |the )?order|uninstall` +
 		`|(?:^|[^n]|(?:^|[^i])n)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用` +
+		`|發送|傳送|送出|刪除|購買|下單|轉賬|轉帳|卸載|解除安裝|關機|退出應用|結束應用` +
+		`|^W*(?:立即|確認)?S*(?:發S*(?:布|佈|帖|表)|張貼)S*(?:文章|評論|留言|動態)?S*(?:按鈕)?W*$` +
 		`|^W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?W*$` +
 		`|^W*(?:立即|确认)?S*发S*(?:布|帖|表)S*(?:文章|评论|动态)?S*(?:按钮)?W*$`))
 

@@ -7,11 +7,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from gateway.executor import browser, prompts
+from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
+from gateway.executor import wait
+from gateway.executor.checks import Unanswered
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
+from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
 DONE = b"data: [DONE]\n\n"
@@ -23,7 +27,7 @@ ERROR = b'data: {"error": {"message": "CUDA out of memory", "code": 500}}\n\n'
 
 def chunk(text: str, finish: str | None = None) -> bytes:
     choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish}
-    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+    return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n".encode()
 
 
 ENDS = {
@@ -55,6 +59,9 @@ class Reply(httpx.AsyncByteStream):
             await asyncio.Event().wait()
         elif self.end == "cut":
             raise httpx.ReadError("cut")
+        elif self.end == "late cut":
+            await asyncio.sleep(0.6)
+            raise httpx.ReadError("cut")
         for data in ENDS[self.end]:
             yield data
 
@@ -66,13 +73,23 @@ class Run:
     """One executor task on a mock page; replies answer in order, and draft answers any prefill."""
 
     def __init__(
-        self, replies: list, *, draft=None, moving: bool = False, tabs: int = 1
+        self,
+        replies: list,
+        *,
+        draft=None,
+        moving: bool = False,
+        tabs: int = 1,
+        loads=None,
     ) -> None:
         self.bodies: list[dict] = []
+        self.methods: list[str] = []
         self.streams: list[Reply] = []
         self.replies, self.draft, self.settling = replies, draft, False
+        self.loads = iter(loads) if loads is not None else None
+        self.load_checks = self.draft_posts = 0
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
         self.page = MagicMock()
+        self.page.is_closed.return_value = False
         self.page.screenshot = AsyncMock(side_effect=self.screenshot)
         self.page.wait_for_load_state = AsyncMock()
         self.page.evaluate = AsyncMock(side_effect=self.evaluate)
@@ -92,10 +109,11 @@ class Run:
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
-    async def settle(self, *args) -> None:
+    async def settle(self, *args) -> bytes | None:
         self.settling = True
-        await self.real_settle(*args)
+        shot = await self.real_settle(*args)
         self.settling = False
+        return shot
 
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg(next(self.shades))
@@ -107,11 +125,17 @@ class Run:
         return ["", False, False] if reads_target else None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        self.methods.append(request.method)
         if request.method == "GET":
+            self.load_checks += 1
+            if self.loads is not None:
+                return httpx.Response(200, json={"loads": [next(self.loads)]})
             return httpx.Response(404)
         self.bodies.append(json.loads(request.content))
-        # The number of frames a settle sends depends on timing, so a draft is recognised by when it is sent.
-        if self.draft is not None and self.settling:
+        is_draft = self.agent.prefill and self.agent.prefill.sent > self.draft_posts
+        if is_draft:
+            self.draft_posts += 1
+        if self.draft is not None and is_draft:
             reply = self.draft
         else:
             reply = self.replies.pop(0)
@@ -147,14 +171,27 @@ def flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
 
-def test_same_request_uses_the_draft() -> None:
-    run = Run([FIRST, "done drafted"])
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_same_request_uses_the_draft(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    run = Run(
+        [FIRST, "done drafted"],
+        loads=[{"num_running_reqs": 1}, {"num_running_reqs": 0}],
+    )
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
+    assert run.bodies[1]["messages"][0]["content"].count(
+        executor.WAIT_INSTRUCTION
+    ) == int(event_driven)
     assert [event["drafted"] for event in run.events("done")] == [True]
+    assert run.load_checks == 2 and run.draft_posts == 1
+    assert [event["action"]["action"] for event in run.actions] == ["click"]
+    assert run.clicks == 1
 
 
 @pytest.mark.parametrize("drafted", [False, True])
@@ -163,6 +200,22 @@ def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
     reply = Reply("done full", "compact")
     run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
     assert asyncio.run(run.answer()) == "full answer"
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("drafted", [False, True])
+def test_unicode_separators_stay_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """A UTF-8 line separator split one JSON event and broke the step or discarded its draft."""
+    text = "first\u2028second\u2029third\u0085last"
+    data = chunk(text, "stop").replace(b"\n", b"\r\n")
+    # Split inside a multibyte character and between CR and LF.
+    cut = data.index(b"\xe2") + 1
+    monkeypatch.setitem(ENDS, "unicode", [data[:cut], data[cut:-1], data[-1:], DONE])
+    reply = Reply("done Heading\n", "unicode")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "Heading\n" + text
     assert [event["drafted"] for event in run.events("done")] == [drafted]
 
 
@@ -196,12 +249,177 @@ def test_every_line_of_a_draft_runs_and_is_counted() -> None:
     assert [event["drafted"] for event in run.actions] == [False, True, True]
 
 
-@pytest.mark.parametrize("end", ["done", "hang"])
-def test_changed_frame_gets_a_fresh_reply(end: str) -> None:
-    run = Run([FIRST, "done fresh"], draft=Reply("done stale", end), moving=True)
+def test_drafted_wait_uses_adaptive_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
+    run = Run([FIRST, "wait\n", "done fresh"])
+    run.page.is_closed.return_value = False
+    adaptive_wait = wait.WaitPace.wait
+    released_frames: list[bytes] = []
+
+    async def observe(self: wait.WaitPace, capture, **options) -> ScreenSample:
+        run.shades = itertools.repeat(40)
+        released = await adaptive_wait(self, capture, **options)
+        assert released is not None
+        released_frames.append(released.data)
+        run.shades = itertools.repeat(80)
+        return released
+
+    monkeypatch.setattr(wait.WaitPace, "wait", observe)
+
     assert asyncio.run(run.answer()) == "fresh"
-    assert len(run.bodies) >= 3
+    assert run.clicks == 1
+    assert len(run.bodies) == 3
+    assert [event["action"]["action"] for event in run.actions] == ["click", "wait"]
+    assert [event["drafted"] for event in run.actions] == [False, True]
+    assert len(released_frames) == 1
+    actual_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    assert actual_image == executor_requests.data_url(released_frames[0])
     assert [event["drafted"] for event in run.events("done")] == [False]
+
+
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_changed_frame_gets_a_fresh_reply(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    draft = Reply("done stale")
+    run = Run([FIRST, "done fresh"], draft=draft, moving=True)
+    assert asyncio.run(run.answer()) == "fresh"
+    assert len(run.bodies) == 3
+    assert run.draft_posts == 1 and draft in run.streams and draft.closed
+    assert [event["drafted"] for event in run.events("done")] == [False]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "done",
+        "click",
+        "empty",
+        "wait",
+        "held",
+        "surface",
+        "reload",
+        "stopped",
+        "unconfirmed",
+        "plain",
+        "failed",
+        "uncertain",
+    ],
+)
+def test_terminal_verification_at_the_action_limit(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setattr(executor, "MAX_STEPS", 2)
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", case == "done")
+    if case == "plain":
+        monkeypatch.setattr(browser, "DRAFT_STEPS", False)
+    decisions = []
+    decision = wait.WaitPace.decision
+
+    def record_decision(self, *args, **kwargs):
+        decisions.append(kwargs["remaining_steps"])
+        return decision(self, *args, **kwargs)
+
+    monkeypatch.setattr(wait.WaitPace, "decision", record_decision)
+
+    async def check() -> None:
+        received, release = asyncio.Event(), asyncio.Event()
+
+        class HeldReply(Reply):
+            async def __aiter__(self):
+                received.set()
+                await release.wait()
+                async for data in super().__aiter__():
+                    yield data
+
+        terminal = {
+            "done": "done finished\n",
+            "click": "click 30 30 Send\n",
+            "empty": "",
+            "wait": "done unexpected\n",
+            "held": HeldReply("done stale\n"),
+            "surface": HeldReply("done stale\n"),
+            "reload": HeldReply("done stale\n"),
+            "stopped": HeldReply("done stale\n"),
+            "unconfirmed": "done\n",
+            "plain": "done finished\n",
+            "failed": "done unexpected\n",
+            "uncertain": "done unexpected\n",
+        }[case]
+        second = "click 20 20 next\n"
+        draft_text = second
+        if case == "wait":
+            draft_text = "wait\n"
+        elif case == "unconfirmed":
+            draft_text += "done prior answer\n"
+        elif case in ("failed", "uncertain"):
+            draft_text += "click 40 40 broken\n"
+        run = Run(
+            [FIRST, second, terminal] if case == "plain" else [FIRST, terminal],
+            draft=Reply(draft_text),
+        )
+        if case in ("failed", "uncertain"):
+            error = (
+                PlaywrightError("failed") if case == "failed" else Unanswered("unsure")
+            )
+            run.page.mouse.click.side_effect = [None, None, error]
+        snap = run.agent.snap = AsyncMock(wraps=run.agent.snap)
+        task = asyncio.create_task(run.answer())
+        if case in ("held", "surface", "reload", "stopped"):
+            await asyncio.wait_for(received.wait(), 5)
+            if case == "held":
+                run.agent.may_act.clear()
+                run.agent.may_act.set()
+            elif case == "surface":
+                run.page.url = "https://example.com/other"
+            elif case == "reload":
+                event, navigated = run.page.on.call_args.args
+                assert event == "framenavigated"
+                navigated(run.page.main_frame)
+            else:
+                run.agent.stopped.set()
+            release.set()
+        answer = await task
+
+        expected_actions = ["click", "wait" if case == "wait" else "click"]
+        if case in ("failed", "uncertain"):
+            expected_actions.append("click")
+            assert run.actions[-1]["status"] == case
+        assert [event["action"]["action"] for event in run.actions] == expected_actions
+        assert run.clicks == expected_actions.count("click")
+        assert decisions == ([1, 0] if case == "done" else [])
+        if case == "plain":
+            assert all("drafted" not in event for event in run.actions)
+        else:
+            assert [event["drafted"] for event in run.actions] == [False] + [True] * (
+                len(run.actions) - 1
+            )
+        assert len(run.bodies) == (2 if case in ("wait", "failed", "uncertain") else 3)
+        assert not run.confirm.await_count
+        assert all(call.args[0].get("x") != 30 for call in snap.await_args_list)
+        done = run.events("done")
+        if case == "stopped":
+            assert answer is None
+            assert not done
+            return
+        assert len(done) == 1
+        if case in ("done", "unconfirmed", "plain"):
+            assert answer == ("prior answer" if case == "unconfirmed" else "finished")
+            assert done[0]["status"] == "completed"
+            if case == "plain":
+                assert "drafted" not in done[0]
+            else:
+                assert done[0]["drafted"] is False
+            if case == "unconfirmed":
+                assert "NOT CONFIRMED YET" in json.dumps(run.bodies[-1])
+        else:
+            assert answer is None
+            assert done[0]["status"] == "stuck"
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(
@@ -260,6 +478,33 @@ def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
     asyncio.run(check())
 
 
+def test_a_line_of_a_draft_runs_while_the_next_one_is_written() -> None:
+    """A step that waited for the whole draft would hang here, as this one never ends."""
+
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\nclick 80", "hang")])
+        task = asyncio.create_task(run.answer())
+        async with asyncio.timeout(5):
+            while run.clicks < 2:
+                await asyncio.sleep(0.01)
+        assert len(run.bodies) == 2
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+
+    asyncio.run(check())
+
+
+def test_a_draft_that_breaks_after_its_first_line_does_not_repeat_it() -> None:
+    """The line has been done by then, so another reply to the same screen would do it twice."""
+    run = Run([FIRST, Reply("click 90 90 next\nclick 80", "late cut"), "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 2
+    assert "next" in run.bodies[-1]["messages"][1]["content"][1]["text"]
+
+
 def test_stop_during_settle_closes_the_draft() -> None:
     async def check() -> None:
         run = Run([FIRST, Reply("click 90 90 next\n", "hang")])
@@ -295,18 +540,64 @@ def test_title_change_after_the_claim_drops_the_draft(
     assert "Inbox" in text[1] and "Sent" in text[2]
 
 
-@pytest.mark.parametrize(
-    ("draft_steps", "base_url"),
-    [(False, "http://127.0.0.1:1/v1"), (True, "https://example.org/v1")],
-    ids=["off", "hosted"],
-)
-def test_no_draft_when_off_or_at_a_hosted_endpoint(
-    monkeypatch: pytest.MonkeyPatch, draft_steps: bool, base_url: str
-) -> None:
-    """A hosted endpoint may charge for a draft that is thrown away."""
-    monkeypatch.setattr(browser, "DRAFT_STEPS", draft_steps)
+def test_no_draft_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "DRAFT_STEPS", False)
     run = Run([FIRST, "done ok"])
-    run.agent.base_url = base_url
     assert asyncio.run(run.answer()) == "ok"
     assert len(run.bodies) == 2
     assert "drafted" not in run.actions[0]
+
+
+@pytest.mark.parametrize("event_driven", [False, True])
+@pytest.mark.parametrize(
+    ("after_click", "is_loading", "drafted", "requests"),
+    [
+        ([90], False, True, 2),
+        ([200], False, False, 2),
+        ([90, 90, 60], False, False, 3),
+        ([90, 80, 70, 60], False, False, 2),
+        ([90], True, False, 2),
+        ([90, 80, 70, 70], False, True, 2),
+    ],
+    ids=[
+        "answered",
+        "unchanged",
+        "changes later",
+        "keeps moving",
+        "loading",
+        "last preview",
+    ],
+)
+def test_hosted_endpoint_gets_one_draft_of_a_still_page(
+    monkeypatch: pytest.MonkeyPatch,
+    event_driven: bool,
+    after_click: list[int],
+    is_loading: bool,
+    drafted: bool,
+    requests: int,
+) -> None:
+    """A hosted endpoint may charge for a draft that is thrown away, so a page that has not answered yet or still moves gets none."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    run = Run([FIRST, "done drafted"], draft="done drafted" if drafted else "done old")
+    if not drafted:
+        run.replies[1] = "done fresh"
+    else:
+        pass
+    # The last shade stays.
+    shades = iter(after_click)
+    last = 200
+
+    async def screenshot(**kwargs: str | int) -> bytes:
+        nonlocal last
+        last = next(shades, last) if run.clicks else last
+        return jpeg(last)
+
+    run.page.screenshot.side_effect = screenshot
+    run.agent.base_url = "https://example.org/v1"
+    run.agent.tabs.is_loading = lambda: is_loading
+    assert asyncio.run(run.answer()) == ("drafted" if drafted else "fresh")
+    assert len(run.bodies) == requests
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+    assert run.draft_posts <= 1
+    assert run.load_checks == 0
+    assert "GET" not in run.methods

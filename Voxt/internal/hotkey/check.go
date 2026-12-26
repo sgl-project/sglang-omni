@@ -102,7 +102,7 @@ func NeedsTap(h settings.Hotkey) bool {
 }
 
 // Check lists the problems of the shortcuts in f, in the settings' order
-// (Transcribe, Translate, Rewrite, PasteLast, Note, Sessions, Cancel).
+// (Transcribe, Translate, Rewrite, PasteLast, Note, Task, Meeting, Sessions, Cancel, SGLive).
 // A clash is reported on the later binding.
 func Check(f settings.Features) []Problem {
 	type entry struct {
@@ -113,8 +113,8 @@ func Check(f settings.Features) []Problem {
 	}
 	var out []Problem
 	var seen []entry
-	all := append(append([]string{}, Features...), PasteLast, Note, Task)
-	all = append(append(all, Sessions...), CancelID)
+	all := append(append([]string{}, Features...), PasteLast, Note, Task, Meeting)
+	all = append(append(all, Sessions...), CancelID, SGLive)
 	for _, feat := range all {
 		for i, h := range HotkeysOf(f, feat) {
 			c, err := Parse(h.Keys)
@@ -124,7 +124,7 @@ func Check(f settings.Features) []Problem {
 			}
 			trigger := h.Trigger
 			_, isSession := SessionSlot(feat)
-			if trigger == "" || feat == PasteLast || feat == Note || feat == CancelID || isSession {
+			if trigger == "" || feat == PasteLast || feat == Note || feat == SGLive || feat == CancelID || isSession {
 				trigger = settings.TriggerTap
 			}
 			clash := false

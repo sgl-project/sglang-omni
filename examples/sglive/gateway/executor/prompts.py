@@ -50,7 +50,7 @@ enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
-key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
+key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
@@ -107,7 +107,21 @@ APP_NOTES = {
     path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
     for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
 }
-NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
+NO_ACTION_EXAMPLE = (
+    "click #2\ndone Finished."
+    if CLIENT
+    else (
+        f"click #2\nopen {'TextEdit' if MACOS else 'notepad'}\ndone Finished."
+        if DESKTOP
+        else "click 300 400 Submit\ndone Finished."
+    )
+)
+NO_ACTION_NOTE = (
+    "\nYour last reply had no valid command line, so nothing was done. "
+    "Do not write prose, explanations, or tool calls. "
+    "Start directly with a command line, for example:\n"
+    f"{NO_ACTION_EXAMPLE}"
+)
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
     if DESKTOP
@@ -334,12 +348,6 @@ def app_note(active_window: str) -> str:
         for name, note in APP_NOTES.items()
         if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)
     )
-
-
-def uses_pixel_coordinates(model: str) -> bool:
-    """Claude and DeepSeek place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith(("claude-", "deepseek"))
 
 
 def pixel_coords_sentence(image_size: tuple[int, int]) -> str:

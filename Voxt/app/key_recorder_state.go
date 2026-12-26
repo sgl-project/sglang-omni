@@ -3,44 +3,64 @@ package main
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-type keyRecorderViewState struct {
-	HelperRecordsKeys bool                `json:"helper_records_keys"`
-	DisplayedKeys     string              `json:"displayed_keys"`
-	Typed             customKeysViewState `json:"typed"`
-	RawKeys           string              `json:"raw_keys"`
-	Custom            bool                `json:"custom"`
-	Typing            bool                `json:"typing"`
-	Edited            bool                `json:"edited"`
-	Unknown           bool                `json:"unknown"`
-	RecordDenied      bool                `json:"record_denied"`
-	Focused           bool                `json:"focused"`
+// keyButtonViewState is a key button: the shortcut it shows, or what it
+// says while it records.
+type keyButtonViewState struct {
+	ID        string `json:"id"` // hotkey.ID, and after it what tells two buttons of one shortcut apart
+	Label     string `json:"label"`
+	Text      string `json:"text"`
+	Listening bool   `json:"listening,omitempty"`
+	Refused   bool   `json:"refused,omitempty"` // Text says why the last keys were not taken
+	Window    bool   `json:"window,omitempty"`  // the window hears the keys, not the helper
+	Press     int    `json:"press,omitempty"`   // counts the keys heard: each refusal shakes
+	Still     bool   `json:"still,omitempty"`   // Reduce motion
 }
 
-type customKeysViewState struct {
-	Valid         bool   `json:"valid"`
-	CanonicalKeys string `json:"canonical_keys"`
-	FormattedKeys string `json:"formatted_keys"`
-	ErrorText     string `json:"error_text"`
+// keyNoticeViewState is a feature's page without a key to start it.
+type keyNoticeViewState struct {
+	Text string             `json:"text"`
+	Key  keyButtonViewState `json:"key"`
 }
 
-func buildKeyRecorderViewState(translator *i18n.Translator, helperRecordsKeys bool, keys string) keyRecorderViewState {
-	return keyRecorderViewState{
-		HelperRecordsKeys: helperRecordsKeys,
-		DisplayedKeys:     uitext.HotkeyTextFor(translator, keys),
-		Typed:             buildCustomKeysViewState(translator, keys, false),
-	}
+// keyRecording is the one recording of a shortcut (keyRecorderState).
+type keyRecording struct {
+	ID      string // the button's; "": none runs
+	Refused string
+	Window  bool
+	Press   int
+	Still   bool
 }
 
-func buildCustomKeysViewState(translator *i18n.Translator, keys string, allowBare bool) customKeysViewState {
-	chord, err := hotkey.Parse(keys)
-	if err != nil {
-		return customKeysViewState{ErrorText: uitext.ParseErrorTextFor(translator, err)}
+func buildKeyButtonViewState(translator *i18n.Translator, recording keyRecording, id, label, text string) keyButtonViewState {
+	state := keyButtonViewState{ID: id, Label: label, Text: text}
+	if recording.ID != id {
+		return state
 	}
-	if !allowBare && hotkey.Refused(chord) {
-		return customKeysViewState{ErrorText: translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")}
+	state.Listening, state.Text = true, translator.T("Type shortcut…")
+	state.Window, state.Press, state.Still = recording.Window, recording.Press, recording.Still
+	if recording.Refused != "" {
+		state.Refused, state.Text = true, recording.Refused
 	}
-	return customKeysViewState{Valid: true, CanonicalKeys: chord.String(), FormattedKeys: uitext.HotkeyTextFor(translator, keys)}
+	return state
 }
+
+func buildKeyNoticeViewState(translator *i18n.Translator, recording keyRecording, features settings.Features, feature string) *keyNoticeViewState {
+	if len(hotkey.HotkeysOf(features, feature)) > 0 {
+		return nil
+	}
+	title := uitext.FeatureTitleFor(translator, feature)
+	text := translator.T("%s has no key yet. Pick one to use it from any app.", title)
+	switch feature {
+	case hotkey.Note:
+		text = translator.T("Notes has no key yet. Pick one to save a note from any app.")
+	case hotkey.Task:
+		text = translator.T("Tasks has no key yet. Pick one to speak a task from any app.")
+	}
+	return &keyNoticeViewState{Text: text, Key: buildKeyButtonViewState(translator, recording, hotkey.ID(feature, 0), title, translator.T("Choose a key"))}
+}
+
+func chordLabel(keys string) string { return uitext.HotkeyTextFor(i18n.CurrentTranslator(), keys) }

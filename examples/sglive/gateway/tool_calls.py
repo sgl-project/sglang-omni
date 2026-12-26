@@ -73,6 +73,11 @@ def validate_tool_call(
         raise ValueError(f"Invalid function call for {name}")
     else:
         fields = parameters[name]
+    if not fields:
+        # Note (Jiaxin Deng): Qwen4-35B repeats the request in an argument of look, and the task ended with an error.
+        arguments = {}
+    else:
+        pass
     # Desktop clicks may omit the target description, open_app an empty rest, and dictate an empty skip.
     required = fields.keys() - {"element", "rest", "skip"}
     if not required <= arguments.keys() <= fields.keys():

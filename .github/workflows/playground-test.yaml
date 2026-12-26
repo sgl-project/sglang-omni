@@ -11,6 +11,7 @@ on:
       - "!.github/workflows/voxt*.yaml"
       # The gateway plays these recordings too.
       - "Voxt/internal/sglive/testdata/**"
+      - "Voxt/scripts/sglive/requirements.in"
   workflow_dispatch:
 
 concurrency:
@@ -57,4 +58,5 @@ jobs:
           # Note (Jiaxin Deng): test_confirm_guards.py and test_release_on_stop.py are left out, because without
           # Playwright's Chromium, which this job does not install, they skip and would look tested.
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
-            tests/test_client_risk.py tests/test_gateway_stop.py tests/test_desktop_stop.py
+            tests/test_client_risk.py tests/test_gateway_stop.py tests/test_desktop_stop.py \
+            tests/test_shipped_packages.py

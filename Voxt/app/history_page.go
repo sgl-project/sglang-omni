@@ -3,6 +3,7 @@ package main
 // The History page (/history): a searchable list and an optional detail panel.
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -11,7 +12,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-const historyListMinW = 300
+const (
+	historyListMinW = 280
+	historyGap      = 14 // between the list and the details
+	historyRowH     = 52
+)
 
 type historyLocalUI struct {
 	tab    int
@@ -23,8 +28,15 @@ type historyLocalUI struct {
 	// frame reads the saved one; panelResizing is set while a drag lasts.
 	panelWidth    float32
 	panelResizing bool
-	delAsk        bool
-	delID         string
+	// beside: the last frame had room for the details beside the list.
+	beside bool
+	// The page's filter.
+	hideFailed, onlyRecordings bool
+	facts                      bool // the details show their times and settings
+	exporting                  bool // the Export… dialog
+	export                     historyExportLocalUI
+	delAsk                     bool
+	delID                      string
 }
 
 func historyPage(c *ui.Context, state *historyViewState, actions historyActions, local *historyLocalUI, pageWidth float32) {
@@ -38,72 +50,91 @@ func historyPage(c *ui.Context, state *historyViewState, actions historyActions,
 		local.listUI.ScrollIntoView(row)
 	}
 	current, currentAt := rowOf(hits, local.find.cur)
-	widePageHeader(c, i18n.T("History"), func() {
-		if state.CountLabel != "" {
-			caption(c, state.CountLabel).SingleLine()
+	topBar(c, i18n.T("History"), i18n.T("Everything Voxt typed for you. Copy it again, or fix what went wrong"), func() {
+		if state.blank() {
+			return
 		}
-	})
-	pageBody(c).Children(func() {
-		ui.Row(c).Padding(px(t, sp1), px(t, sp6), px(t, sp3)).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if ui.Segmented(c.Key("hist-tab"), &local.tab, state.Tabs...).Label(i18n.T("Feature")).Shrink(0).Changed() {
-				actions.showHistoryTab(local.tab)
+		if hits[len(state.Rows)] > 0 {
+			local.find.count(c, query, hits[len(state.Rows)])
+		}
+		if local.find.field(c, "hist-search", &local.query, i18n.T("Search history"), px(t, 190)).Changed() {
+			actions.searchHistory(local.query)
+		}
+		moreMenu(c.Key("hist-more"), "", func(menu *ui.Menu) {
+			if menu.Item(i18n.T("Show failed")).Checked(!state.HideFailed).Chosen() {
+				actions.setHistoryFilter(!state.HideFailed, state.OnlyRecordings)
 			}
-			if local.find.field(c, "hist-search", &local.query, i18n.T("Search"), px(t, 360)).Label(i18n.T("Search history")).Changed() {
-				actions.searchHistory(local.query)
+			if menu.Item(i18n.T("Only with recordings")).Checked(state.OnlyRecordings).Chosen() {
+				actions.setHistoryFilter(state.HideFailed, !state.OnlyRecordings)
 			}
-			if hits[len(state.Rows)] > 0 {
-				local.find.count(c, query, hits[len(state.Rows)])
+			menu.Separator()
+			if menu.Item(i18n.T("Export…")).Disabled(len(state.Rows) == 0).Chosen() {
+				local.exporting = true
 			}
-			if state.SettingsAvailable && iconButton(c.Key("hist-settings"), icons.Tuning2, i18n.T("History settings")).Shrink(0).Clicked() {
+			if state.SettingsAvailable && menu.Item(i18n.T("History settings…")).Chosen() {
 				actions.openHistorySettingsDialog()
 			}
-		})
+		}).Shrink(0)
+	})
+	historyExportDialog(c, actions, local)
+	pageBody(c).Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, 14)).Children(func() {
 		if state.FolderNotice != "" {
-			ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Shrink(0).Children(func() {
-				notice(c, "hist-missing", noticeWarn, state.FolderNotice, "", func() {
-					if ghostButton(c.Key("hist-missing-open"), i18n.T("History settings")).Clicked() {
-						actions.openHistorySettingsDialog()
-					}
-				}, nil)
-			})
+			notice(c, "hist-missing", noticeWarn, state.FolderNotice, "", func() {
+				if ghostButton(c.Key("hist-missing-open"), i18n.T("History settings")).Clicked() {
+					actions.openHistorySettingsDialog()
+				}
+			}, nil)
 		}
 		if !state.KeepHistory {
-			ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Shrink(0).Children(func() {
-				notice(c, "hist-off", noticeInfo, i18n.T("History is off, so new results are not kept."), "", func() {
-					if ghostButton(c.Key("hist-privacy"), i18n.T("Privacy settings")).Clicked() {
-						actions.openHistoryPrivacy()
-					}
-				}, nil)
-			})
+			notice(c, "hist-off", noticeInfo, i18n.T("History is off, so new results are not kept."), "", func() {
+				if ghostButton(c.Key("hist-privacy"), i18n.T("Open settings")).Clicked() {
+					actions.openHistoryPrivacy()
+				}
+			}, nil)
 		}
 		if state.Error != "" {
-			ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Shrink(0).Children(func() {
-				notice(c, "hist-err", noticeError, i18n.T("Could not read the history."), state.Error, func() {
-					if ghostButton(c.Key("hist-retry"), i18n.T("Try again")).Clicked() {
-						actions.loadHistory()
-					}
-				}, nil)
-			})
+			notice(c, "hist-err", noticeError, i18n.T("Could not read the history."), state.Error, func() {
+				if ghostButton(c.Key("hist-retry"), i18n.T("Try again")).Clicked() {
+					actions.loadHistory()
+				}
+			}, nil)
 		}
 		if local.panelWidth == 0 {
 			local.panelWidth = float32(state.DetailWidth)
 			if local.panelWidth == 0 {
-				local.panelWidth = historyPanelW
+				local.panelWidth = historyDetailW
 			}
 		}
+		room := min(pageWidth, px(t, widePageMaxW)) - 2*px(t, pagePadX) - px(t, historyGap)
 		lo := px(t, historyPanelW)
-		hi := max(lo, min(px(t, historyPanelMaxW), pageWidth-px(t, historyListMinW)-1))
+		hi := max(lo, min(px(t, historyPanelMaxW), room-px(t, historyListMinW)))
 		width := min(max(px(t, local.panelWidth), lo), hi)
-		inline := pageWidth-lo-1 >= px(t, historyListMinW)
+		local.beside = room-lo >= px(t, historyListMinW)
+		views := func() {
+			ui.Row(c).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if tabs(c, "hist-tab", i18n.T("Feature"), &local.tab, state.Tabs...) {
+					actions.showHistoryTab(local.tab)
+				}
+			})
+		}
+		if state.Empty != nil && state.Read {
+			if !state.blank() {
+				views()
+			}
+			historyEmpty(c, state.Empty, actions)
+			return
+		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				switch {
-				case !state.Read:
-				case state.Empty != nil:
-					historyEmpty(c, state.Empty, actions)
-				default:
-					c.After(time.Minute)
-					ui.List(c.Key("hist-list"), &local.listUI, len(state.Rows)).Grow(1).MinHeight(0).Gap(px(t, 2)).Padding(0, 0, px(t, sp4)).
+			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(px(t, sp2)).Children(func() {
+				views()
+				if !state.Read {
+					return
+				}
+				c.After(time.Minute)
+				inset := px(t, sp1)
+				groupCard(c).Shrink(1).MinHeight(0).Children(func() {
+					ui.List(c.Key("hist-list"), &local.listUI, len(state.Rows)).Height(float32(len(state.Rows))*px(t, historyRowH) + 2*inset).
+						Shrink(1).MinHeight(0).Padding(inset).
 						ItemKey(func(index int) any { return state.Rows[index].ID }).Rows(func(row ui.ListRow) {
 						at := -1
 						if row.Index == current {
@@ -111,39 +142,54 @@ func historyPage(c *ui.Context, state *historyViewState, actions historyActions,
 						}
 						historyRow(c, &state.Rows[row.Index], query, at, actions, local)
 					})
-				}
+				})
 			})
-			if state.Detail != nil {
-				closePanel := func() {
+			if state.Detail == nil {
+				return
+			}
+			if !local.beside {
+				sidePanel(c, "hist-detail", lo, false, i18n.T("Entry details"), func() {
 					if !local.delAsk {
 						actions.closeHistoryDetail()
 					}
-				}
-				if inline {
-					width = historyDetailDivider(c, actions, local, width, hi)
-					ui.Scroll(c.Key("hist-detail")).Width(width).Shrink(0).Label(i18n.T("Entry details")).Children(func() {
-						historyDetail(c, state.Detail, actions, local)
-					})
-				} else {
-					sidePanel(c, "hist-detail", lo, false, i18n.T("Entry details"), closePanel, func() {
-						historyDetail(c, state.Detail, actions, local)
-					})
-				}
+				}, func() { historyDetail(c, state.Detail, actions, local) })
+				return
 			}
+			width = historyDetailDivider(c, actions, local, width, hi)
+			ui.Column(c).Width(width).Shrink(0).MinHeight(0).Children(func() {
+				groupCard(c).Shrink(1).MinHeight(0).Children(func() {
+					ui.Scroll(c.Key("hist-detail")).Shrink(1).MinHeight(0).Label(i18n.T("Entry details")).Children(func() {
+						historyDetail(c, state.Detail, actions, local)
+					})
+				})
+			})
 		})
 	})
 }
 
+// blank reports whether there is no history at all, rather than none on a tab or for a search.
+func (state *historyViewState) blank() bool {
+	return state.Empty != nil && !state.Empty.Filter && !state.Empty.Search && state.Empty.Kind == ""
+}
+
 func historyEmpty(c *ui.Context, state *historyEmptyViewState, actions historyActions) {
+	if state.Filter {
+		emptyState(c, icons.LineFilter, state.Title, "", func() {
+			if ghostButton(c.Key("hist-clear-filter"), state.ActionLabel).Clicked() {
+				actions.setHistoryFilter(false, false)
+			}
+		})
+		return
+	}
 	if state.Search {
-		emptyState(c, icons.Magnifer, state.Title, "", func() {
+		emptyState(c, icons.LineSearch, state.Title, "", func() {
 			if ghostButton(c.Key("hist-clear-search"), state.ActionLabel).Clicked() {
 				actions.searchHistory("")
 			}
 		})
 		return
 	}
-	icon := icons.History
+	icon := icons.LineHistory
 	key := "hist-go-transcribe"
 	switch state.Kind {
 	case "translate":
@@ -156,8 +202,8 @@ func historyEmpty(c *ui.Context, state *historyEmptyViewState, actions historyAc
 	var action func()
 	if state.ActionLabel != "" {
 		action = func() {
-			if ghostButton(c.Key(key), state.ActionLabel).Clicked() {
-				actions.openHistoryFeature(state.Kind)
+			if primaryButton(c.Key(key), state.ActionLabel).Clicked() {
+				actions.openHistoryFeature(cmp.Or(state.Kind, "transcribe"))
 			}
 		}
 	}
@@ -167,16 +213,16 @@ func historyEmpty(c *ui.Context, state *historyEmptyViewState, actions historyAc
 func historyRow(c *ui.Context, state *historyRowViewState, query string, at int, actions historyActions, local *historyLocalUI) {
 	t := c.Theme()
 	colors := tok(t)
-	row := ui.ButtonBase(c.Key("hist-row-"+state.ID)).Padding(px(t, sp2), px(t, sp2)).Margin(0, px(t, sp4)).Radius(px(t, radiusControl)).
-		Label(state.Title).Gap(px(t, sp2)).AlignItems(ui.Start).Role(ui.RoleGroup)
+	row := ui.ButtonBase(c.Key("hist-row-"+state.ID)).Height(px(t, historyRowH)).Padding(0, px(t, sp3)).Radius(px(t, 7)).
+		Label(state.Title).Gap(px(t, 10)).AlignItems(ui.Center).Role(ui.RoleGroup)
 	switch {
 	case state.Selected:
-		row.Background(colors.Pressed)
+		row.Background(colors.AccentSoft)
 	case row.Hovered():
-		row.Background(colors.Hover)
+		row.Background(colors.RowHover)
 	}
 	if row.Clicked() {
-		if state.Selected {
+		if state.Selected && !local.beside {
 			actions.closeHistoryDetail()
 		} else {
 			actions.openHistoryDetail(state.ID)
@@ -184,74 +230,28 @@ func historyRow(c *ui.Context, state *historyRowViewState, query string, at int,
 	}
 	entryMenu(c, row, state, actions, local, true, func() { actions.openHistoryDetail(state.ID) })
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 3)).Children(func() {
-			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				text := markedText(c, state.Title, query, at).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-				if state.FailedTitle {
-					text.TextColor(colors.Text2)
-				}
-				entryStatus(c, state, actions)
-			})
-			ui.Text(c, state.Meta).FontSize(px(t, fsCaption)).TextColor(colors.Text3).SingleLine().Ellipsis("…").MinWidth(0)
+		ui.Column(c).Grow(1).MinWidth(0).LineHeight(textLine).Children(func() {
+			markedText(c, state.Title, query, at).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Text(c, state.Meta).FontSize(px(t, 12)).TextColor(colors.Ink(.5)).SingleLine().Ellipsis("…").MinWidth(0)
 		})
+		if state.Retry.Active {
+			ui.Spinner(c.Key("hist-retrying")).Size(px(t, 12), px(t, 12)).Shrink(0)
+			return
+		}
+		if !row.Hovered() {
+			return
+		}
+		if state.Retry.Available && state.Retry.Wanted {
+			if rowButton(c.Key("retry"), i18n.T("Retry")).Label(i18n.T("Retry “%s”", state.Title)).Disabled(state.Retry.Disabled).Clicked() {
+				actions.retryHistoryEntry(state.ID)
+			}
+		} else if state.CopyText != "" && rowButton(c.Key("copy"), i18n.T("Copy")).Label(i18n.T("Copy “%s”", state.Title)).Clicked() {
+			actions.copyHistoryText(state.CopyText)
+		}
 	})
 }
 
-func entryStatus(c *ui.Context, state *historyRowViewState, actions historyActions) {
+func rowButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
-	colors := tok(t)
-	switch {
-	case state.Retry.Active:
-		ui.Row(c.Key("hist-retrying")).Gap(px(t, 4)).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Spinner(c).Size(px(t, 12), px(t, 12))
-			ui.Text(c, state.Retry.StageText).FontSize(px(t, fsMicro)).TextColor(colors.Text2).SingleLine()
-		})
-	case state.Retry.Available && state.Retry.Wanted:
-		button := ui.ButtonBase(c.Key("hist-retry-chip")).Padding(px(t, 1), px(t, 6)).Radius(px(t, 4)).Gap(px(t, 3)).AlignItems(ui.Center).Shrink(0).
-			Label(i18n.T("Retry")).Tooltip(i18n.T("Recognise the recording again")).Disabled(state.Retry.Disabled)
-		background := colors.Hover
-		if button.Hovered() && !state.Retry.Disabled {
-			background = colors.Pressed
-		}
-		button.Background(background).Children(func() {
-			ui.Icon(c, icons.Refresh.Linear).Size(px(t, 11), px(t, 11)).TextColor(colors.Danger)
-			ui.Text(c, i18n.T("Retry")).FontSize(px(t, fsMicro)).TextColor(colors.Danger).SingleLine()
-		})
-		if button.Clicked() {
-			actions.retryHistoryEntry(state.ID)
-		}
-	default:
-		entryMarks(c, state.Marks)
-	}
-}
-
-func entryMarks(c *ui.Context, marks []historyMarkViewState) {
-	colors := tok(c.Theme())
-	for _, mark := range marks {
-		chip := tagChip(c, mark.Label).Tooltip(mark.Tooltip)
-		if mark.Tone == "danger" {
-			chip.TextColor(colors.Danger)
-		}
-	}
-}
-
-func entryRetryButton(c *ui.Context, state *historyDetailViewState, actions historyActions) {
-	t := c.Theme()
-	if !state.Retry.Available {
-		return
-	}
-	if state.Retry.Active {
-		ui.Row(c.Key("hist-detail-retrying")).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-			ui.Spinner(c).Size(px(t, 16), px(t, 16))
-			caption(c, state.Retry.StageText)
-		})
-		return
-	}
-	button := secondaryIconButton(c.Key("hist-detail-retry"), icons.Refresh, state.Retry.Label).Label(state.Retry.Label).Disabled(state.Retry.Disabled)
-	if state.Retry.Tooltip != "" {
-		button.Tooltip(state.Retry.Tooltip)
-	}
-	if button.Clicked() {
-		actions.retryHistoryEntry(state.ID)
-	}
+	return ui.Button(c, label).Height(px(t, 22)).FontSize(px(t, 12)).Shrink(0)
 }

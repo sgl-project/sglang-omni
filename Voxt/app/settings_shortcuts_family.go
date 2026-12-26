@@ -22,7 +22,7 @@ func shortcutPromptDialog(c *ui.Context, state *shortcutPromptViewState, actions
 	}
 	t := c.Theme()
 	open, answered := true, false
-	ui.Modal(c.Key("sc-prompt"), &open, func() {
+	modal(c.Key("sc-prompt"), &open, func() {
 		ui.Text(c, i18n.T("Shortcut used by another app")).Bold()
 		ui.Text(c, i18n.T("%s is also the %s shortcut in %s. Pressing it will trigger both apps.",
 			state.Keys, state.Function, state.OtherApp)).Width(px(t, 380))

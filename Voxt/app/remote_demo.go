@@ -17,11 +17,11 @@ func (host *meetingDemoHost) testRemoteProvider(kind, id string) {
 	host.record("testRemoteProvider %s %s", kind, id)
 }
 
-func (host *meetingDemoHost) chooseLLMWait(value string) { host.record("chooseLLMWait %q", value) }
-func (host *meetingDemoHost) setLLMSwitch(on bool)       { host.record("setLLMSwitch %t", on) }
-func (host *meetingDemoHost) moveLLM(id string, by int)  { host.record("moveLLM %s %d", id, by) }
+func (host *meetingDemoHost) setLLMAsked(id string, on bool) {
+	host.record("setLLMAsked %s %t", id, on)
+}
+func (host *meetingDemoHost) moveLLM(id string, by int) { host.record("moveLLM %s %d", id, by) }
 
-func (host *meetingDemoHost) openLLMDebug()       { host.record("openLLMDebug") }
 func (host *meetingDemoHost) testDialog()         { host.record("testDialog") }
 func (host *meetingDemoHost) saveProviderDialog() { host.record("saveProviderDialog") }
 func (host *meetingDemoHost) removeProvider()     { host.record("removeProvider") }

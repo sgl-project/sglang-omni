@@ -33,11 +33,10 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "The language model failed: Your ChatGPT sign-in has expired. Sign in again in Settings → Language models.",
+      "text": "The language model failed: Your ChatGPT sign-in has expired. Sign in again in Settings › Models.",
       "action": "signin",
       "action_label": "Sign in",
       "tone": "error"
@@ -47,7 +46,7 @@
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
       "live_lines": false

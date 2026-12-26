@@ -153,6 +153,24 @@ The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
   Qwen3-ASR (Qwen, Apache License 2.0) in the MLX conversions of
   mlx-community, and Silero VAD (MIT).
 
+The SGLive gateway (VoxtNew.app/Contents/Resources/sglive)
+  scripts/build-sglive.sh builds it from this repository's
+  examples/sglive/gateway (Apache License 2.0). It carries:
+  - CPython 3.12.16, Copyright the Python Software Foundation, PSF License
+    (sglive/lib/python3.12/LICENSE.txt), in the build 20261215 of
+    python-build-standalone
+    (https://github.com/astral-sh/python-build-standalone), without parts
+    that the gateway does not use. Linked into it are OpenSSL 3 (Apache
+    License 2.0), libffi, Expat and mpdecimal (MIT and BSD-2-Clause),
+    bzip2, zlib and liblzma (LICENSES/sglive/, copied to sglive/licenses)
+  - the Python packages of scripts/sglive/requirements.txt, unmodified
+    but for the parts that are left out and the Intel halves and library
+    paths of their modules. Each but some of PyObjC has its licence in its
+    .dist-info folder in sglive/lib/python3.12/site-packages. certifi's list of root
+    certificates is under the Mozilla Public License 2.0; its source is
+    the file itself. PyObjC (Copyright Ronald Oussoren and others) is
+    MIT, with its text in the folders of its Cocoa and Quartz packages.
+
 The Omni native runtime on Windows (<install dir>/omni)
   bin/qwen3_asr_server.exe (and its copy bin/silero_vad_server.exe) is
   built from the same sources on MLX's CUDA backend by
