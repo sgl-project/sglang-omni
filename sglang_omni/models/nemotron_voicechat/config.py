@@ -14,6 +14,7 @@ from sglang_omni.models.nemotron_voicechat.duplex_config import (
     NemotronVoiceChatDuplexPipelineConfig,
     NemotronVoiceChatToolPipelineConfig,
     compute_thread_defaults,
+    require_single_rank,
 )
 from sglang_omni.platforms import current_platform
 
@@ -118,6 +119,10 @@ class NemotronVoiceChatPipelineConfig(PipelineConfig):
         )
     )
     stages: list[StageConfig] = Field(default_factory=nemotron_voicechat_stages_factory)
+
+    def model_post_init(self, __context: object = None) -> None:
+        super().model_post_init(__context)
+        require_single_rank(self.stages)
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         return {

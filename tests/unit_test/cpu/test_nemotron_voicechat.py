@@ -338,6 +338,28 @@ def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
 
 
 @pytest.mark.parametrize(
+    "config_type",
+    [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
+)
+@pytest.mark.parametrize("stage_name", ["thinker", "talker"])
+def test_tensor_parallel_stage_is_refused(config_type: type, stage_name: str) -> None:
+    stages = config_type(model_path="voicechat").stages
+    sharded = [
+        (
+            stage.model_copy(
+                update={"tp_size": 2, "gpu": [0, 1], "process": stage_name}
+            )
+            if stage.name == stage_name
+            else stage
+        )
+        for stage in stages
+    ]
+
+    with pytest.raises(ValueError, match="tp_size=1 only"):
+        config_type(model_path="voicechat", stages=sharded)
+
+
+@pytest.mark.parametrize(
     "config_class",
     [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
 )

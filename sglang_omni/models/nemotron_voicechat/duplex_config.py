@@ -81,6 +81,13 @@ def stages() -> list[StageConfig]:
     ]
 
 
+def require_single_rank(stages: list[StageConfig]) -> None:
+    if any(stage.tp_size > 1 for stage in stages):
+        raise ValueError("Nemotron VoiceChat supports tp_size=1 only")
+    else:
+        pass
+
+
 def compute_thread_defaults(stage_name: str) -> dict[str, str]:
     """OpenMP default for the model stages on CPU."""
     if current_platform.is_cpu() and stage_name in STAGES:
@@ -116,6 +123,10 @@ class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
             require_memory_fraction_for_colocation=False
         )
     )
+
+    def model_post_init(self, __context: object = None) -> None:
+        super().model_post_init(__context)
+        require_single_rank(self.stages)
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         return {
