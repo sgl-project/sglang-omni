@@ -799,8 +799,17 @@ class Routing:
             await self.stop("voice", since)
             return
         if self.pending_confirm and not self.pending_confirm.done():
-            if question_id is not None or progress is not None:
+            if (
+                question_id is not None
+                or progress is not None
+                or (
+                    REQUEST_ID.get() is None
+                    and self.held_confirmation_id != self.confirmation_id
+                )
+            ):
                 return
+            else:
+                pass
             pending = self.pending_confirm
             await final.wait()
             if pending.done() or pending is not self.pending_confirm:

@@ -513,6 +513,62 @@ def test_question_input_exemption_does_not_disable_other_interrupts(
     asyncio.run(run())
 
 
+def test_speech_before_a_confirmation_cannot_approve_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A yes spoken while the executor checked an action could approve its later prompt."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            gateway.transcribe = AsyncMock(return_value="yes")
+            await gateway.on_mic(LOUD)
+            confirmation = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+            await gateway.pending
+            assert not confirmation.done()
+            await submit_reply(gateway, "voice", "no")
+            assert not await confirmation
+
+    asyncio.run(run())
+
+
+def test_new_confirmation_drops_speech_carried_from_before_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cough could bring back a pending yes from before the confirmation."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            transcription_ready = asyncio.Event()
+            cough = array("h", [3000] * 2048).tobytes()
+
+            async def transcribe(audio: bytes) -> str:
+                await transcription_ready.wait()
+                return "yes" if LOUD in audio else ""
+
+            gateway.transcribe = transcribe
+            first = await speak(gateway)
+            confirmation = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            await gateway.on_mic(cough)
+            transcription_ready.set()
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+            await gateway.pending
+            assert first.cancelled()
+            assert not confirmation.done()
+            await submit_reply(gateway, "voice", "yes")
+            assert await confirmation
+
+    asyncio.run(run())
+
+
 def test_late_asr_for_answered_question_cannot_answer_its_replacement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
