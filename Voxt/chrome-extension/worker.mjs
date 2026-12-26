@@ -45,6 +45,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return true;
     }
 });
+chrome.tabs.onActivated.addListener(({ tabId }) => tasks.activated(tabId));
 chrome.tabs.onRemoved.addListener(id => tasks.removed(id));
 chrome.tabs.onReplaced.addListener((_, removed) => tasks.removed(removed));
 chrome.tabs.onUpdated.addListener((id, info) => tasks.changed(id, info));

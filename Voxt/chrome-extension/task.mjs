@@ -50,11 +50,16 @@ export function makeTasks(api) {
     }
     async function release(t, close) {
         try {
-            const tab = await api.tabs.get(t.tab);
+            let tab = await api.tabs.get(t.tab);
             if (tab.groupId !== t.group) return;
-            if (close && !tab.pendingUrl && t.phase === 'ready' && tab.url === t.href && await execute(t, 'check').catch(() => false))
-                await api.tabs.remove(t.tab);
-            else await api.tabs.ungroup(t.tab);
+            const owned = tab => !tab.active && !tab.pendingUrl && tab.url === t.href;
+            if (close && t.phase === 'ready' && owned(tab) && await execute(t, 'check').catch(() => false)) {
+                // Activation can happen while Chrome checks the document.
+                tab = await api.tabs.get(t.tab);
+                if (tab.groupId !== t.group) return;
+                if (owned(tab)) return await api.tabs.remove(t.tab);
+            }
+            await api.tabs.ungroup(t.tab);
         } catch { /* Tab already closed or moved. */ }
     }
     async function open(id, session, url) {
@@ -71,8 +76,9 @@ export function makeTasks(api) {
         t.phase = 'opening';
         if (!await api.permissions.contains({ origins: [t.pattern] })) throw Error('Missing site permission.');
         check(t, 'opening');
-        const tab = await api.tabs.create({ url: url.href, active: true });
+        const tab = await api.tabs.create({ url: url.href, active: false });
         check(t, 'opening');
+        if (tab.active) throw Error('Task tab selected.');
         t.tab = tab.id;
         t.group = await api.tabs.group({ tabIds: [t.tab] });
         if (task !== t) {
@@ -163,6 +169,12 @@ export function makeTasks(api) {
     return {
         request, state, control,
         disconnect: () => end(task, true),
+        activated(id) {
+            if (!task || task.tab !== id) return;
+            // The user selected the new tab before a document could be armed.
+            if (task.phase === 'opening') return end(task, false);
+            return control('pause', task.approval);
+        },
         removed: id => task?.tab === id && end(task, false),
         revoke: origins => origins?.includes(task?.pattern) && end(task, false),
         takeover(sender) {

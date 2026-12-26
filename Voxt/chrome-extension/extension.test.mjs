@@ -79,7 +79,7 @@ test('a fresh grant and fresh task decision are both mandatory; cancellation wak
     assert.equal((await second).ok, false);
     api.permissions.contains = async () => false;
     assert.equal((await approve()).ok, false);
-    assert.ok(!log.some(item => item.active));
+    assert.ok(!log.some(item => item.url));
 });
 
 test('stopping while Chrome groups or labels the tab releases it and clears the badge', async () => {
@@ -119,11 +119,11 @@ test('one approved tab, one session, one document; pause and takeover prevent re
     await control('pause');
     await tasks.disconnect();
     assert.deepEqual(log.at(-1), ['release', 3]);
-    assert.deepEqual(log.filter(x => x.active), [{ url, active: true }]);
+    assert.deepEqual(log.filter(x => x.url), [{ url, active: false }]);
 });
 
 test('revoke, pause or navigate during a read discards the response; close only the owned task tab', async () => {
-    for (const change of ['revoke', 'pause', 'navigate', 'close']) {
+    for (const change of ['revoke', 'pause', 'navigate', 'close', 'selected', 'selected-late']) {
         const { tasks, control, approve, api, log } = fixture();
         await approve();
         const execute = api.scripting.executeScript;
@@ -132,8 +132,12 @@ test('revoke, pause or navigate during a read discards the response; close only 
                 if (change === 'revoke') await tasks.revoke([url + '*']);
                 if (change === 'pause') { await control('pause'); await control('resume'); }
                 if (change === 'navigate') await tasks.changed(3, { status: 'loading' });
-                if (change === 'close') await tasks.request(req('close'));
+                if (['selected', 'selected-late', 'close'].includes(change)) {
+                    if (change === 'selected') (await api.tabs.get(3)).active = true;
+                    await tasks.request(req('close'));
+                }
             }
+            if (args.args[0] === 'check' && change === 'selected-late') (await api.tabs.get(3)).active = true;
             return execute(args);
         };
         assert.equal((await tasks.request(req('read'))).ok, false);
@@ -169,7 +173,7 @@ test('only the extension popup can connect or approve; a tab cannot impersonate 
         id: 'test-extension', getURL: path => 'chrome-extension://test-extension/' + path,
         connectNative: name => { hosts.push(name); return port; }, onMessage: event(),
     };
-    Object.assign(api.tabs, { onRemoved: event(), onUpdated: event(), onReplaced: event() });
+    Object.assign(api.tabs, { onActivated: event(), onRemoved: event(), onUpdated: event(), onReplaced: event() });
     api.permissions.onRemoved = event();
     globalThis.chrome = api;
     t.after(() => { delete globalThis.chrome; });
@@ -188,6 +192,10 @@ test('only the extension popup can connect or approve; a tab cannot impersonate 
     await send('approve', approval);
     await open;
     assert.equal(replies[0].ok, true);
+    await api.tabs.onActivated.fire({ tabId: 1 });
+    assert.equal((await send('status')).phase, 'ready');
+    await api.tabs.onActivated.fire({ tabId: 3 });
+    assert.equal((await send('status')).phase, 'paused');
     port.onDisconnect.fire();
     assert.equal((await send('status')).connected, false);
 });

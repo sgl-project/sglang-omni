@@ -32,7 +32,8 @@ Mac user. Run the following from the Voxt folder without elevated privileges.
 4. Ask Voxt to open and summarize `https://example.org/`. Check the extension
    badge and the requested hostname. Choose **Allow this task** in the popup
    and grant the Chrome site permission if you agree. Confirm that only a new
-   task tab is used. Try **Stop**, then **Disconnect**. Check that later reads
+   background tab is used. Your selected tab should stay in front. Selecting
+   the task tab pauses reads. Try **Stop**, then **Disconnect**. Check that later reads
    stop and existing tabs remain intact. A missing bridge must not silently
    switch to the isolated browser.
 

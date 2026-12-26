@@ -10,7 +10,7 @@
   "idle": {"message": "Connected. A question mark on Voxt means a task needs your approval."},
   "pending": {"message": "Open this page in your signed-in Chrome profile and share its text with the task model?"},
   "opening": {"message": "Opening a dedicated task tab…"},
-  "ready": {"message": "Voxt may read this page. Interact with the task tab to pause."},
+  "ready": {"message": "Voxt may read this page. Select the background tab to pause."},
   "paused": {"message": "Voxt · Paused"},
   "warning": {"message": "Check the full address. Opening a link can change account data. Page text may go to your task model."},
   "allow": {"message": "Allow this task"},
