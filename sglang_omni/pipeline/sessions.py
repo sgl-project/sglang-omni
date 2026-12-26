@@ -9,6 +9,7 @@ import math
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -596,8 +597,9 @@ class CoordinatorSessions:
         """
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
-            async for output in self.graph_outputs(graph):
-                yield output
+            async with aclosing(self.graph_outputs(graph)) as outputs:
+                async for output in outputs:
+                    yield output
             return
         else:
             pass

@@ -271,8 +271,9 @@ def test_a_pipeline_declares_its_session_as_one_route_or_one_graph():
 
 @pytest.mark.asyncio
 async def test_edge_chunks_reach_their_reader_and_only_published_data_reaches_the_client(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
+    """Closing the output stream used to return before the graph released its nodes."""
     async with pipeline(tmp_path, names=NODES) as (coordinator, events, _):
         coordinator.session_graph = chain_graph()
         identity = await coordinator.open_session(
@@ -291,7 +292,8 @@ async def test_edge_chunks_reach_their_reader_and_only_published_data_reaches_th
         assert [item.payload["input"]["count"] for item in data] == [1, 2, 3]
         assert [item.payload["input"]["stage"] for item in data] == ["left"] * 3
         await outputs.aclose()
-        await wait_until(lambda: not coordinator.sessions and not coordinator.graphs)
+        assert not coordinator.sessions
+        assert not coordinator.graphs
         closes = [event[1] for event in event_log(events) if event[0] == "close"]
         assert closes == ["right", "left"]
 
