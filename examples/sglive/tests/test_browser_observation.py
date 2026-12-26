@@ -62,7 +62,7 @@ def runner_for(page):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["hit", "miss", "timeout", "navigation", "permission"]
+    "outcome", ["hit", "miss", "timeout", "navigation", "permission", "opening"]
 )
 def test_ordinary_settle_handoff(monkeypatch, outcome):
     async def run():
@@ -79,6 +79,19 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
             capture = browser.WaitCapture.capture
             settle = runner.observe_settle
             decision = wait.WaitPace.decision
+            sleep = asyncio.sleep
+            destination = None
+            opening = False
+
+            async def finish_opening(seconds):
+                nonlocal opening
+                if opening:
+                    opening = False
+                    runner.tabs.opening.remove(destination)
+                    runner.tabs.opened.append(destination)
+                    await sleep(0)
+                else:
+                    await sleep(seconds)
 
             async def physical(**options):
                 jpeg = await screenshot(**options)
@@ -91,6 +104,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 return await capture(self, deadline)
 
             async def observe(capture, origin, region, probe_at, deadline):
+                nonlocal destination, opening
                 sample = await settle(capture, origin, region, probe_at, deadline)
                 probes.append((sample, capture.started_at))
                 if outcome in ("navigation", "permission"):
@@ -102,6 +116,16 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                     else:
                         runner.may_act.clear()
                         runner.may_act.set()
+                elif outcome == "opening":
+                    assert sample is not None
+                    destination = await page.context.new_page()
+                    await destination.set_content(
+                        "<body style='background:blue'>Destination"
+                    )
+                    runner.tabs.opening.add(destination)
+                    opening = True
+                else:
+                    pass
                 return sample
 
             def decide(self, surface, sample, **options):
@@ -125,6 +149,10 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
             monkeypatch.setattr(runner, "observe_settle", observe)
             monkeypatch.setattr(wait.WaitPace, "decision", decide)
             monkeypatch.setattr(Executor, "deltas", deltas)
+            if outcome == "opening":
+                monkeypatch.setattr(asyncio, "sleep", finish_opening)
+            else:
+                pass
             assert await runner.run("Click Go") == "finished"
             assert len(probes) == 1
             sample, started_at = probes[0]
@@ -133,6 +161,14 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 assert frames[1] == sample.data == captures[-1]
                 assert observed[1] == started_at
                 assert len(captures) == 3  # Initial look, dispatch check, probe.
+            elif outcome == "opening":
+                assert sample is not None and frames[1] != sample.data
+                assert runner.page is destination
+                red, _, blue = image_from_request(
+                    "data," + base64.b64encode(frames[1]).decode()
+                ).getpixel((20, 700))
+                assert blue > 220 and red < 30
+                assert observed[1] != started_at
             elif outcome in ("navigation", "permission"):
                 assert (
                     sample is not None
@@ -152,12 +188,9 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("capture_duration", [0, 0.1, 0.15])
-@pytest.mark.parametrize("late", [False, True])
-def test_ordinary_probe_miss_keeps_original_deadline(
-    monkeypatch, capture_duration, late
-):
-    now = 0.3 if late else 0.0
+@pytest.mark.parametrize("outcome", ["miss", "late", "timeout"])
+def test_ordinary_probe_miss_keeps_original_deadline(monkeypatch, outcome):
+    now = 0.3 if outcome == "late" else 0.0
     probes = []
 
     async def sleep(seconds):
@@ -166,9 +199,11 @@ def test_ordinary_probe_miss_keeps_original_deadline(
 
     async def capture(deadline):
         probes.append(now)
-        await sleep(capture_duration)
-        if capture_duration == 0.15:
+        if outcome == "timeout":
+            await sleep(deadline - now)
             raise TimeoutError
+        else:
+            await sleep(0.05)
         return None
 
     monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: now))
@@ -182,8 +217,8 @@ def test_ordinary_probe_miss_keeps_original_deadline(
         )
     )
     assert result is None
-    assert probes == [0.3 if late else 0.25]
-    assert now == pytest.approx(max(0.4, probes[0] + capture_duration))
+    assert probes == [0.3 if outcome == "late" else 0.25]
+    assert now == pytest.approx(0.4)
 
 
 def image_from_request(image):

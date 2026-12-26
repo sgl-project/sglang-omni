@@ -36,7 +36,7 @@ TILE = (57, 33, 70, 46)
 )
 def test_ordinary_settle_requires_visual_evidence(change, ready):
     before = structured_loading_frame(0, nonrepeating=True)
-    region = (35 / 128, 22 / 80, 93 / 128, 58 / 80)
+    region = (0.5 - 48 / 1280, 0.5 - 48 / 800, 0.5 + 48 / 1280, 0.5 + 48 / 800)
     if change == "same":
         after = before
     elif change == "ticker":
@@ -50,15 +50,7 @@ def test_ordinary_settle_requires_visual_evidence(change, ready):
     elif change == "random":
         after = structured_loading_frame(1, nonrepeating=True)
     elif change == "control":
-        image = Image.open(
-            io.BytesIO(structured_loading_frame(1, nonrepeating=True).data)
-        ).convert("RGB")
-        draw = ImageDraw.Draw(image)
-        draw.rectangle((35, 22, 92, 57), fill="white")
-        draw.text((42, 26), "Ready", fill="black")
-        draw.rectangle((47, 42, 82, 52), fill="black")
-        draw.text((49, 42), "Go", fill="white")
-        after = jpeg_frame(image)
+        after = ready_control_frame(1)
     else:
         before = plain_frame(20)
         after = box_frame(20, (90, 10, 115, 30), (240,) * 3)
@@ -136,6 +128,18 @@ def structured_loading_frame(phase: int, *, nonrepeating: bool) -> ScreenSample:
     draw.rectangle((35, 22, 92, 57), fill=(30,) * 3)
     draw.text((42, 26), "Loading", fill="white")
     draw.rectangle((47, 42, 82, 52), fill=(90,) * 3)
+    return jpeg_frame(image)
+
+
+def ready_control_frame(phase: int) -> ScreenSample:
+    image = Image.open(
+        io.BytesIO(structured_loading_frame(phase, nonrepeating=True).data)
+    ).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((35, 22, 92, 57), fill="white")
+    draw.text((42, 26), "Ready", fill="black")
+    draw.rectangle((47, 42, 82, 52), fill="black")
+    draw.text((49, 42), "Go", fill="white")
     return jpeg_frame(image)
 
 
@@ -564,6 +568,14 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
     ]
     + [
         pytest.param(
+            1.0,
+            0.3,
+            24.70,
+            "structured-random-settle-hit",
+            True,
+            id="adaptive-structured-random-settle-hit",
+        ),
+        pytest.param(
             0.3,
             0.22,
             26.65,
@@ -591,7 +603,14 @@ def test_long_wait_task_finishes_within_25_steps(
     )
     progress = [plain_frame(shade) for shade in (0, 64, 128, 192)]
     refreshed_progress = [plain_frame(shade) for shade in (32, 96, 160, 224)]
-    actionable = plain_frame(255)
+    settle_hit_case = refresh_reply == "structured-random-settle-hit"
+    actionable = (
+        ready_control_frame(int(ready_s / update_s))
+        if settle_hit_case
+        else plain_frame(255)
+    )
+    settle_hits = []
+    settle_misses = []
     refreshes = 0
     feedback_at = float("inf")
     probe_times = []
@@ -603,6 +622,7 @@ def test_long_wait_task_finishes_within_25_steps(
         "structured-periodic-late",
         "structured-random",
         "structured-random-early",
+        "structured-random-settle-hit",
     )
     loading = [loading_frame(shade) for shade in (20, 65, 110, 155)]
     assert all(
@@ -665,6 +685,9 @@ def test_long_wait_task_finishes_within_25_steps(
                 assert pacing.episode_saved_wait_s == saved_before_decision
             await advance(reply_s)
             if clicked:
+                if settle_hit_case:
+                    assert len(settle_hits) == 1
+                    assert len(settle_misses) == 10
                 if adaptive and refresh_reply:
                     assert fast_waits and credit_delayed_waits
                 if delayed_local_feedback:
@@ -689,23 +712,15 @@ def test_long_wait_task_finishes_within_25_steps(
                 if delayed_local_feedback:
                     feedback_at = now() + 0.8
                 if adaptive:
-                    if (
-                        refresh_reply
-                        in (
-                            "structured-random",
-                            "structured-random-early",
-                        )
-                        and mixed_reply
+                    if refresh_reply in (
+                        "structured-random",
+                        "structured-random-early",
                     ):
                         pacing.action_succeeded(origin=None, surface="tab")
                     else:
                         pacing.action_succeeded(
                             CENTER_REGION,
-                            origin=(
-                                current_frame()
-                                if structured_animation and not mixed_reply
-                                else frame
-                            ),
+                            origin=(current_frame() if settle_hit_case else frame),
                             surface="tab",
                         )
                 if not mixed_reply:
@@ -715,6 +730,8 @@ def test_long_wait_task_finishes_within_25_steps(
                         and pacing.action_origin is not None
                     ):
                         started = now()
+                        saved_wait_s = pacing.saved_wait_s
+                        episode_saved_wait_s = pacing.episode_saved_wait_s
                         released = await browser.BrowserActions.observe_settle(
                             None,
                             SimpleNamespace(capture=capture),
@@ -723,6 +740,19 @@ def test_long_wait_task_finishes_within_25_steps(
                             started + browser.ANSWERED_AT_S,
                             started + browser.SETTLE_S,
                         )
+                        assert pacing.saved_wait_s == saved_wait_s
+                        assert pacing.episode_saved_wait_s == episode_saved_wait_s
+                        if released is not None:
+                            settle_hits.append(now())
+                            if settle_hit_case:
+                                assert released is actionable
+                                assert now() == pytest.approx(
+                                    started + browser.ANSWERED_AT_S
+                                )
+                                assert now() == pytest.approx(24.80)
+                                assert step == 21
+                        else:
+                            settle_misses.append(now())
                         frame = released if released is not None else current_frame()
                     else:
                         await advance(0.4)

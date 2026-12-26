@@ -464,20 +464,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         self.table = controls
                 else:
-                    if ordinary_deadline is not None and pending_frame is not None:
-                        if not (
-                            self.may_act.is_set()
-                            and not self.stopped.is_set()
-                            and pending_frame[0].reusable(
-                                self.page, self.tabs.generation, self.may_act.generation
-                            )
-                        ):
-                            pending_frame = None
-                            await frame_scope.aclose()
-                            await asyncio.sleep(max(0, ordinary_deadline - monotonic()))
-                            self.tabs.follow()
-                        else:
-                            pass
+                    pending, pending_frame = pending_frame, None
+                    await frame_scope.aclose()
+                    if pending is not None and not (
+                        self.may_act.is_set()
+                        and not self.stopped.is_set()
+                        and pending[0].reusable(
+                            self.page, self.tabs.generation, self.may_act.generation
+                        )
+                    ):
+                        pending = None
+                    else:
+                        pass
+                    if ordinary_deadline is not None and (
+                        pending is None or self.tabs.opening or self.tabs.opened
+                    ):
+                        pending = None
+                        await asyncio.sleep(max(0, ordinary_deadline - monotonic()))
+                        self.tabs.follow()
                     else:
                         pass
                     decision_surface = (
@@ -485,16 +489,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if wait_pace is not None
                         else None
                     )
-                    pending, pending_frame = pending_frame, None
-                    await frame_scope.aclose()
-                    if (
-                        pending is not None
-                        and self.may_act.is_set()
-                        and not self.stopped.is_set()
-                        and pending[0].reusable(
-                            self.page, self.tabs.generation, self.may_act.generation
-                        )
-                    ):
+                    if pending is not None:
                         shot = pending[1].data
                         observed_at = pending[0].started_at
                     elif settled_shot is not None and self.page is settled_page:
