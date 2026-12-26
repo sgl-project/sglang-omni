@@ -6,15 +6,21 @@ import json
 import logging
 import subprocess
 import sys
+from array import array
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
+from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 import sglang_omni.models.qwen3_asr.engine_builder as qwen3_asr_builder
 import sglang_omni.models.qwen3_asr.stages as qwen3_asr_stages
@@ -566,7 +572,30 @@ def test_qwen3_asr_adapter_sampling_policy(
         request_builders, "make_qwen3_asr_scheduler_adapters", lambda **kwargs: kwargs
     )
 
-    assert builder.make_adapters(object())["greedy_only"] is greedy_only
+    adapters = builder.make_adapters(object())
+    assert adapters["greedy_only"] is greedy_only
+    assert adapters["supports_presence_penalty"] is (device != "mps")
+
+
+def test_qwen3_asr_factory_passes_chat_audio_limit_to_adapters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The configured chat clip limit must reach the request builder."""
+    adapter_kwargs: dict[str, object] = {}
+
+    class RecordingBuilder(qwen3_asr_builder.Qwen3ASREngineBuilder):
+        def build(self, model_path: str, **kwargs: object) -> Mock:
+            adapter_kwargs.update(self.make_adapters(object()))
+            return Mock()
+
+    monkeypatch.setattr(qwen3_asr_stages, "Qwen3ASREngineBuilder", RecordingBuilder)
+    monkeypatch.setattr(
+        request_builders, "make_qwen3_asr_scheduler_adapters", lambda **kwargs: kwargs
+    )
+
+    qwen3_asr_stages.create_sglang_qwen3_asr_executor("dummy", max_chat_audio_s=45.0)
+
+    assert adapter_kwargs["max_chat_audio_s"] == 45.0
 
 
 def test_qwen3_asr_config_uses_batched_stage_with_64_running_requests() -> None:
@@ -1235,6 +1264,57 @@ def test_qwen3_asr_cuda_runner_opts_into_speculative_overlap(
 
     assert isinstance(runner, qwen3_asr_builder.Qwen3ASRModelRunner)
     assert runner.supports_speculative_async_decode is True
+
+
+@pytest.mark.parametrize(
+    ("seed", "temperature", "max_new_tokens", "allow_fallback", "expected_path"),
+    [
+        (0, 0.7, 2, False, None),
+        (0, 0.7, 2, True, "plain"),
+        (None, 0.7, 2, True, "spec"),
+        (0, 0.0, 2, False, "spec"),
+        (0, 0.7, 1, False, "spec"),
+    ],
+)
+def test_qwen3_asr_dflash_seed_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    seed: int | None,
+    temperature: float,
+    max_new_tokens: int,
+    allow_fallback: bool,
+    expected_path: Literal["plain", "spec"] | None,
+) -> None:
+    """DFlash silently ignored the request seed when sampling during verification."""
+    monkeypatch.setattr(
+        qwen3_asr_builder.Qwen3ASRModelRunner, "__init__", lambda self, *args: None
+    )
+    scheduler = object.__new__(omni_scheduler.OmniScheduler)
+    scheduler.model_runner = make_engine_builder().make_model_runner(object(), object())
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
+    scheduler.enable_plain_fallback = allow_fallback
+    scheduler.max_req_len = 1024
+    request_data = SimpleNamespace(return_logprob=False)
+    with get_context().override_server_args(
+        speculative_algorithm="DFLASH", speculative_num_draft_tokens=8, page_size=1
+    ):
+        request = Req(
+            rid="seeded-asr",
+            origin_input_text="",
+            origin_input_ids=array("q", [1]),
+            sampling_params=SamplingParams(
+                temperature=temperature,
+                sampling_seed=seed,
+                max_new_tokens=max_new_tokens,
+            ),
+        )
+        error = scheduler.select_decode_path(request, request_data)
+
+    if expected_path is None:
+        assert error is not None and "does not support seed" in error
+    else:
+        assert error is None
+        assert request_data.decode_path == expected_path
 
 
 @pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])

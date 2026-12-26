@@ -2,31 +2,50 @@
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
+from unittest.mock import Mock
 
+import httpx
 import numpy as np
 import pytest
 import torch
+from fastapi.testclient import TestClient
+from pydantic import JsonValue
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from transformers import WhisperFeatureExtractor
 
 import sglang_omni.preprocessing.transcription as transcription
+from sglang_omni.client.client import Client
+from sglang_omni.config import AudioChunkingConfig
+from sglang_omni.config.runtime import resolve_stage_factory_kwargs
 from sglang_omni.models.qwen3_asr.audio_lengths import (
     qwen3_asr_audio_token_lengths,
     qwen3_asr_num_audio_tokens,
 )
+from sglang_omni.models.qwen3_asr.config import Qwen3ASRPipelineConfig
 from sglang_omni.models.qwen3_asr.configuration_qwen3_asr import Qwen3ASRProcessor
 from sglang_omni.models.qwen3_asr.languages import resolve_language
 from sglang_omni.models.qwen3_asr.mrope_fast_path import all_degenerate
 from sglang_omni.models.qwen3_asr.request_builders import (
     Qwen3ASRRequestData,
     make_qwen3_asr_scheduler_adapters,
+    make_qwen3_asr_stream_output_builder,
     refresh_window_spans,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.scheduling.types import DeferredAdmission
+from sglang_omni.proto.messages import CompleteMessage, StreamMessage
+from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.serve.openai_api import build_chat_generate_request, create_app
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.serve.protocol import ChatCompletionRequest, ChatMessage
 from sglang_omni.utils import audio as audio_utils
 from sglang_omni.utils.audio import AudioDecodeError
 
@@ -91,6 +110,8 @@ class FakeTokenizer:
         )
         pieces = {
             10: "language English",
+            11: "language",
+            12: " English",
             30: "language None",
             100: "<asr_text>",
             101: "",
@@ -432,6 +453,457 @@ def test_qwen3_asr_blank_prompt_leaves_the_template_unchanged(monkeypatch) -> No
     assert plain.startswith("<|im_start|>system\n<|im_end|>")
     assert template_for_prompt(monkeypatch, "") == plain
     assert template_for_prompt(monkeypatch, "   ") == plain
+
+
+def chat_wav() -> bytes:
+    return (Path(__file__).parents[2] / "data" / "cough.wav").read_bytes()
+
+
+def chat_wav_uri() -> str:
+    return "data:audio/wav;base64," + base64.b64encode(chat_wav()).decode("ascii")
+
+
+@pytest.mark.parametrize("source", ["input_audio", "audio_url", "audios"])
+def test_qwen3_asr_chat_matches_uploaded_audio(
+    source: Literal["input_audio", "audio_url", "audios"],
+) -> None:
+    """Chat messages used to reach the audio decoder as a list or dictionary."""
+    wav = chat_wav()
+    encoded = base64.b64encode(wav).decode("ascii")
+    uri = f"data:audio/wav;base64,{encoded}"
+    content: list[dict[str, str | dict[str, str]]] = [
+        {"type": "text", "text": "Transcribe this. <|audio_pad|>"}
+    ]
+    if source == "input_audio":
+        content.append(
+            {"type": source, "input_audio": {"data": encoded, "format": "wav"}}
+        )
+    elif source == "audio_url":
+        content.append({"type": source, "audio_url": {"url": uri}})
+    else:
+        pass
+    chat = ChatCompletionRequest(
+        messages=[
+            ChatMessage(role="system", content=" SGLang, Qwen\n"),
+            ChatMessage(role="system", content="  "),
+            ChatMessage(role="system", content=[{"type": "text", "text": "PyTorch"}]),
+            ChatMessage(role="user", content=content),
+        ],
+        audios=[uri] if source == "audios" else None,
+    )
+    tokenizer = FakeTokenizer()
+    build, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=tokenizer,
+        max_new_tokens=32,
+        feature_extractor=WhisperFeatureExtractor(feature_size=128),
+    )
+    request = Client.build_omni_request(build_chat_generate_request(chat))
+    chat_input = unwrap_built(build(StagePayload("chat", request, {})))
+    assert chat_input.req.sampling_params.top_k == 1
+    assert chat_input.req.sampling_params.sampling_seed is None
+    assert tokenizer.call_texts[-1] == EXPECTED_QWEN3_ASR_PROMPT_PREFIX.replace(
+        "system\n", "system\nSGLang, Qwen\nPyTorch"
+    )
+    upload = OmniRequest(
+        inputs={"audio_bytes": wav}, params={"prompt": "SGLang, Qwen\nPyTorch"}
+    )
+    uploaded_input = unwrap_built(build(StagePayload("upload", upload, {})))
+    assert chat_input.prompt_token_ids == uploaded_input.prompt_token_ids
+    assert torch.equal(
+        chat_input.req.multimodal_inputs.mm_items[0].feature,
+        uploaded_input.req.multimodal_inputs.mm_items[0].feature,
+    )
+
+
+class ASRChatCoordinator:
+    """Run the real ASR adapters with a fixed token sequence in place of inference."""
+
+    def __init__(self) -> None:
+        self.tokenizer = FakeTokenizer()
+        self.build_request, self.build_result = make_qwen3_asr_scheduler_adapters(
+            tokenizer=self.tokenizer,
+            max_new_tokens=32,
+            feature_extractor=WhisperFeatureExtractor(feature_size=128),
+        )
+        self.emit = make_qwen3_asr_stream_output_builder(self.tokenizer)
+        self.prompt_tokens: int = 0
+
+    def decode(self, request_id: str, request: OmniRequest) -> Qwen3ASRRequestData:
+        request_data = unwrap_built(
+            self.build_request(StagePayload(request_id, request, {}))
+        )
+        self.prompt_tokens = len(request_data.req.origin_input_ids)
+        tokens = [11, 12, 100, 101, 11, 20]
+        request_data.output_ids = tokens[: request_data.max_new_tokens]
+        request_data.finish_reason = (
+            "length" if len(request_data.output_ids) < len(tokens) else "stop"
+        )
+        return request_data
+
+    async def submit(self, request_id: str, request: OmniRequest) -> JsonValue:
+        return self.build_result(self.decode(request_id, request)).data
+
+    async def stream(
+        self, request_id: str, request: OmniRequest
+    ) -> AsyncIterator[StreamMessage | CompleteMessage]:
+        request_data = self.decode(request_id, request)
+        for token_id in request_data.output_ids:
+            output = RequestOutput(request_id=request_id, data=token_id)
+            for message in self.emit(request_id, request_data, output):
+                yield StreamMessage(request_id, "asr", message.data, modality="text")
+        yield CompleteMessage(
+            request_id, "asr", True, result=self.build_result(request_data).data
+        )
+
+
+@pytest.mark.parametrize(
+    ("stream", "max_tokens", "expected_text", "finish_reason", "completion_tokens"),
+    [
+        (False, 1, "", "length", 1),
+        (True, 2, "", "length", 2),
+        (False, 5, "language", "length", 5),
+        (True, 8, "language leading", "stop", 6),
+    ],
+)
+def test_qwen3_asr_chat_transcript_and_usage(
+    stream: bool,
+    max_tokens: int,
+    expected_text: str,
+    finish_reason: str,
+    completion_tokens: int,
+) -> None:
+    """A length stop before the marker leaked the language prefix, and usage was zero."""
+    coordinator = ASRChatCoordinator()
+    client = TestClient(create_app(Client(coordinator)))
+    uri = chat_wav_uri()
+    part = {"type": "audio_url", "audio_url": {"url": uri}}
+    audio_input = (
+        {"messages": [], "audios": [uri]}
+        if stream
+        else {"messages": [{"role": "user", "content": [part]}]}
+    )
+    response = client.post(
+        "/v1/chat/completions",
+        json={**audio_input, "max_tokens": max_tokens, "stream": stream},
+    )
+    assert response.status_code == 200
+    if stream:
+        events = [
+            line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+        ]
+        assert events.pop() == "[DONE]"
+        chunks = [json.loads(event) for event in events]
+        text = "".join(
+            chunk["choices"][0]["delta"].get("content", "") for chunk in chunks
+        )
+        result = chunks[-1]
+    else:
+        result = response.json()
+        text = result["choices"][0]["message"]["content"]
+    assert text == expected_text
+    assert result["choices"][0]["finish_reason"] == finish_reason
+    assert result["usage"] == {
+        "prompt_tokens": coordinator.prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": coordinator.prompt_tokens + completion_tokens,
+    }
+
+
+def assert_chat_bad_request(
+    response: httpx.Response, stream: bool, expected: str
+) -> None:
+    if stream:
+        assert response.status_code == 200
+        events = [
+            line.removeprefix("data: ")
+            for line in response.iter_lines()
+            if line.startswith("data: ")
+        ]
+        assert events[1:] == ["[DONE]"]
+        error = json.loads(events[0])["error"]
+        assert error["code"] == 400
+        assert error["type"] == "invalid_request_error"
+        message = error["message"]
+    else:
+        assert response.status_code == 400
+        message = response.json()["detail"]
+    assert expected in message
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_qwen3_asr_chat_rejects_system_audio_pad(stream: bool) -> None:
+    """A reserved audio placeholder in system text caused a server error."""
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    system = (
+        [{"type": "text", "text": "Qwen"}, {"type": "text", "text": "<|audio_pad|>"}]
+        if stream
+        else "Qwen <|audio_pad|>"
+    )
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "system", "content": system}],
+            "audios": [chat_wav_uri()],
+            "stream": stream,
+        },
+    )
+    assert_chat_bad_request(response, stream, "<|audio_pad|>")
+
+
+def test_qwen3_asr_chat_keeps_system_text_parts_separate() -> None:
+    """Joining adjacent text parts could create a reserved audio placeholder."""
+    coordinator = ASRChatCoordinator()
+    client = TestClient(create_app(Client(coordinator)))
+    system = [
+        {"type": "text", "text": "Qwen <|audio_"},
+        {"type": "text", "text": "pad|>"},
+    ]
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "system", "content": system}],
+            "audios": [chat_wav_uri()],
+            "stream": True,
+            "max_tokens": 8,
+        },
+    )
+    assert response.status_code == 200
+    events = [line[6:] for line in response.iter_lines() if line.startswith("data: ")]
+    assert events.pop() == "[DONE]"
+    final_chunk = json.loads(events[-1])
+    assert "error" not in final_chunk
+    assert final_chunk["choices"][0]["finish_reason"] == "stop"
+    assert "Qwen <|audio_\npad|>" in coordinator.tokenizer.call_texts[-1]
+
+
+def test_qwen3_asr_chat_forwards_sampling_parameters() -> None:
+    """Chat accepted sampling controls but silently used the decoder defaults."""
+    chat = ChatCompletionRequest(
+        messages=[],
+        audios=[chat_wav_uri()],
+        temperature=0.7,
+        top_p=0.8,
+        top_k=5,
+        min_p=0.1,
+        presence_penalty=-0.4,
+        repetition_penalty=1.2,
+        seed=0,
+        max_completion_tokens=16,
+    )
+    request = Client.build_omni_request(build_chat_generate_request(chat))
+    build = ASRChatCoordinator().build_request
+    sampling = unwrap_built(
+        build(StagePayload("chat", request, {}))
+    ).req.sampling_params
+    assert sampling.temperature == 0.7
+    assert sampling.top_p == 0.8
+    assert sampling.top_k == 5
+    assert sampling.min_p == 0.1
+    assert sampling.presence_penalty == -0.4
+    assert sampling.repetition_penalty == 1.2
+    assert sampling.sampling_seed == 0
+    assert sampling.max_new_tokens == 16
+
+
+@pytest.mark.parametrize("top_k", [None, -1])
+def test_qwen3_asr_chat_preserves_disabled_top_k(top_k: int | None) -> None:
+    """Internal requests can pass null or -1 to sample from the full vocabulary."""
+    request = OmniRequest(
+        inputs={"messages": [], "audios": [chat_wav_uri()]},
+        params={"temperature": 1.0, "top_k": top_k},
+    )
+    build_request = ASRChatCoordinator().build_request
+    request_data = unwrap_built(build_request(StagePayload("chat", request, {})))
+    assert request_data.req.sampling_params.top_k == TOP_K_ALL
+
+
+def test_qwen3_asr_chat_accepts_maximum_top_k() -> None:
+    """The largest int32 is valid even when the sampler caps it internally."""
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [],
+            "audios": [chat_wav_uri()],
+            "temperature": 1.0,
+            "top_k": 2**31 - 1,
+        },
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("stream", "field", "value", "temperature"),
+    [
+        (False, "top_p", 0.0, 0.0),
+        (True, "seed", 2**63, 0.0),
+        (False, "top_k", 2**31, 1.0),
+        (True, "top_k", 2**31, 0.0),
+    ],
+)
+def test_qwen3_asr_chat_rejects_invalid_sampling_before_audio_load(
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    field: str,
+    value: float | int,
+    temperature: float,
+) -> None:
+    """Invalid sampling must fail before fetching a remote clip."""
+    load_audio = Mock(side_effect=AssertionError("unexpected audio load"))
+    monkeypatch.setattr(transcription, "load_audio", load_audio)
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [],
+            "audios": ["https://example.test/clip.wav"],
+            "stream": stream,
+            "temperature": temperature,
+            field: value,
+        },
+    )
+    load_audio.assert_not_called()
+    assert_chat_bad_request(response, stream, field)
+
+
+def test_qwen3_asr_chat_rejects_unsupported_presence_penalty() -> None:
+    """Torch MPS only applies the repetition penalty during greedy decoding."""
+    build, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=WhisperFeatureExtractor(feature_size=128),
+        greedy_only=True,
+        supports_presence_penalty=False,
+    )
+    request = OmniRequest(
+        inputs={"messages": [], "audios": [chat_wav_uri()]},
+        params={"presence_penalty": 0.5},
+    )
+    with pytest.raises(ValueError, match="presence_penalty") as refusal:
+        build(StagePayload("chat", request, {}))
+    assert is_bad_request_error(refusal.value)
+
+
+def post_chat_audio_url(url: str) -> httpx.Response:
+    client = TestClient(create_app(Client(ASRChatCoordinator())))
+    part = {"type": "audio_url", "audio_url": {"url": url}}
+    return client.post(
+        "/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]}
+    )
+
+
+@pytest.mark.parametrize(
+    ("upstream_status", "expected_status"), [(404, 400), (503, 500)]
+)
+def test_qwen3_asr_chat_audio_url_status_error(
+    monkeypatch: pytest.MonkeyPatch, upstream_status: int, expected_status: int
+) -> None:
+    """A missing remote recording caused an internal server error."""
+    url = "https://example.test/clip.wav"
+    upstream = httpx.Response(upstream_status, request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "get", Mock(return_value=upstream))
+
+    response = post_chat_audio_url(url)
+    assert response.status_code == expected_status
+    detail = response.json()["detail"]
+    assert f"Media URL returned HTTP {upstream_status}" in detail
+    assert url in detail
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected_message"),
+    [
+        (httpx.ReadTimeout, "Timed out loading media URL"),
+        (httpx.ConnectError, "Failed to load media URL"),
+    ],
+)
+def test_qwen3_asr_chat_audio_url_transport_error(
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[httpx.TransportError],
+    expected_message: str,
+) -> None:
+    """Timeout and connection errors omitted the audio URL."""
+    url = "https://example.test/clip.wav"
+    error = error_type("network error", request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "get", Mock(side_effect=error))
+
+    response = post_chat_audio_url(url)
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert expected_message in detail
+    assert url in detail
+
+
+@pytest.mark.parametrize(
+    ("inline", "audios", "images", "error"),
+    [
+        (False, [], [], "exactly one audio"),
+        (True, ["second.wav"], [], "exactly one audio"),
+        (True, [], ["image.png"], "image or video"),
+    ],
+)
+def test_qwen3_asr_rejects_invalid_chat_media(
+    inline: bool, audios: list[str], images: list[str], error: str
+) -> None:
+    content = (
+        [{"type": "audio_url", "audio_url": {"url": "first.wav"}}]
+        if inline
+        else "Transcribe."
+    )
+    chat = ChatCompletionRequest(
+        messages=[ChatMessage(role="user", content=content)],
+        audios=audios,
+        images=images,
+    )
+    request = Client.build_omni_request(build_chat_generate_request(chat))
+    build, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=WhisperFeatureExtractor(feature_size=128),
+    )
+    with pytest.raises(ValueError, match=error) as failure:
+        build(StagePayload("chat", request, {}))
+    assert is_bad_request_error(failure.value)
+
+
+@pytest.mark.parametrize(
+    ("is_mps", "max_total_audio_s", "limit_seconds"),
+    [(False, None, 1200), (True, None, 60), (False, 300.0, 300), (True, 45.0, 45)],
+)
+def test_qwen3_asr_chat_rejects_clips_beyond_configured_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    is_mps: bool,
+    max_total_audio_s: float | None,
+    limit_seconds: int,
+) -> None:
+    """Chat skipped the operator's max_total_audio_s, which transcription enforces."""
+    monkeypatch.setattr(current_platform, "is_mps", lambda: is_mps)
+    chunking = (
+        {}
+        if max_total_audio_s is None
+        else {
+            "audio_chunking": AudioChunkingConfig(
+                max_audio_clip_s=30.0, max_total_audio_s=max_total_audio_s
+            )
+        }
+    )
+    config = Qwen3ASRPipelineConfig(model_path="unused", **chunking)
+    factory_kwargs = resolve_stage_factory_kwargs(config.stage_named("asr"), config)
+    waveform = np.broadcast_to(np.float32(0), limit_seconds * 16000 + 1)
+    monkeypatch.setattr(transcription, "load_audio", lambda source, **kwargs: waveform)
+    build, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=WhisperFeatureExtractor(feature_size=128),
+        context_length=512,
+        max_chat_audio_s=factory_kwargs["max_chat_audio_s"],
+    )
+    request = OmniRequest(inputs={"messages": [], "audios": ["long.wav"]})
+    with pytest.raises(
+        ValueError, match=rf"accepts audio up to {limit_seconds}(?:\.0)? seconds"
+    ) as failure:
+        build(StagePayload("chat", request, {}))
+    assert is_bad_request_error(failure.value)
 
 
 def test_qwen3_asr_request_builder_records_inclusive_audio_offsets(monkeypatch) -> None:
