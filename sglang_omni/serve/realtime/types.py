@@ -371,6 +371,9 @@ class InteractionAdapter:
             "not_supported", "this session does not take client commits"
         )
 
+    def check_update(self, config: SessionConfiguration) -> None:
+        """Raise ProtocolError for a hot update that the session cannot take. A turn-based session checks an update when it comes and applies it after the audio before it."""
+
     async def update(self, config: SessionConfiguration) -> None:
         """A hot update of an OPEN session; admission fields never change here."""
 

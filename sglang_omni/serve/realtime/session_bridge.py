@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 
 import numpy as np
@@ -245,6 +246,7 @@ class SessionBridge(InteractionAdapter):
         self.playback_control_sink: PlaybackControlSink | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.params: dict[str, object] = {}
+        self.accepted_params: dict[str, object] = {}
         self.append_lock = asyncio.Lock()
         self.next_input_sequence = 0
         self.input_end_ms = 0.0
@@ -289,6 +291,7 @@ class SessionBridge(InteractionAdapter):
             pass
         self.output_sink = emit
         self.params = session_params(config)
+        self.accepted_params = self.params
         self.session_identity = await self.client.open_session(
             OmniRequest(None, params=self.params),
             limits=self.limits,
@@ -307,17 +310,27 @@ class SessionBridge(InteractionAdapter):
         await self.client.append_session(self.session_identity, chunk)
         self.next_input_sequence += 1
 
-    async def process(self, unit: Unit) -> int:
+    @asynccontextmanager
+    async def input_receipt(self) -> AsyncIterator[None]:
+        """Leaves once the session has taken the chunk of pending_input_sequence. Only the runtime's pump may wait here, for one chunk at a time."""
         if self.reader_error is not None:
             raise self.reader_error
         else:
             pass
+        self.input_done = asyncio.get_running_loop().create_future()
+        try:
+            yield
+            await self.input_done
+        finally:
+            self.pending_input_sequence = None
+            self.input_done = None
+
+    async def process(self, unit: Unit) -> int:
         rate = self.ports.audio_input.sample_rate_hz
         t_ms = samples_to_ms(unit.start_sample, rate)
         duration_ms = samples_to_ms(unit.real_samples, rate)
         pcm = unit.pcm[: unit.real_samples * PCM16_BYTES_PER_SAMPLE]
-        self.input_done = asyncio.get_running_loop().create_future()
-        try:
+        async with self.input_receipt():
             async with self.append_lock:
                 for image in unit.images:
                     await self.append_chunk(
@@ -343,27 +356,33 @@ class SessionBridge(InteractionAdapter):
                     )
                 )
                 self.input_end_ms = t_ms + duration_ms
-            await self.input_done
-            return unit.real_samples
-        finally:
-            self.pending_input_sequence = None
-            self.input_done = None
+        return unit.real_samples
 
     async def append_control(
-        self, control: dict[str, object], *, turn: int | None = None
+        self,
+        control: dict[str, object],
+        *,
+        turn: int | None = None,
+        should_wait: bool = False,
     ) -> None:
-        async with self.append_lock:
-            await self.append_chunk(
-                TimedChunk(
-                    CONTROL,
-                    self.input_end_ms,
-                    0,
-                    self.next_input_sequence,
-                    control,
-                    format=SESSION_CONTROL,
-                    turn=turn,
+        # note (Yanchuan): Commands wait like audio, because a row of them would fill the session's input.
+        async with self.input_receipt() if should_wait else nullcontext():
+            async with self.append_lock:
+                if should_wait:
+                    self.pending_input_sequence = self.next_input_sequence
+                else:
+                    pass
+                await self.append_chunk(
+                    TimedChunk(
+                        CONTROL,
+                        self.input_end_ms,
+                        0,
+                        self.next_input_sequence,
+                        control,
+                        format=SESSION_CONTROL,
+                        turn=turn,
+                    )
                 )
-            )
 
     async def cancel(self) -> None:
         assert self.session_identity is not None
@@ -392,21 +411,25 @@ class SessionBridge(InteractionAdapter):
             )
 
     async def commit(self) -> None:
-        await self.append_control({"type": COMMIT})
+        await self.append_control({"type": COMMIT}, should_wait=True)
 
-    async def update(self, config: SessionConfiguration) -> None:
-        params = session_params(config)
+    def changed_settings(
+        self, old: dict[str, object], new: dict[str, object]
+    ) -> dict[str, object]:
         names = set(self.ports.hot_settings)
-        if "nodes" in params or "nodes" in self.params:
+        if "nodes" in new or "nodes" in old:
             names.add("nodes")
         else:
             pass
-        changed = {
-            name: params.get(name)
+        return {
+            name: new.get(name)
             for name in sorted(names)
-            if (name in params, params.get(name))
-            != (name in self.params, self.params.get(name))
+            if (name in new, new.get(name)) != (name in old, old.get(name))
         }
+
+    def check_update(self, config: SessionConfiguration) -> None:
+        params = session_params(config)
+        changed = self.changed_settings(self.accepted_params, params)
         if changed and self.ports.settings_check is not None:
             try:
                 self.ports.settings_check(
@@ -421,11 +444,25 @@ class SessionBridge(InteractionAdapter):
                 raise ProtocolError("invalid_value", str(error), "session") from error
         else:
             pass
+        self.accepted_params = params
+
+    async def update(
+        self, config: SessionConfiguration, *, should_wait: bool = False
+    ) -> None:
+        params = session_params(config)
+        changed = self.changed_settings(self.params, params)
         if changed:
-            await self.append_control({"type": CONFIGURE, **changed})
+            await self.append_control(
+                {"type": CONFIGURE, **changed}, should_wait=should_wait
+            )
         else:
             pass
         self.params = params
+
+    async def update_at_input(
+        self, config: SessionConfiguration, accepted_samples: int
+    ) -> None:
+        await self.update(config, should_wait=True)
 
     async def read_session_outputs(self) -> None:
         assert self.session_identity is not None and self.output_sink is not None

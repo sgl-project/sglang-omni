@@ -78,6 +78,7 @@ logger = logging.getLogger(__name__)
 MAX_FRAME_LOOKAHEAD_UNITS = 2
 MAX_FAILURE_MESSAGE_CHARS = 512
 MEDIA_TIME_TOLERANCE_MS = 1e-7
+MAX_PENDING_COMMANDS = 64
 
 
 @dataclass(kw_only=True)
@@ -94,6 +95,14 @@ class PendingCallOutput:
             self.completion.set_exception(error)
         else:
             self.completion.set_result(None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PendingCommand:
+    """A commit, or with a configuration an update, that the client sent after at_sample samples of its audio."""
+
+    at_sample: int
+    config: SessionConfiguration | None = None
 
 
 class SessionRuntime:
@@ -125,9 +134,10 @@ class SessionRuntime:
         self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE
         self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
-        self.pending_commits = 0
+        self.pending_commands: deque[PendingCommand] = deque()
         self.pending_call_outputs: deque[PendingCallOutput] = deque()
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
+        self.divided_unit_frame_count = 0
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
         self.next_frame_sequence = 0
@@ -163,6 +173,17 @@ class SessionRuntime:
     def uncut_unit_bytes(self) -> int:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
         return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
+
+    @property
+    def pcm_bytes_before_command(self) -> int:
+        """The pending audio that the adapter takes before the next command: what the client sent before it, or all of it in a session that takes whole units."""
+        if self.pending_commands and self.forwards_partial_units:
+            handed_samples = self.accepted_samples - self.pending_samples
+            samples = self.pending_commands[0].at_sample - handed_samples
+            # note (Yanchuan): A cleared input leaves the commands behind that came after it.
+            return max(0, samples) * self.bytes_per_sample
+        else:
+            return len(self.pending_pcm)
 
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
@@ -313,7 +334,19 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update_at_input(candidate, self.accepted_samples)
+                if not self.forwards_partial_units:
+                    await self.adapter.update_at_input(candidate, self.accepted_samples)
+                elif (
+                    self.is_input_ended
+                    and not self.pending_pcm
+                    and not self.pending_commands
+                ):
+                    # note (Yanchuan): The pump stops with the end of the input.
+                    self.adapter.check_update(candidate)
+                    await self.adapter.update(candidate)
+                else:
+                    # note (Yanchuan): The client gets its answer now, because a cancel behind the update must not wait for the audio before it.
+                    self.queue_command(candidate)
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
@@ -459,17 +492,46 @@ class SessionRuntime:
             self.mark_activity()
             self.input_ready.set()
 
+    def sample_at(self, t_ms: float) -> int:
+        # note (Yanchuan): In integers, because a client may send any finite time.
+        whole_ms, part_ms = divmod(t_ms + MEDIA_TIME_TOLERANCE_MS, 1)
+        rate = self.capabilities.input_sample_rate_hz
+        return (int(whole_ms) * rate + math.floor(part_ms * rate)) // 1000
+
+    def unit_after_commits(self, sample: int) -> tuple[int, int]:
+        """Index and first sample of the unit that begins with the last waiting commit at or before sample, or of the next unit to cut. Units have one length, but a commit ends its unit."""
+        unit_index = self.next_unit_index
+        start_sample = (
+            self.accepted_samples - self.pending_samples - self.open_unit_samples
+        )
+        unit_samples = self.unit_bytes // self.bytes_per_sample
+        for command in self.pending_commands:
+            if command.config is None and start_sample < command.at_sample <= sample:
+                unit_index += math.ceil(
+                    (command.at_sample - start_sample) / unit_samples
+                )
+                start_sample = command.at_sample
+            else:
+                pass
+        return unit_index, start_sample
+
     async def append_image(self, image: bytes, t_ms: float, event_id: str) -> None:
         async with self.command_lock:
             self.require_open()
-            pending_start_ms = self.capabilities.input_duration_ms(
-                self.accepted_samples - self.pending_samples - self.open_unit_samples
+            unit_samples = self.unit_bytes // self.bytes_per_sample
+            sample = self.sample_at(t_ms)
+            unit_index, start_sample = self.unit_after_commits(sample)
+            unit_index += (sample - start_sample) // unit_samples
+            pending_unit_offset = unit_index - self.next_unit_index
+            last_index, start_sample = self.unit_after_commits(self.accepted_samples)
+            pending_units = (
+                last_index
+                - self.next_unit_index
+                + math.ceil((self.accepted_samples - start_sample) / unit_samples)
             )
-            pending_unit_offset = math.floor(
-                (t_ms - pending_start_ms) / self.capabilities.native_unit_ms
+            unit_frame_count = len(self.pending_frames.get(unit_index, ())) + (
+                self.divided_unit_frame_count if pending_unit_offset == 0 else 0
             )
-            unit_index = self.next_unit_index + pending_unit_offset
-            pending_units = math.ceil(self.uncut_unit_bytes / self.unit_bytes)
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
             elif self.is_input_ended:
@@ -485,7 +547,7 @@ class SessionRuntime:
             elif unit_index < self.next_unit_index:
                 raise ProtocolError("invalid_state", "frame unit already cut")
             elif (
-                len(self.pending_frames.get(unit_index, ()))
+                unit_frame_count
                 >= self.granted["input_image_format"]["max_frames_per_unit"]
             ):
                 raise ProtocolError("buffer_overflow", "unit frame count exceeds limit")
@@ -512,6 +574,7 @@ class SessionRuntime:
                 )
                 self.next_unit_index += 1
                 self.open_unit_samples = 0
+                self.divided_unit_frame_count = 0
                 self.open_unit_padding_samples = 0
                 if self.is_unit_in_flight:
                     self.cleared_unit_receipt = receipt
@@ -577,6 +640,23 @@ class SessionRuntime:
             await self.adapter.say(text)
             self.mark_activity()
 
+    def queue_command(self, config: SessionConfiguration | None) -> None:
+        """Put a commit, or with a configuration an update, behind the audio accepted so far."""
+        assert self.adapter is not None
+        if len(self.pending_commands) >= MAX_PENDING_COMMANDS:
+            raise ProtocolError(
+                "buffer_overflow",
+                "too many commits and updates wait for the audio before them",
+            )
+        elif config is not None:
+            self.adapter.check_update(config)
+        else:
+            pass
+        self.pending_commands.append(
+            PendingCommand(at_sample=self.accepted_samples, config=config)
+        )
+        self.input_ready.set()
+
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
         async with self.command_lock:
@@ -588,9 +668,8 @@ class SessionRuntime:
             elif self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input already ended")
             else:
-                self.pending_commits += 1
+                self.queue_command(None)
                 self.mark_activity()
-            self.input_ready.set()
 
     async def end(self, event_id: str) -> None:
         async with self.command_lock:
@@ -647,7 +726,7 @@ class SessionRuntime:
         unit_bytes = self.unit_bytes
         unit_pcm_bytes = min(
             unit_bytes - self.open_unit_samples * self.bytes_per_sample,
-            len(self.pending_pcm),
+            self.pcm_bytes_before_command,
         )
         start_sample = self.accepted_samples - self.pending_samples
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
@@ -657,6 +736,7 @@ class SessionRuntime:
             self.is_input_ended
             and not self.pending_pcm
             and not self.pending_call_outputs
+            and not self.pending_commands
             and not (self.capabilities.separate_audio_eos and real_samples > 0)
         )
         if self.open_unit_samples:
@@ -668,7 +748,11 @@ class SessionRuntime:
             not self.forwards_partial_units
             or unit_samples * self.bytes_per_sample == unit_bytes
             or is_eos
-            or bool(self.pending_commits and not self.pending_pcm)
+            or bool(
+                self.pending_commands
+                and self.pending_commands[0].config is None
+                and not self.pcm_bytes_before_command
+            )
         )
         if (
             real_samples
@@ -678,6 +762,25 @@ class SessionRuntime:
             padding_bytes = unit_bytes - unit_pcm_bytes
             self.padding_samples += padding_bytes // self.bytes_per_sample
             pcm += b"\0" * padding_bytes
+        else:
+            pass
+        frames = self.pending_frames.pop(self.next_unit_index, [])
+        if (
+            not ends_unit
+            and self.pending_commands
+            and not self.pcm_bytes_before_command
+        ):
+            # note (Yanchuan): An update divides this unit, and the images from after it go with the rest of the unit.
+            end_sample = start_sample + real_samples
+            self.pending_frames[self.next_unit_index] = [
+                frame for frame in frames if self.sample_at(frame[0]) >= end_sample
+            ]
+            frames = [
+                frame for frame in frames if self.sample_at(frame[0]) < end_sample
+            ]
+            self.divided_unit_frame_count += len(frames)
+        elif ends_unit:
+            self.divided_unit_frame_count = 0
         else:
             pass
         if self.ready_observations is None:
@@ -696,11 +799,7 @@ class SessionRuntime:
             is_eos,
             tuple(self.granted["output_modalities"]),
             images=tuple(
-                image
-                for _, image in sorted(
-                    self.pending_frames.pop(self.next_unit_index, []),
-                    key=lambda frame: frame[0],
-                )
+                image for _, image in sorted(frames, key=lambda frame: frame[0])
             ),
             ready_observation=ready_observation,
         )
@@ -788,6 +887,7 @@ class SessionRuntime:
                 async with self.command_lock:
                     self.input_ready.clear()
                     pending_output = None
+                    pending_command = None
                     while (
                         self.pending_call_outputs
                         and self.pending_call_outputs[0].completion.cancelled()
@@ -803,8 +903,19 @@ class SessionRuntime:
                         pending_output = self.pending_call_outputs[0]
                         unit = None
                     elif (
+                        self.pending_commands
+                        and not self.pcm_bytes_before_command
+                        and (
+                            self.pending_commands[0].config is not None
+                            or not self.open_unit_samples
+                        )
+                    ):
+                        # note (Yanchuan): A commit comes after the end of its unit, which the branches below cut.
+                        pending_command = self.pending_commands[0]
+                        unit = None
+                    elif (
                         not self.is_input_ended
-                        and not self.pending_commits
+                        and not self.pending_commands
                         and (
                             not self.pending_pcm
                             if self.forwards_partial_units
@@ -812,22 +923,21 @@ class SessionRuntime:
                         )
                     ):
                         continue
-                    elif (
-                        not self.pending_pcm
-                        and self.pending_commits
-                        and not self.open_unit_samples
-                    ):
-                        self.pending_commits -= 1
-                        unit = None
                     elif frame_samples is not None:
                         unit, receipt = self.cut_native_input_frame(frame_samples)
                     else:
                         unit, receipt = self.cut_next_unit()
-                    self.is_unit_in_flight = True
+                    self.is_unit_in_flight = pending_command is None
                 if unit is None:
                     try:
-                        if pending_output is None:
-                            await self.adapter.commit()
+                        if pending_command is not None:
+                            if pending_command.config is None:
+                                await self.adapter.commit()
+                            else:
+                                await self.adapter.update_at_input(
+                                    pending_command.config, pending_command.at_sample
+                                )
+                            self.pending_commands.popleft()
                         else:
                             self.processing_unit.set(None)
                             try:
@@ -965,7 +1075,11 @@ class SessionRuntime:
                 remaining_seconds = self.admission_deadline_seconds - time.monotonic()
             else:
                 timeout_seconds = self.limits.idle_timeout_s
-                is_busy = self.is_unit_in_flight or self.command_lock.locked()
+                is_busy = (
+                    self.is_unit_in_flight
+                    or bool(self.pending_commands)
+                    or self.command_lock.locked()
+                )
                 remaining_seconds = (
                     self.last_activity_seconds + timeout_seconds - time.monotonic()
                 )
@@ -1033,6 +1147,7 @@ class SessionRuntime:
                 )
             except Exception as exc:
                 cleanup_error = cleanup_error or exc
+            self.pending_commands.clear()
         try:
             if cleanup_error is not None:
                 self.close_reason = CLOSE_REASON_CLEANUP_TIMEOUT
