@@ -37,8 +37,13 @@ const (
 	kindCohere     = "cohere_transcribe"
 	kindNemotron   = "nemotron_asr"
 	kindMoss       = "moss_transcribe_diarize"
-	// mossPlain is MOSS's Instruction; it still writes timestamps (plainText).
-	mossPlain = "Transcribe the audio as plain text without timestamps or speaker labels."
+	// mossSpeakerLabels is MOSS's Instruction, one of the model's official
+	// prompts; plainText removes the labels. Asked for plain text, MOSS often
+	// translated speech that mixes languages or is longer than 30 s.
+	mossSpeakerLabels = "转录为文本，使用 [S01] [S02] [S03]等说话人标签。"
+	// mossHotwords comes between that prompt and the dictionary's terms, as in
+	// the official prompts with hotwords.
+	mossHotwords = "热词提示："
 	// mossDiarizePrompt is the native server's default when no prompt is sent.
 	mossDiarizePrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
 )
@@ -112,8 +117,7 @@ type ASRTuning struct {
 	// (Nemotron's "zh-CN" for "zh").
 	HintKeys map[string]string
 	// Instruction is the prompt of every request (and live session) of a
-	// model that takes no context: MOSS's task, plain text without its
-	// timestamps and speaker labels (the native CI's request).
+	// model that takes no context: MOSS's task, text with speaker labels.
 	Instruction string
 	// Hotwords sends the dictionary in MOSS's final-only prompt suffix.
 	Hotwords bool
@@ -289,7 +293,7 @@ var specs = []Spec{
 			t := streamTuning(1200)
 			t.ContextTerms, t.ContextChars = 500, 8000
 			t.Hotwords = true
-			t.Instruction = mossPlain
+			t.Instruction = mossSpeakerLabels
 			t.SpeechOnly = true
 			t.PauseFinal = 300 * time.Millisecond
 			return t

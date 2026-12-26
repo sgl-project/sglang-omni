@@ -239,8 +239,8 @@ func joinParts(parts []string) string {
 	return b.String()
 }
 
-// mossTag is a timestamp ([12.34]) or speaker label ([S01]): MOSS writes
-// them even when its instruction asks for plain text. A bare integer
+// mossTag is a timestamp ([12.34]) or speaker label ([S01]): MOSS sometimes
+// writes timestamps its instruction did not ask for. A bare integer
 // ([1]) stays: a reference, not a timestamp.
 var mossTag = regexp.MustCompile(`\[(?:\d+[.,]\d+|S\d+)\]`)
 
@@ -249,8 +249,8 @@ var mossTag = regexp.MustCompile(`\[(?:\d+[.,]\d+|S\d+)\]`)
 // stays: a real 3.5] is the user's.
 var mossTail = regexp.MustCompile(`^\s*(?:\d+[.,]\d+|S\d+)\]`)
 
-// plainText is MOSS's text without those tags when it was asked for
-// plain text; other models', and MOSS's other tasks', as it is.
+// plainText is the text of a MOSS dictation without those tags; other
+// models', and MOSS's other tasks', as it is.
 func (a *ASR) plainText(text string) string {
 	if !a.wantsPlainText() {
 		return text
@@ -258,21 +258,10 @@ func (a *ASR) plainText(text string) string {
 	return stripTags(text)
 }
 
-// wantsPlainText: a is MOSS asked for plain text, not for its other tasks.
+// wantsPlainText: a is MOSS writing a dictation, whose speakers do not
+// matter, not doing its other tasks.
 func (a *ASR) wantsPlainText() bool {
-	return a.spec.Kind == kindMoss && a.spec.ASR.Instruction == mossPlain
-}
-
-// contextFor is the context of a Final request with the audio pcm. Past the
-// 30 s MOSS encodes at once it often translates when asked for plain text (7
-// of 89 English recordings came out in Spanish, Russian, Korean or
-// Vietnamese; asked not to translate, just as many) and never did with the
-// prompt it was trained on, whose tags plainText removes as well.
-func (a *ASR) contextFor(context string, pcm []byte) string {
-	if !a.wantsPlainText() || len(pcm) <= mossWindowBytes {
-		return context
-	}
-	return mossDiarizePrompt + strings.TrimPrefix(context, mossPlain)
+	return a.spec.Kind == kindMoss && a.spec.ASR.Instruction == mossSpeakerLabels
 }
 
 // mossCut is a tag the token budget or the loop stop ended before its bracket

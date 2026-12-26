@@ -104,8 +104,7 @@ type Opts struct {
 	// TokenLimit ends the Final at the generation budget.
 	TokenLimit bool
 	// LiveMarkup sends MOSS's diarization markup in the live segments and
-	// the completed text, as the real model sometimes does on its
-	// plain-text instruction.
+	// the completed text, as the real model does.
 	LiveMarkup bool
 	// note (chenye): GateURL holds fake requests until a test releases them.
 	GateURL string

@@ -109,6 +109,7 @@ func (s *live) finalPrior(done int, hint string) prior {
 			}
 		}
 	} else if s.a.spec.Kind == kindMoss && done == 0 {
+		// With its tags: the guess ends where the Final writes something else.
 		known.text = s.asm.text()
 	}
 	return known

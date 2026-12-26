@@ -252,9 +252,10 @@ func TestFinalPrior(t *testing.T) {
 }
 
 // TestMossFinalGuess: MOSS's Final of a whole recording carries the preview's
-// text, which its server checks before the draft proposes, and no session.
+// text with its tags, which its server checks before the draft proposes, and no
+// session.
 func TestMossFinalGuess(t *testing.T) {
-	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	f := newFake(t, omnitest.Opts{LiveMarkup: true}, withServers(t, "moss_transcribe_diarize_server"))
 	st, err := f.asr(t, ASRMoss).Open(context.Background(), asr.StreamRequest{SampleRate: 16000, Lang: "zh"})
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func TestMossFinalGuess(t *testing.T) {
 	}
 	drain(t, st)
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Fields["guessed_text"] != "partial 5" || finals[0].Fields["realtime_session"] != "" {
+	if len(finals) != 1 || finals[0].Fields["guessed_text"] != "[S01] partial 5[2.62]" || finals[0].Fields["realtime_session"] != "" {
 		t.Errorf("finals %+v, want the preview's text and no session", finals)
 	}
 }

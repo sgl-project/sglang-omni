@@ -402,12 +402,23 @@ func (s *live) read() {
 func (s *live) handleSegment(ev realtimeEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	text, ok := s.asm.apply(ev.Index, ev.Segment, s.a.plainText(ev.Text), ev.Final)
+	_, ok := s.asm.apply(ev.Index, ev.Segment, ev.Text, ev.Final)
+	text := s.previewText()
 	if ok && !s.finished {
 		s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
 	} else if ok && text != "" && s.lateCandidates && s.ctx.Err() == nil {
 		s.emit(asr.Event{Kind: asr.EventCandidate, Text: text})
 	}
+}
+
+// previewText is the preview's text as it is shown. The assembler keeps MOSS's
+// tags, which its Final writes too (finalPrior) (s.mu held).
+func (s *live) previewText() string {
+	parts := s.asm.parts()
+	for i, part := range parts {
+		parts[i] = s.a.plainText(part)
+	}
+	return joinParts(parts)
 }
 
 // Finish ends the audio: the preview's socket closes and the Final runs
@@ -464,7 +475,7 @@ func (s *live) Salvage() string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	preview := s.asm.text()
+	preview := s.previewText()
 	if s.pc != nil && len(s.pc.texts) > 0 && (preview == "" || s.pc.done >= s.previewed) {
 		return joinParts(s.pc.texts)
 	}
@@ -551,8 +562,11 @@ func (a *assembler) apply(index, segment int, text string, final bool) (string, 
 	return a.text(), true
 }
 
-// text is the confirmed segments in order, then the provisional one.
-func (a *assembler) text() string {
+// text is the segments (parts) as one text.
+func (a *assembler) text() string { return joinParts(a.parts()) }
+
+// parts is the confirmed segments in order, then the provisional one.
+func (a *assembler) parts() []string {
 	ids := make([]int, 0, len(a.finals))
 	for id := range a.finals {
 		ids = append(ids, id)
@@ -565,5 +579,5 @@ func (a *assembler) text() string {
 	if a.hasProv {
 		parts = append(parts, a.provText)
 	}
-	return joinParts(parts)
+	return parts
 }

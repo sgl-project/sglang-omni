@@ -279,12 +279,17 @@ func filePCM(req asr.FileRequest) ([]byte, error) {
 // finalBias adds MOSS's hotwords only to post-stop Finals, keeping them out
 // of live and intermediate previews.
 func (a *ASR) finalBias(b bias) bias {
-	if len(b.hotwords) > 0 {
-		if b.context == "" {
-			b.context = mossDiarizePrompt
-		}
-		b.context += " Hotwords: " + strings.Join(b.hotwords, ", ")
+	if len(b.hotwords) == 0 {
+		return b
 	}
+	introduction := " Hotwords: "
+	switch b.context {
+	case "":
+		b.context = mossDiarizePrompt
+	case mossSpeakerLabels:
+		introduction = mossHotwords
+	}
+	b.context += introduction + strings.Join(b.hotwords, ", ")
 	return b
 }
 
@@ -365,7 +370,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				continue
 			}
 		}
-		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM), maxTokens: budget,
+		req := finalRequest{pcm: chunkPCM, language: language, context: b.context, maxTokens: budget,
 			layout: t.AudioLayout, known: start, preview: start.early, independentChunks: a.wantsPlainText()}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {

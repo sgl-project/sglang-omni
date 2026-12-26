@@ -237,7 +237,7 @@ func TestLivePieces(t *testing.T) {
 	}
 }
 
-// TestMossPiecesSkipHotwords: intermediate MOSS pieces keep the plain-text
+// TestMossPiecesSkipHotwords: intermediate MOSS pieces keep the
 // instruction; only the post-stop tail adds the dictionary.
 func TestMossPiecesSkipHotwords(t *testing.T) {
 	f, a := mossWithVAD(t, omnitest.Opts{Text: "p{n}"})
@@ -257,7 +257,7 @@ func TestMossPiecesSkipHotwords(t *testing.T) {
 	}
 	finals := f.records("final")
 	instruction := again(ASRMoss).ASR.Instruction
-	if len(finals) != 2 || finals[0].Fields["prompt"] != instruction || finals[1].Fields["prompt"] != instruction+" Hotwords: Zephyria" {
+	if len(finals) != 2 || finals[0].Fields["prompt"] != instruction || finals[1].Fields["prompt"] != instruction+"热词提示：Zephyria" {
 		t.Errorf("finals %+v", finals)
 	}
 }
@@ -693,8 +693,8 @@ func TestLiveFinalFailsWithText(t *testing.T) {
 // TestSalvage: the pieces' text wins when it covers at least what the
 // preview heard (a preview that stopped early), else the preview's.
 func TestSalvage(t *testing.T) {
-	s := &live{pc: &pieces{done: 200, texts: []string{"one.", "two"}}}
-	s.asm.apply(1, 0, "preview", true)
+	s := &live{a: &ASR{spec: again(ASRMoss)}, pc: &pieces{done: 200, texts: []string{"one.", "two"}}}
+	s.asm.apply(1, 0, "[S01]preview", true)
 	s.previewed = 100
 	if got := s.Salvage(); got != "one. two" {
 		t.Errorf("%q", got)
