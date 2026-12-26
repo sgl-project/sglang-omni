@@ -69,7 +69,7 @@ func TestSettingsHoldLab(t *testing.T) {
 		"translate":       {"Translate into", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"rewrite":         {"Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"meetings":        {"Offer to record", "Use your dictionary as hints", "Correction", "Summary", "Show the full text", "Test"},
-		"tasks":           {"Task folder", "Ask before changing other files", "Use your dictionary as hints"},
+		"tasks":           {"Task folder", "Task permissions", "Ask before changes", "Use your dictionary as hints"},
 		"how-it-works":    {"Every feature also reads", "Everything is on Voxt’s defaults"},
 		"app-enhancement": {"No app rules yet", "Browsers for website rules"},
 		"experiments":     {"Sessions", "Tell us how they work for you"},
