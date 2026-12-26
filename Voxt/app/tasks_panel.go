@@ -49,7 +49,8 @@ type taskPanel struct {
 	opened         map[string]bool // requests that opened their card once
 	question       int             // the question the number keys answer
 	blurredSession string          // The user left this voice draft before recognition finished.
-	micSession     string          // A click in the card keeps the original insertion target.
+	micSession     string          // Recording in the card keeps the original insertion target.
+	micFeature     string          // The shortcut that stops this recording in strict mode.
 	micHome        proto.App       // the app that the user was in at that click
 	win            taskPanelWindow
 	result         taskResultNotice
@@ -421,6 +422,21 @@ func (a *app) taskVoiceOnCard() bool {
 		!a.tasksWatched() && (a.taskInFront() || !a.box.open && !a.answer.open)
 }
 
+// Only the selected card with keyboard focus can take dictation.
+func (a *app) focusedTaskSpeech() bool {
+	if !a.panel.keyed || !a.taskInFront() || !a.panelVisible() || a.tasks.sending || a.renaming || a.answer.inserting || a.sess.State.Live() {
+		return false
+	}
+	item := a.task(a.panel.current)
+	if item == nil || item.inserting || item.sending || len(item.snap.Asks) > 0 || item.snap.State == harness.Asking || item.snap.State == harness.Stopping {
+		return false
+	}
+	if edit := item.currentMail(); edit != nil && edit.editing {
+		return false
+	}
+	return a.tasks.to == item.id || a.tasks.to == "" && a.tasksUI.draft == ""
+}
+
 func (a *app) taskMicrophone() {
 	if a.taskVoiceOnCard() {
 		a.stopSession()
@@ -429,6 +445,10 @@ func (a *app) taskMicrophone() {
 	if !a.panelVisible() || a.tasks.sending || a.sess.State.Live() {
 		return
 	}
+	a.recordTaskCard(hotkey.Task, "")
+}
+
+func (a *app) recordTaskCard(feature, hold string) {
 	if !a.panel.draft {
 		a.talkToTask(a.panel.current)
 	}
@@ -437,9 +457,9 @@ func (a *app) taskMicrophone() {
 	}
 	// No target: clicking the microphone shouldn't read another app's selection.
 	a.tasks.heardFor = a.tasks.to
-	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
+	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true, HoldBinding: hold}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession, a.panel.micHome = id, a.previewApp()
+		a.panel.micSession, a.panel.micHome, a.panel.micFeature = id, a.previewApp(), feature
 	}
 }
 

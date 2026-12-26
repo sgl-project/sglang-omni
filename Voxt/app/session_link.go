@@ -432,12 +432,12 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		home := s.Target
 		if s.ID != "" && s.ID == a.panel.micSession {
 			home = a.panel.micHome
-			if a.tasks.to == "" && a.tasks.spoken {
+			if a.tasks.to == a.tasks.heardFor && a.tasks.spoken {
 				s.Target, s.TaskField = a.tasks.target, a.tasks.field
 			} else if item := a.task(a.tasks.heardFor); item != nil {
 				s.Target, s.TaskField = item.target, item.field
-				if a.tasks.to == item.id && a.tasks.spoken {
-					s.Target, s.TaskField = a.tasks.target, a.tasks.field
+				if draft := item.waitingDraft; draft != nil && draft.spoken {
+					s.Target, s.TaskField = draft.target, draft.field
 				}
 			}
 		}
