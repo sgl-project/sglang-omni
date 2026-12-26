@@ -965,10 +965,12 @@ def run_views_command(parsed: argparse.Namespace) -> int:
         questions_path.samefile(path) for path in parsed.match_decisions
     ):
         # Writing the questions again would wipe out the answers given in that very file.
+        # A copy would leave the answers in the directory, which views refuses next, so the file must move.
         raise ValueError(
             f"{questions_path} is given with --match-decisions, and views would "
-            "write over it; copy the answered file elsewhere first, or give another "
-            "--output-directory"
+            "write over it; move the answered file out of "
+            f"{parsed.output_directory} first and give it from there, or give "
+            "another --output-directory"
         )
     elif is_answered:
         raise ValueError(

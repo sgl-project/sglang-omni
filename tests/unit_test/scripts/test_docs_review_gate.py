@@ -4002,6 +4002,61 @@ def test_views_scores_again_where_nobody_answered_the_questions(
     assert not (out / QUESTIONS).exists()
 
 
+def test_the_advice_views_gives_for_a_question_file_it_is_given_works(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """views refused an answered question file given back with its own output directory and advised copying it elsewhere first, but the copy left the answers in the directory, so views refused again: the file has to move."""
+    out = two_open_questions(tmp_path)
+    questions = asked(out)
+    answer_all(questions, "none", out / QUESTIONS)
+    before = (out / QUESTIONS).read_text(encoding="utf-8")
+    capsys.readouterr()
+
+    assert views_into(tmp_path, out, out / QUESTIONS) == 1
+    assert capsys.readouterr().err == (
+        f"{out / QUESTIONS} is given with --match-decisions, and views would write "
+        f"over it; move the answered file out of {out} first and give it from "
+        "there, or give another --output-directory\n"
+    )
+    assert (out / QUESTIONS).read_text(encoding="utf-8") == before
+    moved = (out / QUESTIONS).rename(tmp_path / "answered.json")
+    assert views_into(tmp_path, out, moved) == 0
+    assert not (out / QUESTIONS).exists()
+    assert moved.read_text(encoding="utf-8") == before
+
+
+def test_a_question_file_saved_with_a_byte_order_mark_is_read_like_any_other(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """views reads decision files saved with a byte order mark, as Notepad or Excel save them, so a question file in its output directory saved so is read the same way: written over when nobody answered it, removed once nothing waits, refused and kept when it holds an answer."""
+    out = two_open_questions(tmp_path)
+    questions = asked(out)
+    mark = "\ufeff"
+
+    # Unanswered: scored again, it keeps only what still waits.
+    (out / QUESTIONS).write_text(mark + json.dumps(questions), encoding="utf-8")
+    first = answer_all(questions[:1], "none", tmp_path / "first.json")
+    assert views_into(tmp_path, out, first) == 0
+    assert asked(out) == questions[1:]
+    # Answered where it lies: refused, and kept byte for byte.
+    answered = mark + json.dumps(
+        [{**questions[1], "decision": "none", "decided_by": "annotator-a"}]
+    )
+    (out / QUESTIONS).write_text(answered, encoding="utf-8")
+    capsys.readouterr()
+    assert views_into(tmp_path, out, first) == 1
+    assert capsys.readouterr().err.startswith(f"{out / QUESTIONS} holds answers")
+    assert (out / QUESTIONS).read_text(encoding="utf-8") == answered
+    # Moved out and given from there, its answer is read, and nothing is left to ask.
+    moved = (out / QUESTIONS).rename(tmp_path / "second.json")
+    assert views_into(tmp_path, out, first, moved) == 0
+    assert not (out / QUESTIONS).exists()
+    # Unanswered once more, with nothing left to ask, it is removed.
+    (out / QUESTIONS).write_text(mark + json.dumps(questions), encoding="utf-8")
+    assert views_into(tmp_path, out, first, moved) == 0
+    assert not (out / QUESTIONS).exists()
+
+
 @pytest.mark.parametrize("questions_present", [True, False])
 def test_a_decision_file_that_does_not_exist_is_named(
     tmp_path: Path, questions_present: bool, capsys: pytest.CaptureFixture[str]
