@@ -27,6 +27,14 @@ if HAS_CUTE_DSL:
         logits_bytes,
     )
     from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import Layout, layout
+    from sglang_omni.models.gpt_sovits.cutedsl.flow_sampler import (
+        CAPACITIES,
+        EXPAND,
+        GATED_LAYOUTS,
+        POSITION_LAYOUTS,
+        QUERY_KEY_VALUE,
+        pick_layout,
+    )
     from sglang_omni.models.gpt_sovits.cutedsl.generator import split_every, warp_window
     from sglang_omni.models.gpt_sovits.cutedsl.residual import PairShape
     from sglang_omni.models.gpt_sovits.cutedsl.strips import STRIP_CHANNELS
@@ -200,3 +208,22 @@ def test_the_kernels_import_without_what_python_3_12_added() -> None:
     lines = ["import itertools, torch._dynamo", "vars(itertools).pop('batched', None)"]
     lines += [f"import {name}" for name in names]
     subprocess.run([sys.executable, "-c", "\n".join(lines)], check=True)
+
+
+def test_flow_layouts_follow_the_number_of_processors() -> None:
+    choices = [
+        QUERY_KEY_VALUE.warpgroup_layouts,
+        EXPAND.warpgroup_layouts,
+        GATED_LAYOUTS,
+        POSITION_LAYOUTS,
+    ]
+    for layouts in choices:
+        measured = [
+            next(layout for limit, layout in layouts if tiles <= limit)
+            for tiles in CAPACITIES
+        ]
+        assert [pick_layout(layouts, tiles, H200) for tiles in CAPACITIES] == measured
+        for processors in PROCESSORS:
+            limits = BlockLimits(processors, LARGE)
+            for tiles in CAPACITIES:
+                assert pick_layout(layouts, tiles, limits) in dict(layouts).values()

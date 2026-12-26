@@ -13,6 +13,7 @@ from typing import TypedDict
 import torch
 
 from sglang_omni.models.gpt_sovits.config import (
+    DEFAULT_GUIDANCE_RATES,
     ENCODED_REQUESTS,
     GPTSoVITSPipelineConfig,
 )
@@ -76,7 +77,6 @@ DEFAULT_SPEED = 1.0
 DEFAULT_NOISE_SCALE = 0.5
 # note (XXXXRT666): one hour at 25 semantic tokens per second across all sentences.
 MAX_REQUEST_SEMANTIC_TOKENS = 90_000
-DEFAULT_GUIDANCE_RATES: dict[SoVITSVersion, float] = {"v5dev": 1.3, "v5turbo": 0.0}
 # note (XXXXRT666): decode time grows linearly with the flow model's Euler steps
 MAX_FLOW_STEPS = 128
 FLOW_MATCHING_PARAMETERS = ("sample_steps", "cfg_rate")
