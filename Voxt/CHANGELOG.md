@@ -9,7 +9,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
 - **Tasks with DeepSeek Harness**: Open Tasks in the sidebar to start a task by voice or by typing, check progress in the floating panel and insert the result in the original text field. No task is sent before you read what it may do and press Got it.
 - **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
-- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
+- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder. Set it up in Settings → History and storage → Settings for another computer, or with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
 - **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
@@ -69,7 +69,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。
 - **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
-- **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
+- **配置迁移与同步**。导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。在“设置 → 历史与存储”的“供另一台电脑使用的设置”里设置，也可以用 `voxt-sync`。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
 - **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
