@@ -26,6 +26,9 @@ func TestLabWithPolishOff(t *testing.T) {
 			t.Errorf("%q shows with AI polish off", gone)
 		}
 	}
+	if !has(tt, "Nothing is sent to the AI while this is off") {
+		t.Errorf("no word on why: %q", tt.Texts())
+	}
 	clickControl(t, tt, "AI polish")
 	frames(tt)
 	if !a.prefs.Features.Transcribe.Enhance || !has(tt, "MY-RULES") || !hasExact(tt, "Instructions") {

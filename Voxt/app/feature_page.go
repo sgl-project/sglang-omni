@@ -2,7 +2,6 @@ package main
 
 import (
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
@@ -48,7 +47,7 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 				groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
 			}
 		})
-	case hotkey.Translate:
+	case "translate":
 		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
 	}
 	if settingsSearchQuery == "" {

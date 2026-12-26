@@ -476,6 +476,9 @@ func TestAppEnhancementLayout(t *testing.T) {
 func TestAppRuleStartsWithLastApp(t *testing.T) {
 	a, _, tt := aeTester(t)
 	a.helperNotified(appActivated(slackApp))
+	if got := a.aePrev.app.BundleID; got != slackApp.BundleID {
+		t.Errorf("the page is on %q, not the app just used", got)
+	}
 	frames(tt)
 	click(t, tt, "New rule…")
 	if !has(tt, "Starts with the app you used last: Slack") {
