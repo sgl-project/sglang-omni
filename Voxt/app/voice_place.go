@@ -109,6 +109,7 @@ func (a *app) watchVoiceDrag() {
 		default:
 			a.overlayDragged() // the last move may still be on its way
 			a.boxDragged()
+			a.panelMoved()
 			a.releaseVoice()
 		}
 	})

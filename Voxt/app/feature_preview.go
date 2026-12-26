@@ -8,6 +8,20 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
+// featureCardSetting is the switch the preview below it follows.
+func featureCardSetting(c *ui.Context, state *featureViewState, actions featureActions) {
+	card := state.Prompt.Card.Show
+	title, note := i18n.T("Show the result in a card"), i18n.T("Read it first, then insert or copy it. When this is off, it is typed where your cursor is.")
+	if state.Feature == "rewrite" {
+		note = i18n.T("Read it first, then insert or copy it. When this is off, it replaces what you selected, or is typed where your cursor is.")
+	}
+	settingRow(c, state.Prefix+"-card", title, note, func() {
+		if toggle(c.Key(state.Prefix+"-card-switch"), &card).Label(title).Changed() {
+			actions.setFeatureCard(state.Feature, card)
+		}
+	})
+}
+
 func featurePreview(c *ui.Context, state *featureViewState) {
 	t := c.Theme()
 	k := tok(t)

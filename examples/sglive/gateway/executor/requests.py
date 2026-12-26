@@ -22,6 +22,7 @@ from pydantic import JsonValue
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
+THINKING_OFF = {"type": "disabled"}
 UPLOAD_IDS = itertools.count(1)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
@@ -65,13 +66,20 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
 
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
+    shape = config.request_shape
+    profile = model_profile(body["model"])
+    extra_body = dict(shape.extra_body) if shape else {}
+    if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
+        # Voxt turns thinking off for all of Moonshot's models.
+        del extra_body["thinking"]
+        reasoning = reasoning or "low"
+    else:
+        pass
     if reasoning:
         body.pop("chat_template_kwargs", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    shape = config.request_shape
-    profile = model_profile(body["model"])
     if shape or not profile.sglang_extensions:
         if not reasoning:
             body.pop("chat_template_kwargs", None)
@@ -82,7 +90,7 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body.pop("temperature", None)
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
-        return merge_patch(body, shape.extra_body)
+        return merge_patch(body, extra_body)
     elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body

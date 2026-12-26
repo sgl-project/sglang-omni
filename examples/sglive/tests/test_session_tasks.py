@@ -488,6 +488,32 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("index", [0, 3])
+def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
+    monkeypatch: pytest.MonkeyPatch, index: int
+) -> None:
+    async def run() -> None:
+        async with session("One") as (gateway, client, page):
+            gateway.tabs.pages.append(await page.context.browser.new_page())
+
+            async def reply(prompt: str, step: int) -> str:
+                return "done There are only two tabs."
+
+            async def route(*args, **options) -> dict:
+                return {"action": "switch_tab", "index": index}
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", route)
+            await ask(gateway, "go to the mail tab")
+            await asyncio.wait_for(gateway.task, timeout=30)
+            assert client.of("error") == []
+            answers = [event["answer"] for event in client.of("done")]
+            assert answers == ["There are only two tabs."]
+            assert gateway.tabs.index == 0
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("hangs", [False, True])
 def test_the_router_gets_the_title_of_the_only_tab(
     monkeypatch: pytest.MonkeyPatch, hangs: bool
@@ -1565,6 +1591,38 @@ def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
             await ask(gateway, "Start dictation\nMode: review")
             assert gateway.dictating
             assert await page.locator("textarea").input_value() == "Mode: review"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r"])
+def test_dictated_line_break_does_not_send_a_chat_message(line_break: str) -> None:
+    content = """<form onsubmit="event.preventDefault();window.sent.push(this.message.value)">
+<input name=message><button>Send</button></form><script>window.sent=[]</script>"""
+
+    async def run() -> None:
+        async with session(content, answers=[False]) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"开始听写，明天开会。{line_break}请带上报告。")
+            assert await page.evaluate("window.sent") == []
+            assert await page.input_value("input") == "明天开会。 请带上报告。"
+            assert not client.of("confirm_request")
+
+            await ask(gateway, "回车")
+            assert len(client.of("confirm_request")) == 1
+            assert await page.evaluate("window.sent") == []
+
+    asyncio.run(run())
+
+
+def test_dictation_inserts_crlf_as_one_line_break() -> None:
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "Start dictation. Monday")
+            await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
+            assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
+            assert not gateway.dictating
 
     asyncio.run(run())
 
