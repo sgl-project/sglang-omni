@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Asynchronous incremental text-to-speech streamer built on Qwen3TtsModel.
-// Reusable by any decoupled full-duplex or streaming-reply host (AmphionLive,
-// Sophon-Realtime, etc.) sharing an Apple Silicon GPU via GpuTurnGate.
+// Reusable by any decoupled full-duplex or streaming-reply host sharing an
+// Apple Silicon GPU via GpuTurnGate.
 #pragma once
 
 #include <atomic>

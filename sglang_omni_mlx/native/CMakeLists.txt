@@ -699,10 +699,10 @@ add_library(amphionlive STATIC
   src/amphionlive/amphionlive_session.cpp
   src/amphionlive/amphionlive_realtime.cpp)
 target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts)
-target_compile_options(amphionlive PRIVATE -Wall -Wextra)
+target_compile_options(amphionlive PRIVATE ${OMNI_WARNINGS})
 add_executable(amphionlive_server src/amphionlive/amphionlive_server.cpp)
 target_link_libraries(amphionlive_server PRIVATE amphionlive asr_service)
-target_compile_options(amphionlive_server PRIVATE -Wall -Wextra)
+target_compile_options(amphionlive_server PRIVATE ${OMNI_WARNINGS})
 set_target_properties(amphionlive_server PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
@@ -710,7 +710,7 @@ install(TARGETS amphionlive_server RUNTIME DESTINATION bin)
 
 add_executable(amphionlive_probe EXCLUDE_FROM_ALL tools/amphionlive_probe.cpp)
 target_link_libraries(amphionlive_probe PRIVATE amphionlive)
-target_compile_options(amphionlive_probe PRIVATE -Wall -Wextra)
+target_compile_options(amphionlive_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(amphionlive_probe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
@@ -804,6 +804,6 @@ set_target_properties(arkasr_probe PROPERTIES
 # checkpoint-free, built only on request and run by mac-ci's native job.
 add_executable(amphionlive_test EXCLUDE_FROM_ALL tests/amphionlive_test.cpp)
 target_link_libraries(amphionlive_test PRIVATE amphionlive)
-target_compile_options(amphionlive_test PRIVATE -Wall -Wextra)
+target_compile_options(amphionlive_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(amphionlive_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
