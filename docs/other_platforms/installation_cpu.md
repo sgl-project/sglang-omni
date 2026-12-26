@@ -78,6 +78,17 @@ cd "$OMNI_DIR"
 bash scripts/cpu/install_cpu.sh
 ```
 
+<a id="preload"></a>
+
+### Preload tcmalloc and Intel OpenMP
+
+Set this for every server in a manual install, as SGLang's CPU server guide does. The Docker image already sets it. On Ubuntu 24.04 and later, install `libtcmalloc-minimal4t64` and `libtbbmalloc2`; `libiomp5.so` comes with SGLang's CPU install.
+
+```bash
+LIB=/usr/lib/x86_64-linux-gnu
+export LD_PRELOAD=$LIB/libtcmalloc_minimal.so.4:$LIB/libtbbmalloc.so.2:$VIRTUAL_ENV/lib/libiomp5.so
+```
+
 <a id="verify"></a>
 
 ## Verify the installation
