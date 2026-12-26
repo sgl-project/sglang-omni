@@ -362,6 +362,9 @@ func shareCorner(c *ui.Context, state *shareCardViewState, actions shareActions)
 		if shareCornerButton(c.Key("share-shuffle"), icons.ShareShuffle, i18n.T("Another background and hat")).Clicked() {
 			actions.shuffleShare()
 		}
+		if shareCornerButton(c.Key("share-studio"), icons.ShareHat, i18n.T("Draw a hat")).Clicked() {
+			actions.openStudio()
+		}
 		if shareCopyButton(c.Key("share-copy"), state.Copied).Clicked() {
 			actions.copyShare()
 		}

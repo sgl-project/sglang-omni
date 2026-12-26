@@ -62,9 +62,9 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 			Padding(12-layout.Border, 12-layout.Border, 12-layout.Border, 14-layout.Border).Gap(12).AlignItems(ui.Start).Label(state.Title)
 		face.Children(func() {
 			ui.Box(c).Size(meetingAskBadge, meetingAskBadge).Radius(9).Background(k.Accent.Alpha(.16)).Center().Shrink(0).Children(func() {
-				icon := icons.LineVideo
+				icon := icons.Videocamera
 				if state.Captions {
-					icon = icons.LineCaptions
+					icon = icons.Subtitles
 				}
 				ui.Icon(c, icon.Linear).Size(16, 16).TextColor(k.AccentInk).Shrink(0)
 			})
@@ -72,7 +72,7 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 				cardRow(c, state.Title).FontWeight(600).FixedLineHeight(meetingCardTitleH).SingleLine()
 				cardNote(c, state.Detail).FixedLineHeight(meetingCardSubH).SingleLine().Ellipsis("…").Margin(2, 0, 10)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if meetingCardIconButton(c.Key("ask-more"), icons.LineMore, i18n.T("More options"), k.Ink(.7)).Width(24).Checked(state.MenuOpen).Clicked() {
+					if meetingCardIconButton(c.Key("ask-more"), icons.MenuDots, i18n.T("More options"), k.Ink(.7)).Width(24).Checked(state.MenuOpen).Clicked() {
 						actions.toggleMeetingAskMenu()
 					}
 					ui.Box(c).Grow(1)

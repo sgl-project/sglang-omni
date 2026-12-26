@@ -1,6 +1,6 @@
 package main
 
-// Share, at the top of Home and under Looking back: under the pointer it
+// Share, above the activity calendar: under the pointer it
 // grows and the logo's two stars come out at its corner; a click throws a
 // handful of stars out of it, and what it opens comes up once they have
 // flown (shareSparkleOpenAt), so they are seen before the window covers
@@ -36,17 +36,11 @@ type shareSparkle struct {
 	waiting bool
 }
 
-// shareSparkleButton is Share with label for assistive technology and
-// text on it, at the size of a page header's button (header) or of a
-// section title's. It reports true once, as a click's stars have flown
-// far enough for what it opens to come up.
-func shareSparkleButton(c *ui.Context, label, text string, header bool) bool {
+// shareSparkleButton reports a click once the stars have flown far enough.
+func shareSparkleButton(c *ui.Context, label string) bool {
 	t := c.Theme()
 	k := tok(t)
-	icon, size, padY, padX := px(t, 12), px(t, fsCaption), px(t, 4), px(t, 10)
-	if header {
-		icon, size, padY, padX = labelIcon(t), t.FontSize, t.Space(1.5), t.Space(2.5)
-	}
+	icon, size, padY, padX := labelIcon(t), t.FontSize, t.Space(1.5), t.Space(2.5)
 	b := ui.ButtonBase(c).Radius(px(t, radiusControl)).Padding(padY, padX).Gap(t.Space(1.5)).AlignItems(ui.Center).
 		Label(label).Shrink(0)
 	local := ui.Local(b, "sparkle", func() shareSparkle { return shareSparkle{} })
@@ -54,10 +48,7 @@ func shareSparkleButton(c *ui.Context, label, text string, header bool) bool {
 		local.clicks++
 		local.waiting = true
 	}
-	target, ink, mark := float32(0), k.Text2, k.Text2
-	if !header {
-		ink, mark = k.Text2, k.Text3
-	}
+	target, ink, mark := float32(0), k.Text, k.Text70
 	switch {
 	case b.Pressed():
 		target, ink, mark = 1, k.Text, k.Text
@@ -79,7 +70,7 @@ func shareSparkleButton(c *ui.Context, label, text string, header bool) bool {
 	}
 	b.Scale(1+.12*hot, 1+.12*hot).Children(func() {
 		ui.Icon(c, icons.Share.Linear).Size(icon, icon).TextColor(mark)
-		ui.Text(c, text).FontSize(size).TextColor(ink).SingleLine()
+		ui.Text(c, label).FontSize(size).TextColor(ink).SingleLine()
 		// The two stars at the corner while the pointer is on it.
 		ui.Icon(c, icons.ShareStar).Absolute().Right(px(t, -3)).Top(px(t, -5)).Size(px(t, 10), px(t, 10)).TextColor(shareOrange).
 			Opacity(shown).Scale(hot, hot)

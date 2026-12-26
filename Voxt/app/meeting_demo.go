@@ -441,6 +441,9 @@ func (host *meetingDemoHost) downloadRelease(address string) {
 	host.record("downloadRelease %q", address)
 }
 
+func (host *meetingDemoHost) setHomeLink(path string, show, enable bool) {
+	host.record("setHomeLink %s %t %t", path, show, enable)
+}
 func (host *meetingDemoHost) startHomeStep(id string) { host.record("startHomeStep %s", id) }
 func (host *meetingDemoHost) setHistoryFilter(hideFailed, onlyRecordings bool) {
 	host.record("setHistoryFilter %t %t", hideFailed, onlyRecordings)
@@ -513,3 +516,7 @@ func (host *meetingDemoHost) completeOnboardingLegacyTodo(kind, id string) {
 func (host *meetingDemoHost) applyShortcutPreset(preset string) {
 	host.record("applyShortcutPreset %s", preset)
 }
+
+func (host *meetingDemoHost) activityBack()    { host.record("activityBack") }
+func (host *meetingDemoHost) activityForward() { host.record("activityForward") }
+func (host *meetingDemoHost) openShare()       { host.record("openShare") }

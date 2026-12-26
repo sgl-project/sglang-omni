@@ -2,6 +2,7 @@
   "name": "home-llm-failed",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "Press ",
@@ -42,20 +43,32 @@
       }
     ],
     "activity": {
-      "any": true,
       "stats": [
         {
-          "value": "100",
-          "label": "characters spoken"
+          "value": "120",
+          "label": "Today"
         },
         {
-          "value": "2 min",
-          "label": "saved compared with typing"
+          "value": "150",
+          "label": "30 days"
         },
         {
           "value": "200",
-          "label": "characters a minute"
+          "label": "Per minute"
+        },
+        {
+          "value": "—",
+          "label": "Latency"
         }
+      ],
+      "weekdays": [
+        "S",
+        "M",
+        "T",
+        "W",
+        "T",
+        "F",
+        "S"
       ],
       "weeks": [
         [
@@ -875,7 +888,32 @@
             "future": true
           }
         ]
-      ]
+      ],
+      "months": [
+        {
+          "week": 4,
+          "label": "Sep"
+        },
+        {
+          "week": 8,
+          "label": "Oct"
+        },
+        {
+          "week": 12,
+          "label": "Nov"
+        },
+        {
+          "week": 17,
+          "label": "Dec"
+        },
+        {
+          "week": 21,
+          "label": "Jan"
+        }
+      ],
+      "levels": 4,
+      "can_back": true,
+      "can_forward": false
     },
     "models": [
       {

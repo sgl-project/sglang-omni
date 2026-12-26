@@ -84,7 +84,7 @@ func windowPreview(c *ui.Context, font string) {
 				for i, item := range []struct {
 					icon icons.Icon
 					name string
-				}{{icons.LineHistory, i18n.T("History")}, {icons.LineBook, i18n.T("Dictionary")}, {icons.LineNotes, i18n.T("Notes")}} {
+				}{{icons.History, i18n.T("History")}, {icons.NotebookBookmark, i18n.T("Dictionary")}, {icons.Notes, i18n.T("Notes")}} {
 					row := ui.Row(c.Key(i)).Gap(px(t, 7)).AlignItems(ui.Center).Height(px(t, 24)).Padding(0, px(t, 6)).Radius(px(t, 6))
 					if i == 0 {
 						row.Background(k.AccentSoft)

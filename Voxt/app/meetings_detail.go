@@ -171,7 +171,7 @@ func meetingProgress(c *ui.Context, state *meetingDetailViewState, actions meeti
 		t := c.Theme()
 		groupCard(c).Shrink(0).Children(func() {
 			ui.Row(c.Key("mt-unfinished")).Gap(px(t, sp3)).Padding(px(t, 10), px(t, 12), px(t, 10), px(t, 14)).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.LineAlert.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Warning).Shrink(0)
+				ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Warning).Shrink(0)
 				rowText(c).Grow(1).Gap(px(t, 2)).Children(func() {
 					ui.Text(c, i18n.T("This meeting didn’t finish"))
 					caption(c, i18n.T("Voxt quit while recording. The end of the transcript and the summary are missing"))
@@ -272,7 +272,7 @@ func copyBlock(c *ui.Context, key, label string, copyText, body func()) {
 	block := ui.Column(c.Key(key)).Gap(px(t, 6)).Padding(0, px(t, 26), 0, 0)
 	block.Children(func() {
 		body()
-		b := iconButtonSized(c.Key("copy"), icons.LineCopy, label, 22, 13).Absolute().Right(0).Top(0)
+		b := iconButtonSized(c.Key("copy"), icons.Copy, label, 22, 13).Absolute().Right(0).Top(0)
 		if !block.Hovered() && !b.Focused() {
 			b.Opacity(0)
 		}
@@ -303,7 +303,7 @@ func meetingTranscriptCard(c *ui.Context, state *meetingDetailViewState, query s
 				detail.names = map[string]string{}
 			}
 			ui.Spacer(c)
-			if state.HasTranscript && iconButton(c.Key("mt-copy"), icons.LineCopy, i18n.T("Copy transcript")).Clicked() {
+			if state.HasTranscript && iconButton(c.Key("mt-copy"), icons.Copy, i18n.T("Copy transcript")).Clicked() {
 				actions.copyMeetingTranscript(state.ID)
 			}
 		})

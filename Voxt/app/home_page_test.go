@@ -224,7 +224,7 @@ func TestReadHomeUsage(t *testing.T) {
 	h, now := a.lib.store.History(), time.Now()
 	put := func(id string, kind store.Kind, status store.Status, result string) {
 		t.Helper()
-		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result}); err != nil {
+		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result, ASRMS: 320}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,14 +232,14 @@ func TestReadHomeUsage(t *testing.T) {
 	put("blank", store.KindRewrite, store.StatusDone, "  ")
 	put("spoken", store.KindTranscribe, store.StatusDone, "Hello.")
 	put("translated", store.KindTranslate, store.StatusDone, "Bonjour.")
-	usage, err := readHomeUsage(context.Background(), h)
-	if err != nil || usage.count != 2 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
+	usage, err := readHomeUsage(context.Background(), h, now)
+	if err != nil || usage.count != 2 || usage.asrCount != 2 || usage.asrMS != 640 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
 		t.Fatalf("usage %+v, %v", usage, err)
 	}
 	for index := range homeNewResults {
 		put(fmt.Sprintf("more-%d", index), store.KindTranscribe, store.StatusDone, "More.")
 	}
-	if usage, err = readHomeUsage(context.Background(), h); err != nil || usage.count < homeNewResults {
+	if usage, err = readHomeUsage(context.Background(), h, now); err != nil || usage.count < homeNewResults {
 		t.Fatalf("a user with many results counts %d, %v", usage.count, err)
 	}
 	if groupDigits(1234567) != "1,234,567" || groupDigits(999) != "999" {

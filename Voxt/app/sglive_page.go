@@ -37,7 +37,7 @@ func sglivePage(c *ui.Context, state *sglivePageViewState, actions sglivePageAct
 	main := ui.Local(page, "main", func() sglivePageMain { return sglivePageMain{} })
 	page.Children(func() {
 		pageColumn(c).Children(func() {
-			emptyState(c, icons.LineWaveform, state.Status, state.Hint, func() {
+			emptyState(c, icons.Soundwave, state.Status, state.Hint, func() {
 				if state.Problem != "" {
 					ui.Column(c).FillWidth().Children(func() { sglivePageProblem(c, state, actions) })
 				}

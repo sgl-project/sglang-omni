@@ -47,6 +47,21 @@
               "selected": false
             },
             {
+              "path": "/transcribe",
+              "title": "Transcribe",
+              "selected": false
+            },
+            {
+              "path": "/translate",
+              "title": "Translate",
+              "selected": false
+            },
+            {
+              "path": "/rewrite",
+              "title": "Rewrite",
+              "selected": false
+            },
+            {
               "path": "/meetings",
               "title": "Meetings",
               "keys": "⌘4",

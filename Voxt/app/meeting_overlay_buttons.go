@@ -44,13 +44,13 @@ func (q *meetingQuestionViewState) noIcon() *icons.Icon {
 	if q.ID == meetingAskKeep {
 		return nil
 	}
-	return &icons.LineMicrophone
+	return &icons.VoxtMicrophone
 }
 
 // yesIcon is the stop of the card's own control.
 func (q *meetingQuestionViewState) yesIcon() *icons.Icon {
 	if q.ID == meetingAskQuiet {
-		return &icons.LineStop
+		return &icons.Stop
 	}
 	return nil
 }

@@ -231,7 +231,7 @@ func dictColumns(c *ui.Context) {
 
 func dictEmpty(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI) {
 	if query := strings.TrimSpace(state.ListFor); query != "" {
-		emptyState(c, icons.LineSearch, i18n.T("No word matches “%s”", query), "", func() {
+		emptyState(c, icons.Magnifer, i18n.T("No word matches “%s”", query), "", func() {
 			if ghostButton(c.Key("dict-clear-search"), i18n.T("Clear search")).Clicked() {
 				actions.searchDictionary("")
 			}
@@ -242,7 +242,7 @@ func dictEmpty(c *ui.Context, state *dictionaryViewState, actions dictionaryActi
 	if state.Notes.InUse {
 		sub = i18n.T("Your personal dictionary is in use. Words you add here are used with it")
 	}
-	emptyState(c, icons.LineBook, i18n.T("No words yet"), sub, func() {
+	emptyState(c, icons.NotebookBookmark, i18n.T("No words yet"), sub, func() {
 		if primaryButton(c.Key("dict-empty-add"), i18n.T("Add a word")).Clicked() {
 			actions.openDictionaryTerm("")
 		}

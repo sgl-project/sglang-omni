@@ -140,6 +140,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 // clone copies s deeply (its slices), so callers never share state.
 func clone(s Settings) Settings {
 	s.General.OtherLanguages = slices.Clone(s.General.OtherLanguages)
+	s.Appearance.SidebarHidden = slices.Clone(s.Appearance.SidebarHidden)
 	s.Audio.Devices = slices.Clone(s.Audio.Devices)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
 	if p := s.Audio.MuteOutput; p != nil {

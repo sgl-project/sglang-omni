@@ -2,6 +2,7 @@
   "name": "home-helper-starting",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "按 ",
@@ -42,20 +43,32 @@
       }
     ],
     "activity": {
-      "any": true,
       "stats": [
         {
-          "value": "100",
-          "label": "个字（说出）"
+          "value": "120",
+          "label": "今天"
         },
         {
-          "value": "2 分钟",
-          "label": "比打字省下"
+          "value": "150",
+          "label": "30 天"
         },
         {
           "value": "200",
           "label": "字/分钟"
+        },
+        {
+          "value": "—",
+          "label": "识别耗时"
         }
+      ],
+      "weekdays": [
+        "日",
+        "一",
+        "二",
+        "三",
+        "四",
+        "五",
+        "六"
       ],
       "weeks": [
         [
@@ -875,7 +888,32 @@
             "future": true
           }
         ]
-      ]
+      ],
+      "months": [
+        {
+          "week": 4,
+          "label": "9月"
+        },
+        {
+          "week": 8,
+          "label": "10月"
+        },
+        {
+          "week": 12,
+          "label": "11月"
+        },
+        {
+          "week": 17,
+          "label": "12月"
+        },
+        {
+          "week": 21,
+          "label": "1月"
+        }
+      ],
+      "levels": 4,
+      "can_back": true,
+      "can_forward": false
     },
     "models": [
       {

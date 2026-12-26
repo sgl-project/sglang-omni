@@ -307,8 +307,12 @@ func TestShareClickThrough(t *testing.T) {
 		}
 		frames(tt)
 	}
-	a.openShare()
+	scrollToText(tt, "Activity")
 	frames(tt)
+	control("Share")
+	tt.Advance(shareSparkleLength)
+	frames(tt)
+	control("Share a card of Voxt and you")
 	if !a.share.open {
 		t.Fatal("Share did not open the card")
 	}
@@ -325,7 +329,7 @@ func TestShareClickThrough(t *testing.T) {
 	if a.share.tryID == "" && a.share.block == nil {
 		t.Error("the prompt neither started a try nor said why not")
 	}
-	a.openStudio() // no button opens it now
+	control("Draw a hat")
 	frames(tt)
 	r, ok := tt.Find("My Voxt!")
 	if !ok {
@@ -359,11 +363,35 @@ func TestShareClickThrough(t *testing.T) {
 	if a.share.open {
 		t.Error("a click outside left the card open")
 	}
-	a.openInsightsShare()
+	if !a.share.insights.open {
+		t.Fatal("closing the personal card lost the highlights")
+	}
 	insights := &a.share.insights
 	frames(tt)
-	if insights.picking || insights.card != 0 || slices.Contains(tt.AccessLabels(), "Next card") {
-		t.Errorf("Share is not one card: card %d, picking %v, %q", insights.card, insights.picking, tt.AccessLabels())
+	control("Next card")
+	control("Card 4 of 6")
+	control("Previous card")
+	if insights.card != 2 || insights.slide != -1 {
+		t.Errorf("Next, the fourth dot and Previous show card %d from side %d, want the third from the left", insights.card, insights.slide)
+	}
+	tt.Key(0, ui.KeyRight)
+	frames(tt)
+	tt.Key(0, ui.KeyLeft)
+	frames(tt)
+	tt.Key(0, ui.KeyLeft)
+	frames(tt)
+	if insights.card != 1 {
+		t.Errorf("→ ← ← from the third card show card %d, want the second", insights.card)
+	}
+	control("Next card")
+	control("Card 1 of 6")
+	control("Previous card")
+	if insights.card != 5 {
+		t.Fatal("Previous should wrap to the last card")
+	}
+	control("Next card")
+	if insights.card != 0 {
+		t.Fatal("Next should wrap to the first card")
 	}
 	theme := insights.themes[0]
 	control("Another color")

@@ -284,9 +284,9 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 				boxAdd(c, actions, local)
 			}
 			if !writing && !state.Recording && !state.VoiceLive {
-				label, tip, icon := i18n.T("Speak"), withKeys(i18n.T("Speak"), state.SpeakKeys), icons.LineAsk
+				label, tip, icon := i18n.T("Speak"), withKeys(i18n.T("Speak"), state.SpeakKeys), icons.VoxtRewrite
 				if state.Card != nil && state.Card.CanFollowUp {
-					label, tip, icon = i18n.T("Ask about this"), state.Card.FollowTooltip, icons.LineAsk
+					label, tip, icon = i18n.T("Ask about this"), state.Card.FollowTooltip, icons.VoxtRewrite
 				}
 				if voiceIconButton(c.Key("box-mic"), label, tip, icon, state.CanSpeak) {
 					actions.speak()
@@ -394,12 +394,12 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 // card's recording can still switch it is the mode chip, Tab.
 func boxModeIcon(c *ui.Context, canSwitch bool, switchMode func()) {
 	if !canSwitch {
-		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
+		voiceModeTile(c, icons.VoxtRewrite, i18n.T("Rewrite"))
 		return
 	}
 	button := ui.ButtonBase(c.Key("box-mode")).Radius(vRadiusControl).Shrink(0).Label(i18n.T("Switch mode"))
 	if tooltip(c, button, withKeys(i18n.T("Switch mode"), "Tab")).Children(func() {
-		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
+		voiceModeTile(c, icons.VoxtRewrite, i18n.T("Rewrite"))
 	}).Clicked() {
 		switchMode()
 	}

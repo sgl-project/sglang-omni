@@ -90,18 +90,18 @@ func (k *tokens) Shade(a float32) ui.Color { return k.shade.Alpha(a * k.shadeK) 
 
 func makeTokens(dark bool, b brand) *tokens {
 	k := &tokens{
-		ink: ui.RGB(14, 28, 25), shade: ui.RGB(10, 40, 34), shadeK: .45,
-		Bg: ui.Hex("#F3F7F5"), Sidebar: ui.RGBA(226, 236, 232, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
-		Raised: ui.Hex("#FFFFFF"), Subtle: ui.Hex("#FFFFFF"), NodeHover: ui.Hex("#FAFCFB"),
+		ink: ui.RGB(17, 17, 17), shade: ui.RGB(0, 0, 0), shadeK: .45,
+		Bg: ui.Hex("#FFFFFF"), Sidebar: ui.RGBA(247, 247, 247, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
+		Raised: ui.Hex("#FFFFFF"), Subtle: ui.Hex("#FFFFFF"), NodeHover: ui.Hex("#FAFAFA"),
 		Lab: ui.Hex("#6B4FD8"), LabHover: ui.Hex("#5A3FC4"), LabButton: ui.Hex("#6B4FD8"), LabButtonHover: ui.Hex("#5C40C9"),
 		Success: ui.Hex("#1E9B47"), Warning: ui.Hex("#B86200"), Danger: ui.Hex("#D93025"), Yellow: ui.Hex("#8F7400"),
 	}
 	subtleLine := float32(.1)
 	if dark {
 		*k = tokens{
-			ink: ui.RGB(227, 240, 237), shade: ui.RGB(0, 0, 0), shadeK: 1,
-			Bg: ui.Hex("#0F1A19"), Sidebar: ui.RGBA(14, 27, 25, .9), Pop: ui.RGBA(22, 38, 36, .97), PopWindow: ui.RGBA(22, 38, 36, 1),
-			Raised: ui.Hex("#182A28"),
+			ink: ui.RGB(242, 242, 242), shade: ui.RGB(0, 0, 0), shadeK: 1,
+			Bg: ui.Hex("#151515"), Sidebar: ui.RGBA(28, 28, 28, .9), Pop: ui.RGBA(35, 35, 35, .97), PopWindow: ui.RGBA(35, 35, 35, 1),
+			Raised: ui.Hex("#232323"),
 			Lab:    ui.Hex("#B3A3FF"), LabHover: ui.Hex("#C7B9FF"), LabButton: ui.Hex("#7B5CF0"), LabButtonHover: ui.Hex("#8A6EF5"),
 			Success: ui.Hex("#34C759"), Warning: ui.Hex("#FFB340"), Danger: ui.Hex("#FF6961"), Yellow: ui.Hex("#FFD60A"),
 		}
@@ -148,7 +148,7 @@ func styleTheme(th *ui.Theme, palette string) {
 func styleThemeTokens(th *ui.Theme, k *tokens) {
 	th.Background = k.Bg
 	th.Surface, th.SurfaceHover, th.SurfacePressed, th.Border = k.Ink(.10), k.Ink(.14), k.Ink(.20), k.Ink(.14)
-	th.ButtonEdge, th.ButtonShadow = k.Ink(.12), k.Shade(.3)
+	th.ButtonEdge, th.ButtonShadow = ui.Transparent, ui.Transparent
 	th.Field, th.FieldBorder = k.Field, k.Ink(.14)
 	th.Panel, th.PanelBorder, th.PanelShadow, th.Highlight = k.PopWindow, k.PopLine, k.Shade(.5), k.AccentSoft
 	th.Inverse, th.InverseText = k.PopWindow, k.Ink(1) // tooltips

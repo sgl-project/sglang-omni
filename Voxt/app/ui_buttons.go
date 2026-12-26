@@ -155,5 +155,5 @@ func moreMenu(c *ui.Context, tip string, build func(m *ui.Menu)) ui.Element {
 	if tip == "" {
 		tip = i18n.T("More actions")
 	}
-	return iconButton(c, icons.LineMore, tip).Menu(build)
+	return iconButton(c, icons.MenuDots, tip).Menu(build)
 }
