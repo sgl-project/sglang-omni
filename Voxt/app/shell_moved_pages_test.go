@@ -52,7 +52,7 @@ func TestSidebarItems(t *testing.T) {
 		}
 	}
 	a.navigate("/history")
-	for _, name := range []string{"Transcribe", "Translate", "Ask", "App rules", "Lab", "Logs"} {
+	for _, name := range []string{"Transcribe", "Translate", "Rewrite", "App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {
 			t.Errorf("the sidebar has %s at %+v", name, r)
 		}
@@ -65,11 +65,11 @@ func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 3000)
 	for section, names := range map[string][]string{
-		"transcribe":      {"AI polish", "When it polishes", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"translate":       {"Translate into", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"rewrite":         {"Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"meetings":        {"Offer to record", "Use your dictionary as hints", "Correction", "Summary", "Show the full text", "Test"},
-		"tasks":           {"Task folder", "Task permissions", "Ask before changes", "Use your dictionary as hints"},
+		"transcribe":      {"AI polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"translate":       {"Translate into", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"rewrite":         {"Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"meetings":        {"Offer to record", "Let speech recognition use your dictionary terms", "Correction", "Summary", "Show the full text", "Test"},
+		"tasks":           {"Task folder", "Task permissions", "Ask before changes", "Let speech recognition use your dictionary terms"},
 		"how-it-works":    {"Every feature also reads", "Everything is on Voxt’s defaults"},
 		"app-enhancement": {"No app rules yet", "Browsers for website rules"},
 		"experiments":     {"Sessions", "Tell us how they work for you"},
@@ -82,7 +82,7 @@ func TestSettingsHoldLab(t *testing.T) {
 			}
 		}
 	}
-	for query, section := range map[string]string{"full text": "transcribe", "dictionary as hints": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
+	for query, section := range map[string]string{"100 tokens": "transcribe", "full text": "transcribe", "dictionary terms": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
 		a.navigate("/settings/" + section)
 		a.settingsForm.search = query
 		frames(tt)

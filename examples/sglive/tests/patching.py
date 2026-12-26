@@ -6,7 +6,7 @@ import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from types import ModuleType
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -62,3 +62,12 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
         return "change" if action == "look" else action
 
     return judge
+
+
+def unfocused_page() -> AsyncMock:
+    """A page without a focused control, as the executor asks for it before it types."""
+    page = AsyncMock()
+    page.evaluate_handle.return_value = AsyncMock(
+        as_element=MagicMock(return_value=None)
+    )
+    return page

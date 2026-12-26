@@ -1,0 +1,18 @@
+# The Qwen3.5-0.8B a build may offer: luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE (Apache-2.0) at
+# 97c2b9612c5859fc12dcce7c0226b8122050644f, lut4_c3p. embed.f16 is its embed_tokens_fp16.npy without the
+# 128-byte header; vocab.gguf is the tokenizer in the app's format. bundle-model-catalog.sh checks the catalog against it.
+cfafd989abf302b29878a0d26c092998e4b74069eb50a6d555ee2574b4771096  coreai-08b/chunk_L00-07.aimodel/main.hash
+fefde28506bd319a6e4129dfb65e9fcda99099f5ebd5d8a8cdf6a2cf792bf06c  coreai-08b/chunk_L00-07.aimodel/main.mlirb
+5f54ff116574f09b723ed6ee0d3820f0af3559fe4fc129a38cf294ec67f5d260  coreai-08b/chunk_L00-07.aimodel/metadata.json
+1cd1e54cf615e102f90b0951eaf753efa08a9640af6363a4aabac8e118c87446  coreai-08b/chunk_L08-15.aimodel/main.hash
+989b689c1eac781990348cc7e4bccd6fd47182f38f48f23faacbe0db50772d5f  coreai-08b/chunk_L08-15.aimodel/main.mlirb
+0e89a439a382c872cacb965dcebc8347264793d8854f52c2a9489530cd26e0a0  coreai-08b/chunk_L08-15.aimodel/metadata.json
+b3d0ca8da7361972abf37db12d6feac2bc49bc6633d313a8f425b83d96bf2e7a  coreai-08b/chunk_L16-23.aimodel/main.hash
+9a04212758f011ba4d5795110a84c8f1205930b8af69fc167a7930e0a5b43e9c  coreai-08b/chunk_L16-23.aimodel/main.mlirb
+56af5c7f0b91992e374525a2c32ee98e5195e6802e1edddc9846946e3e6d2658  coreai-08b/chunk_L16-23.aimodel/metadata.json
+2146dc176cff21240562283cf0b709a91499917d5b5f2c4fb0b7b41b21d407b0  coreai-08b/embed.f16
+52d97fee774dafce2bce6e986ae4ff1b44050231045d79ed4404ecf7e3b9cda5  coreai-08b/head.aimodel/main.hash
+72d583ed570e3cb2c9140f39ce0dbc67c55842e012227becdd24c8050f90f379  coreai-08b/head.aimodel/main.mlirb
+351de56ff30301f1a74365c1ec35723439719d4db9844618c70d1dde2f7507d8  coreai-08b/head.aimodel/metadata.json
+0fedeaf227fc910d866caadf6474bc215a47b6a9d10898630d4d3e7693aef7dd  coreai-08b/manifest.json
+092be3b82b3bffb42d4ea8d2f07227270f7d66c2aa156f6c7292cc8484dbdc98  coreai-08b/vocab.gguf

@@ -1,0 +1,3 @@
+/* The permission prompts (project.yml's INFOPLIST_KEY_* values). */
+"NSMicrophoneUsageDescription" = "Voxt आपकी आवाज़ को ट्रांसक्राइब, अनुवाद या फिर से लिखने के लिए रिकॉर्ड करता है।";
+"NSSpeechRecognitionUsageDescription" = "Voxt आपकी आवाज़ पहचानने के लिए Apple की वाक् पहचान का उपयोग करता है, और आपके चुनने पर यह केवल इसी iPhone पर होता है।";
