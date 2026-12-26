@@ -37,7 +37,7 @@ from gateway.executor import checks as executor_checks
 from gateway.executor import executor
 from gateway.executor import options as executor_options
 from gateway.executor import tabs
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.server import local_client, own_page
 from gateway.session import bar_control, failures
@@ -73,6 +73,9 @@ class Desktop:
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def presses_checkout(self, hit, enter: bool = False) -> bool:
+        return False
+
+    def may_lose(self, element, activates: bool) -> bool:
         return False
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
@@ -4552,7 +4555,7 @@ def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress
     monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
     monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
     stopped = asyncio.Event()
-    may_act = asyncio.Event()
+    may_act = ActionPermission()
     may_act.set()
     stop_scheduled = False
 
@@ -6254,6 +6257,65 @@ def test_a_button_of_a_checkout_page_asks_first(
         question = confirm.await_args.args[0]
         name = "Email" if point == "field" else "Start"
         assert (question["target"], question["checkout"]) == (name, True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    ("around", "point", "waits"),
+    [
+        (("AXWindow", "AXDialog"), "button", True),
+        (("AXSheet", None), "button", True),
+        (("AXGroup", "AXApplicationAlertDialog"), "button", True),
+        (("AXSheet", None), "field", False),
+        (("AXSheet", None), "link", True),
+        (("AXWindow", "AXStandardWindow"), "button", True),
+        (("AXWindow", "AXStandardWindow"), "switch", False),
+        (("AXWindow", "AXStandardWindow"), "checkbox", False),
+        (("AXWindow", "AXStandardWindow"), "link", False),
+    ],
+)
+def test_a_press_that_may_lose_something_waits_for_the_words(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    around: tuple[str, str | None],
+    point: str,
+    waits: bool,
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "button": {"AXRole": "AXButton", "AXTitle": "Don't Save", "AXParent": "box"},
+        "field": {"AXRole": "AXTextField", "AXParent": "box"},
+        "switch": {
+            "AXRole": "AXButton",
+            "AXSubrole": "AXSwitch",
+            "AXParent": "box",
+        },
+        "checkbox": {"AXRole": "AXCheckBox", "AXParent": "box"},
+        "link": {"AXRole": "AXLink", "AXParent": "box"},
+        "box": {"AXRole": around[0], "AXSubrole": around[1]},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda element, name: tree[element].get(name))
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "focus", lambda pid: None)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock()
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.may_act.user_speaks()
+        action = {"action": "click", "x": 5, "y": 5}
+        allowed = asyncio.create_task(runner.allowed(action, target, None))
+        await asyncio.wait([allowed], timeout=0.2)
+        assert allowed.done() is not waits
+        runner.may_act.set()
+        assert await allowed
+        confirm.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 # Role, name, parent, and the text beside it that names it.

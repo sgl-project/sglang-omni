@@ -7,6 +7,7 @@ import asyncio
 import itertools
 import json
 import logging
+import math
 import os
 import time
 from contextlib import AsyncExitStack, aclosing, nullcontext
@@ -170,10 +171,63 @@ class StepMetric:
     drafted: bool | None = None
 
 
+# How many more steps that can be undone may start between the first sound of the user and the verdict on the words.
+# 0 holds the task at any sound.
+STEPS_WHILE_SPEAKING = 1
+
+
 class ActionPermission(asyncio.Event):
+    """Set while the executor may act. While words are not understood, only STEPS_WHILE_SPEAKING careless steps may start."""
+
     def __init__(self):
         super().__init__()
         self.generation = 0
+        self.is_careful = False
+        self.steps_left: float = STEPS_WHILE_SPEAKING
+        # Cleared from the first sound or typed letter until the words are judged or lost. A task reports its end only while this is set.
+        self.understood = asyncio.Event()
+        self.understood.set()
+
+    def user_speaks(self) -> None:
+        """The user has begun to say something. More sound before the verdict allows no further step."""
+        if self.understood.is_set():
+            self.understood.clear()
+            self.steps_left = STEPS_WHILE_SPEAKING
+        else:
+            pass
+        self.be_careful(self.is_careful)
+
+    def user_types(self) -> None:
+        """The user is typing or has typed something for the task, so it waits at once."""
+        self.understood.clear()
+        self.clear()
+
+    def be_careful(self, is_careful: bool = True) -> None:
+        """Says whether the next step may lose something or needs an answer, so that it waits for words that may be a stop."""
+        self.is_careful = is_careful
+        if not self.understood.is_set() and (is_careful or self.steps_left <= 0):
+            self.clear()
+        else:
+            pass
+
+    def side_talk(self, is_certain: bool) -> None:
+        """What the user has said so far is surely not for the task, or it may be after all."""
+        self.steps_left = math.inf if is_certain else 0
+        if not is_certain:
+            self.be_careful(self.is_careful)
+        elif not self.is_careful:
+            # The words are still not understood: a step that may lose something waits, and so does the end of the task.
+            super().set()
+        else:
+            pass
+
+    def count_step(self) -> None:
+        """A step is being dispatched."""
+        self.steps_left -= 1
+
+    def set(self) -> None:
+        self.understood.set()
+        super().set()
 
     def clear(self) -> None:
         if self.is_set():
@@ -193,7 +247,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     accept_request: AcceptRequest | None = field(default=None, kw_only=True)
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
-    # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
+    # Cleared by a change, by words that nobody understood, and while the user types; see ActionPermission for speech.
     may_act: ActionPermission = field(default_factory=ActionPermission)
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
@@ -209,6 +263,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    # The action that a new request cut off while it was being done.
+    cut_off_action: dict | None = field(default=None, init=False)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -370,12 +426,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             terminal_eligible = False
             for step in range(MAX_STEPS + 1):
                 terminal_only = step == MAX_STEPS
+                self.may_act.be_careful(False)
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
                         break
-                    await self.may_act.wait()
+                    # Note (Jiaxin Deng): after lost words a task stays held, and this one has no step left to go on with.
+                    await self.may_act.understood.wait()
                     if self.stopped.is_set():
                         return None
+                    elif not self.may_act.is_set():
+                        break
                     terminal_permission = self.may_act.generation
                     if self.prefill is not None:
                         self.prefill.close()
@@ -954,6 +1014,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
                             failure = ""
+                            self.may_act.be_careful(False)
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -968,6 +1029,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if self.stopped.is_set():
                                     return None
                                 elif not moved:
+                                    self.may_act.count_step()
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
@@ -1073,6 +1135,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             elif self.accept_request is not None:
                                 deferred_progress.append(text)
                             else:
+                                # Note (Jiaxin Deng): it is not read aloud while the user speaks.
+                                self.may_act.be_careful()
                                 await self.may_act.wait()
                                 if self.stopped.is_set():
                                     return None
@@ -1558,6 +1622,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         execution_method = None
                         typed_in_rebuilt_field = False
                         observed_wait = False
+                        if action["action"] != "wait":
+                            self.may_act.count_step()
+                        else:
+                            pass
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -1722,6 +1790,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        except asyncio.CancelledError:
+                            self.cut_off_action = action
+                            raise
                         if status == "succeeded" and action["action"] != "wait":
                             terminal_result_count = len(results)
                         if status == "succeeded" and (
@@ -1920,6 +1991,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     await asyncio.sleep(pause_s)
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
+                    self.may_act.be_careful()
                     await self.may_act.wait()
                     if self.stopped.is_set():
                         return None

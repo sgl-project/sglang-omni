@@ -13,6 +13,7 @@ import re
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import httpx
 from gateway.executor.actions import RISKY
@@ -23,6 +24,11 @@ from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
 from playwright.async_api import Error as PlaywrightError
+
+if TYPE_CHECKING:
+    from gateway.session.first_words import FirstWords
+else:
+    pass
 
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
@@ -422,6 +428,9 @@ class ListenAhead:
             await executor.settle("", [], None, None)
         return f"\n(Already done for this request: {draft.line}. Carry on from the screenshot.)"
 
+    def miss(self) -> None:
+        """The newest speech has no transcript. A draft only follows words that were heard, so it stays."""
+
     async def route(self, text: str, routing) -> tuple[Draft | None, dict]:
         """Routes the final transcript; a draft that still holds makes it a screen request without waiting."""
         routed = asyncio.ensure_future(routing)
@@ -436,10 +445,15 @@ class ListenAhead:
 
 
 class AsrPartials:
-    """A transcript source: the speech so far, transcribed every PARTIAL_EVERY_S of speech, fed to the seam."""
+    """A transcript source: the speech so far, transcribed every every_s of speech, fed to the seam."""
 
-    def __init__(self, gateway, seam: ListenAhead) -> None:
-        self.gateway, self.seam = gateway, seam
+    def __init__(
+        self,
+        gateway,
+        seam: ListenAhead | FirstWords,
+        every_s: float = PARTIAL_EVERY_S,
+    ) -> None:
+        self.gateway, self.seam, self.every_s = gateway, seam, every_s
         self.heard_s = 0.0
         self.job: asyncio.Task | None = None
         seam.sources.append(self)
@@ -450,10 +464,13 @@ class AsrPartials:
         self.job, self.heard_s = None, 0.0
 
     def feed(self, speech: list[bytes], spoken_s: float) -> None:
-        if spoken_s - self.heard_s < PARTIAL_EVERY_S or (
-            self.job and not self.job.done()
-        ):
+        if spoken_s - self.heard_s < self.every_s:
             return
+        elif self.job and not self.job.done():
+            self.seam.miss()
+            return
+        else:
+            pass
         self.heard_s = spoken_s
         self.job = asyncio.create_task(self.transcribe(b"".join(speech)))
 
@@ -461,6 +478,10 @@ class AsrPartials:
         try:
             text = await self.gateway.transcribe(pcm, sample="partial_asr_ms")
         except httpx.HTTPError:
+            text = ""
+        if self.job is not asyncio.current_task():
             return
-        if text and self.job is asyncio.current_task():
+        elif text:
             await self.seam.hear(text, False)
+        else:
+            self.seam.miss()

@@ -599,6 +599,61 @@ PAUSED_TASK_VERDICT = re.compile(
 )
 
 
+FIRST_WORDS_PROMPT = (
+    "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. Somebody "
+    "is still speaking: you get only the beginning of the sentence, as a speech transcript whose last word may be cut off. "
+    "Decide whether it is already certain that the sentence is not for the agent. Answer with exactly one word: people or "
+    "wait.\n"
+    "people: what is heard so far is clearly talk with a person who is there or on the phone, or a remark about something "
+    "that has nothing to do with the task, and no likely ending would make it an instruction to the agent.\n"
+    "wait: anything else. The sentence may still become a stop, a correction, a detail, a question about the task or a "
+    "request to the computer. A filler, a single name or a few words that could begin many sentences are wait."
+)
+
+
+async def is_surely_side_talk(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None = None,
+) -> bool:
+    """Whether the words so far, spoken during a screen task, are not for the agent however the sentence ends."""
+    # Note (Jiaxin Deng): each question alone lets some beginnings of a change or a stop through; on 42 such sentences
+    # both together let through none on Qwen3.8-27B and one on Qwen4-35B.
+    answers = await asyncio.gather(
+        *(
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                prompt,
+                heard,
+                task_words,
+                actions,
+                screen,
+                vocabulary,
+                reasoning,
+                goes_first=False,
+            )
+            for prompt, heard in (
+                (TASK_PROMPT, f'Heard now: "{text}"'),
+                (FIRST_WORDS_PROMPT, f'Heard so far: "{text}"'),
+            )
+        )
+    )
+    # An empty, unclear or cut off answer is no evidence, unlike in judge_for_task.
+    return all(
+        re.findall(r"[a-z]+", content) == [expected]
+        and choices[0].get("finish_reason") != "length"
+        for (content, choices), expected in zip(answers, ("ignore", "people"))
+    )
+
+
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -613,53 +668,26 @@ async def judge_for_task(
     resume_question: bool = False,
 ) -> str:
     """Classify words against the task and any open question about resuming it."""
-    target = (
-        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    content, choices = await ask_about_task(
+        http,
+        base_url,
+        model,
+        TASK_PROMPT,
+        f'Heard now: "{text}"',
+        task_words,
+        actions,
+        screen,
+        vocabulary,
+        reasoning,
+        resume_question=resume_question,
     )
-    prompt = TASK_PROMPT.format(
-        target=target,
-        vocabulary=vocabulary,
-        resume_option="resume, " if resume_question else "",
-    )
-    if resume_question:
-        prompt += RESUME_QUESTION_RULE
-    else:
-        pass
-    said = "\n".join(f'- "{words}"' for words in task_words)
-    body = {
-        "model": model,
-        "max_tokens": 300,
-        "chat_template_kwargs": {"enable_thinking": False},
-        **(
-            {}
-            if model_profile(model).anthropic_api
-            else {"temperature": 0, "priority": 100}
-        ),
-        "messages": [
-            {"role": "system", "content": prompt},
-            {
-                "role": "user",
-                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
-                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
-                f'{screen}\nHeard now: "{text}"',
-            },
-        ],
-    }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
-    choices = reply.get("choices") if isinstance(reply, dict) else None
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        raise ValueError("Expected a routing choice")
-    message = choices[0].get("message")
-    if not isinstance(message, dict):
-        raise ValueError("Expected a routing message")
-    content = str(message.get("content") or "").split("</think>")[-1].lower()
     if resume_question:
         # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
         answer = PAUSED_TASK_VERDICT.fullmatch(content)
         if (
             not answer
             or len(choices) != 1
-            or message.get("tool_calls")
+            or choices[0]["message"].get("tool_calls")
             or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
         ):
             return "ignore"
@@ -677,6 +705,67 @@ async def judge_for_task(
         return words[0]
     else:
         return found.pop() if len(found) == 1 else "ignore"
+
+
+async def ask_about_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    prompt: str,
+    heard: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None,
+    *,
+    goes_first: bool = True,
+    resume_question: bool = False,
+) -> tuple[str, list[dict]]:
+    """The model's answer without its reasoning, and the choices it came from."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    prompt = prompt.format(
+        target=target,
+        vocabulary=vocabulary,
+        resume_option="resume, " if resume_question else "",
+    )
+    if resume_question:
+        prompt += RESUME_QUESTION_RULE
+    else:
+        pass
+    said = "\n".join(f'- "{words}"' for words in task_words)
+    body = {
+        "model": model,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **({} if model_profile(model).anthropic_api else {"temperature": 0}),
+        # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
+        **(
+            {"priority": 100}
+            if goes_first and not model_profile(model).anthropic_api
+            else {}
+        ),
+        "messages": [
+            {"role": "system", "content": prompt},
+            {
+                "role": "user",
+                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
+                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+                f"{screen}\n{heard}",
+            },
+        ],
+    }
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    content = str(message.get("content") or "").split("</think>")[-1].lower()
+    return content, choices
 
 
 async def route_request(

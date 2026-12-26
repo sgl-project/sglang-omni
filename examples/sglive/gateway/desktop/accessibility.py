@@ -50,6 +50,12 @@ PRESSED_ROLES = (
 )
 # Listed roles that do the same wherever they are clicked; in a field the point places the caret.
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
+DIALOG_SUBROLES = (
+    "AXDialog",
+    "AXSystemDialog",
+    "AXApplicationDialog",
+    "AXApplicationAlertDialog",
+)
 # Fields of one line, where Enter submits.
 LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
 TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
@@ -214,6 +220,20 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def is_in_dialog(element: AXUIElementRef | None) -> bool:
+    """Whether an element is in a sheet, an alert or a dialog, of an app or of a page."""
+    for _ in range(MAX_VISITS):
+        if element is None:
+            break
+        elif (
+            attribute(element, "AXRole") == "AXSheet"
+            or attribute(element, "AXSubrole") in DIALOG_SUBROLES
+        ):
+            return True
+        element = attribute(element, "AXParent")
+    return False
 
 
 def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:

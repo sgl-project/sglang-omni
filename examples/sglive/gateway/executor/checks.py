@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
-from typing import Awaitable
+from typing import Awaitable, Sequence
 
 from gateway.executor.actions import (
     LEAVES,
@@ -58,6 +58,12 @@ SNAP_RADIUS_PX = 80
 CHINESE_ROLE = re.compile(
     rf"\W*(\w.*?)(?![+#])\W*({'|'.join(word for word, role in CHINESE_ROLES.items() if role in KINDS)})\W*"
 )
+# Some libraries draw a checkbox, a radio button or a switch as a button element.
+PLAIN_BUTTONS = (
+    "button:not([role=checkbox],[role=radio],[role=switch]),[role=button],"
+    "input[type=submit],input[type=button],input[type=image],input[type=reset]"
+)
+DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 class Unanswered(PlaywrightError):
@@ -336,6 +342,35 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
+    async def may_lose(self, action: dict, hits: Sequence[tuple | None]) -> bool:
+        """Whether the action presses a button, Enter, or anything in a dialog: no label always says what is lost."""
+        activates = presses_focused(action)
+        if presses_enter(action):
+            # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
+            return True
+        elif not activates and action["action"] not in (
+            "click",
+            "double_click",
+            "long_press",
+        ):
+            return False
+        elif MACOS:
+            return any(self.page.may_lose(hit[0], activates) for hit in hits if hit)
+        elif DESKTOP:
+            # Note (Jiaxin Deng): the role of what a click on Windows hits is not known here, and "Clear all" went through.
+            return True
+        else:
+            try:
+                (is_found, *_) = await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}return [!!up(e,'{PLAIN_BUTTONS}')||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}'))]}}",
+                    *(() if activates else self.pixel(action)),
+                )
+            except PlaywrightError:
+                return True
+            else:
+                return bool(is_found)
+
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""
         # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
@@ -357,6 +392,7 @@ class PageChecks:
         entry: dict | None = None,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
+        self.may_act.be_careful(False)
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -369,7 +405,7 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
-        switch = None
+        switch, pressed = None, hits
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)
             if switch is not None:
@@ -383,7 +419,8 @@ class PageChecks:
             else:
                 listed = []
             enter = presses_enter(action)
-            for item in (*hits, *listed):
+            pressed = (*hits, *listed)
+            for item in pressed:
                 if item and self.page.presses_checkout(item, enter):
                     action["checkout"] = True
                     # The question names the button, not the group around it.
@@ -393,6 +430,11 @@ class PageChecks:
         checkout = action.get("checkout", False)
         sensitive = risky or checkout
         key = str(action.get("key") or "")
+        # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
+        if sensitive or await self.may_lose(action, pressed):
+            self.may_act.be_careful()
+        else:
+            pass
         # A key that is safe only in a text field, so the field is checked again right before the press.
         deletes_text = (
             MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
