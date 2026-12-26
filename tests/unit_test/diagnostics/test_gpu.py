@@ -1249,7 +1249,7 @@ import builtins
 original_import = builtins.__import__
 
 def noisy_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if name == "sglang_omni.cli.check_gpu" and level == 0:
+    if name == "sglang_omni.diagnostics.gpu" and level == 0:
         print("Dependency startup log")
     return original_import(name, globals, locals, fromlist, level)
 

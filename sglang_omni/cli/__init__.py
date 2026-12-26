@@ -2,17 +2,12 @@ from __future__ import annotations
 
 import sys
 from contextlib import redirect_stdout
-from typing import TYPE_CHECKING
 
 import typer
 from typer.core import TyperCommand, TyperGroup
 
 from sglang_omni.utils.gpu_compat import apply_sglang_jit_cache_env
-
-if TYPE_CHECKING:
-    import click
-else:
-    pass
+from sglang_omni.utils.imports import import_string
 
 # note (0xtoward): Opt-in deployment-level SGLANG_CACHE_DIR populates SGLANG_JIT_CACHE_DIR
 # in os.environ early, so it takes precedence over stage-level YAML env_defaults and stage.env.
@@ -26,31 +21,29 @@ SUBCOMMAND_SUMMARIES = {
 }
 
 
-def load_subcommand(name: str) -> click.Command:
+def load_subcommand(name: str) -> TyperCommand | TyperGroup:
     """Import one subcommand and build its command."""
     subcommands = typer.Typer()
     # note (panxyz123): Some dependencies print while they are imported. Send that to stderr, so stdout holds only the command's own output.
     with redirect_stdout(sys.stderr):
         if name == "check-gpu":
-            from sglang_omni.cli.check_gpu import check_gpu
-
-            subcommands.command(name)(check_gpu)
+            subcommands.command(name)(
+                import_string("sglang_omni.cli.check_gpu.check_gpu")
+            )
         elif name == "serve":
-            from sglang_omni.cli.serve import ServeCommand, serve
-
             subcommands.command(
                 name,
-                cls=ServeCommand,
+                cls=import_string("sglang_omni.cli.serve.ServeCommand"),
                 context_settings={
                     "allow_extra_args": True,
                     "help_option_names": ["-h", "--help"],
                     "ignore_unknown_options": True,
                 },
-            )(serve)
+            )(import_string("sglang_omni.cli.serve.serve"))
         elif name == "config":
-            from sglang_omni.cli.config import config_app
-
-            subcommands.add_typer(config_app, name=name)
+            subcommands.add_typer(
+                import_string("sglang_omni.cli.config.config_app"), name=name
+            )
         else:
             raise ValueError(f"Unknown subcommand: {name}")
     return typer.main.get_group(subcommands).commands[name]
@@ -66,8 +59,8 @@ class LazySubcommandGroup(TyperGroup):
             self.commands[name] = TyperCommand(name, help=summary)
 
     def resolve_command(
-        self, ctx: click.Context, args: list[str]
-    ) -> tuple[str | None, click.Command | None, list[str]]:
+        self, ctx: typer.Context, args: list[str]
+    ) -> tuple[str | None, TyperCommand | TyperGroup | None, list[str]]:
         name, command, remaining = super().resolve_command(ctx, args)
         if command is None:
             return name, command, remaining
