@@ -239,4 +239,21 @@ struct UIContractEvalTests {
         #expect(voice.contains("speechUnconfigured"))
         #expect(voice.contains("languageUnconfigured"))
     }
+
+    @Test func modelDiscoveryTransparencyAndDoubleConfirmContracts() throws {
+        let uiDir = Self.uiSourcesURL()
+
+        let providers = try String(contentsOf: uiDir.appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
+        #expect(providers.contains("discoverySummaryMessage("))
+        #expect(!providers.contains("L(\"Found %d models\","))
+        #expect(providers.contains("totalVisibleCatalogModelCount("))
+
+        let picker = try String(contentsOf: uiDir.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        #expect(!picker.contains("max(enabledInCatalog"))
+        #expect(picker.contains("unclassifiedEntries"))
+        #expect(picker.contains("Other models from provider (%d)"))
+        #expect(picker.contains("Enable uncategorized model?"))
+        #expect(picker.contains("Enable anyway"))
+        #expect(picker.contains("your and your provider's discretion"))
+    }
 }
