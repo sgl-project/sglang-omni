@@ -248,6 +248,9 @@ class ARRequestData:
     max_new_tokens: int | None = None
     enforce_request_limits: bool = False
     temperature: float = 0.0
+    prefill_coalesce_after_build_drain_hint: bool | None = field(
+        default=None, kw_only=True
+    )
     decode_path: Literal["plain", "spec"] = "plain"
     fallback_reason: str | None = None
     # note(ratish): the scheduler clears both on every request it finishes and
