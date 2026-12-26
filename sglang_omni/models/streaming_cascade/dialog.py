@@ -9,7 +9,7 @@ import re
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pydantic import Field
 
@@ -318,6 +318,8 @@ class DialogConfig(ComponentConfig):
 
     speech_tool names the tool the generator speaks through; without it the synthesizer reads the generator's text. max_inferences_per_utterance bounds how many times the model is prompted for one utterance, so calls that keep being refused or failing cannot go on forever.
     """
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"system_prompt", "language"})
 
     kind: Literal["dialog"] = "dialog"
     system_prompt: str = "You are a helpful voice assistant. Answer concisely."

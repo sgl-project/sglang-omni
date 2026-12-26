@@ -33,6 +33,10 @@ type shareActions interface {
 type insightsActions interface {
 	openInsightsShare()
 	closeInsightsShare()
+	// pickInsightsShare shows one of the six cards Share offers;
+	// listInsightsShare goes back to them.
+	pickInsightsShare(card int)
+	listInsightsShare()
 	// turnInsightsShare shows the next card (1) or the one before (-1);
 	// showInsightsShare the card of a dot.
 	turnInsightsShare(by int)

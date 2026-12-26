@@ -9,7 +9,7 @@
       {
         "id": "g-chat",
         "name": "Team chat",
-        "summary": "2 个 App",
+        "summary": "Slack、WeChat",
         "enabled": true,
         "selected": true,
         "matches": true
@@ -17,7 +17,7 @@
       {
         "id": "g-code",
         "name": "Code review",
-        "summary": "2 个网站",
+        "summary": "github.com、gitlab.com/acme/*",
         "enabled": true,
         "selected": false,
         "matches": false
@@ -25,7 +25,7 @@
       {
         "id": "g-work",
         "name": "Work browser",
-        "summary": "1 个 App",
+        "summary": "Google Chrome",
         "enabled": false,
         "selected": false,
         "matches": false
@@ -49,30 +49,8 @@
         },
         {
           "id": "rewrite",
-          "label": "改写",
+          "label": "提问",
           "checked": true
-        }
-      ],
-      "variables": [
-        {
-          "name": "USER_MAIN_LANGUAGE",
-          "token": "{{USER_MAIN_LANGUAGE}}",
-          "tooltip": "你的主要语言，来自通用设置。所有功能都用到。"
-        },
-        {
-          "name": "USER_OTHER_LANGUAGES",
-          "token": "{{USER_OTHER_LANGUAGES}}",
-          "tooltip": "你的其他语言，来自通用设置。所有功能都用到。"
-        },
-        {
-          "name": "TARGET_LANGUAGE",
-          "token": "{{TARGET_LANGUAGE}}",
-          "tooltip": "来自翻译页的“目标语言”菜单。只有翻译用到。"
-        },
-        {
-          "name": "APP_NAME",
-          "token": "{{APP_NAME}}",
-          "tooltip": "最前面的 App，在它匹配某个应用增强分组时填入。用于该分组生效的功能。"
         }
       ],
       "apps": [
@@ -96,11 +74,11 @@
       "auto_key": {
         "options": [
           {
-            "label": "无",
+            "label": "不按键",
             "value": ""
           },
           {
-            "label": "Return ↩",
+            "label": "回车",
             "value": "Return"
           },
           {
@@ -125,36 +103,150 @@
           }
         ],
         "value": "Return",
-        "current_label": "Return ↩",
+        "current_label": "回车",
         "custom_label": "自定义…",
         "custom": false,
         "text": "Return"
       },
-      "transcribe_cleanup": "default"
+      "transcribe_cleanup": "default",
+      "title": "Team chat",
+      "where": "Slack、WeChat",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "“This is a team chat: short and casual, no greetings or sign-offs.”"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "回车"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ]
     },
-    "preview": {
-      "app": {
-        "bundle_id": "com.tinyspeck.slackmacgap",
-        "name": "Slack"
+    "editor": {
+      "id": "g-chat",
+      "name": "Team chat",
+      "enabled": true,
+      "prompt": "This is a team chat: short and casual, no greetings or sign-offs.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [
+        {
+          "ref": {
+            "bundle_id": "com.tinyspeck.slackmacgap",
+            "name": "Slack"
+          },
+          "browser": false
+        },
+        {
+          "ref": {
+            "bundle_id": "com.tencent.xinWeChat",
+            "name": "WeChat"
+          },
+          "browser": false
+        }
+      ],
+      "urls": [],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "Return",
+        "current_label": "回车",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": "Return"
       },
-      "app_name": "Slack",
-      "empty": false,
-      "has_bundle_id": true,
-      "front_text": "前台：Slack",
-      "browser": false,
-      "address_status": "none",
-      "matched": true,
-      "match_source": "app",
-      "match_text": "命中“Team chat”，按 App",
-      "can_refresh": true,
-      "add_app": false,
-      "add_site": false
+      "transcribe_cleanup": "default",
+      "title": "Team chat",
+      "where": "Slack、WeChat",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "“This is a team chat: short and casual, no greetings or sign-offs.”"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "回车"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ],
+      "heading": "Team chat",
+      "sub": "使用Slack、WeChat时生效",
+      "prompt_placeholder": "例如：这是团队聊天，简短随意，不要问候语和落款"
     },
     "apps": {
       "group_id": "g-chat",
-      "title": "把 App 加入“Team chat”",
+      "title": "“Team chat”的 App 和网站",
       "loading": false,
-      "error": "辅助进程没有运行，只能用 Bundle ID 添加 App。",
+      "error": "辅助进程没有运行，只能用 Bundle ID 添加 App",
       "rows": null,
       "has_catalog": false,
       "no_matches": false,

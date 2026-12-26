@@ -7,9 +7,13 @@ import struct
 import time
 from array import array
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from gateway import router
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway, ModelClient
 from patching import patch_all
 
@@ -49,6 +53,49 @@ def test_pause_between_requests_keeps_the_connection(
 
     asyncio.run(run())
     assert connections == 1
+
+
+def test_a_proxy_never_gets_what_is_for_this_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a proxy, the speech for a recognizer on this machine went to it."""
+
+    async def run() -> None:
+        def listen(paths: list[str]) -> asyncio.Future[asyncio.Server]:
+            async def answer(
+                reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+            ) -> None:
+                request = await reader.readuntil(b"\r\n\r\n")
+                paths.append(request.split()[1].decode())
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
+                writer.close()
+
+            return asyncio.ensure_future(asyncio.start_server(answer, "127.0.0.1", 0))
+
+        proxied: list[str] = []
+        direct: list[str] = []
+        async with await listen(proxied) as proxy, await listen(direct) as recognizer:
+            port = recognizer.sockets[0].getsockname()[1]
+            address = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
+            monkeypatch.setattr(
+                "urllib.request.getproxies_environment", lambda: {"http": address}
+            )
+            claude = Executor(
+                "", "claude-sonnet-5-5", Tabs([]), AsyncMock(), AsyncMock()
+            ).claude
+            async with ModelClient() as models, claude:
+                for host in ("127.0.0.1", "localhost"):
+                    await models.get(f"http://{host}:{port}/speech")
+                    await claude.get(f"http://{host}:{port}/claude", cast_to=str)
+                await models.get("http://models.example/hosted")
+        assert sorted(direct) == ["/claude", "/claude", "/speech", "/speech"]
+        assert proxied == ["http://models.example/hosted"]
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_reset", [False, True])
@@ -156,6 +203,43 @@ def test_slow_request_is_not_sent_again() -> None:
     with pytest.raises(httpx.ReadTimeout):
         asyncio.run(run())
     assert sent == 1
+
+
+def test_routing_ends_when_the_model_keeps_sending_but_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar said "Understanding your request" for as long as the server sent a space now and then."""
+    monkeypatch.setattr(router, "ROUTE_LIMIT_S", 0.5)
+
+    async def drip(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            while not writer.is_closing():
+                writer.write(b"1\r\n \r\n")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+    async def run() -> None:
+        server = await asyncio.start_server(drip, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with ModelClient() as client:
+                request = router.route_request(
+                    client,
+                    f"http://127.0.0.1:{port}/v1",
+                    "m",
+                    "find a cafe",
+                    [],
+                    "",
+                    "",
+                )
+                await asyncio.wait_for(request, 10)
+        finally:
+            server.close()
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(run())
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -295,8 +296,13 @@ func TestSceneWrite(t *testing.T) {
 				h.speak(id, 3)
 			}
 			end := h.rec.wait(t)
-			// The card switch off: every answer is inserted.
-			if end.State != Done || !end.Inserted || end.Card {
+			// The card switch off: every answer is inserted, but a
+			// translation of a selection, which waits for Replace.
+			if tc.kind == store.KindTranslate && tc.sel != "" {
+				if end.State != Done || end.Inserted || end.Delivery != deliver.ReasonReplace {
+					t.Fatalf("end %+v", end)
+				}
+			} else if end.State != Done || !end.Inserted || end.Card {
 				t.Fatalf("end %+v", end)
 			}
 			sys := h.llmRequest(t)
@@ -306,7 +312,7 @@ func TestSceneWrite(t *testing.T) {
 			h.text.mu.Lock()
 			presses := h.text.presses
 			h.text.mu.Unlock()
-			if len(presses) != 1 || (presses[0] != nil) != tc.press {
+			if end.Inserted && (len(presses) != 1 || (presses[0] != nil) != tc.press) {
 				t.Errorf("presses %+v", presses)
 			}
 		})

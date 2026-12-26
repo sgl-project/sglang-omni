@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Set up Python
         id: python
@@ -39,7 +41,7 @@ jobs:
 
       - name: Install lint and CI test dependencies
         run: >-
-          python -m pip install pre-commit
+          python -m pip install pre-commit ruff==0.15.1
           pytest==9.2.0 pytest-xdist==3.9.0 PyYAML==6.0.5 packaging==26.4 pydantic==2.14.4
           -r scripts/requirements-doc-lint.txt
 
@@ -66,6 +68,26 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           shellcheck --version
           "$RUNNER_TEMP/actionlint" -pyflakes=
+
+      - name: Diff-scoped coding-style lint
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify "HEAD^1^{commit}" >/dev/null 2>&1 && git rev-parse --verify "HEAD^2^{commit}" >/dev/null 2>&1; then
+            BASE_SHA="$(git rev-parse "HEAD^1")"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            BASE_SHA="$MG_BASE_SHA"
+          else
+            BASE_SHA="$PR_BASE_SHA"
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          echo "Diff-scoped lint base=${BASE_SHA} head=$(git rev-parse HEAD)"
+          python -m scripts.check_diff_style --base "$BASE_SHA"
 
       - name: Test CI workflows and scripts
         if: ${{ github.event_name != 'push' }}

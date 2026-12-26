@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -70,7 +70,7 @@
         "busy_text": "",
         "failure_text": "",
         "warning": {
-          "text": "Nothing was heard.",
+          "text": "Didn’t hear anything",
           "more": "",
           "action": "",
           "action_label": ""

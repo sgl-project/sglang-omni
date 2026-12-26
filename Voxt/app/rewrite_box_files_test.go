@@ -51,7 +51,7 @@ func TestRewriteBoxAddMenuKeyboardAndVoiceOver(t *testing.T) {
 	if !a.box.ui.addOpen {
 		t.Fatal("Tab and Enter did not open Add")
 	}
-	for _, label := range []string{"Choose images…", "Choose file…", "Paste clipboard"} {
+	for _, label := range []string{"Choose images", "Choose file", "Paste clipboard"} {
 		if !slices.Contains(tt.AccessLabels(), label) {
 			t.Errorf("menu has no accessible %q control: %q", label, tt.AccessLabels())
 		}

@@ -68,7 +68,7 @@ func TestMeetingDetectedAsksOnce(t *testing.T) {
 	}
 	micUsers(t, a, "com.apple.CoreSpeech", "us.zoom.xos")
 	view := a.ask.view
-	if !view.Visible || view.Title != "Meeting detected" || view.App != "Zoom" || view.StartLabel != "Start recording" || view.Compact || view.MenuOpen {
+	if !view.Visible || view.Title != "Record this meeting?" || view.Detail != "Zoom is using your microphone" || view.MenuOpen {
 		t.Fatalf("Zoom records: the card is %+v", view)
 	}
 	if a.meetingActive() || len(a.toasts) != 0 {
@@ -144,7 +144,7 @@ func TestMeetingDetectedWaits(t *testing.T) {
 	for _, fn := range b.afterSession {
 		fn(was, b.sess)
 	}
-	if !b.ask.view.Visible || b.ask.view.App != "Microsoft Teams" {
+	if !b.ask.view.Visible || b.ask.view.Detail != "Microsoft Teams is using your microphone" {
 		t.Fatalf("after the dictation: %+v", b.ask.view)
 	}
 	b.meetingChanged(meeting.Snapshot{ID: "m2", State: meeting.StateStarting})
@@ -165,7 +165,7 @@ func TestMeetingDetectedInBrowser(t *testing.T) {
 		t.Fatalf("a voice chat in Safari asked: %+v", a.ask.view)
 	}
 	micUsers(t, a, "com.apple.WebKit.GPU", "com.google.Chrome.helper")
-	if !a.ask.view.Visible || a.ask.view.App != "Google Meet" {
+	if !a.ask.view.Visible || a.ask.view.Detail != "Google Meet is using your microphone" {
 		t.Fatalf("Google Meet in Chrome: %+v", a.ask.view)
 	}
 }
@@ -184,10 +184,12 @@ func TestMeetingDetectOff(t *testing.T) {
 		t.Fatalf("reloaded settings lost the choice: %v", err)
 	}
 	fs.mu.Lock()
-	last := fs.calls[len(fs.calls)-1]
+	calls := slices.Clone(fs.calls)
 	fs.mu.Unlock()
+	calls = slices.DeleteFunc(calls, func(call proto.Message) bool { return call.Method != proto.MethodMicWatch }) // the notice's keys are set after
+	last := calls[len(calls)-1]
 	var p proto.MicWatchParams
-	if last.Method != proto.MethodMicWatch || last.DecodeParams(&p) != nil || p.On {
+	if last.DecodeParams(&p) != nil || p.On {
 		t.Fatalf("the watch was not turned off: %s %s", last.Method, last.Params)
 	}
 	micUsers(t, a, "com.microsoft.teams2")
@@ -221,7 +223,7 @@ func TestMeetingDetectReadsTheTabAgain(t *testing.T) {
 	}
 	browserURLs(fs, map[string]string{"com.google.Chrome": "https://meet.google.com/abc-defg-hij"})
 	detectClock(t, a).advance(time.Second)
-	if !a.ask.view.Visible || a.ask.view.App != "Google Meet" {
+	if !a.ask.view.Visible || a.ask.view.Detail != "Google Meet is using your microphone" {
 		t.Fatalf("its meeting tab, read again: %+v", a.ask.view)
 	}
 

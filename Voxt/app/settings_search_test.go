@@ -15,12 +15,12 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 	a.navigate("/settings/general")
 	frames(tt)
 	for _, c := range []struct{ locale, query, want string }{
-		{"en", "Dock", "Show in the Dock"},
-		{"en", "clipboard", "Also copy the result to the clipboard"},
-		{"zh-Hans", "Dock", "在程序坞中显示"},
-		{"zh-Hans", "dock", "在程序坞中显示"},
-		{"zh-Hans", "程序坞", "在程序坞中显示"},
-		{"zh-Hans", "菜单栏", "在菜单栏显示"},
+		{"en", "Dock", "Show Voxt in"},
+		{"en", "Setup", "Setup guide"},
+		{"zh-Hans", "Dock", "Voxt 显示在"},
+		{"zh-Hans", "dock", "Voxt 显示在"},
+		{"zh-Hans", "程序坞", "Voxt 显示在"},
+		{"zh-Hans", "菜单栏", "Voxt 显示在"},
 	} {
 		i18n.SetLocale(c.locale)
 		a.settingsForm.search = c.query
@@ -29,18 +29,39 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		}
 	}
 	a.settingsForm.search = "Dock"
-	if has(tt, "在菜单栏显示") {
+	if has(tt, "登录时打开") {
 		t.Errorf(`zh-Hans "Dock" shows rows that do not match: %q`, tt.Texts())
 	}
 	// A section with nothing that matches says so, and shows nothing else.
 	i18n.SetLocale("en")
-	a.navigate("/settings/storage")
-	if !has(tt, "Nothing in this section matches your search.") || has(tt, "Used by Voxt") {
-		t.Errorf(`storage "Dock": %q`, tt.Texts())
+	a.navigate("/settings/languages")
+	if !has(tt, "Nothing in this section matches your search.") || has(tt, "Voxt’s language") {
+		t.Errorf(`languages "Dock": %q`, tt.Texts())
 	}
 	// The section's name shows it whole.
+	a.navigate("/settings/storage")
 	a.settingsForm.search = "storage"
-	if !has(tt, "Used by Voxt") {
+	if !has(tt, "Space used") {
 		t.Errorf(`storage "storage": %q`, tt.Texts())
+	}
+}
+
+// TestSettingsSearchFindsGroups: Find in settings finds a group by its title,
+// as its count of matches does, and shows the group's rows and no other.
+func TestSettingsSearchFindsGroups(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/appearance")
+	a.settingsForm.search = "侧边栏"
+	frames(tt)
+	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."),
+		i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept.")} {
+		if !has(tt, want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	if has(tt, "这一部分没有匹配的内容") || has(tt, "减弱动态效果") {
+		t.Errorf("shows %q", tt.Texts())
 	}
 }

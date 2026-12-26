@@ -10,8 +10,14 @@ import (
 func guessText(k ovSized) (float32, float32) {
 	width := float32(textWidth(k.text, float64(k.size)))
 	lineHeight := float32(math.Ceil(float64(k.size) * 1.3))
+	if k.liveLines() {
+		lineHeight = k.lineH
+	}
 	if k.wrap <= 0 {
 		return width, lineHeight
+	}
+	if k.long() {
+		return min(width, k.wrap), guessLong(k)
 	}
 	lines := 0
 	for _, paragraph := range strings.Split(k.text, "\n") {

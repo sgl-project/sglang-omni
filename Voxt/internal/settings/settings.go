@@ -34,6 +34,7 @@ type Settings struct {
 	Privacy        Privacy        `json:"privacy"`
 	Audio          Audio          `json:"audio"`
 	Overlay        Overlay        `json:"overlay"`
+	Panel          Panel          `json:"panel"` // panel.go
 	Features       Features       `json:"features"`
 	AppEnhancement AppEnhancement `json:"appEnhancement"`
 	Dictionary     Dictionary     `json:"dictionary"`
@@ -69,6 +70,8 @@ type General struct {
 	// HideDock leaves VoxtNew out of the Dock (Voxt 1.x's "Show in Dock"
 	// off); the menu bar icon is then on, so that VoxtNew can be reached.
 	HideDock bool `json:"hideDock,omitempty"`
+	// KeepOnTop keeps the main window above other apps' windows.
+	KeepOnTop bool `json:"keepOnTop,omitempty"`
 	// CopyResult leaves each finished result on the clipboard: a paste
 	// does not restore what was there, and a result the answer card shows
 	// is copied too (Voxt 1.x's "Also copy result to clipboard").
@@ -90,15 +93,13 @@ type Appearance struct {
 	// Rail shows the sidebar as icons only. Without it the sidebar is
 	// automatic (icons only in a narrow window) unless RailChosen: the
 	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default); ClosedSections the sidebar sections the
-	// user closed.
-	Rail               bool     `json:"rail,omitempty"`
-	RailChosen         bool     `json:"railChosen,omitempty"`
-	SidebarWidth       float64  `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64  `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	ClosedSections     []string `json:"closedSections,omitempty"`
-	// LookingBackClosed folds Home's Looking back to its title row.
-	LookingBackClosed bool `json:"lookingBackClosed,omitempty"`
+	// 100 % (0 = the default).
+	Rail               bool    `json:"rail,omitempty"`
+	RailChosen         bool    `json:"railChosen,omitempty"`
+	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
+	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
+	// HomeHidden are the features Home no longer suggests ("meetings").
+	HomeHidden []string `json:"homeHidden,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
@@ -139,10 +140,8 @@ type Audio struct {
 	DeviceNames map[string]string `json:"deviceNames,omitempty"`
 	// MuteOutput mutes the default output device while recording (after
 	// the start cue, until the recording stops), unmuting only what
-	// VoxtNew muted (internal/outmute, Auralink's, 10-17). Nil until the
-	// user chooses: on (MuteOn), for older documents too, without a
-	// migration (no version wrote it: the P1 placeholder's false was
-	// omitted). Sounds plays a cue when recording starts and another when
+	// Voxt muted. Leave other apps audible unless the user opts in.
+	// Sounds plays a cue when recording starts and another when
 	// it stops. StartSound and StopSound are those cues, as choices of
 	// actnowkit's sounds package: "" the default (one of the ActNow
 	// family's sounds), "none", "system:<name>" for a macOS system sound,
@@ -178,8 +177,8 @@ type Audio struct {
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's
-// choice, else on.
-func (a Audio) MuteOn() bool { return a.MuteOutput == nil || *a.MuteOutput }
+// choice, else off.
+func (a Audio) MuteOn() bool { return a.MuteOutput != nil && *a.MuteOutput }
 
 // Clean tunes the sound processing of what a speech model gets of a
 // recording (internal/dsp, pure DSP, no model): a high-pass filter (80
@@ -276,12 +275,12 @@ type Overlay struct {
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
-// over the blurred material behind it, its corners round (version 3,
-// near Voxt's 82 % and 24; version 2's were 0.72 and 16, version 1's 1
-// and 16).
+// over the blurred material behind it (version 3, near Voxt's 82 %;
+// version 2's was 0.72, version 1's 1), its corners the design's
+// radius.card (24 before).
 const (
 	DefaultOpacity = 0.8
-	DefaultRadius  = 24
+	DefaultRadius  = 16
 )
 
 // Hotkey is one binding of a feature: the keys ("RightOption",
@@ -323,30 +322,7 @@ type Dictionary struct {
 	// 30 s and proposes a term when the user corrects a word of it
 	// (internal/learn). On for a fresh install; a document older than
 	// version 7 left it out when off, so it stays off there (Migrate).
-	Learn   bool `json:"learn"`
-	AutoAdd bool `json:"autoAdd,omitempty"`
-}
-
-// Setup: the first-run guide.
-type Setup struct {
-	Done bool `json:"done,omitempty"`
-	// Tried is the legacy flag for Home's removed Try area. Keep loading
-	// old settings without changing their meaning.
-	Tried bool `json:"tried,omitempty"`
-	// RewriteBoxOpens counts successful input-box opens, capped at three;
-	// RewriteBoxTipDismissed independently hides the guidance for good.
-	RewriteBoxOpens        int  `json:"rewriteBoxOpens,omitempty"`
-	RewriteBoxTipDismissed bool `json:"rewriteBoxTipDismissed,omitempty"`
-	// SessionSwitchTotal counts every session switch and SessionReturns
-	// those that came back to a session holding a card: how often people
-	// go back and forth (#4005). They stay on this Mac.
-	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
-	SessionReturns     int `json:"sessionReturns,omitempty"`
-	// SystemAudio is what Voxt last found of macOS's System Audio
-	// Recording, which no call reads: "" before it asked, "granted" or
-	// "denied" as the helper's self-test heard, "asked" when the test could
-	// not tell (Settings → Permissions).
-	SystemAudio string `json:"systemAudio,omitempty"`
+	Learn bool `json:"learn"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an
@@ -410,7 +386,7 @@ func Defaults() Settings {
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
-			TaskAsk:        true,
+			TasksOn: true, TaskAsk: true,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
@@ -422,6 +398,7 @@ func Defaults() Settings {
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
+		Setup:          Setup{PicksHoldOnce: true},
 	}
 }
 
@@ -442,8 +419,10 @@ func Migrate(data []byte) (Settings, error) {
 		// 1's default); version 3: 0.8 (version 2's was 0.72).
 		s.Overlay.Opacity = DefaultOpacity
 	}
-	if s.Version < 3 && s.Overlay.Radius == 16 {
-		s.Overlay.Radius = DefaultRadius // version 3: rounder, as Voxt's
+	if s.Overlay.Radius == 24 {
+		// The default of versions 3 to 8, written into every document and on
+		// no settings page. Not a new version: an older Voxt refuses those.
+		s.Overlay.Radius = DefaultRadius
 	}
 	if s.Version < 4 {
 		migrateShortcuts(&s.Features)
@@ -451,7 +430,9 @@ func Migrate(data []byte) (Settings, error) {
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
+	migratePanelPlace(&s)
 	migrateReturnFinishes(data, &s.Features)
+	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)
 	if s.Version < 6 {

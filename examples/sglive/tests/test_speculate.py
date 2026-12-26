@@ -121,7 +121,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         # (executor, client, whether the route had returned) for every screenshot model request.
         self.calls: list[tuple[Executor, object, bool]] = []
 
-    async def route_request(self, *args: object) -> dict:
+    async def route_request(self, *args: object, **options: object) -> dict:
         self.routing.set()
         await self.route_gate.wait()
         self.route_returned = True

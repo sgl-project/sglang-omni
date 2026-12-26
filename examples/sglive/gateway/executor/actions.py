@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
-from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
+from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
@@ -339,7 +339,10 @@ def parse_action(line: str) -> dict:
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
     r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (if212): in Traditional Chinese, where Taiwan and Hong Kong have their own words for some of these: 傳送, 送出, 轉帳, 解除安裝, 結束應用, and 張貼 below.
+    r"|發送|傳送|送出|刪除|購買|下單|轉賬|轉帳|卸載|解除安裝|關機|退出應用|結束應用"
     # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:立即|確認)?\s*(?:發\s*(?:布|佈|帖|表)|張貼)\s*(?:文章|評論|留言|動態)?\s*(?:按鈕)?\W*$"
     r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )
@@ -356,6 +359,26 @@ def split_shortcut(combo: str) -> tuple[list[str], str]:
     else:
         *modifiers, key = [part.strip().lower() for part in combo.split("+")]
         return modifiers, "+" if key == "plus" else key
+
+
+def shortcut_tokens(shortcut: str) -> list[str]:
+    """Split a key or shortcut into lowercase tokens matching browser and desktop dispatch."""
+    normalized = "+".join(shortcut_key_names(shortcut))
+    tokens: list[str] = []
+    current = ""
+    for character in normalized:
+        if character == "+" and current:
+            tokens.append(current)
+            current = ""
+        else:
+            current += character
+    tokens.append(current)
+    return [
+        "+" if token.lower() == "plus" else token.lower() for token in tokens if token
+    ]
+
+
+ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
 
 
 def is_line_delete_key(combo: str) -> bool:
@@ -375,8 +398,11 @@ def is_backspace(combo: str) -> bool:
 
 def is_risky_key(combo: str) -> bool:
     """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    modifiers, key = split_shortcut(combo)
-    tokens = [*modifiers, key]
+    tokens = shortcut_tokens(combo)
+    if not tokens:
+        return False
+    else:
+        modifiers = tokens[:-1]
     token_set = set(tokens)
     modifier_set = set(modifiers)
     has_command = bool(modifier_set & {"cmd", "command", "meta"})
@@ -387,7 +413,7 @@ def is_risky_key(combo: str) -> bool:
     has_option = bool(modifier_set & {"option", "alt"})
     if any("delete" in token for token in tokens):
         return True
-    elif modifiers and bool(token_set & {"enter", "return", "numpadenter"}):
+    elif modifiers and bool(token_set & ENTER_KEYS):
         return True
     elif "alt" in modifier_set and "f4" in token_set:
         return True
@@ -418,7 +444,7 @@ LEAVES = re.compile(
     re.IGNORECASE,
 )
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
-ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| |\n|\r", re.IGNORECASE)
 
 
 def is_checkout(url: str) -> bool:
@@ -443,22 +469,28 @@ def is_checkout(url: str) -> bool:
     )
 
 
-def presses_focused(action: dict) -> bool:
-    if action["action"] == "hold":
+def presses_focused(action: dict[str, object]) -> bool:
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
         return any(
-            ACTIVATE_KEY.fullmatch(part.strip() or " ")
-            for part in action["key"].split("+")
+            ACTIVATE_KEY.fullmatch(token)
+            for token in shortcut_tokens(str(action.get("key", "")))
         )
-    return action["action"] == "enter" or bool(
-        action["action"] in ("key", "press_key")
-        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
-    )
+    else:
+        return False
 
 
-def presses_enter(action: dict) -> bool:
+def presses_enter(action: dict[str, object]) -> bool:
     """Whether an action that presses the focused control does so with Enter, which a text field also takes."""
-    key = str(action.get("key", "enter")).lower()
-    return presses_focused(action) and ("enter" in key or "return" in key)
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
+        return any(
+            token in ENTER_KEYS for token in shortcut_tokens(str(action.get("key", "")))
+        )
+    else:
+        return False
 
 
 # Actions that land on a point of the screenshot they were planned on.
