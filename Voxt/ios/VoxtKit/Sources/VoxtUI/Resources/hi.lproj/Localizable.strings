@@ -1196,3 +1196,13 @@
 "Paste ClickUp list link or ID" = "ClickUp सूची लिंक या ID पेस्ट करें";
 "Paste monday.com board link or ID" = "monday.com बोर्ड लिंक या ID पेस्ट करें";
 "Paste HubSpot record link or type:id" = "HubSpot लिंक या type:id पेस्ट करें";
+"Not configured" = "कॉन्फ़िगर नहीं";
+"In-keyboard" = "कीबोर्ड में";
+"Streaming" = "स्ट्रीमिंग";
+"Re-clean" = "पुनः सुधारें";
+"Choose speech model" = "स्पीच मॉडल चुनें";
+"Choose language model" = "भाषा मॉडल चुनें";
+"No speech model is selected yet." = "अभी कोई स्पीच मॉडल चुना नहीं गया है।";
+"No language model is selected yet." = "अभी कोई भाषा मॉडल चुना नहीं गया है।";
+"No speech or language model is selected yet." = "अभी कोई स्पीच या भाषा मॉडल चुना नहीं गया है।";
+"Choose a model below if you want to switch." = "बदलने के लिए नीचे से मॉडल चुनें।";

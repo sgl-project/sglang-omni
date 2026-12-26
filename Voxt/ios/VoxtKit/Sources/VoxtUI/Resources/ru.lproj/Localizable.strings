@@ -1196,3 +1196,13 @@
 "Paste ClickUp list link or ID" = "Вставьте ссылку или ID списка ClickUp";
 "Paste monday.com board link or ID" = "Вставьте ссылку или ID доски monday.com";
 "Paste HubSpot record link or type:id" = "Вставьте ссылку HubSpot или type:id";
+"Not configured" = "Не настроено";
+"In-keyboard" = "В клавиатуре";
+"Streaming" = "Потоковый";
+"Re-clean" = "Повторная обработка";
+"Choose speech model" = "Выбрать модель речи";
+"Choose language model" = "Выбрать языковую модель";
+"No speech model is selected yet." = "Модель речи еще не выбрана.";
+"No language model is selected yet." = "Языковая модель еще не выбрана.";
+"No speech or language model is selected yet." = "Модели речи и языка еще не выбраны.";
+"Choose a model below if you want to switch." = "Чтобы переключиться, выберите модель ниже.";

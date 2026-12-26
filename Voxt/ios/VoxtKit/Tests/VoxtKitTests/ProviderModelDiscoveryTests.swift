@@ -246,6 +246,18 @@ import Testing
         #expect(!VoxtErrorDisplay.message(for: "asr openai: server (status 500): internal").contains("asr openai:"))
         #expect(!VoxtErrorDisplay.message(for: "asr mistral: config (status 404): model not found").contains("asr mistral:"))
         #expect(ProviderModelDiscovery.isModelNotFoundError(CoreError(code: CoreError.speech, message: "asr mistral: config (status 404): not found")))
+
+        let asrAddrMsg = VoxtErrorDisplay.message(for: CoreError(code: CoreError.config, message: "asr custom: config: API address is required"))
+        #expect(asrAddrMsg == L("Enter a valid speech service address in Settings → Speech models."))
+        #expect(!asrAddrMsg.contains("Language models") && !asrAddrMsg.contains("语言模型"))
+
+        let asrModelMsg = VoxtErrorDisplay.message(for: CoreError(code: CoreError.config, message: "asr custom: config: model is required"))
+        #expect(asrModelMsg.contains("Speech models") || asrModelMsg.contains("语音识别模型"))
+        #expect(!asrModelMsg.contains("Language models") && !asrModelMsg.contains("语言模型"))
+
+        let sessionAsrAddr = SessionProblem.config("asr custom: config: API address is required").message
+        #expect(sessionAsrAddr == L("Enter a valid speech service address in Settings → Speech models."))
+        #expect(!sessionAsrAddr.contains("Language models") && !sessionAsrAddr.contains("语言模型"))
     }
 
     @MainActor

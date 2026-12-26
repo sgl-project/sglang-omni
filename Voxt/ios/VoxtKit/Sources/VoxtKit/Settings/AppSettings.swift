@@ -249,6 +249,12 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         self.unknownFields = unknownFields
     }
 
+    public var effectiveSpeechEndpoint: String {
+        let sp = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sp.isEmpty { return sp }
+        return providerID == "custom" ? llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, providerID, label, llmBaseURL, speechEndpoint, appID, email, accountUID
         case supportsSpeech, supportsLanguage, capabilities, credentialRef
@@ -782,22 +788,24 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
         if let decodedLLMs {
             self.savedLanguageModels = decodedLLMs
-            self.activeLanguageModelID = (decodedActiveLLM?.isEmpty == false ? decodedActiveLLM! : nil)
-                ?? (self.languageModel.preset.isEmpty ? "openai" : self.languageModel.preset)
+            self.activeLanguageModelID = decodedActiveLLM ?? self.languageModel.preset
         } else {
             self.savedLanguageModels = []
-            self.activeLanguageModelID = self.languageModel.preset.isEmpty ? "openai" : self.languageModel.preset
-            self.backfillSavedLanguageModelFromLegacy()
+            self.activeLanguageModelID = self.languageModel.preset
+            if !self.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.backfillSavedLanguageModelFromLegacy()
+            }
         }
 
         if let decodedSpeech {
             self.savedSpeechServices = decodedSpeech
-            self.activeSpeechServiceID = (decodedActiveSpeech?.isEmpty == false ? decodedActiveSpeech! : nil)
-                ?? (self.speech.preset.isEmpty ? "openai" : self.speech.preset)
+            self.activeSpeechServiceID = decodedActiveSpeech ?? self.speech.preset
         } else {
             self.savedSpeechServices = []
-            self.activeSpeechServiceID = self.speech.preset.isEmpty ? "openai" : self.speech.preset
-            self.backfillSavedSpeechServiceFromLegacy()
+            self.activeSpeechServiceID = self.speech.preset
+            if !self.speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.backfillSavedSpeechServiceFromLegacy()
+            }
         }
     }
 }
@@ -834,13 +842,12 @@ public extension AppSettings {
 
     /// Currently active remote speech profile (reflecting live `speech` fields plus preserved metadata).
     var activeSpeechProfile: SavedProviderProfile {
-        let id = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (activeSpeechServiceID.isEmpty ? "openai" : activeSpeechServiceID)
-            : speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = trimmed.isEmpty ? activeSpeechServiceID.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
         let existing = savedSpeechServices.first(where: { $0.id == id })
         return SavedProviderProfile(
             id: id,
-            preset: existing?.preset ?? SavedProviderProfile.canonicalPreset(for: id),
+            preset: existing?.preset ?? (id.isEmpty ? "" : SavedProviderProfile.canonicalPreset(for: id)),
             label: existing?.label ?? "",
             endpoint: speech.endpoint,
             model: speech.model,
@@ -851,13 +858,12 @@ public extension AppSettings {
 
     /// Currently active language model profile (reflecting live `languageModel` fields plus preserved metadata).
     var activeLanguageModelProfile: SavedProviderProfile {
-        let id = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (activeLanguageModelID.isEmpty ? "openai" : activeLanguageModelID)
-            : languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = trimmed.isEmpty ? activeLanguageModelID.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
         let existing = savedLanguageModels.first(where: { $0.id == id })
         return SavedProviderProfile(
             id: id,
-            preset: existing?.preset ?? SavedProviderProfile.canonicalPreset(for: id),
+            preset: existing?.preset ?? (id.isEmpty ? "" : SavedProviderProfile.canonicalPreset(for: id)),
             label: existing?.label ?? "",
             endpoint: languageModel.baseURL,
             model: languageModel.model,
@@ -955,8 +961,8 @@ public extension AppSettings {
         return profile
     }
 
-    /// Removes a saved speech profile by `id`. If it was active, falls back to another saved profile
-    /// (or default `"openai"` when none remain).
+    /// Removes a saved speech profile by `id`. If it was active, clears active selection
+    /// so callers explicitly prompt the user to choose a replacement (no silent fallback).
     @discardableResult
     mutating func removeSavedSpeechService(id: String) -> Bool {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -966,15 +972,11 @@ public extension AppSettings {
         let wasActive = (activeSpeechServiceID == normalizedID || speech.preset == normalizedID)
         savedSpeechServices.remove(at: idx)
         if wasActive {
-            if let fallback = savedSpeechServices.first {
-                applyActiveSpeechProfile(fallback)
-            } else {
-                activeSpeechServiceID = "openai"
-                speech.preset = "openai"
-                speech.endpoint = ""
-                speech.model = ""
-                speech.appID = ""
-            }
+            activeSpeechServiceID = ""
+            speech.preset = ""
+            speech.endpoint = ""
+            speech.model = ""
+            speech.appID = ""
         }
         return true
     }
@@ -1066,8 +1068,8 @@ public extension AppSettings {
         return profile
     }
 
-    /// Removes a saved language model profile by `id`. If it was active, falls back to another saved profile
-    /// (or default `"openai"` when none remain).
+    /// Removes a saved language model profile by `id`. If it was active, clears active selection
+    /// so callers explicitly prompt the user to choose a replacement (no silent fallback).
     @discardableResult
     mutating func removeSavedLanguageModel(id: String) -> Bool {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1077,12 +1079,8 @@ public extension AppSettings {
         let wasActive = (activeLanguageModelID == normalizedID || languageModel.preset == normalizedID)
         savedLanguageModels.remove(at: idx)
         if wasActive {
-            if let fallback = savedLanguageModels.first {
-                applyActiveLanguageModelProfile(fallback)
-            } else {
-                activeLanguageModelID = "openai"
-                languageModel = LanguageModel(preset: "openai")
-            }
+            activeLanguageModelID = ""
+            languageModel = LanguageModel(preset: "")
         }
         return true
     }
@@ -1276,12 +1274,15 @@ public extension AppSettings {
 internal extension AppSettings {
     mutating func backfillSavedLanguageModelFromLegacy() {
         let id = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedID = id.isEmpty ? "openai" : id
-        activeLanguageModelID = resolvedID
+        guard !id.isEmpty else {
+            activeLanguageModelID = ""
+            return
+        }
+        activeLanguageModelID = id
         if savedLanguageModels.isEmpty {
             savedLanguageModels = [
                 SavedProviderProfile(
-                    id: resolvedID,
+                    id: id,
                     endpoint: languageModel.baseURL,
                     model: languageModel.model
                 )
@@ -1291,12 +1292,15 @@ internal extension AppSettings {
 
     mutating func backfillSavedSpeechServiceFromLegacy() {
         let id = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedID = id.isEmpty ? "openai" : id
-        activeSpeechServiceID = resolvedID
+        guard !id.isEmpty else {
+            activeSpeechServiceID = ""
+            return
+        }
+        activeSpeechServiceID = id
         if savedSpeechServices.isEmpty {
             savedSpeechServices = [
                 SavedProviderProfile(
-                    id: resolvedID,
+                    id: id,
                     endpoint: speech.endpoint,
                     model: speech.model,
                     appID: speech.appID

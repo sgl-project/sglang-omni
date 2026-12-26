@@ -176,6 +176,22 @@ public final class AppModel: ObservableObject {
                 || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled {
                 syncExperimentalKeyboardMicConfig()
             }
+            if settings.providerAccounts != oldValue.providerAccounts
+                || settings.savedSpeechServices != oldValue.savedSpeechServices
+                || settings.savedLanguageModels != oldValue.savedLanguageModels
+                || settings.speech != oldValue.speech
+                || settings.languageModel != oldValue.languageModel
+                || settings.activeSpeechServiceID != oldValue.activeSpeechServiceID
+                || settings.activeLanguageModelID != oldValue.activeLanguageModelID
+                || settings.transcribe.cleanup != oldValue.transcribe.cleanup
+                || settings.recentSpeechModels != oldValue.recentSpeechModels
+                || settings.recentLanguageModels != oldValue.recentLanguageModels
+                || settings.pinnedSpeechModels != oldValue.pinnedSpeechModels
+                || settings.pinnedLanguageModels != oldValue.pinnedLanguageModels
+                || settings.speechLongOverride != oldValue.speechLongOverride
+                || settings.summaryLLMOverride != oldValue.summaryLLMOverride {
+                syncProviderStore()
+            }
             settingsDirty = true
             scheduleSave()
         }
@@ -236,6 +252,26 @@ public final class AppModel: ObservableObject {
     @Published public var choosingLibrary = false
     /// Result or error message shown after opening/importing a `.voxtlibrary` file.
     @Published public var libraryMessage: String?
+
+    public enum ModelReselectionTarget: String, Identifiable, Sendable {
+        case speech
+        case language
+        public var id: String { rawValue }
+    }
+
+    /// Fine-grained iOS 17+ `@Observable` unidirectional store for providers, models, and picker shortcuts.
+    public let providerStore = ProviderModelStore()
+    var isSyncingProviderStore = false
+
+    /// Prompts the user to explicitly pick a replacement model instead of silently falling back.
+    public var pendingModelReselection: ModelReselectionTarget? {
+        get { providerStore.pendingReselection }
+        set {
+            guard providerStore.pendingReselection != newValue else { return }
+            providerStore.send(.requestReselection(newValue))
+            objectWillChange.send()
+        }
+    }
     /// Live state for a background history batch operation (combine, re-transcribe, re-process).
     public struct HistoryBatchJobState: Identifiable, Equatable, Sendable {
         public enum Kind: String, Equatable, Sendable {
@@ -742,6 +778,7 @@ public final class AppModel: ObservableObject {
         ingestPendingLearnedTerms()
         ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
+        syncProviderStore()
         syncExperimentalKeyboardMicConfig()
         applyManagedConfigurationIfPresent()
         managedDefaultsObserver = NotificationCenter.default.addObserver(
@@ -1568,6 +1605,7 @@ public final class AppModel: ObservableObject {
         pendingSave = nil
         settingsDirty = false
         syncKnownDictionaryTerms()
+        syncProviderStore()
         syncExperimentalKeyboardMicConfig()
         _ = try? settingsStore.save(settings) // kept in memory when the disk refuses; saved again on the next change
         guard !isApplyingCloudUpdate else { return }
@@ -3747,13 +3785,24 @@ public final class AppModel: ObservableObject {
             }
             TelemetryAnalytics.recordPendingKeyboardRun(entry.item)
             let entryMetrics: HistoryPerformanceMetrics? = entry.item.totalMs.map { totalMs in
-                HistoryPerformanceMetrics(
+                let speechLabel: String = {
+                    if let model = entry.item.speechModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                        return model
+                    }
+                    return entry.item.speechProvider ?? ""
+                }()
+                let llmModel: String? = {
+                    let trimmed = entry.item.llmModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return trimmed.isEmpty ? nil : trimmed
+                }()
+                return HistoryPerformanceMetrics(
                     totalMs: totalMs,
                     dspMs: entry.item.dspMs,
                     asrMs: entry.item.asrMs,
                     llmMs: entry.item.llmMs,
-                    speechEngine: entry.item.speechProvider ?? "",
+                    speechEngine: speechLabel,
                     llmProvider: entry.item.llmProvider ?? "",
+                    llmModel: llmModel,
                     path: "keyboard_direct"
                 )
             }
@@ -3829,7 +3878,7 @@ public final class AppModel: ObservableObject {
     /// True when the active remote speech service supports standalone in-keyboard recording
     /// (independent of whether the user has turned the experimental toggle on yet).
     public var canSupportInKeyboardMic: Bool {
-        guard settings.speech.engine == .remote else { return false }
+        guard settings.speech.engine == .remote, isActiveSpeechModelConfigured else { return false }
         let sp = speechPreset
         let resolvedEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
@@ -4015,12 +4064,17 @@ public final class AppModel: ObservableObject {
         guard let channel else { return }
         let sp = speechPreset
         let lp = preset
-        let resolvedSpeechEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
-            : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedSpeechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "gpt-4o-mini-transcribe" : ""))
-            : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechConfigured = isActiveSpeechModelConfigured
+        let resolvedSpeechEndpoint: String = speechConfigured
+            ? (settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
+                : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
+        let resolvedSpeechModel: String = speechConfigured
+            ? (settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "gpt-4o-mini-transcribe" : ""))
+                : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
         let resolvedLLMBase = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (lp?.baseURL ?? (settings.languageModel.preset == "openai" ? "https://api.openai.com/v1" : ""))
             : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4038,7 +4092,7 @@ public final class AppModel: ObservableObject {
         let existing = channel.experimentalMicConfig()
 
         let cfg = ExperimentalKeyboardMicConfig(
-            enabled: settings.developer.experimentalInKeyboardMic,
+            enabled: settings.developer.experimentalInKeyboardMic && speechConfigured,
             speechEngine: settings.speech.engine.rawValue,
             speechPreset: settings.speech.preset,
             speechEndpoint: resolvedSpeechEndpoint,
@@ -4138,17 +4192,20 @@ public final class AppModel: ObservableObject {
 
     /// Short display label for the currently selected language model service.
     var llmDisplayName: String {
+        let raw = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || (settings.transcribe.cleanup && !settings.speech.localCleanup && !isActiveLanguageModelConfigured) {
+            return L("Not configured")
+        }
         let activeLabel = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if !activeLabel.isEmpty { return activeLabel }
         if let name = preset?.name, !name.isEmpty {
-            if SavedProviderProfile.isCustomID(settings.languageModel.preset) && settings.languageModel.preset != "custom" {
-                let suffix = settings.languageModel.preset.replacingOccurrences(of: "custom-", with: "")
+            if SavedProviderProfile.isCustomID(raw) && raw != "custom" {
+                let suffix = raw.replacingOccurrences(of: "custom-", with: "")
                 return "\(name) #\(suffix)"
             }
             return name
         }
-        let raw = settings.languageModel.preset
-        return raw.isEmpty ? "OpenAI" : raw.prefix(1).uppercased() + raw.dropFirst()
+        return raw.prefix(1).uppercased() + raw.dropFirst()
     }
 
     /// True when the active language model either needs no key or has one saved in Keychain.
@@ -4186,6 +4243,9 @@ public final class AppModel: ObservableObject {
         case .local:
             return settings.speech.localRecognition.name
         case .remote:
+            if !isActiveSpeechModelConfigured {
+                return L("Not configured")
+            }
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }
             if let name = speechPreset?.name, !name.isEmpty {
@@ -4265,6 +4325,7 @@ public final class AppModel: ObservableObject {
     func saveKey(_ key: String, for account: String) -> OSStatus? {
         do {
             try keys.setKey(key, for: account)
+            syncProviderStore()
             return nil
         } catch {
             return (error as? KeychainError)?.status ?? errSecParam
@@ -4473,6 +4534,7 @@ public final class AppModel: ObservableObject {
         }
         saveNow()
         syncKnownDictionaryTerms()
+        syncProviderStore()
         syncExperimentalKeyboardMicConfig()
         applyManagedConfigurationIfPresent()
         objectWillChange.send()

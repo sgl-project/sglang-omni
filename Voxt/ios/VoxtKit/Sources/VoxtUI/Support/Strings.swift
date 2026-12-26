@@ -82,8 +82,13 @@ extension SessionProblem {
         case .speech(let detail): return L("Speech recognition failed: %@", detail)
         case .languageModel(let detail): return L("The language model failed: %@", detail)
         case .config(let detail):
-            if detail.lowercased().contains("llm.") {
+            let lower = detail.lowercased()
+            if lower.contains("llm.") {
                 return VoxtErrorDisplay.message(for: detail)
+            }
+            if lower.hasPrefix("asr ") {
+                let mapped = VoxtErrorDisplay.message(for: detail)
+                return mapped == detail ? L("Check Settings → Speech models: %@", detail) : mapped
             }
             return L("Check Settings → Language models: %@", detail)
         case .speechConfig(let detail): return L("Check Settings → Speech models: %@", detail)
@@ -186,8 +191,13 @@ public enum VoxtErrorDisplay {
                     return L("Choose a service in Settings → Language models.")
                 default:
                     let detail = coreError.message.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if detail.lowercased().contains("llm.") {
+                    let lower = detail.lowercased()
+                    if lower.contains("llm.") {
                         return message(for: detail)
+                    }
+                    if lower.hasPrefix("asr ") {
+                        let mapped = message(for: detail)
+                        return mapped == detail ? L("Check Settings → Speech models: %@", detail) : mapped
                     }
                     return detail.isEmpty ? L("Check Settings → Language models.") : L("Check Settings → Language models: %@", detail)
                 }
@@ -303,8 +313,16 @@ public enum VoxtErrorDisplay {
             if after.hasPrefix("server") {
                 return L("The model service returned a server error. Try again shortly.")
             }
-            if after.hasPrefix("config"), after.contains("(status 404)") || after.contains("model") {
-                return L("This model is not available for your account. Choose another model in Settings → Providers.")
+            if after.hasPrefix("config") {
+                if after.contains("api address is required") {
+                    return L("Enter a valid speech service address in Settings → Speech models.")
+                }
+                if after.contains("model is required") {
+                    return L("Check Settings → Speech models: %@", raw)
+                }
+                if after.contains("(status 404)") || after.contains("model") {
+                    return L("This model is not available for your account. Choose another model in Settings → Providers.")
+                }
             }
         }
         if lower.contains("recording interrupted") && lower.contains("retry") {

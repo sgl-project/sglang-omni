@@ -315,4 +315,103 @@ struct UniversalLLMExecutorTests {
         #expect(seenPairs[1].0 == "Bearer at_personal" && seenPairs[1].1 == "acct_personal")
         #expect(seenPairs[2].0 == "Bearer at_work" && seenPairs[2].1 == "acct_work")
     }
+
+    @Test func defaultReasoningEffortMatchesModelFamily() {
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4-mini") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4-nano") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.1") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "openai/gpt-5.4-mini") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-mini") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-nano") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o1") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o3-mini") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o4-mini") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-pro") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-pro") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-codex") == nil)
+    }
+
+    @Test func reasoningEffort400RetriesOnceWithoutReasoningEffortAndSucceeds() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "chat_completions",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            maxTokensField: "max_completion_tokens"
+        )
+        var capturedBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            capturedBodies.append(body)
+            if capturedBodies.count == 1 {
+                let errJSON = #"{"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning_effort"}}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(errJSON.utf8))
+            }
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>Recovered cleanly</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+
+        let output = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(output == "<output>Recovered cleanly</output>")
+        #expect(capturedBodies.count == 2)
+        #expect(capturedBodies[0]["reasoning_effort"] as? String == "none")
+        #expect(capturedBodies[1]["reasoning_effort"] == nil)
+    }
+
+    @Test func httpErrorExtractsFullCleanMessageFromPrettyPrintedJSON() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "demo-chat",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        let fullMessage = "Unsupported value: 'reasoning_effort' does not support 'minimal' with this model. Please use 'none', 'low', 'medium', 'high', or omit the parameter entirely when calling this endpoint."
+        let prettyJSON = """
+        {
+          "error": {
+            "message": "\(fullMessage)",
+            "type": "invalid_request_error",
+            "param": "reasoning_effort",
+            "code": "unsupported_value"
+          }
+        }
+        """
+        MockLLMURLProtocol.handler = { req in
+            return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(prettyJSON.utf8))
+        }
+
+        do {
+            _ = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+            Issue.record("Expected HTTP 400 error")
+        } catch let err as UniversalLLMError {
+            let text = err.localizedDescription
+            #expect(text.contains(fullMessage))
+            #expect(!text.contains("{\n"))
+            #expect(!text.contains("\"error\""))
+        }
+    }
+
+    @Test func extractHTTPErrorDetailParsesOpenAI401Cleanly() {
+        let raw = """
+        {
+          "error": {
+            "message": "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).",
+            "type": "invalid_request_error",
+            "param": null,
+            "code": null
+          }
+        }
+        """
+        let clean = UniversalLLMExecutor.extractHTTPErrorDetail(from: raw)
+        #expect(clean == "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).")
+    }
 }

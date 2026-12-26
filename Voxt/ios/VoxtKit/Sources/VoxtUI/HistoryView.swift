@@ -1991,6 +1991,18 @@ private struct HistoryPerformanceCard: View {
         return hasSpeech || resolvedLLMName != nil || !extraChips.isEmpty
     }
 
+    private static func localizedPathLabel(_ raw: String) -> String {
+        switch raw {
+        case "keyboard_direct": return L("In-keyboard")
+        case "stream": return L("Streaming")
+        case "batch": return L("Standard")
+        case "rerun", "retry": return L("Retry")
+        case "llm_rerun": return L("Re-clean")
+        case "use_raw": return L("Raw")
+        default: return raw
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -2005,8 +2017,8 @@ private struct HistoryPerformanceCard: View {
                 }
                 Spacer(minLength: 8)
                 if let path = metrics.path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-                    Text(verbatim: path)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    Text(Self.localizedPathLabel(path))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3)

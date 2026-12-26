@@ -198,5 +198,15 @@ struct UIContractEvalTests {
         #expect(!cardSlice.contains("Color.teal"))
         #expect(!cardSlice.contains("Color.orange"))
         #expect(!cardSlice.contains("Color.amber"))
+        #expect(!cardSlice.contains("Text(verbatim: path)"))
+        #expect(cardSlice.contains("localizedPathLabel("))
+        #expect(cardSlice.contains("stageRow(label: \"DSP\", ms: metrics.dspMs, emptyText: L(\"Off\"))"))
+
+        let statusBarURL = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtDesign/Components/VoxtStatusBar.swift")
+        let statusBar = try String(contentsOf: statusBarURL, encoding: .utf8)
+        let noticeStart = try #require(statusBar.range(of: "private var messageText: some View"))
+        let noticeSlice = statusBar[noticeStart.lowerBound..<statusBar.index(noticeStart.lowerBound, offsetBy: min(500, statusBar.distance(from: noticeStart.lowerBound, to: statusBar.endIndex)))]
+        #expect(noticeSlice.contains(".lineLimit(nil)"))
+        #expect(noticeSlice.contains(".textSelection(.enabled)"))
     }
 }

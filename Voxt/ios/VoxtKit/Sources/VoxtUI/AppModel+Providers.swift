@@ -107,6 +107,45 @@ extension AppModel {
         configuredProviderAccounts.filter { $0.providerID == "codex" }
     }
 
+    /// True when the active speech engine is usable (local engines always pass; remote requires a configured account or key).
+    public var isActiveSpeechModelConfigured: Bool {
+        guard settings.speech.engine == .remote else { return true }
+        let activeSlot = settings.speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeSlot.isEmpty else { return false }
+        if configuredSpeechAccounts.contains(where: { speechSlotID(for: $0) == activeSlot }) {
+            return true
+        }
+        let key = keys.key(KeyAccount.speech(activeSlot))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !key.isEmpty
+    }
+
+    /// True when cleanup is off, local cleanup is active, or the active remote language slot has a configured account or key.
+    public var isActiveLanguageModelConfigured: Bool {
+        guard settings.transcribe.cleanup, !settings.speech.localCleanup else { return true }
+        let activeSlot = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeSlot.isEmpty else { return false }
+        if configuredLanguageAccounts.contains(where: { llmSlotID(for: $0) == activeSlot }) {
+            return true
+        }
+        let key = keys.key(KeyAccount.languageModel(activeSlot))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !key.isEmpty
+    }
+
+    /// Single source of truth for whether a model ID is a speech candidate for `account`.
+    /// Speech-only custom providers accept explicit model IDs even without English ASR keywords.
+    private static func isSpeechModelCandidate(
+        _ modelID: String,
+        for account: ProviderAccount,
+        canonical: String
+    ) -> Bool {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if canonical == "custom" && !account.supportsLanguage {
+            return true
+        }
+        return ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+    }
+
     /// Configured accounts ready for remote Speech recognition.
     public var configuredSpeechAccounts: [ProviderAccount] {
         configuredProviderAccounts.filter { account in
@@ -322,10 +361,8 @@ extension AppModel {
             let existing = settings.savedSpeechServices.first(where: { $0.id == speechSlot })
             let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
             let defaultModel = speechPresets.first(where: { $0.id == canonical })?.defaultModel ?? ""
-            let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom"
-                ? updated.llmBaseURL
-                : updated.speechEndpoint
-            let hasEnabledSpeech = updated.enabledModels.contains(where: { ProviderModelDiscovery.isSupportedSpeechModel($0, forProvider: canonical) })
+            let effectiveEP = updated.effectiveSpeechEndpoint
+            let hasEnabledSpeech = updated.enabledModels.contains(where: { Self.isSpeechModelCandidate($0, for: updated, canonical: canonical) })
             let resolvedModel: String = {
                 let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !existingModel.isEmpty,
@@ -337,21 +374,18 @@ extension AppModel {
                     return defaultModel
                 }
                 if let firstSpeech = updated.enabledModels.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+                    Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
                 }) {
                     return firstSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if !updated.supportsLanguage,
                    let firstEnabled = updated.enabledModels.first(where: {
-                       let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                       return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+                       Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
                    }) {
                     return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if let firstCustomSpeech = updated.customModelIDs.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+                    Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
                 }) {
                     return firstCustomSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -428,26 +462,79 @@ extension AppModel {
         return (account, err)
     }
 
-    /// Removes a configured provider account and clears its Keychain credential(s).
+    /// Recomputes and diffs the `@Observable` `providerStore` snapshot from current `(settings, keys)`.
+    public func syncProviderStore() {
+        guard !isSyncingProviderStore else { return }
+        isSyncingProviderStore = true
+        defer { isSyncingProviderStore = false }
+        let snapshot = ProviderModelStore.Snapshot(
+            accounts: configuredProviderAccounts,
+            speechAccounts: configuredSpeechAccounts,
+            languageAccounts: configuredLanguageAccounts,
+            validRecentSpeechRefs: validRecentSpeechModelRefs(),
+            validRecentLanguageRefs: validRecentLanguageModelRefs(),
+            isActiveSpeechConfigured: isActiveSpeechModelConfigured,
+            isActiveLanguageConfigured: isActiveLanguageModelConfigured,
+            activeSpeechDisplayName: speechDisplayName,
+            activeLanguageDisplayName: llmDisplayName,
+            speechLongOverrideLabel: speechLongOverrideLabel,
+            summaryLLMOverrideLabel: summaryLLMOverrideLabel
+        )
+        providerStore.send(.syncSnapshot(snapshot))
+    }
+
+    /// Removes a configured provider account and clears ALL owned Keychain credential(s),
+    /// saved profiles, active slots, overrides, and stale recents/pins (zero silent fallback).
     public func removeProviderAccount(id: String) {
         guard !isScopeLocked(.providers) else { return }
         guard let account = configuredProviderAccounts.first(where: { $0.id == id }) else { return }
-        if let llmSlot = llmSlotID(for: account) {
-            _ = saveKey("", for: KeyAccount.languageModel(llmSlot))
-            settings.removeSavedLanguageModel(id: llmSlot)
+        let owned = ProviderModelStore.allOwnedSlots(for: account)
+        let wasActivelyUsingSpeech = settings.speech.engine == .remote && (
+            owned.speechSlots.contains(settings.speech.preset)
+                || owned.speechSlots.contains(settings.activeSpeechServiceID)
+        )
+        let wasActivelyUsingLanguage = settings.transcribe.cleanup && !settings.speech.localCleanup && (
+            owned.llmSlots.contains(settings.languageModel.preset)
+                || owned.llmSlots.contains(settings.activeLanguageModelID)
+        )
+
+        for credID in owned.credentialIDs {
+            _ = saveKey("", for: credID)
         }
-        if let speechSlot = speechSlotID(for: account) {
-            _ = saveKey("", for: KeyAccount.speech(speechSlot))
-            settings.removeSavedSpeechService(id: speechSlot)
+        for llmSlot in owned.llmSlots {
+            _ = settings.removeSavedLanguageModel(id: llmSlot)
+        }
+        for speechSlot in owned.speechSlots {
+            _ = settings.removeSavedSpeechService(id: speechSlot)
         }
         settings.providerAccounts.removeAll { $0.id == id }
-        if settings.speechLongOverride?.accountID == id {
+
+        if owned.speechSlots.contains(settings.speech.preset) || owned.speechSlots.contains(settings.activeSpeechServiceID) {
+            settings.activeSpeechServiceID = ""
+            settings.speech.preset = ""
+            settings.speech.endpoint = ""
+            settings.speech.model = ""
+            settings.speech.appID = ""
+        }
+        if owned.llmSlots.contains(settings.languageModel.preset) || owned.llmSlots.contains(settings.activeLanguageModelID) {
+            settings.activeLanguageModelID = ""
+            settings.languageModel = AppSettings.LanguageModel(preset: "")
+        }
+        if let longOv = settings.speechLongOverride,
+           longOv.accountID == id || owned.speechSlots.contains(longOv.slotID) {
             settings.speechLongOverride = nil
         }
-        if settings.summaryLLMOverride?.accountID == id {
+        if let sumOv = settings.summaryLLMOverride,
+           sumOv.accountID == id || owned.llmSlots.contains(sumOv.slotID) {
             settings.summaryLLMOverride = nil
         }
         pruneStaleModelRefs()
+        syncProviderStore()
+        if wasActivelyUsingSpeech {
+            pendingModelReselection = .speech
+        } else if wasActivelyUsingLanguage {
+            pendingModelReselection = .language
+        }
         if account.providerID == "codex" {
             Task { await refreshCodexAuthStatus() }
         }
@@ -557,7 +644,7 @@ extension AppModel {
                 var seenLive = Set<String>()
                 var out: [String] = []
                 for m in cachedModels where !m.isEmpty && seenLive.insert(m).inserted {
-                    if ProviderModelDiscovery.isSupportedSpeechModel(m, forProvider: canonical) {
+                    if Self.isSpeechModelCandidate(m, for: account, canonical: canonical) {
                         out.append(m)
                     }
                 }
@@ -568,13 +655,13 @@ extension AppModel {
                 var list = liveSpeechModels
                 var seen = liveSpeechSet
                 if !savedSpeechModel.isEmpty,
-                   ProviderModelDiscovery.isSupportedSpeechModel(savedSpeechModel, forProvider: canonical),
+                   Self.isSpeechModelCandidate(savedSpeechModel, for: account, canonical: canonical),
                    (!presetSpeechSet.contains(savedSpeechModel) || liveSpeechSet.contains(savedSpeechModel)),
                    seen.insert(savedSpeechModel).inserted {
                     list.insert(savedSpeechModel, at: 0)
                 }
                 for custom in account.customModelIDs where !custom.isEmpty && !presetSpeechSet.contains(custom) && seen.insert(custom).inserted {
-                    if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
+                    if Self.isSpeechModelCandidate(custom, for: account, canonical: canonical) {
                         list.append(custom)
                     }
                 }
@@ -584,12 +671,12 @@ extension AppModel {
             var list = presetList
             var seen = Set(list)
             if !savedSpeechModel.isEmpty,
-               ProviderModelDiscovery.isSupportedSpeechModel(savedSpeechModel, forProvider: canonical),
+               Self.isSpeechModelCandidate(savedSpeechModel, for: account, canonical: canonical),
                seen.insert(savedSpeechModel).inserted {
                 list.insert(savedSpeechModel, at: 0)
             }
             for custom in account.customModelIDs where !custom.isEmpty && seen.insert(custom).inserted {
-                if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
+                if Self.isSpeechModelCandidate(custom, for: account, canonical: canonical) {
                     list.append(custom)
                 }
             }
@@ -787,11 +874,10 @@ extension AppModel {
             if let llmSlot = llmSlotID(for: updated),
                let idx = settings.savedLanguageModels.firstIndex(where: { $0.id == llmSlot }),
                settings.savedLanguageModels[idx].model == cleanModel {
-                let llmCanonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
                 let fallback = updated.enabledModels.first(where: {
                     let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                     return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
-                }) ?? presets.first(where: { $0.id == llmCanonical })?.defaultModel ?? ""
+                }) ?? ""
                 settings.savedLanguageModels[idx].model = fallback
                 if settings.languageModel.preset == llmSlot {
                     settings.languageModel.model = fallback
@@ -802,9 +888,8 @@ extension AppModel {
                settings.savedSpeechServices[idx].model == cleanModel {
                 let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
                 let fallback = updated.enabledModels.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: speechCanonical)
-                }) ?? speechPresets.first(where: { $0.id == speechCanonical })?.defaultModel ?? ""
+                    Self.isSpeechModelCandidate($0, for: updated, canonical: speechCanonical)
+                }) ?? ""
                 settings.savedSpeechServices[idx].model = fallback
                 if settings.speech.preset == speechSlot {
                     settings.speech.model = fallback
@@ -858,7 +943,7 @@ extension AppModel {
             .first(where: { $0.id == speechSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !savedModel.isEmpty,
-           ProviderModelDiscovery.isSupportedSpeechModel(savedModel, forProvider: canonical),
+           Self.isSpeechModelCandidate(savedModel, for: account, canonical: canonical),
            account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
             return savedModel
         }
@@ -867,8 +952,7 @@ extension AppModel {
             return firstEnabled
         }
         if let firstCustom = account.customModelIDs.first(where: {
-            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+            Self.isSpeechModelCandidate($0, for: account, canonical: canonical)
         }) {
             return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1020,6 +1104,21 @@ extension AppModel {
                     label: updated.label,
                     endpoint: updated.llmBaseURL,
                     model: clean
+                ),
+                activate: isActive
+            )
+        }
+        if !updated.supportsLanguage, let speechSlot = speechSlotID(for: updated) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let isActive = settings.speech.preset == speechSlot
+            settings.upsertSavedSpeechService(
+                SavedProviderProfile(
+                    id: speechSlot,
+                    preset: canonical,
+                    label: updated.label,
+                    endpoint: updated.effectiveSpeechEndpoint,
+                    model: clean,
+                    appID: updated.appID
                 ),
                 activate: isActive
             )
@@ -1195,7 +1294,7 @@ extension AppModel {
            let replacement = ProviderModelDiscovery.pickDefaultSpeechModel(from: liveSpeechList, providerID: SavedProviderProfile.canonicalPreset(for: speechSlot)) ?? liveSpeechList.first {
             let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
             let isActive = settings.speech.preset == speechSlot
-            let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom" ? updated.llmBaseURL : updated.speechEndpoint
+            let effectiveEP = updated.effectiveSpeechEndpoint
             settings.upsertSavedSpeechService(
                 SavedProviderProfile(
                     id: speechSlot,
@@ -1216,7 +1315,7 @@ extension AppModel {
            let defaultSpeech = ProviderModelDiscovery.pickDefaultSpeechModel(from: discovered, allowAnyFallback: !updated.supportsLanguage) {
             let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
             let isActive = settings.speech.preset == speechSlot
-            let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom" ? updated.llmBaseURL : updated.speechEndpoint
+            let effectiveEP = updated.effectiveSpeechEndpoint
             settings.upsertSavedSpeechService(
                 SavedProviderProfile(
                     id: speechSlot,
@@ -1428,7 +1527,13 @@ extension AppModel {
         let cleanModel = modelID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAppID = appID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveEP = (cleanEP?.isEmpty == false ? cleanEP : nil)
+        let resolvedAcct = accountID.flatMap { aid in configuredProviderAccounts.first(where: { $0.id == aid }) }
+        let fallbackEP: String? = {
+            guard canonical == "custom", let resolvedAcct else { return nil }
+            let ep = resolvedAcct.effectiveSpeechEndpoint
+            return ep.isEmpty ? nil : ep
+        }()
+        let effectiveEP = (cleanEP?.isEmpty == false ? cleanEP : fallbackEP)
         let effectiveModel = (cleanModel?.isEmpty == false ? cleanModel : nil)
         let effectiveKey = (cleanKey?.isEmpty == false ? cleanKey : nil)
         let effectiveAppID = (cleanAppID?.isEmpty == false ? cleanAppID : nil)
@@ -1535,7 +1640,7 @@ extension AppModel {
                 if !updated.customModelIDs.contains(replacement) { updated.customModelIDs.append(replacement) }
                 if !updated.enabledModels.contains(replacement) { updated.enabledModels.append(replacement) }
                 let isActive = settings.speech.preset == speechSlot
-                let ep = updated.speechEndpoint.isEmpty && updated.providerID == "custom" ? updated.llmBaseURL : updated.speechEndpoint
+                let ep = updated.effectiveSpeechEndpoint
                 settings.upsertSavedSpeechService(
                     SavedProviderProfile(
                         id: speechSlot,
@@ -1851,9 +1956,7 @@ extension AppModel {
         guard !isScopeLocked(.speechModel) else { return }
         guard let speechSlot = speechSlotID(for: account) else { return }
         let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-        let effectiveEP = account.speechEndpoint.isEmpty && account.providerID == "custom"
-            ? account.llmBaseURL
-            : account.speechEndpoint
+        let effectiveEP = account.effectiveSpeechEndpoint
         let profile = SavedProviderProfile(
             id: speechSlot,
             preset: canonical,
@@ -1864,6 +1967,9 @@ extension AppModel {
         )
         settings.speech.engine = .remote
         settings.upsertSavedSpeechService(profile, activate: true)
+        if pendingModelReselection == .speech {
+            pendingModelReselection = nil
+        }
         recordRecentSpeechModel(Self.modelRefKey(accountID: account.id, modelID: modelID))
         saveNow()
         syncExperimentalKeyboardMicConfig()
@@ -1885,6 +1991,9 @@ extension AppModel {
         settings.speech.localCleanup = false
         settings.speech.useCloudCleanupWithLocalASR = true
         settings.upsertSavedLanguageModel(profile, activate: true)
+        if pendingModelReselection == .language {
+            pendingModelReselection = nil
+        }
         recordRecentLanguageModel(Self.modelRefKey(accountID: account.id, modelID: modelID))
         saveNow()
         syncExperimentalKeyboardMicConfig()
@@ -1906,19 +2015,27 @@ extension AppModel {
         case .onDevice:
             settings.speech.engine = .onDevice
             settings.speech.localModel = .appleSpeech
+            if pendingModelReselection == .speech { pendingModelReselection = nil }
             key = "local::onDevice"
         case .localANE:
             // Normalize legacy `.localANE` to canonical `.onDevice` + `.qwen3ASR17BANE` so cold reloads never revert.
             settings.speech.engine = .onDevice
             settings.speech.localModel = .qwen3ASR17BANE
             settings.speech.localRecognition = .qwen3_17B
+            if pendingModelReselection == .speech { pendingModelReselection = nil }
             key = "local::qwen3_17B"
         case .local:
             settings.speech.engine = .local
             settings.speech.localModel = .appleSpeech
+            if pendingModelReselection == .speech { pendingModelReselection = nil }
             key = settings.speech.localRecognition == .qwen3_17B ? "local::qwen3_17B" : "local::qwen3_06B"
         case .remote:
+            guard isActiveSpeechModelConfigured else {
+                pendingModelReselection = .speech
+                return
+            }
             settings.speech.engine = .remote
+            if pendingModelReselection == .speech { pendingModelReselection = nil }
             key = "local::remote"
         }
         recordRecentSpeechModel(key)
@@ -2016,24 +2133,20 @@ extension AppModel {
             let local = override.engine == .localANE ? LocalSpeechModelID.qwen3ASR17BANE : override.localModel
             return local == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B") : L("Apple Speech")
         }
-        let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !m.isEmpty { return m }
-        if let account = configuredSpeechAccounts.first(where: { $0.id == override.accountID }) {
-            return accountDisplayName(account)
+        guard let account = configuredSpeechAccounts.first(where: { $0.id == override.accountID }) else {
+            return L("Same as default")
         }
-        return override.slotID
+        let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return m.isEmpty ? accountDisplayName(account) : m
     }
 
     /// Human-readable label for the secondary meeting-summary LLM override (`nil` = same as default).
     public var summaryLLMOverrideLabel: String {
-        guard let override = settings.summaryLLMOverride else {
+        guard let override = settings.summaryLLMOverride,
+              let account = configuredLanguageAccounts.first(where: { $0.id == override.accountID }) else {
             return L("Same as default")
         }
         let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !m.isEmpty { return m }
-        if let account = configuredLanguageAccounts.first(where: { $0.id == override.accountID }) {
-            return accountDisplayName(account)
-        }
-        return override.slotID
+        return m.isEmpty ? accountDisplayName(account) : m
     }
 }

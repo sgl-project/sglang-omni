@@ -855,6 +855,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
     public var llmMs: Int?
     public var speechProvider: String?
     public var llmProvider: String?
+    public var speechModel: String?
+    public var llmModel: String?
     public var errorCategory: String?
     public var memoryMode: String?
     public var batteryBeforePct: Int?
@@ -868,7 +870,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, date, feature, speech, result, warning, seconds, audioFileName, failedError
         case noiseFloorDB, speechLevelDB
-        case totalMs, dspMs, asrMs, llmMs, speechProvider, llmProvider, errorCategory, memoryMode
+        case totalMs, dspMs, asrMs, llmMs, speechProvider, llmProvider, speechModel, llmModel, errorCategory, memoryMode
         case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
         case residentMB, peakResidentMB, thermalState
     }
@@ -891,6 +893,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         llmMs: Int? = nil,
         speechProvider: String? = nil,
         llmProvider: String? = nil,
+        speechModel: String? = nil,
+        llmModel: String? = nil,
         errorCategory: String? = nil,
         memoryMode: String? = nil,
         batteryBeforePct: Int? = nil,
@@ -918,6 +922,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         self.llmMs = llmMs
         self.speechProvider = speechProvider
         self.llmProvider = llmProvider
+        self.speechModel = speechModel
+        self.llmModel = llmModel
         self.errorCategory = errorCategory
         self.memoryMode = memoryMode
         self.batteryBeforePct = batteryBeforePct
@@ -948,6 +954,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         llmMs = try c.decodeIfPresent(Int.self, forKey: .llmMs)
         speechProvider = try c.decodeIfPresent(String.self, forKey: .speechProvider)
         llmProvider = try c.decodeIfPresent(String.self, forKey: .llmProvider)
+        speechModel = try c.decodeIfPresent(String.self, forKey: .speechModel)
+        llmModel = try c.decodeIfPresent(String.self, forKey: .llmModel)
         errorCategory = try c.decodeIfPresent(String.self, forKey: .errorCategory)
         memoryMode = try c.decodeIfPresent(String.self, forKey: .memoryMode)
         batteryBeforePct = try c.decodeIfPresent(Int.self, forKey: .batteryBeforePct)

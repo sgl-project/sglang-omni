@@ -20,6 +20,8 @@ public struct RootView: View {
         case appUpdate(AppUpdateChannelRelease)
         case featureOnboarding([FeatureSpotlightID])
         case libraryImport(Library, String?)
+        case reselectSpeech
+        case reselectLanguage
 
         var id: String {
             switch self {
@@ -29,6 +31,10 @@ public struct RootView: View {
                 return "onboarding-\(items.map(\.rawValue).joined(separator: ","))"
             case .libraryImport(_, let filename):
                 return "library-\(filename ?? "import")"
+            case .reselectSpeech:
+                return "reselect-speech"
+            case .reselectLanguage:
+                return "reselect-language"
             }
         }
     }
@@ -60,6 +66,9 @@ public struct RootView: View {
         if let library = model.pendingLibrary {
             return .libraryImport(library, model.pendingLibraryFilename)
         }
+        if let target = model.pendingModelReselection {
+            return target == .speech ? .reselectSpeech : .reselectLanguage
+        }
         if model.showAppUpdateSheet, let release = model.availableAppUpdate {
             return .appUpdate(release)
         }
@@ -83,6 +92,8 @@ public struct RootView: View {
                     }
                 case .featureOnboarding:
                     model.dismissFeatureOnboarding(markShownAsSeen: true)
+                case .reselectSpeech, .reselectLanguage:
+                    model.pendingModelReselection = nil
                 case nil:
                     break
                 }
@@ -203,6 +214,12 @@ public struct RootView: View {
                     filename: filename
                 )
                 .voxtThemed()
+            case .reselectSpeech:
+                ActiveSpeechPickerSheet(model: model)
+                    .voxtThemed()
+            case .reselectLanguage:
+                ActiveLanguagePickerSheet(model: model)
+                    .voxtThemed()
             }
         }
         .onChange(of: model.requestedRootTab) { _, next in

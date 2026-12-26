@@ -226,32 +226,34 @@ public struct ICloudSettingsSync: Sendable {
             merged.speech = remote.speech.keepingLocalModels(of: local.speech)
             if let remoteLLMs = remote.savedLanguageModels {
                 merged.savedLanguageModels = remoteLLMs
-                merged.activeLanguageModelID = (remote.activeLanguageModelID?.isEmpty == false ? remote.activeLanguageModelID! : nil)
-                    ?? (remote.languageModel.preset.isEmpty ? "openai" : remote.languageModel.preset)
-            } else {
+                merged.activeLanguageModelID = remote.activeLanguageModelID ?? remote.languageModel.preset
+            } else if !remote.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 merged.upsertSavedLanguageModel(
                     SavedProviderProfile(
-                        id: remote.languageModel.preset.isEmpty ? "openai" : remote.languageModel.preset,
+                        id: remote.languageModel.preset,
                         endpoint: remote.languageModel.baseURL,
                         model: remote.languageModel.model
                     ),
                     activate: true
                 )
+            } else {
+                merged.activeLanguageModelID = ""
             }
             if let remoteSpeech = remote.savedSpeechServices {
                 merged.savedSpeechServices = remoteSpeech
-                merged.activeSpeechServiceID = (remote.activeSpeechServiceID?.isEmpty == false ? remote.activeSpeechServiceID! : nil)
-                    ?? (remote.speech.preset.isEmpty ? "openai" : remote.speech.preset)
-            } else {
+                merged.activeSpeechServiceID = remote.activeSpeechServiceID ?? remote.speech.preset
+            } else if !remote.speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 merged.upsertSavedSpeechService(
                     SavedProviderProfile(
-                        id: remote.speech.preset.isEmpty ? "openai" : remote.speech.preset,
+                        id: remote.speech.preset,
                         endpoint: remote.speech.endpoint,
                         model: remote.speech.model,
                         appID: remote.speech.appID
                     ),
                     activate: true
                 )
+            } else {
+                merged.activeSpeechServiceID = ""
             }
             if let remoteAccounts = remote.providerAccounts {
                 merged.providerAccounts = remoteAccounts

@@ -275,6 +275,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 llmMs: nil,
                 speechProvider: Self.speechProviderLabel(for: ctx.config),
                 llmProvider: "",
+                speechModel: (ctx.config.asrPlan?.model.isEmpty == false ? ctx.config.asrPlan?.model : (ctx.config.speechModel.isEmpty ? nil : ctx.config.speechModel)),
+                llmModel: nil,
                 memoryMode: "remote",
                 batteryBeforePct: ctx.startBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -670,6 +672,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     llmMs: reportedLlmMs,
                     speechProvider: Self.speechProviderLabel(for: config),
                     llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
+                    speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                    llmModel: (llmRan && !res.model.isEmpty && res.model != "none") ? res.model : nil,
                     memoryMode: "remote",
                     batteryBeforePct: batBefore.percent,
                     batteryAfterPct: endBat.percent,
@@ -989,6 +993,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 llmMs: reportedLlmMs,
                 speechProvider: Self.speechProviderLabel(for: config),
                 llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
+                speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                llmModel: (llmRan && !resolvedModel.isEmpty && resolvedModel != "none") ? resolvedModel : nil,
                 memoryMode: "remote",
                 batteryBeforePct: startBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -1092,6 +1098,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     totalMs: totalStopMs,
                     speechProvider: Self.speechProviderLabel(for: config),
                     llmProvider: Self.llmProviderLabel(for: config, feature: feature),
+                    speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                    llmModel: nil,
                     errorCategory: "asr",
                     memoryMode: "remote",
                     batteryBeforePct: startBatteryPct,
@@ -1939,11 +1947,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? "HTTP \(status)"
             if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
                 throw PipelineError.emptyTranscript
             }
-            throw PipelineError.httpStatus(status, String(msg.prefix(200)))
+            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let choices = parsed?["choices"] as? [[String: Any]]
@@ -2101,11 +2109,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(256), encoding: .utf8) ?? ""
+            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
             if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
                 throw PipelineError.emptyTranscript
             }
-            throw PipelineError.httpStatus(status, String(msg.prefix(160)))
+            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawText: String
@@ -2180,8 +2188,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (upData, upResp) = try await performRequestWithRetry(uploadReq, firstAttemptTimeout: audio.count > 256_000 ? 15 : 8)
         let upStatus = (upResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(upStatus) else {
-            let msg = String(data: upData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(upStatus, msg)
+            let msg = String(data: upData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(upStatus, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         struct IDReply: Decodable { let id: String }
         let fileID = try JSONDecoder().decode(IDReply.self, from: upData).id
@@ -2252,8 +2260,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (createData, createResp) = try await performRequestWithRetry(createReq, firstAttemptTimeout: 8)
         let createStatus = (createResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(createStatus) else {
-            let msg = String(data: createData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(createStatus, msg)
+            let msg = String(data: createData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(createStatus, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let txID = try JSONDecoder().decode(IDReply.self, from: createData).id
         defer {
@@ -2280,8 +2288,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let (stData, stResp) = try await performRequestWithRetry(pollReq, firstAttemptTimeout: 6)
             let stCode = (stResp as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(stCode) else {
-                let msg = String(data: stData.prefix(160), encoding: .utf8) ?? ""
-                throw PipelineError.httpStatus(stCode, msg)
+                let msg = String(data: stData.prefix(4096), encoding: .utf8) ?? ""
+                throw PipelineError.httpStatus(stCode, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
             }
             let st = try JSONDecoder().decode(StatusReply.self, from: stData)
             if st.status == "completed" {
@@ -2299,8 +2307,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (trData, trResp) = try await performRequestWithRetry(trReq, firstAttemptTimeout: 8)
         let trCode = (trResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(trCode) else {
-            let msg = String(data: trData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(trCode, msg)
+            let msg = String(data: trData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(trCode, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         struct TranscriptToken: Decodable { let text: String? }
         struct TranscriptReply: Decodable {
@@ -2390,7 +2398,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             guard !extracted.isEmpty else { return (speech, "empty_output", model) }
             return (extracted, "ok", model)
         } catch {
-            return (speech, "err:\(error.localizedDescription.prefix(60))", model)
+            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model)
         }
     }
 
