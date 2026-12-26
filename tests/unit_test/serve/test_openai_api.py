@@ -1519,6 +1519,215 @@ def test_chat_stream_never_sends_a_stop_string(
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
 
 
+class MultiTerminalStreamCoordinator:
+    """Emit ordered text and audio terminal completions through the real Client stream."""
+
+    def __init__(
+        self,
+        terminal_chunks: list[dict[str, object]],
+    ) -> None:
+        self.terminal_chunks = terminal_chunks
+
+    async def stream(
+        self, request_id: str, omni_request: OmniRequest
+    ) -> AsyncIterator[StreamMessage | CompleteMessage]:
+        yield StreamMessage(
+            request_id=request_id,
+            from_stage="decode",
+            chunk={"text": "Once upon a time", "modality": "text"},
+            stage_name="decode",
+            modality="text",
+        )
+        yield StreamMessage(
+            request_id=request_id,
+            from_stage="code2wav",
+            chunk={
+                "audio_data": [0.0, 0.1, -0.1, 0.0],
+                "sample_rate": 24000,
+                "modality": "audio",
+            },
+            stage_name="code2wav",
+            modality="audio",
+        )
+        for terminal_chunk in self.terminal_chunks:
+            stage_name = str(terminal_chunk.get("stage_name", "decode"))
+            yield CompleteMessage(
+                request_id=request_id,
+                from_stage=stage_name,
+                success=True,
+                result=dict(terminal_chunk),
+            )
+
+
+@pytest.mark.parametrize(
+    ("modalities", "terminal_chunks", "expected_finish_reason", "expected_usage"),
+    [
+        pytest.param(
+            ["text", "audio"],
+            [
+                {
+                    "stage_name": "decode",
+                    "modality": "text",
+                    "finish_reason": "length",
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 12,
+                        "total_tokens": 22,
+                    },
+                },
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "sample_rate": 24000,
+                },
+            ],
+            "length",
+            {"prompt_tokens": 10, "completion_tokens": 12, "total_tokens": 22},
+            id="audio-finishes-after-truncated-text",
+        ),
+        pytest.param(
+            ["text", "audio"],
+            [
+                {
+                    "stage_name": "decode",
+                    "modality": "text",
+                    "finish_reason": "length",
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 12,
+                        "total_tokens": 22,
+                    },
+                },
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "sample_rate": 24000,
+                    "usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 50,
+                        "total_tokens": 50,
+                    },
+                },
+            ],
+            "length",
+            {"prompt_tokens": 10, "completion_tokens": 12, "total_tokens": 22},
+            id="audio-with-usage-finishes-after-truncated-text",
+        ),
+        pytest.param(
+            ["text", "audio"],
+            [
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "sample_rate": 24000,
+                    "usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 50,
+                        "total_tokens": 50,
+                    },
+                },
+                {
+                    "stage_name": "decode",
+                    "modality": "text",
+                    "finish_reason": "length",
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 12,
+                        "total_tokens": 22,
+                    },
+                },
+            ],
+            "length",
+            {"prompt_tokens": 10, "completion_tokens": 12, "total_tokens": 22},
+            id="text-finishes-after-audio-replaces-usage",
+        ),
+        pytest.param(
+            ["text", "audio"],
+            [
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "sample_rate": 24000,
+                    "usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 50,
+                        "total_tokens": 50,
+                    },
+                },
+                {
+                    "stage_name": "decode",
+                    "modality": "text",
+                    "finish_reason": "length",
+                },
+            ],
+            "length",
+            None,
+            id="text-finishes-after-audio-without-usage-clears-audio-usage",
+        ),
+        pytest.param(
+            ["audio"],
+            [
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "finish_reason": "length",
+                    "sample_rate": 24000,
+                    "usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 50,
+                        "total_tokens": 50,
+                    },
+                },
+            ],
+            "length",
+            {"prompt_tokens": 0, "completion_tokens": 50, "total_tokens": 50},
+            id="audio-only-stream-keeps-audio-finish-metadata",
+        ),
+        pytest.param(
+            ["text", "audio"],
+            [
+                {
+                    "stage_name": "code2wav",
+                    "modality": "audio",
+                    "finish_reason": "stop",
+                    "sample_rate": 24000,
+                },
+            ],
+            "stop",
+            None,
+            id="fallback-to-audio-when-text-terminal-absent",
+        ),
+    ],
+)
+def test_chat_stream_preserves_text_terminal_finish_reason_and_usage(
+    modalities: list[str],
+    terminal_chunks: list[dict[str, object]],
+    expected_finish_reason: str,
+    expected_usage: dict[str, int] | None,
+) -> None:
+    app = create_app(
+        Client(MultiTerminalStreamCoordinator(terminal_chunks)),
+        model_name="minicpm-o",
+    )
+    body = {
+        "messages": [{"role": "user", "content": "Tell me a story"}],
+        "modalities": modalities,
+        "max_tokens": 12,
+        "stream": True,
+    }
+
+    response = TestClient(app).post("/v1/chat/completions", json=body)
+    assert response.status_code == 200
+    events = [
+        json.loads(line[len("data: ") :])
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+    ]
+    finish_event = events[-1]
+    assert finish_event["choices"][0]["finish_reason"] == expected_finish_reason
+    assert finish_event.get("usage") == expected_usage
+
+
 def test_stream_stop_check_is_bounded_by_the_held_text() -> None:
     class CountingStop(str):
         prefixes = 0
