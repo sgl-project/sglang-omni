@@ -8,7 +8,7 @@ Serve speech and multimodal models with SGLang-Omni.
 - **Speech & Multimodal Models.** Transcribe audio, generate speech, and serve models that accept audio, images, and video through OpenAI-compatible APIs.
 - **Streaming & Realtime.** Stream transcripts and speech as they are generated. Use realtime sessions for live audio input and interactive voice applications.
 - **Multi-stage Runtime.** Run preprocessing, inference, and audio generation as stages with independent scheduling. The runtime is built on `SGLang <https://github.com/sgl-project/sglang>`_.
-- **Hardware Support.** Choose the installation guide for your hardware: :doc:`CUDA <get_started/installation>`, :doc:`Apple Silicon <other_platforms/installation_apple_silicon>`, :doc:`Ascend NPU <other_platforms/installation_npu>`, :doc:`Intel XPU <other_platforms/installation_xpu>`, :doc:`Intel CPU <other_platforms/installation_cpu>`, or :doc:`MUSA <other_platforms/installation_musa>`. Model support varies by platform.
+- **Hardware Support.** Choose the installation guide for your hardware: :doc:`CUDA <get_started/installation>`, :doc:`AMD ROCm <other_platforms/installation_rocm>`, :doc:`Apple Silicon <other_platforms/installation_apple_silicon>`, :doc:`Ascend NPU <other_platforms/installation_npu>`, :doc:`Intel XPU <other_platforms/installation_xpu>`, :doc:`Intel CPU <other_platforms/installation_cpu>`, or :doc:`MUSA <other_platforms/installation_musa>`. Model support varies by platform.
 
 Get Started
 -----------
@@ -182,6 +182,7 @@ Community & Resources
    :maxdepth: 2
    :caption: Other Platforms
 
+   AMD ROCm <other_platforms/installation_rocm>
    Apple Silicon <other_platforms/installation_apple_silicon>
    Ascend NPU <other_platforms/installation_npu>
    Intel XPU <other_platforms/installation_xpu>

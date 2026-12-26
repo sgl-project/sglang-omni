@@ -74,3 +74,8 @@ target/
 # CPU installer lock/backup
 .pyproject.cpu.lock
 .pyproject.cpu.bak
+
+# ROCm installer lock/backup
+.pyproject.rocm.lock
+.pyproject.rocm.bak
+.pyproject.rocm.bak.tmp

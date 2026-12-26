@@ -49,14 +49,13 @@ dependencies = [
     "openai-harmony==0.0.4",
     "soundfile>=0.12.0",
     "mistral_common[audio]>=1.11.0",
-    "silero-vad>=5.1,<6.3",  # note (0xtoward): silero-vad 6.3 tightened speech probabilities for the same threshold; cap until VAD thresholds and fixtures are recalibrated.
+    "silero-vad>=6.2.3,<6.3",  # note (0xtoward): silero-vad 6.3 tightened speech probabilities for the same threshold; cap until VAD thresholds and fixtures are recalibrated.
     # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
     "onnxruntime>=1.29.0",
     "websockets>=12.0",
     # Testing
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
-    "ruff==0.11.10",
     "jiwer",
     "zhon>=2.0.2",
     "scipy>=1.10.0",
@@ -89,6 +88,10 @@ sgl-omni = "sglang_omni.cli:app"
 
 [project.entry-points."sglang.serve_backends"]
 omni = "sglang_omni.cli.sglang_backend:create_backend"
+
+[project.entry-points."sglang.srt.plugins"]
+# Inert unless FISH_THINKER_SRT_INMEMORY is set; registers the Fish Thinker backbone in the spawned SGLang processes.
+fish_realtime_thinker_srt = "sglang_omni.models.fish_realtime.srt_backbone:register_fish_thinker_backbone"
 
 [project.urls]
 Documentation = "https://sgl-project.github.io/sglang-omni/"
