@@ -6,6 +6,7 @@ import json
 import logging
 import subprocess
 import sys
+from array import array
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,8 @@ import pytest
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
+from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
@@ -1282,7 +1285,6 @@ def test_qwen3_asr_dflash_seed_admission(
     expected_path: Literal["plain", "spec"] | None,
 ) -> None:
     """DFlash silently ignored the request seed when sampling during verification."""
-    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: 16)
     monkeypatch.setattr(
         qwen3_asr_builder.Qwen3ASRModelRunner, "__init__", lambda self, *args: None
     )
@@ -1292,18 +1294,21 @@ def test_qwen3_asr_dflash_seed_admission(
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
     scheduler.enable_plain_fallback = allow_fallback
     scheduler.max_req_len = 1024
-    request = SimpleNamespace(
-        rid="seeded-asr",
-        origin_input_ids=[1],
-        cache_salt=None,
-        return_hidden_states=False,
-        sampling_params=SamplingParams(
-            temperature=temperature, sampling_seed=seed, max_new_tokens=max_new_tokens
-        ),
-    )
     request_data = SimpleNamespace(return_logprob=False)
-
-    error = scheduler.select_decode_path(request, request_data)
+    with get_context().override_server_args(
+        speculative_algorithm="DFLASH", speculative_num_draft_tokens=8, page_size=1
+    ):
+        request = Req(
+            rid="seeded-asr",
+            origin_input_text="",
+            origin_input_ids=array("q", [1]),
+            sampling_params=SamplingParams(
+                temperature=temperature,
+                sampling_seed=seed,
+                max_new_tokens=max_new_tokens,
+            ),
+        )
+        error = scheduler.select_decode_path(request, request_data)
 
     if expected_path is None:
         assert error is not None and "does not support seed" in error
