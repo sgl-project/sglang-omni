@@ -3819,6 +3819,33 @@ def test_views_never_writes_over_or_removes_answers_in_its_output_directory(
     assert f"{out / QUESTIONS} " in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "given", ["the file itself", "after another file", "spelled otherwise"]
+)
+def test_views_never_writes_over_a_question_file_it_is_given(
+    tmp_path: Path, given: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """views reads a question file it is given with --match-decisions and never writes over it where it lies, also when nobody has answered it yet: the file is refused wherever it comes among the decision files and however its path is spelled."""
+    out = two_open_questions(tmp_path)
+    questions = asked(out)
+    before = (out / QUESTIONS).read_text(encoding="utf-8")
+    decision_files = {
+        "the file itself": [out / QUESTIONS],
+        "after another file": [
+            answer_all(questions[:1], "none", tmp_path / "one.json"),
+            out / QUESTIONS,
+        ],
+        "spelled otherwise": [tmp_path / ".." / tmp_path.name / "out" / QUESTIONS],
+    }[given]
+    capsys.readouterr()
+
+    assert views_into(tmp_path, out, *decision_files) == 1
+    assert (out / QUESTIONS).read_text(encoding="utf-8") == before
+    assert capsys.readouterr().err.startswith(
+        f"{out / QUESTIONS} is given with --match-decisions"
+    )
+
+
 def test_views_scores_again_where_nobody_answered_the_questions(
     tmp_path: Path,
 ) -> None:
