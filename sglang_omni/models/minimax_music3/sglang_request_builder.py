@@ -13,7 +13,7 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.pipeline_state import store_state
+from sglang_omni.scheduling.pipeline_state import load_state, store_state
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
 
@@ -72,7 +72,10 @@ def build_sglang_minimax_request(
         )
     else:
         pass
-    state = build_ttm_state(payload)
+    if isinstance(payload.data, dict) and isinstance(payload.data.get("prompt"), str):
+        state = load_state(payload, MiniMaxMusic3State)
+    else:
+        state = build_ttm_state(payload)
     if state.prompt is None:
         raise RuntimeError("MiniMax Music 3 preprocessing did not build a prompt")
     else:
