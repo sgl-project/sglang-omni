@@ -175,6 +175,11 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.tp_broadcast import (
+    restore_payload_tensors,
+    share_payload_tensors,
+    shared_tensor_pointers,
+)
 from sglang_omni.scheduling.types import (
     ARRequestData,
     CompletionFuture,
@@ -1784,12 +1789,24 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
 
         recv_msgs = self.drain_local_inbox() if self.is_entry_rank else []
-        return broadcast_pyobj(
-            recv_msgs,
+        broadcast_msgs = broadcast_pyobj(
+            [share_payload_tensors(msg) for msg in recv_msgs],
             self.tp_group.rank,
             self.tp_cpu_group,
             src=self.tp_group.ranks[0],
         )
+        pointers = shared_tensor_pointers(broadcast_msgs)
+        if pointers:
+            # note (ratish): a segment is unlinked by name, so every rank opens it first.
+            dist.barrier(group=self.tp_cpu_group)
+        else:
+            pass
+        if self.is_entry_rank:
+            for pointer in pointers:
+                pointer.close_and_unlink()
+            return recv_msgs
+        else:
+            return [restore_payload_tensors(msg, self.device) for msg in broadcast_msgs]
 
     def drain_local_inbox(self) -> list[IncomingMessage]:
         recv_msgs: list[IncomingMessage] = []

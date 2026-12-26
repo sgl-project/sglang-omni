@@ -118,6 +118,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestDa
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
+from sglang_omni.scheduling.tp_broadcast import shared_tensor_pointers
 from sglang_omni.scheduling.types import (
     DeferredResult,
     ModelRunnerOutput,
@@ -4981,6 +4982,7 @@ def tp_rank_scheduler(tp_rank: int, tp_size: int, placement: str) -> OmniSchedul
     scheduler.is_entry_rank = tp_rank == 0
     scheduler.tp_group = SimpleNamespace(rank=tp_rank, ranks=list(range(tp_size)))
     scheduler.tp_cpu_group = None
+    scheduler.device = "cpu"
     scheduler.outbox = Queue()
     scheduler.inbox = Queue()
     scheduler.idle_wait_message = None
@@ -5046,6 +5048,61 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
             return pickle.loads(published["messages"])
 
     monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
+
+
+def test_tp_broadcast_sends_large_tensors_through_shared_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry rank used to pickle a request's whole relay buffer once for every tensor that is a view of it."""
+    published: Queue[bytes] = Queue()
+    both_ranks = threading.Barrier(2, timeout=30)
+    serialized: list[bytes] = []
+
+    def broadcast_pyobj(
+        messages: list[IncomingMessage], rank: int, dist_group: None, src: int
+    ) -> list[IncomingMessage]:
+        if rank == src:
+            published.put(pickle.dumps(messages))
+            return messages
+        else:
+            serialized.append(published.get(timeout=30))
+            return pickle.loads(serialized[0])
+
+    monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
+    monkeypatch.setattr(
+        omni_scheduler_module.dist, "barrier", lambda group: both_ranks.wait()
+    )
+    entry = tp_rank_scheduler(0, 2, "waiting")
+    follower = tp_rank_scheduler(1, 2, "waiting")
+    relay_buffer = torch.arange(3 * 2**19, dtype=torch.float32)
+    video_embeds, deepstack_embeds = relay_buffer[: 2**20].view(2, 1024, 512).unbind()
+    video_grid = relay_buffer[-3:]
+    payload = new_stage_payload("req-video")
+    payload.data = {
+        "video_embeds": video_embeds,
+        "deepstack": [deepstack_embeds, video_embeds],
+        "video_grid": video_grid,
+    }
+    payload.prefetched_stream_done = True
+    entry.inbox.put(IncomingMessage(payload.request_id, "new_request", payload))
+
+    with ThreadPoolExecutor(max_workers=1) as entry_thread:
+        entry_messages = entry_thread.submit(entry.recv_scheduler_messages)
+        (received,) = follower.recv_scheduler_messages()
+        (kept,) = entry_messages.result(timeout=30)
+
+    assert len(serialized[0]) < 64 * 1024
+    assert kept.data is payload
+    assert payload.data["video_embeds"] is video_embeds
+    assert received.data.prefetched_stream_done
+    data = received.data.data
+    assert data["deepstack"][1] is data["video_embeds"]
+    assert torch.equal(data["video_embeds"], video_embeds)
+    assert torch.equal(data["deepstack"][0], deepstack_embeds)
+    assert torch.equal(data["video_grid"], video_grid)
+    for pointer in shared_tensor_pointers(pickle.loads(serialized[0])):
+        with pytest.raises(RuntimeError, match="FileNotFoundError"):
+            pointer.materialize()
 
 
 def abort_from_stage_thread(scheduler: OmniScheduler, request_id: str) -> None:
