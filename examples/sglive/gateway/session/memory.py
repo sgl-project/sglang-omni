@@ -248,6 +248,15 @@ class SessionMemory:
             event.kind.value.format(event.text) for event in self.events
         ]
 
+    @property
+    def is_settled(self) -> bool:
+        """Whether the newest request ran its course; after a stop or a question, the next words are likely about it."""
+        return bool(self.events) and self.events[-1].kind not in (
+            EventKind.INTERRUPTION,
+            EventKind.QUESTION,
+            EventKind.REPLY,
+        )
+
     def recent_lines(self) -> list[str]:
         """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
         return [

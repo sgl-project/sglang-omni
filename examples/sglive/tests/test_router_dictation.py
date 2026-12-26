@@ -463,3 +463,62 @@ def test_a_window_that_is_not_known_does_not_continue_a_dictation() -> None:
     asyncio.run(gateway.http.aclose())
     assert gateway.request_target is None
     assert not gateway.is_typed_window()
+
+
+DICTATED = ['User: "第一条"', "  you: type_text 第一条"]
+
+
+@pytest.mark.parametrize(
+    ("log", "arguments", "expected"),
+    [
+        ([], {"look_back": "no"}, {"action": "look", "alone": True}),
+        ([], {"look_back": False}, {"action": "look", "alone": True}),
+        (
+            [],
+            {"look_back": "no", "key": "look"},
+            {"action": "look", "alone": True},
+        ),
+        ([], {"look_back": "yes"}, {"action": "look"}),
+        ([], {"look_back": True}, {"action": "look"}),
+        ([], {"key": "look"}, {"action": "look"}),
+        ([], {}, {"action": "look"}),
+        (DICTATED, {"look_back": "no"}, {"action": "look"}),
+    ],
+    ids=[
+        "no",
+        "false",
+        "no and more",
+        "yes",
+        "true",
+        "another argument",
+        "no answer",
+        "dictating",
+    ],
+)
+@pytest.mark.parametrize("is_xml", [False, True], ids=["tool call", "written"])
+def test_the_router_tells_whether_the_words_need_earlier_requests(
+    log: list[str], arguments: dict, expected: dict, is_xml: bool
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        # The prompt of a running dictation stays without it, and there the session always goes along.
+        assert ("look_back" in tool_parameters(body["tools"])["look"]) == (not log)
+        assert ("\nlook_back of look:" in body["messages"][0]["content"]) == (not log)
+        if is_xml:
+            written = "".join(
+                f"<parameter={key}>{value}</parameter>"
+                for key, value in arguments.items()
+            )
+            message = {"content": f"<function=look>{written}</function>"}
+        else:
+            call = {"function": {"name": "look", "arguments": json.dumps(arguments)}}
+            message = {"tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            return await router.route_request(
+                http, "http://model/v1", "model", "再来一杯", log, "", ""
+            )
+
+    assert asyncio.run(run()) == expected

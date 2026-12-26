@@ -510,7 +510,7 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
 def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A request older than the recent events reaches the executor; the routing call, which every request waits for, stays as small as before."""
+    """A request older than the recent events reaches the executor when the words need it; the routing call, which every request waits for, stays as small as before."""
     route = AsyncMock(return_value={"action": "look"})
     execute = AsyncMock(return_value=None)
     monkeypatch.setattr(routing, "route_request", route)
@@ -536,6 +536,8 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
     assert session_context.startswith(earlier_request)
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
+    # The step that began before the route was known had none of it.
     assert gateway.samples["context_characters"] == [
-        len("\n".join(gateway.memory.lines()[:-1]))
+        0,
+        len("\n".join(gateway.memory.lines()[:-1])),
     ]

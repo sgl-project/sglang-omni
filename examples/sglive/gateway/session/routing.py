@@ -1049,6 +1049,7 @@ class Routing:
                 is_busy = True
             else:
                 pass
+            may_stand_alone = self.may_stand_alone()
             executor = run = None
             speculation = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -1076,7 +1077,9 @@ class Routing:
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 speculation = executor.speculation = Speculation(self.speculation)
-                run = asyncio.create_task(executor.run(self.look_task(text)))
+                run = asyncio.create_task(
+                    executor.run(self.look_task(text, alone=may_stand_alone))
+                )
                 self.speculation["started"] += 1
                 run.add_done_callback(speculation.task_done)
             try:
@@ -1264,8 +1267,13 @@ class Routing:
                     earlier = self.task_words + corrections
                 else:
                     earlier = []
-                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
-                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                alone = may_stand_alone and route.get("alone", False)
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead. So is a
+                # step that was planned without the earlier requests and needs them.
+                if run and (
+                    (DESKTOP and self.tabs.page.foreground() != planned_on)
+                    or (look and may_stand_alone and not alone)
+                ):
                     executor.stopped.set()
                     run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
@@ -1307,7 +1315,7 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(text, earlier)
+                        task = self.look_task(text, earlier, alone=alone)
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1475,9 +1483,30 @@ class Routing:
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
 
+    def may_stand_alone(self) -> bool:
+        """Whether the router's word counts on whether the next request needs the earlier ones; otherwise it is given them."""
+        is_busy = self.task is not None and not self.task.done()
+        # LISTEN_AHEAD can start a request before the router has answered.
+        return (
+            self.memory.is_settled
+            and not is_busy
+            and self.held_change is None
+            and self.listen_ahead is None
+        )
+
     def look_task(
-        self, text: str, earlier: list[str] | None = None, *, superseding: bool = False
+        self,
+        text: str,
+        earlier: list[str] | None = None,
+        *,
+        alone: bool = False,
+        superseding: bool = False,
     ) -> str:
+        """alone: the words need no earlier request, so the prompt is that of a first request.
+
+        In a session of 36 unrelated tasks, Qwen3.8-27B finished 29% of them with the earlier requests in the prompt and
+        47% without. Shorter or reworded earlier requests were not shown to help.
+        """
         # Note (rickymao-apple): the planner must see the old task as interrupted, but ignore or failure can still leave it running.
         if superseding:
             memory = deepcopy(self.memory)
@@ -1486,7 +1515,8 @@ class Routing:
             memory = self.memory
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = memory.lines()
-        self.record("context_characters", len("\n".join(entries)))
+        context = [] if alone else entries
+        self.record("context_characters", len("\n".join(context)))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
         said = [entry for entry in entries if entry.startswith("User")]
@@ -1496,8 +1526,8 @@ class Routing:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        note = self.change_note(earlier) if earlier else self.revision_note(entries)
-        return f'{self.look_head(entries)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
+        note = self.change_note(earlier) if earlier else self.revision_note(context)
+        return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
 
     def look_head(self, entries: list[str] | None = None) -> str:
         """The part of look_task that is known before the user has said anything."""

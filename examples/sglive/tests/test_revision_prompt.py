@@ -121,3 +121,74 @@ def test_a_skipped_action_is_told_only_until_the_next_one() -> None:
         "type milk",
         "wait",
     ]
+
+
+async def prompts_of(
+    words: str, route: dict, last: EventKind
+) -> tuple[list[str], dict]:
+    """The prompts of the steps that were started for the words."""
+    started: list[str] = []
+
+    async def run(self, task: str) -> None:
+        started.append(task)
+
+    async def answer(*context, **options) -> dict:
+        # The step that does not wait for the route has begun.
+        await asyncio.sleep(0)
+        return route
+
+    gateway = Gateway()
+    gateway.tabs = Tabs([AsyncMock()])
+    gateway.broadcast = AsyncMock()
+    gateway.memory.record(EventKind.INSTRUCTION, "Order two green teas.")
+    gateway.memory.record(EventKind.ACTION, "click Green tea")
+    gateway.memory.record(last, "They are on the way.")
+    with (
+        patch.object(routing, "route_request", answer),
+        patch.object(routing, "SPECULATE", True),
+        patch.object(Executor, "run", run),
+    ):
+        gateway.start_text(words, time.perf_counter())
+        await asyncio.wait_for(gateway.pending, timeout=5)
+    await gateway.http.aclose()
+    return started
+
+
+def test_a_request_of_its_own_gets_the_prompt_of_a_first_one() -> None:
+    """With 2,000 characters of finished requests in the prompt, Qwen3.8-27B clicked one row off and called unfinished tasks done."""
+    started = asyncio.run(
+        prompts_of(
+            "Turn the volume down.",
+            {"action": "look", "alone": True},
+            EventKind.RESULT,
+        )
+    )
+    first = asyncio.run(prompt_of_a_first_request("Turn the volume down."))
+    assert started == [first]
+
+
+async def prompt_of_a_first_request(words: str) -> str:
+    gateway = Gateway()
+    prompt = gateway.look_task(words)
+    await gateway.http.aclose()
+    return prompt
+
+
+def test_words_that_point_back_get_the_session() -> None:
+    """The step that began without the earlier requests is dropped, and the one that acts has them."""
+    started = asyncio.run(
+        prompts_of("Two more of those.", {"action": "look"}, EventKind.RESULT)
+    )
+    assert len(started) == 2
+    assert "green teas" not in started[0] and "Order two green teas." in started[1]
+
+
+def test_words_after_a_stop_get_the_session_whatever_the_router_says() -> None:
+    started = asyncio.run(
+        prompts_of(
+            "Three of them.",
+            {"action": "look", "alone": True},
+            EventKind.INTERRUPTION,
+        )
+    )
+    assert len(started) == 1 and "Order two green teas." in started[0]
