@@ -36,6 +36,7 @@ from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import (
     SoVITSV5Synthesizer,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 
@@ -130,6 +131,54 @@ class RecordingV5Synthesizer(SoVITSV5Synthesizer):
             )
             for codes in semantic_ids
         ]
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend seeded V5 decode")
+@pytest.mark.parametrize("steps,cfg", [(4, 0.0), (32, 1.3)])
+def test_v5_seeded_npu_rows_keep_input_order_and_generators(
+    steps: int, cfg: float
+) -> None:
+    model = RecordingV5Synthesizer()
+    references = [
+        VoiceReference(
+            key=str(i),
+            spectrogram=torch.zeros(1, 1025, 8),
+            prompt_phone_ids=torch.tensor([i]),
+            prompt_semantic_ids=torch.tensor([i + 1]),
+            mel=torch.zeros(1, 100, 16),
+        )
+        for i in range(3)
+    ]
+    cache = BlockCacheConfig(mode="auto", threshold=0.02, warmup_steps=8, downsample=4)
+    # Exercise the real batch dispatch, recording the per-sentence calls.
+    result = SoVITSV5Synthesizer.decode(
+        model,
+        [torch.full((n,), i, device="npu") for i, n in enumerate((2, 5, 3))],
+        [torch.tensor([i + 2]) for i in range(3)],
+        references,
+        speed=1.25,
+        flow_steps=steps,
+        guidance_rate=cfg,
+        generators=[
+            None,
+            torch.Generator().manual_seed(3),
+            torch.Generator().manual_seed(7),
+        ],
+        block_cache_config=cache,
+    )
+    assert model.batch_sizes == [1, 1, 1]
+    assert model.decoded_phone_ids == [[2], [3], [4]]
+    assert model.prompt_phone_ids == [[0], [1], [2]]
+    assert model.flow_settings == [(steps, cfg, 1.25)] * 3
+    assert model.block_cache_configs == [cache] * 3
+    assert [row.numel() for row in result] == [
+        n * SAMPLES_PER_SEMANTIC_TOKEN for n in (2, 5, 3)
+    ]
+    for noise, seed in zip(model.first_noise_draws[1:], (3, 7), strict=True):
+        torch.testing.assert_close(
+            noise, torch.randn(4, generator=torch.Generator().manual_seed(seed))
+        )
 
 
 def vocoder_payload(semantic_ids: list[int], version: SoVITSVersion) -> StagePayload:
@@ -581,7 +630,7 @@ def test_one_host_copy_serves_a_mixed_batch_and_keeps_earlier_pcm() -> None:
         request.rows[0].waveform = samples
         requests.append(request)
     expected = [request.result(32000).data for request in requests]
-    host_copy = stages.HostAudioCopy()
+    host_copy = stages.HostAudioCopy(torch.device("cuda"))
     batched = stages.waveform_payloads(
         requests, [request.take_waveforms() for request in requests], 32000, host_copy
     )

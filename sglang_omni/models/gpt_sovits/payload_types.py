@@ -20,23 +20,24 @@ HANDOFF_EVENT_COUNT = 1024
 
 
 class HandoffEvents:
-    """Record stage handoffs on a fixed ring of CUDA events per stream, so no event is created or destroyed per request.
+    """Record stage handoffs on a fixed ring of device events per stream, so no event is created or destroyed per request.
 
     A consumer that waits on a slot recorded again later on the same stream waits for more of that stream's work, never less.
     """
 
     def __init__(self) -> None:
-        self.events: dict[int, list[torch.cuda.Event]] = {}
+        self.events: dict[int, list[torch.Event]] = {}
         self.next_slots: dict[int, int] = {}
 
-    def record(self, stream: torch.cuda.Stream) -> torch.cuda.Event:
-        events = self.events.setdefault(stream.cuda_stream, [])
-        slot = self.next_slots.get(stream.cuda_stream, 0)
+    def record(self, stream: torch.Stream) -> torch.Event:
+        key = stream.cuda_stream if stream.device.type == "cuda" else stream.stream_id
+        events = self.events.setdefault(key, [])
+        slot = self.next_slots.get(key, 0)
         if slot == len(events):
-            events.append(torch.cuda.Event())
+            events.append(torch.get_device_module(stream.device).Event())
         else:
             pass
-        self.next_slots[stream.cuda_stream] = (slot + 1) % HANDOFF_EVENT_COUNT
+        self.next_slots[key] = (slot + 1) % HANDOFF_EVENT_COUNT
         event = events[slot]
         event.record(stream)
         return event
@@ -78,7 +79,7 @@ class GPTSoVITSState:
     resume_frontend: StreamSentCallback | None = None
     ready_sentences: int = 0
     stream: SentenceStream | None = None
-    stream_event: torch.cuda.Event | None = None
+    stream_event: torch.Event | None = None
 
     @property
     def prompt_frames(self) -> int:

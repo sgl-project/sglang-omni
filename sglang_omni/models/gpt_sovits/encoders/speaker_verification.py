@@ -15,6 +15,8 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 from torch import nn
 
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.utils.audio_features import cached_fbank
 
 SPEAKER_SAMPLE_RATE = 16000
@@ -45,7 +47,7 @@ class SpeakerGraph:
     features: torch.Tensor
     valid_frames: torch.Tensor
     hidden_states: torch.Tensor
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
 
 
 def clipped_relu(x: torch.Tensor) -> torch.Tensor:
@@ -268,20 +270,21 @@ class ERes2NetV2(nn.Module):
         return fused.flatten(start_dim=1, end_dim=2)
 
     @torch.no_grad()
-    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+    def capture_graphs(self, stream: torch.Stream, pool: tuple[int, int]) -> None:
         """Record single-reference graphs on the frontend's serial stream."""
         self.graphs.clear()
-        with torch.cuda.stream(stream):
+        backend = current_platform.get_device_graph_backend(stream.device)
+        assert backend is not None
+        with torch.get_device_module(stream.device).stream(stream):
             for frames in SPEAKER_GRAPH_FRAMES:
                 features = self.conv1.weight.new_zeros(
                     (1, frames, self.config.mel_bins)
                 )
                 valid = features.new_ones(frames)
                 self.frame_features(features, valid)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
+                with backend.capture(
+                    stream=stream, pool=pool, thread_local_errors=True
+                ) as graph:
                     hidden_states = self.frame_features(features, valid)
                 self.graphs.insert(
                     0,

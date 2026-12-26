@@ -379,14 +379,17 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
                     )
                 )
             )
-            if (should_notify or complete) and current_platform.is_cuda():
+            if (should_notify or complete) and (
+                current_platform.is_cuda() or current_platform.is_npu()
+            ):
+                device_module = torch.get_device_module(current_platform.device_type)
                 if self.prefix_rows:
                     state.stream_event = self.handoff_events.record(
-                        torch.cuda.current_stream()
+                        device_module.current_stream()
                     )
                 else:
                     # note (XXXXRT666): A separate vocoder process cannot wait on the local event. Finish all sentence uploads once at handoff.
-                    torch.cuda.current_stream().synchronize()
+                    device_module.current_stream().synchronize()
             else:
                 pass
             if should_notify:

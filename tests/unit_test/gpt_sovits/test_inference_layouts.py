@@ -38,6 +38,7 @@ from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import (
     SoVITSV5Synthesizer,
 )
 from sglang_omni.models.gpt_sovits.sovits_v5.vocoder import VocoderConfig
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.channels_last_conv import channels_last_weight
 
 LATENT_CHANNELS = 16
@@ -351,6 +352,38 @@ def small_synthesizer(version: SoVITSVersion) -> SoVITSSynthesizer:
     model = SoVITSSynthesizer(config).eval()
     model.quantizer.codebook.normal_()
     return model
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU required")
+@torch.inference_mode()
+def test_seeded_npu_waveform_matches_standalone_in_mixed_batch() -> None:
+    torch.manual_seed(172)
+    model = small_synthesizer("v2Pro").to("npu")
+    stream = torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    pool = torch.npu.graph_pool_handle()
+    model.prior_graphs = [PriorGraph(model, rows, 64, stream, pool) for rows in (1, 4)]
+    reference = VoiceReference(
+        spectrogram=torch.randn(1, STYLE_FREQUENCY_BINS, 19, device="npu"),
+        key="test",
+        speaker_embedding=torch.randn(1, SPEAKER_EMBEDDING_CHANNELS, device="npu"),
+    )
+
+    def synthesize(lengths: list[int]) -> list[torch.Tensor]:
+        return model.decode(
+            [torch.arange(n, device="npu") for n in lengths],
+            [torch.arange(n // 2 + 1, device="npu") for n in lengths],
+            [reference] * len(lengths),
+            speed=1.0,
+            noise_scale=0.35,
+            generators=[torch.Generator(device="npu").manual_seed(n) for n in lengths],
+        )
+
+    expected = synthesize([19])[0]
+    first, _, last = synthesize([19, 32, 19])
+    torch.testing.assert_close(first, expected, rtol=0, atol=0)
+    torch.testing.assert_close(last, expected, rtol=0, atol=0)
 
 
 @pytest.mark.accelerator

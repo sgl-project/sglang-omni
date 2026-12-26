@@ -97,6 +97,16 @@ def residual_layer_norm(
     return norm(residual + update)
 
 
+def residual_projection(layer: nn.Linear, hidden_states: torch.Tensor) -> torch.Tensor:
+    # Ascend FP16 linear can round identical rows differently across batch slots.
+    # Round once after the bias so seeded draws use the same residual update.
+    if hidden_states.device.type == "npu" and hidden_states.dtype == torch.float16:
+        projected = torch.mm(hidden_states, layer.weight.T, out_dtype=torch.float32)
+        return (projected + layer.bias.float()).to(hidden_states.dtype)
+    else:
+        return layer(hidden_states)
+
+
 class GPTSoVITSDecoderLayer(nn.Module):
     """Post-norm layer: fused-QKV attention, then a ReLU feed-forward, each closed by LayerNorm of the residual sum."""
 
@@ -139,7 +149,7 @@ class GPTSoVITSDecoderLayer(nn.Module):
     ) -> torch.Tensor:
         """Attention residual and norm, then the feed-forward residual and norm."""
         normalize = fused_norm if fused_norm is not None else residual_layer_norm
-        projected = self.output_projection(attention_output)
+        projected = residual_projection(self.output_projection, attention_output)
         hidden_states = normalize(hidden_states, projected, self.attention_norm)
         if fused_norm is None:
             activated = F.relu(self.up_projection(hidden_states))
@@ -151,7 +161,7 @@ class GPTSoVITSDecoderLayer(nn.Module):
                 self.up_projection.weight.t(),
                 use_gelu=False,
             )
-        update = self.down_projection(activated)
+        update = residual_projection(self.down_projection, activated)
         return normalize(hidden_states, update, self.feed_forward_norm)
 
 

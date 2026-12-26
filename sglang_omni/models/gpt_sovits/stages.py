@@ -169,10 +169,13 @@ def create_preprocessing_executor(
         preprocessor.stream is not None
         and max_concurrency == 1
         and torch_dtype == torch.float16
-        and torch.cuda.get_device_capability(resolved_device)[0] >= 8
+        and (
+            resolved_device.type == "npu"
+            or torch.cuda.get_device_capability(resolved_device)[0] >= 8
+        )
     ):
         # note (XXXXRT666): a single frontend worker consumes each replay before reusing the shared graph pool.
-        pool = torch.cuda.graph_pool_handle()
+        pool = torch.get_device_module(resolved_device).graph_pool_handle()
         if reference_encoder.speaker_encoder is not None:
             reference_encoder.speaker_encoder.capture_graphs(preprocessor.stream, pool)
         else:
@@ -225,7 +228,7 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
             work = msg.data
         stream = self.preprocessor.stream
         assert stream is not None
-        with torch.cuda.stream(stream):
+        with torch.get_device_module(stream.device).stream(stream):
             try:
                 result = next(work)
             except Exception:
@@ -243,7 +246,7 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
             assert isinstance(state, GPTSoVITSState)
             state.stream_event = ready
         if first and state.stream is not None:
-            # note (XXXXRT666): only a local CUDA pipeline shares this continuation. The frontend worker stays free for other requests.
+            # note (XXXXRT666): only a local pipeline shares this continuation. The frontend worker stays free for other requests.
             state.resume_frontend = partial(
                 self.inbox.put, IncomingMessage(msg.request_id, "new_request", work)
             )
@@ -537,9 +540,9 @@ class HostAudioCopy:
     A pageable copy per request holds the CUDA driver until its decode finishes, which stalls event creation in the other stage threads of the process. The returned arrays are views that the next call overwrites.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, device: torch.device) -> None:
         self.buffers: dict[torch.dtype, torch.Tensor] = {}
-        self.copied = torch.cuda.Event()
+        self.copied = torch.get_device_module(device).Event()
 
     def __call__(self, samples: list[torch.Tensor]) -> list[np.ndarray]:
         hosts = []
@@ -626,7 +629,8 @@ class VocoderRequest:
         reference = VoiceReference(
             key=(
                 state.vocoder_reference_key
-                if device.type == "cuda" and current_platform.is_cuda()
+                if device.type == "npu"
+                or (device.type == "cuda" and current_platform.is_cuda())
                 else None
             ),
             spectrogram=state.reference_spectrogram,
@@ -693,10 +697,9 @@ class VocoderRequest:
 
     def accepts_pcm16(self, waveform: torch.Tensor) -> bool:
         return (
-            waveform.is_cuda
-            and current_platform.is_cuda()
-            and bool(self.payload.request.metadata.get("accept_pcm16"))
-        )
+            waveform.device.type == "npu"
+            or (waveform.is_cuda and current_platform.is_cuda())
+        ) and bool(self.payload.request.metadata.get("accept_pcm16"))
 
     def waveform_payload(
         self, waveforms: list[torch.Tensor], sample_rate: int
@@ -816,10 +819,13 @@ def create_vocoder_executor(
         ),
         downsample=block_cache_downsample,
     )
-    use_cuda_batches = resolved_device.type == "cuda" and current_platform.is_cuda()
+    device_module = torch.get_device_module(resolved_device)
+    use_device_batches = resolved_device.type == "npu" or (
+        resolved_device.type == "cuda" and current_platform.is_cuda()
+    )
     if max_batch_size is not None:
         sentence_batch_size = max_batch_size
-    elif use_cuda_batches:
+    elif use_device_batches:
         sentence_batch_size = CUDA_SENTENCE_BATCH_SIZES.get(
             sovits_config.version, DEFAULT_SENTENCE_BATCH_SIZE
         )
@@ -849,16 +855,16 @@ def create_vocoder_executor(
             max_batch_size=sentence_batch_size,
         )
     # note (XXXXRT666): loading frees float32 staging copies of the weights; hand their cached blocks back to the other stages on the GPU
-    torch.cuda.empty_cache()
-    if use_cuda_batches:
+    if use_device_batches:
+        device_module.empty_cache()
         # note (XXXXRT666): run vocoder kernels and host audio copies on a non-blocking stream so AR steps on the default stream are not stalled by vocoder syncs.
-        vocoder_stream: torch.cuda.Stream | None = torch.cuda.Stream(
+        vocoder_stream: torch.Stream | None = device_module.Stream(
             device=resolved_device
         )
-        vocoder_stream.wait_stream(torch.cuda.current_stream(resolved_device))
+        vocoder_stream.wait_stream(device_module.current_stream(resolved_device))
     else:
         vocoder_stream = None
-    host_copy = HostAudioCopy() if use_cuda_batches else None
+    host_copy = HostAudioCopy(resolved_device) if use_device_batches else None
 
     def vocode_batches(
         payloads: list[StagePayload], *, prefix: bool = False
@@ -891,7 +897,7 @@ def create_vocoder_executor(
         sentences = [row for request in requests for row in request.rows]
         batch_starts = range(0, len(sentences), sentence_batch_size)
         if (
-            use_cuda_batches
+            use_device_batches
             and state.stream is None
             and len(sentences) > sentence_batch_size
         ):
@@ -909,7 +915,7 @@ def create_vocoder_executor(
         else:
             pass
         for index, start in enumerate(batch_starts):
-            if index and use_cuda_batches:
+            if index and use_device_batches:
                 yield None
             else:
                 pass
@@ -919,14 +925,14 @@ def create_vocoder_executor(
             references = [row.reference for row in batch]
             generators = [row.generator for row in batch]
             stream_context = (
-                torch.cuda.stream(vocoder_stream)
+                device_module.stream(vocoder_stream)
                 if vocoder_stream is not None
                 else nullcontext()
             )
             with stream_context:
                 if vocoder_stream is not None:
                     for codes in semantic_ids:
-                        if codes.is_cuda:
+                        if codes.is_cuda or codes.device.type == "npu":
                             codes.record_stream(vocoder_stream)
                         else:
                             pass
@@ -981,7 +987,7 @@ def create_vocoder_executor(
             yield []
         else:
             result_context = (
-                torch.cuda.stream(vocoder_stream)
+                device_module.stream(vocoder_stream)
                 if vocoder_stream is not None
                 else nullcontext()
             )
@@ -1000,7 +1006,7 @@ def create_vocoder_executor(
 
     scheduler = VocoderScheduler(
         vocode_batches,
-        max_batch_size=sentence_batch_size if use_cuda_batches else 1,
+        max_batch_size=sentence_batch_size if use_device_batches else 1,
         default_flow_steps=default_flow_steps,
     )
     return scheduler
