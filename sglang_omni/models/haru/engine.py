@@ -198,6 +198,10 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         output_proc: SGLangOutputProcessor,
     ) -> HaruModelRunner:
         self.runner = HaruModelRunner(model_worker, output_proc)
+        if not resolved_view(model_worker.server_args).disable_cuda_graph:
+            self.runner.capture_audio_head(self.max_sessions)
+        else:
+            pass
         return self.runner
 
     def extra_scheduler_kwargs(self) -> dict[str, HaruSessionAdapter]:
