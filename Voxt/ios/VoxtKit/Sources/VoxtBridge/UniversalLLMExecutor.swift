@@ -3,6 +3,7 @@ import Foundation
 public enum UniversalLLMError: Error, LocalizedError, Sendable {
     case badEndpoint
     case unsupportedWireAPI(String)
+    case unsupportedAuthKind(String)
     case missingCredential
     case invalidOAuthSession
     case oauthRefreshFailed(Int, String)
@@ -15,6 +16,8 @@ public enum UniversalLLMError: Error, LocalizedError, Sendable {
             return "Invalid LLM endpoint"
         case .unsupportedWireAPI(let api):
             return "Unsupported LLM wire API: \(api)"
+        case .unsupportedAuthKind(let kind):
+            return "Unsupported LLM auth kind: \(kind)"
         case .missingCredential:
             return "Missing LLM credential"
         case .invalidOAuthSession:
@@ -419,27 +422,6 @@ public struct UniversalLLMExecutor: Sendable {
         self.tokenCache = tokenCache
     }
 
-    /// Synthesizes a minimal fallback plan when reading a legacy pre-Build-108 config
-    /// that did not yet include `llmPlan`.
-    public static func fallbackPlan(
-        preset: String,
-        baseURL: String,
-        model: String,
-        keyOptional: Bool
-    ) -> ResolvedLLMPlan {
-        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-        let endpoint = stripped.hasSuffix("/chat/completions") ? stripped : "\(stripped)/chat/completions"
-        return ResolvedLLMPlan(
-            preset: preset,
-            model: model,
-            wireAPI: "chat_completions",
-            endpoint: endpoint,
-            auth: LLMAuthPlan(kind: "bearer"),
-            keyOptional: keyOptional
-        )
-    }
-
     public func execute(
         plan: ResolvedLLMPlan,
         secret: String,
@@ -450,6 +432,12 @@ public struct UniversalLLMExecutor: Sendable {
         onRotatedSecret: (@Sendable (String) -> Void)? = nil,
         session: URLSession = .shared
     ) async throws -> String {
+        guard ["chat_completions", "responses", "anthropic_messages"].contains(plan.wireAPI) else {
+            throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
+        }
+        guard ["none", "bearer", "header", "oauth_refresh"].contains(plan.auth.kind) else {
+            throw UniversalLLMError.unsupportedAuthKind(plan.auth.kind)
+        }
         guard let url = URL(string: plan.endpoint) else {
             throw UniversalLLMError.badEndpoint
         }
@@ -580,7 +568,14 @@ public struct UniversalLLMExecutor: Sendable {
                         forceOAuthRefresh: forceOAuthRefresh
                     )
                 }
-                if (allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs) {
+                let isParamRejection = lowerDetail.contains("extra")
+                    || lowerDetail.contains("prediction")
+                    || lowerDetail.contains("unknown")
+                    || lowerDetail.contains("unrecognized")
+                    || lowerDetail.contains("unsupported")
+                    || lowerDetail.contains("not allowed")
+                    || lowerDetail.contains("invalid")
+                if isParamRejection && ((allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs)) {
                     return try await executeWithAuthRetry(
                         url: url,
                         plan: plan,
@@ -610,7 +605,7 @@ public struct UniversalLLMExecutor: Sendable {
                     user: user,
                     prediction: nil,
                     stream: false,
-                    allowExtras: false,
+                    allowExtras: allowExtras,
                     allowReasoningEffort: allowReasoningEffort
                 )
                 var fallbackReq = req
@@ -675,11 +670,13 @@ public struct UniversalLLMExecutor: Sendable {
                 request.setValue(acctID, forHTTPHeaderField: acctHeader)
             }
             return cred.latestBlob ?? secret
-        default: // "bearer"
+        case "bearer":
             if !secret.isEmpty {
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             }
             return secret
+        default:
+            throw UniversalLLMError.unsupportedAuthKind(plan.auth.kind)
         }
     }
 
@@ -745,7 +742,7 @@ public struct UniversalLLMExecutor: Sendable {
             body["messages"] = [["role": "user", "content": user]]
             return body
 
-        default: // "chat_completions"
+        case "chat_completions":
             body["model"] = plan.model
             body["messages"] = [
                 ["role": "system", "content": system],
@@ -771,6 +768,8 @@ public struct UniversalLLMExecutor: Sendable {
             if stream {
                 body["stream"] = true
             }
+            return body
+        default:
             return body
         }
     }
@@ -910,7 +909,7 @@ public struct UniversalLLMExecutor: Sendable {
                 .compactMap(\.text)
                 .joined()
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        default:
+        case "chat_completions":
             struct Reply: Decodable {
                 struct Choice: Decodable {
                     struct Message: Decodable { var content: String? }
@@ -920,6 +919,8 @@ public struct UniversalLLMExecutor: Sendable {
             }
             let decoded = try JSONDecoder().decode(Reply.self, from: data)
             return decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        default:
+            throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
         }
     }
 

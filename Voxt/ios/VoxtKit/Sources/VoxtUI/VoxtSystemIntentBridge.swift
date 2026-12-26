@@ -895,7 +895,9 @@ public final class VoxtSystemIntentBridge {
         }
 
         let combinedTranscript = Self.capContext(contextBlocks.joined(separator: "\n\n---\n\n"), limit: Self.maxContextCharacters)
-        let resolved = model.settings.resolvedLLMForSummary(keys: model.keys)
+        guard let resolved = model.settings.resolvedLLMForSummary(keys: model.keys) else {
+            throw CoreError(code: CoreError.config, message: L("No language model configured for summaries."))
+        }
         let primarySummary = sortedSummaries.count == 1 ? sortedSummaries[0] : nil
         let req = MeetingFollowUpRequest(
             segments: nil,

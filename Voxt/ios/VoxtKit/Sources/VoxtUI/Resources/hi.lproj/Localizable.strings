@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "अभी कोई भाषा मॉडल चुना नहीं गया है।";
 "No speech or language model is selected yet." = "अभी कोई स्पीच या भाषा मॉडल चुना नहीं गया है।";
 "Choose a model below if you want to switch." = "बदलने के लिए नीचे से मॉडल चुनें।";
+"Auto-send failed for %d connector(s)." = "%d कनेक्टर पर स्वतः भेजना विफल रहा।";
+"Enter owner/repo to search GitHub repositories." = "GitHub रिपॉजिटरी खोजने के लिए owner/repo दर्ज करें।";
+"No language model configured for summaries." = "सारांश के लिए कोई भाषा मॉडल कॉन्फ़िगर नहीं है।";
+"No language model is configured." = "कोई भाषा मॉडल कॉन्फ़िगर नहीं है।";
+"Unsupported language model auth: %@" = "असमर्थित भाषा मॉडल प्रमाणीकरण: %@";

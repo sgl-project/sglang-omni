@@ -218,7 +218,7 @@ struct VoiceView: View {
             model.pendingModelReselection = .speech
             return
         }
-        if model.settings.transcribe.cleanup && !model.settings.speech.localCleanup && !model.isActiveLanguageModelConfigured {
+        if model.settings.transcribe.cleanup && !model.settings.speech.hasLocalCleanupActive && !model.isActiveLanguageModelConfigured {
             model.pendingModelReselection = .language
             return
         }

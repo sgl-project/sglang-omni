@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "아직 언어 모델이 선택되지 않았습니다.";
 "No speech or language model is selected yet." = "아직 음성 및 언어 모델이 선택되지 않았습니다.";
 "Choose a model below if you want to switch." = "전환하려면 아래에서 모델을 선택하세요.";
+"Auto-send failed for %d connector(s)." = "%d개 커넥터로 자동 전송하지 못했습니다.";
+"Enter owner/repo to search GitHub repositories." = "GitHub 저장소를 검색하려면 owner/repo를 입력하세요.";
+"No language model configured for summaries." = "요약용 언어 모델이 설정되지 않았습니다.";
+"No language model is configured." = "언어 모델이 설정되지 않았습니다.";
+"Unsupported language model auth: %@" = "지원되지 않는 언어 모델 인증 방식: %@";

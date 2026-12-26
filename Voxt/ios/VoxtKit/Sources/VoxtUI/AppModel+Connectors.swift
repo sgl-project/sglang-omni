@@ -276,12 +276,9 @@ extension AppModel {
                 resolvedAccount = createProviderAccount(for: entry, label: cleanLabel, apiKey: key).account
             }
         }
-        // Activate newly signed-in OpenRouter account when the user had no working LLM yet.
-        let activeKey = (keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if activeKey.isEmpty {
-            let defaultModel = presets.first(where: { $0.id == "openrouter" })?.defaultModel ?? ""
-            activateLanguageModel(account: resolvedAccount, model: defaultModel)
+        // Never hijack an already-configured active LLM when signing in to OpenRouter.
+        if !isActiveLanguageModelConfigured {
+            pendingModelReselection = .language
         }
         objectWillChange.send()
         return key
@@ -346,10 +343,9 @@ extension AppModel {
         }
         pendingCodexSession = nil
 
-        // Activate newly signed-in account when user had no active ChatGPT slot yet.
-        if settings.languageModel.preset != slotID {
-            let defaultModel = presets.first(where: { $0.id == "codex" })?.defaultModel ?? ""
-            activateLanguageModel(account: account, model: defaultModel)
+        // Never hijack an already-configured active LLM when signing in to ChatGPT.
+        if !isActiveLanguageModelConfigured {
+            pendingModelReselection = .language
         }
         objectWillChange.send()
         return email
@@ -673,7 +669,10 @@ extension AppModel {
                 }
             }
             let toolName = firstAvailableTool(in: config, candidates: ["search_repositories"]) ?? "search_repositories"
-            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: ["query": searchQuery.isEmpty ? "is:public" : searchQuery])
+            guard !searchQuery.isEmpty else {
+                throw KotoMCPMappingError.missingDestination(L("Enter owner/repo to search GitHub repositories."))
+            }
+            let raw = try await callMCPToolRaw(config: config, toolName: toolName, arguments: ["query": searchQuery])
             return Self.parseGitHubRepoOptions(fromMCPResultJSON: raw)
         case .todoist:
             let toolName = firstAvailableTool(in: config, candidates: ["find-projects", "find_projects", "get_projects", "list_projects"]) ?? "find-projects"
@@ -1007,6 +1006,7 @@ extension AppModel {
         let targets = connectedConnectors.filter { cfg in
             enabledIDs.contains(cfg.id.lowercased()) && !cfg.needsReconnect
         }
+        var failures: [(name: String, error: String)] = []
         for config in targets {
             if current.summary.sentReceipts.contains(where: { $0.connectorID.lowercased() == config.id.lowercased() }) {
                 continue
@@ -1019,7 +1019,16 @@ extension AppModel {
                     "connector": config.id,
                     "error": error.localizedDescription,
                 ])
+                failures.append((localizedConnectorName(config), error.localizedDescription))
             }
+        }
+        if !failures.isEmpty {
+            let detail = failures.map { "\($0.name): \($0.error)" }.joined(separator: "\n")
+            historyFeedbackNotice = HistoryFeedbackNotice(
+                tone: .error,
+                message: L("Auto-send failed for %d connector(s).", failures.count),
+                detail: detail
+            )
         }
         return current
     }
@@ -1189,7 +1198,8 @@ extension AppModel {
         case .customHeader:
             guard let tok = secret.token, !tok.isEmpty else { return [:] }
             let header = config.customHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return [header.isEmpty ? "Authorization" : header: tok]
+            guard !header.isEmpty else { return [:] }
+            return [header: tok]
         case .none:
             return [:]
         }

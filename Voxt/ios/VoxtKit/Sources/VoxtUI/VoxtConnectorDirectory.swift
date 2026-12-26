@@ -492,11 +492,10 @@ public enum VoxtConnectorDirectory {
                 if destination.kind == "project" {
                     args["project"] = destination.id
                 } else if destination.kind == "team" {
-                    if schemaProps["team"] != nil {
-                        args["team"] = destination.id
-                    } else {
-                        args["private"] = true
+                    guard schemaProps["team"] != nil else {
+                        throw KotoMCPMappingError.invalidArguments("This Linear server's save_document tool does not accept a team destination.")
                     }
+                    args["team"] = destination.id
                 }
             } else {
                 args["private"] = true
