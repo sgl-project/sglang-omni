@@ -316,11 +316,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
         (
-            ["--desktop", "--native-client", "--tts-base-url", "http://speech/v1"],
-            None,
-            "leave --tts-base-url unset with --native-client",
-        ),
-        (
             [
                 "--desktop",
                 "--native-client",
@@ -358,6 +353,24 @@ def test_native_client_rejects_incompatible_settings(
     assert "hunter2" not in error
     assert "error: :" not in error
     assert "Value error, " not in error
+
+
+def test_native_voice_replies_require_an_explicit_mac_client(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Voice replies keep the browser by default and support an explicit Mac client."""
+    arguments = ["--desktop", "--tts-base-url", "http://speech/v1"]
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    assert not config.from_command_line(arguments).native_client
+    enabled = config.from_command_line([*arguments, "--native-client"])
+    assert enabled.native_client and enabled.tts_base_url == "http://speech/v1"
+    with pytest.raises(SystemExit):
+        config.from_command_line([*arguments, "--native-client", "--client-screen"])
+    assert "leave --tts-base-url unset with --native-client" in capsys.readouterr().err
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    with pytest.raises(SystemExit):
+        config.from_command_line([*arguments, "--native-client"])
+    assert "leave --tts-base-url unset with --native-client" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

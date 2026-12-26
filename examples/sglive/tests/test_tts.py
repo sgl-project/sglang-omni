@@ -906,9 +906,10 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert len(self.requests) == 2
         assert all("Authorization" not in request.headers for request in self.requests)
 
-    async def test_native_client_is_rejected_before_startup(self) -> None:
+    async def test_native_speech_outside_macos_is_rejected_before_startup(self) -> None:
         with (
-            patch.object(server, "NATIVE_CLIENT", True),
+            patch.object(server, "settings", Mock(native_client=True)),
+            patch.object(server, "MACOS", False),
             pytest.raises(RuntimeError, match="leave --tts-base-url unset"),
         ):
             async with server.lifespan(server.app):

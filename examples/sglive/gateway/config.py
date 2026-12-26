@@ -298,9 +298,9 @@ class Settings(BaseModel):
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
-        elif self.tts_base_url:
+        elif self.tts_base_url and (self.client_screen or sys.platform != "darwin"):
             raise ValueError(
-                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+                "Native voice replies require the Mac desktop; leave --tts-base-url unset with --native-client."
             )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
@@ -310,7 +310,7 @@ class Settings(BaseModel):
             raise ValueError("--native-client requires a nonzero --port")
         elif self.front_ws:
             raise ValueError(
-                "Native audio playback is unsupported; use --front-ws off with --native-client."
+                "Native realtime playback is unsupported; use --front-ws off with --native-client."
             )
         elif not self.has_loopback_name():
             raise ValueError(

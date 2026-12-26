@@ -111,6 +111,150 @@ def test_native_connection_never_starts_capture_without_mic_control(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("cold_start", [False, True])
+def test_spoken_replies_play_without_capture_and_stop_when_the_bar_exits(
+    monkeypatch: pytest.MonkeyPatch, cold_start: bool
+) -> None:
+    """A typed request should play even with the mic off, without starting the capture helper."""
+
+    async def run() -> None:
+        socket = DesktopSocket()
+        monkeypatch.setattr(native_client, "connect", AsyncMock(return_value=socket))
+        monkeypatch.setattr(
+            native_client, "settings", config.Settings(tts_base_url="http://speech/v1")
+        )
+        monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", "external-capture")
+        compiled = asyncio.Event()
+        received: asyncio.Queue[bytes] = asyncio.Queue()
+
+        async def build() -> str:
+            await compiled.wait()
+            return "local-audio"
+
+        process = Mock(
+            stdin=Mock(write=received.put_nowait, drain=AsyncMock()),
+            returncode=None,
+            wait=AsyncMock(return_value=-15),
+        )
+        spawn = AsyncMock(return_value=process)
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(client, "builtin_audio_executable", build)
+        audio = {
+            "type": "tts_audio",
+            "speech_id": 1,
+            "pcm": "AQACAA==",
+            "sample_rate": 22050,
+            "channels": 2,
+        }
+        stop = {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+        stopped = {"type": "stopped", "reason": "button", "summary": {"count": 3}}
+        session = asyncio.create_task(client.run())
+        try:
+            if cold_start:
+                socket.incoming.put_nowait(json.dumps(audio))
+                socket.incoming.put_nowait(json.dumps(stop))
+                socket.incoming.put_nowait('{"type":"mic_control","active":false}')
+                assert json.loads(await socket.outgoing.get())["active"] is False
+                compiled.set()
+                assert json.loads(await received.get()) == stop
+            else:
+                compiled.set()
+            socket.incoming.put_nowait('{"type":"done","answer":"private text"}')
+            audio["speech_id"] = 2
+            socket.incoming.put_nowait(json.dumps(audio))
+            assert json.loads(await received.get()) == audio
+            socket.incoming.put_nowait('{"type":"tts_done","speech_id":2}')
+            socket.incoming.put_nowait(json.dumps(stopped))
+            assert json.loads(await received.get()) == {
+                "type": "tts_stop",
+                "speech_id": 2,
+            }
+            socket.incoming.put_nowait(
+                '{"type":"session_state","native_controls":false}'
+            )
+            await session
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+        assert spawn.await_count == 1
+        playback_command = spawn.await_args
+        assert playback_command is not None
+        assert playback_command.args == ("local-audio", "--playback")
+        process.terminate.assert_called_once()
+        process.wait.assert_awaited_once()
+        assert socket.closed and socket.outgoing.empty()
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+def test_broken_speaker_keeps_the_native_controls_connected(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stalled: bool
+) -> None:
+    """A stalled or broken speaker must be reaped even if the bar closes mid-cleanup."""
+
+    async def run() -> None:
+        socket = DesktopSocket()
+        monkeypatch.setattr(native_client, "connect", AsyncMock(return_value=socket))
+        monkeypatch.setattr(
+            native_client, "settings", config.Settings(tts_base_url="http://speech/v1")
+        )
+        waiting = asyncio.Event()
+        closing = asyncio.Event()
+        reaped = asyncio.Event()
+
+        async def wait() -> int:
+            waiting.set()
+            await closing.wait()
+            reaped.set()
+            return -15
+
+        monkeypatch.setattr(socket, "close", AsyncMock(side_effect=closing.set))
+        writing = asyncio.Event()
+        process = Mock(stdin=Mock(write=lambda _: writing.set()), wait=wait)
+        if stalled:
+            monkeypatch.setattr(native_client, "MAX_PENDING_SPEECH_CHUNKS", 1)
+            process.stdin.drain = asyncio.Event().wait
+        else:
+            process.stdin.drain = AsyncMock(
+                side_effect=BrokenPipeError("speaker closed")
+            )
+            process.terminate.side_effect = ProcessLookupError()
+        monkeypatch.setattr(
+            native_client.asyncio,
+            "create_subprocess_exec",
+            AsyncMock(return_value=process),
+        )
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        monkeypatch.setattr(
+            client, "builtin_audio_executable", AsyncMock(return_value="local-audio")
+        )
+        session = asyncio.create_task(client.run())
+        try:
+            audio = '{"type":"tts_audio","speech_id":1,"pcm":"AAA=","sample_rate":16000,"channels":1}'
+            socket.incoming.put_nowait(audio)
+            await writing.wait()
+            if stalled:
+                socket.incoming.put_nowait(audio)
+                socket.incoming.put_nowait(audio)
+            else:
+                pass
+            await waiting.wait()
+            socket.incoming.put_nowait('{"type":"mic_control","active":false}')
+            assert json.loads(await socket.outgoing.get())["active"] is False
+            assert not closing.is_set()
+            assert ("fell behind" if stalled else "speaker closed") in caplog.text
+            socket.incoming.put_nowait(None)
+            await session
+            assert reaped.is_set()
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
 @pytest.mark.parametrize("cancel_session", [False, True])
 def test_disconnect_during_microphone_start_reaps_child_and_drops_audio(
     monkeypatch: pytest.MonkeyPatch, cancel_session: bool
