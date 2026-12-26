@@ -1585,12 +1585,10 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         top_k: int,
         top_p: float,
     ) -> int:
-        """Capture the bucket ladder of the signatures a batch gets when its rows
-        sample with these values, with and without argmax rows mixed in. Buckets
-        go in descending order so the smaller ones reuse the pool of the larger
-        ones. The set is captured whole and the lazy capture budget counts only
-        keys beyond it. The mixed signature skips bucket 1: a mixed batch holds
-        a sampled row and an argmax row."""
+        """Start CUDA sampling with batch size one when available.
+
+        Other configurations capture all buckets largest first for pool reuse.
+        """
         if self.predictor_graph_enabled is None:
             self.predictor_graph_enabled = self.resolve_predictor_graph_enabled()
         else:
@@ -1612,10 +1610,16 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             ]
         else:
             signatures = [("argmax", 0, False, False, False)]
+        startup_batch_sizes = self.predictor_graph_batch_sizes
+        if do_sample and current_platform.is_cuda() and 1 in startup_batch_sizes:
+            startup_batch_sizes = (1,)
+            signatures = signatures[:1]
+        else:
+            pass
         started = time.perf_counter()
         captured_before = len(self.predictor_graphs)
         for signature in signatures:
-            for bucket_size in reversed(self.predictor_graph_batch_sizes):
+            for bucket_size in reversed(startup_batch_sizes):
                 if signature[4] and bucket_size < 2:
                     continue
                 else:
