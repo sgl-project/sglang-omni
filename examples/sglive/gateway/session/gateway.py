@@ -138,6 +138,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Where the request being routed and the last dictated sentence are typed.
         self.request_target = self.typed_target = None
         self.confirmation_id = 0
+        self.held_confirmation_id: int = 0
         self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None

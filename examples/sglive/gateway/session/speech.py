@@ -105,7 +105,7 @@ class Speech:
                 and not CLIENT
                 and self.tabs.page.foreground() != self.input_target
             )
-            if moved:
+            if moved or self.held_confirmation_id != self.confirmation_id:
                 self.carried = b""
             elif self.carried_bytes <= MAX_CARRIED_BYTES:
                 self.carried = self.pending_audio
@@ -116,6 +116,7 @@ class Speech:
             self.pending_text = None
         else:
             pass
+        self.held_confirmation_id = self.confirmation_id
         self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
