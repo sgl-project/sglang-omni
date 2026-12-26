@@ -63,6 +63,10 @@ class MiniCPMOThinkerSessionState:
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
+    # Leading system prompt token ids currently committed in the session before reference audio.
+    committed_prompt_ids: list[int] | None = None
+    # Queued (apply_from_ms, prompt_token_ids) instruction updates waiting for their audio boundary.
+    pending_prompt_updates: list[tuple[float, list[int]]] = field(default_factory=list)
 
     def drop_units(
         self, drop_order: Iterable[int], next_unit_start: int, target_start: int

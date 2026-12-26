@@ -166,11 +166,20 @@ def is_close_request(payload: StagePayload) -> bool:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PrefixReplacement:
+    """Replace the session's leading old_length tokens with new_token_ids and rebuild KV from position 0."""
+
+    old_length: int
+    new_token_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class ARSessionPreparation:
     reset_history: bool = False
     bypass_generation: bool = False
     # note (ruoyu): The native tokens to keep before the unit is appended, a prefix of the last unit's prompt that ends between units; the tokens past it leave the session's arrays, spans and KV.
     kept_token_count: int | None = None
+    prefix_replacement: PrefixReplacement | None = None
 
 
 class ARSessionAdapter:
@@ -336,6 +345,9 @@ class BridgeSession:
     continuation_failure: str | None = None
     # note (Junnan Li): KV rebuilds need embeddings from every completed unit.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
+    # Retained history waiting to be prefilled after a leading prefix replacement reset native KV.
+    rebuilt_history_ids: list[int] | None = None
+    rebuilt_history_spans: list[EmbeddingSpan] = field(default_factory=list)
     # The session's read; an AR stage emits only inside appends, so the close answers it.
     output_read: StagePayload | None = None
     # note (bianyutong): The finished unit a draft unit follows, until the draft starts or the next input arrives first.
@@ -516,18 +528,28 @@ class ARSessionBridge:
         )
         if preparation.reset_history:
             session_id = unit.session_identity.id
-            self.sessions[session_id].embedding_spans.clear()
+            session = self.sessions[session_id]
+            session.embedding_spans.clear()
+            session.rebuilt_history_ids = None
+            session.rebuilt_history_spans = []
             self.release_streaming_session(session_id)
             if not self.open_streaming_session(session_id):
                 raise RuntimeError("native session reset failed")
             else:
                 pass
-        elif preparation.kept_token_count is not None:
-            self.rewind_streaming_session(
-                unit.session_identity.id, preparation.kept_token_count
-            )
         else:
-            pass
+            if preparation.kept_token_count is not None:
+                self.rewind_streaming_session(
+                    unit.session_identity.id, preparation.kept_token_count
+                )
+            else:
+                pass
+            if preparation.prefix_replacement is not None:
+                self.replace_streaming_session_prefix(
+                    unit.session_identity.id, preparation.prefix_replacement
+                )
+            else:
+                pass
         return preparation.bypass_generation
 
     def open_streaming_session(self, session_id: str) -> bool:
@@ -587,6 +609,55 @@ class ARSessionBridge:
                 span for span in session.embedding_spans if span.end <= kept_token_count
             ]
 
+    def replace_streaming_session_prefix(
+        self, session_id: str, replacement: PrefixReplacement
+    ) -> None:
+        """Replace the leading old_length tokens with new_token_ids and reset native KV so the next unit re-prefills cleanly."""
+        native_session = self.bridge_scheduler.session_controller.get(session_id)
+        session = self.sessions[session_id]
+        if not native_session.turns:
+            raise ValueError("a session prefix replacement requires committed history")
+        else:
+            pass
+        [last_request] = native_session.turns.values()
+        committed_token_count = native_session.committed_origin_len
+        if committed_token_count is None or not (
+            0 <= replacement.old_length <= committed_token_count
+        ):
+            raise ValueError(
+                "a session prefix replacement must stay within committed tokens"
+            )
+        elif any(
+            span.start < replacement.old_length for span in session.embedding_spans
+        ):
+            raise ValueError(
+                "a session prefix replacement cannot cut across an embedding span"
+            )
+        else:
+            retained_ids = [
+                *last_request.origin_input_ids[:committed_token_count],
+                *last_request.output_ids[: last_request.sampling_params.max_new_tokens],
+            ]
+            delta = len(replacement.new_token_ids) - replacement.old_length
+            session.rebuilt_history_ids = [
+                *replacement.new_token_ids,
+                *retained_ids[replacement.old_length :],
+            ]
+            session.rebuilt_history_spans = [
+                EmbeddingSpan(
+                    start=span.start + delta,
+                    end=span.end + delta,
+                    input_embeds=span.input_embeds,
+                )
+                for span in session.embedding_spans
+            ]
+            session.embedding_spans.clear()
+            self.release_streaming_session(session_id)
+            if not self.open_streaming_session(session_id):
+                raise RuntimeError("native session reset failed")
+            else:
+                pass
+
     def create_session_request(
         self, payload: StagePayload, request_data: SGLangARRequestData
     ) -> None:
@@ -624,7 +695,16 @@ class ARSessionBridge:
             unit.session_identity.id
         )
         session = self.sessions[unit.session_identity.id]
-        history_length = retained_history_length(native_session)
+        rebuilt_history_ids = (
+            None if unit.is_draft else getattr(session, "rebuilt_history_ids", None)
+        )
+        rebuilt_history_spans = (
+            [] if unit.is_draft else getattr(session, "rebuilt_history_spans", [])
+        )
+        if rebuilt_history_ids is not None:
+            history_length = len(rebuilt_history_ids)
+        else:
+            history_length = retained_history_length(native_session)
         # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
         history_capacity = (
             self.bridge_scheduler.max_req_len
@@ -640,15 +720,36 @@ class ARSessionBridge:
                 unit.session_identity, request_data, history_length, history_capacity
             )
         if history_cut is not None:
-            self.drop_history(session, native_session, history_cut)
+            if rebuilt_history_ids is not None:
+                for start, end in reversed(history_cut.ranges):
+                    del rebuilt_history_ids[start:end]
+                rebuilt_history_spans = [
+                    EmbeddingSpan(
+                        start=history_cut.new_position(span.start),
+                        end=history_cut.new_position(span.end),
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in rebuilt_history_spans
+                    if not history_cut.drops(span.start, span.end)
+                ]
+            else:
+                self.drop_history(session, native_session, history_cut)
             self.adapter.on_history_cut(unit.session_identity, history_cut)
             history_length -= history_cut.length
         else:
             pass
+        if rebuilt_history_ids is not None:
+            session.rebuilt_history_ids = None
+            session.rebuilt_history_spans = []
+            request_input_ids = array(
+                "q", [*rebuilt_history_ids, *adapter_request.origin_input_ids]
+            )
+        else:
+            request_input_ids = array("q", adapter_request.origin_input_ids)
         tokenized_input = TokenizedGenerateReqInput(
             rid=adapter_request.rid,
             input_text=None,
-            input_ids=array("q", adapter_request.origin_input_ids),
+            input_ids=request_input_ids,
             input_embeds=None,
             mm_inputs=None,
             token_type_ids=None,
@@ -695,12 +796,15 @@ class ARSessionBridge:
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
         unit.embedding_spans = [
-            EmbeddingSpan(
-                start=span.start + offset,
-                end=span.end + offset,
-                input_embeds=span.input_embeds,
-            )
-            for span in request_data.unit_embedding_spans
+            *rebuilt_history_spans,
+            *(
+                EmbeddingSpan(
+                    start=span.start + offset,
+                    end=span.end + offset,
+                    input_embeds=span.input_embeds,
+                )
+                for span in request_data.unit_embedding_spans
+            ),
         ]
         if any(span.start < 0 for span in unit.embedding_spans):
             raise ValueError("embedding span precedes the native sequence")

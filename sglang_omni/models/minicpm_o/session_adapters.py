@@ -23,6 +23,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_MS,
     UNIT_SAMPLES,
     PerceptionStepPlan,
+    encode_system_prompt,
 )
 from sglang_omni.models.minicpm_o.native_config import (
     MAX_DRAIN_UNITS,
@@ -51,6 +52,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import (
+    CONFIGURE,
     CONTROL,
     INTERRUPT,
     PCM16_BYTES_PER_SAMPLE,
@@ -63,6 +65,7 @@ from sglang_omni.proto.tools import ToolResponse, tool_response_chunk, tool_resp
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    PrefixReplacement,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
@@ -82,8 +85,10 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
+    OutputSink,
     ProtocolError,
     Unit,
     samples_to_ms,
@@ -98,6 +103,8 @@ STACKED_UNIT_IMAGES = 2
 DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
+DEFAULT_INSTRUCTIONS = "Streaming Omni Conversation."
+APPLY_FROM_MS = "apply_from_ms"
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
@@ -156,6 +163,12 @@ class ThinkerAdapter(ARSessionAdapter):
         self.silence_unit_plan: PerceptionStepPlan | None = None
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        initial_instructions = request.params.get("instructions")
+        committed_prompt_ids = (
+            encode_system_prompt(self.tokenizer, initial_instructions)
+            if isinstance(initial_instructions, str)
+            else None
+        )
         self.states[session_identity] = MiniCPMOThinkerSessionState(
             sampling=MiniCPMODuplexSampling.model_validate(
                 {
@@ -174,6 +187,7 @@ class ThinkerAdapter(ARSessionAdapter):
                 if self.is_draft_enabled
                 else None
             ),
+            committed_prompt_ids=committed_prompt_ids,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
@@ -198,6 +212,34 @@ class ThinkerAdapter(ARSessionAdapter):
                 self.cut_reply(state, keep_through_unit_of(event))
             else:
                 # note (ruoyu): The truncate names a reply that ended, but the model may already have begun the next one, whose units the client will hear.
+                pass
+        elif control_type(event) == CONFIGURE:
+            state = self.states[session_identity]
+            instructions = event.payload.get("instructions")
+            if isinstance(instructions, str):
+                if state.committed_prompt_ids is None:
+                    state.committed_prompt_ids = encode_system_prompt(
+                        self.tokenizer, DEFAULT_INSTRUCTIONS
+                    )
+                else:
+                    pass
+                prompt_ids = encode_system_prompt(
+                    self.tokenizer, instructions or DEFAULT_INSTRUCTIONS
+                )
+                raw_apply_from = event.payload.get(APPLY_FROM_MS, 0.0)
+                apply_from_ms = (
+                    float(raw_apply_from)
+                    if isinstance(raw_apply_from, (int, float))
+                    else 0.0
+                )
+                state.draft_token_ids = []
+                state.pending_prompt_updates = [
+                    (queued_ms, queued_ids)
+                    for queued_ms, queued_ids in state.pending_prompt_updates
+                    if queued_ms < apply_from_ms
+                ]
+                state.pending_prompt_updates.append((apply_from_ms, prompt_ids))
+            else:
                 pass
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
@@ -271,12 +313,33 @@ class ThinkerAdapter(ARSessionAdapter):
             for position in dropped_positions:
                 state.reply_units[position].is_spoken = False
 
+    def take_pending_prompt(
+        self, state: MiniCPMOThinkerSessionState, unit_start_ms: float
+    ) -> list[int] | None:
+        """Consume all queued instruction updates due by unit_start_ms and return the latest distinct prompt ids."""
+        latest_prompt_ids: list[int] | None = None
+        remaining: list[tuple[float, list[int]]] = []
+        for apply_from_ms, prompt_ids in state.pending_prompt_updates:
+            if apply_from_ms <= unit_start_ms:
+                latest_prompt_ids = prompt_ids
+            else:
+                remaining.append((apply_from_ms, prompt_ids))
+        state.pending_prompt_updates = remaining
+        if latest_prompt_ids is None or latest_prompt_ids == state.committed_prompt_ids:
+            return None
+        else:
+            return latest_prompt_ids
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
         chunk: TimedChunk,
         payload: StagePayload,
     ) -> ARSessionPreparation:
+        if chunk.eos and chunk.duration_ms == 0:
+            return ARSessionPreparation()
+        else:
+            pass
         state = self.states[session_identity]
         kept_token_count = state.kept_token_count
         state.kept_token_count = None
@@ -286,7 +349,29 @@ class ThinkerAdapter(ARSessionAdapter):
             ]
         else:
             pass
-        return ARSessionPreparation(kept_token_count=kept_token_count)
+        prefix_replacement: PrefixReplacement | None = None
+        if not state.is_prefix_pending and state.pending_prompt_updates:
+            new_prompt_ids = self.take_pending_prompt(state, chunk.t_start_ms)
+            if new_prompt_ids is not None:
+                assert state.committed_prompt_ids is not None
+                old_length = len(state.committed_prompt_ids)
+                delta = len(new_prompt_ids) - old_length
+                state.committed_prompt_ids = list(new_prompt_ids)
+                state.unit_starts = [start + delta for start in state.unit_starts]
+                for reply_unit in state.reply_units:
+                    reply_unit.kept_token_count += delta
+                prefix_replacement = PrefixReplacement(
+                    old_length=old_length,
+                    new_token_ids=tuple(new_prompt_ids),
+                )
+            else:
+                pass
+        else:
+            pass
+        return ARSessionPreparation(
+            kept_token_count=kept_token_count,
+            prefix_replacement=prefix_replacement,
+        )
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
@@ -368,7 +453,28 @@ class ThinkerAdapter(ARSessionAdapter):
             state.backend_token_ids = []
         else:
             backend_token_ids = []
-        own_token_ids = [*plan["token_ids"], *backend_token_ids]
+        if state.is_prefix_pending and state.pending_prompt_updates:
+            new_prompt_ids = self.take_pending_prompt(state, chunk.t_start_ms)
+        else:
+            new_prompt_ids = None
+        if new_prompt_ids is not None:
+            assert state.committed_prompt_ids is not None
+            old_length = len(state.committed_prompt_ids)
+            delta = len(new_prompt_ids) - old_length
+            plan_token_ids = [*new_prompt_ids, *plan["token_ids"][old_length:]]
+            plan_spans_at_zero = [
+                EmbeddingSpan(
+                    start=span.start + delta,
+                    end=span.end + delta,
+                    input_embeds=span.input_embeds,
+                )
+                for span in plan_embedding_spans(plan, 0)
+            ]
+            state.committed_prompt_ids = list(new_prompt_ids)
+        else:
+            plan_token_ids = plan["token_ids"]
+            plan_spans_at_zero = plan_embedding_spans(plan, 0)
+        own_token_ids = [*plan_token_ids, *backend_token_ids]
         if is_listen_forced:
             # note (bianyutong): A forced listen ends the unit at its first token, so no draft can be accepted.
             draft_token_ids = []
@@ -393,12 +499,19 @@ class ThinkerAdapter(ARSessionAdapter):
             unit_token_index=len(prefix)
             + max(
                 index
-                for index, token_id in enumerate(plan["token_ids"])
+                for index, token_id in enumerate(plan_token_ids)
                 if token_id == self.special.unit
             ),
             unit_embedding_spans=[
                 *refill_embedding_spans,
-                *plan_embedding_spans(plan, len(prefix)),
+                *(
+                    EmbeddingSpan(
+                        start=span.start + len(prefix),
+                        end=span.end + len(prefix),
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in plan_spans_at_zero
+                ),
             ],
             is_listen_forced=is_listen_forced,
             is_interrupted=is_interrupted,
@@ -407,7 +520,7 @@ class ThinkerAdapter(ARSessionAdapter):
             noise_unit_index=noise_unit_index,
             # note (cuzmi): A cut re-feeds a unit from these ids, so the result it read stays read.
             perception_token_ids=own_token_ids,
-            perception_embedding_spans=plan_embedding_spans(plan, 0),
+            perception_embedding_spans=plan_spans_at_zero,
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=draft_token_ids,
@@ -432,6 +545,7 @@ class ThinkerAdapter(ARSessionAdapter):
             or state.is_listen_held
             or state.force_listen_counter < sampling.force_listen_count
             or state.kept_token_count is not None
+            or bool(state.pending_prompt_updates)
             or (state.is_turn_ended and bool(state.backend_token_ids))
         ):
             return None
@@ -914,9 +1028,44 @@ class OutputConverter:
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop, the client truncate and the client's answers to the calls of a native duplex reply."""
+    """The coordinator adapter with the client stop, the client truncate, hot instruction updates and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
+    current_instructions: str = DEFAULT_INSTRUCTIONS
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        self.current_instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
+        await super().open(session_id, config, emit)
+
+    async def update_at_input(
+        self, config: SessionConfiguration, accepted_samples: int
+    ) -> None:
+        """Replace the session's system instructions from the first unit containing input received after this update."""
+        assert self.session_identity is not None
+        instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
+        if instructions != self.current_instructions:
+            self.current_instructions = instructions
+            apply_from_ms = (accepted_samples // UNIT_SAMPLES) * UNIT_MS
+            await self.client.control_session(
+                self.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {
+                        "type": CONFIGURE,
+                        "instructions": instructions,
+                        APPLY_FROM_MS: apply_from_ms,
+                    },
+                    format=SESSION_CONTROL,
+                ),
+                stages=[THINKER_STAGE],
+            )
+        else:
+            pass
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1075,8 +1224,7 @@ def build_realtime_deployment(
             request_builder=lambda session: OmniRequest(
                 None,
                 params={
-                    "instructions": session.get("instructions")
-                    or "Streaming Omni Conversation.",
+                    "instructions": session.get("instructions") or DEFAULT_INSTRUCTIONS,
                     **config.sampling.model_dump(),
                     **session.get("sglang", {}).get("sampling", {}),
                     **{
@@ -1129,6 +1277,7 @@ def build_realtime_deployment(
         tail_policy="pad",
         supports_natural_finish=True,
         supports_reference_audio=True,
+        supports_instruction_updates=True,
         supports_truncate=True,
         supports_cancel=True,
         sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
