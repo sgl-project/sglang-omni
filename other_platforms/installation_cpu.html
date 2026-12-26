@@ -670,6 +670,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
@@ -810,6 +811,36 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p>The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+</section>
+<section id="audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">
+<h3>Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)<a class="headerlink" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu" title="Link to this heading">#</a></h3>
+<p>Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The <code class="docutils literal notranslate"><span class="pre">audar-tts</span></code> extra exists only in the CUDA <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, so <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[audar-tts]'</span></code> can replace your CPU torch build. Install the same pins into the CPU environment instead:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>llama-cpp-python<span class="o">==</span><span class="m">0</span>.3.34<span class="w"> </span><span class="nv">neucodec</span><span class="o">==</span><span class="m">0</span>.0.6<span class="w"> </span><span class="nv">torchao</span><span class="o">==</span><span class="m">0</span>.13.0
+</pre></div>
+</div>
+<p>PyPI ships <code class="docutils literal notranslate"><span class="pre">llama-cpp-python</span></code> as source only, so the install builds llama.cpp with a C++17 compiler and CMake. Without <code class="docutils literal notranslate"><span class="pre">CMAKE_ARGS</span></code> the build has only the CPU backend and is tuned to the build host’s CPU, so build it on the machine that serves. <code class="docutils literal notranslate"><span class="pre">neuphonic/neucodec</span></code> is gated on Hugging Face: accept its terms and export <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> before the first start. The first start also downloads <code class="docutils literal notranslate"><span class="pre">facebook/w2v-bert-2.0</span></code> and the 1.07 GB GGUF; pass <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> with a local directory that holds the GGUF to skip that download.</p>
+<p>Run inside the CPU environment installed above:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">OMP_THREAD_LIMIT</span><span class="o">=</span><span class="m">16</span><span class="w"> </span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/audar_tts_turbo.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--allowed-local-media-path<span class="w"> </span>/path/to/references<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">OMP_THREAD_LIMIT</span></code> caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, and <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> does not limit llama.cpp. The cap reaches llama.cpp only when its build found OpenMP, which the default GCC build does: <code class="docutils literal notranslate"><span class="pre">llama_cpp.llama_print_system_info()</span></code> then reports <code class="docutils literal notranslate"><span class="pre">OPENMP</span> <span class="pre">=</span> <span class="pre">1</span></code>. Without OpenMP llama.cpp runs its own thread pool at those default counts. On a two-socket Xeon 6980P with 512 logical CPUs, a warm request for a 4.6 s English clip took about 210 s without the cap and about 7 s with 16 threads; 32 threads gave the same latency on twice the cores, and 8 threads took about 10 s.</p>
+<p>Send one 5-15 second reference clip and its transcript:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "model": "audarai/Audar-TTS-V1-Turbo",</span>
+<span class="s1">    "input": "مرحبا، أهلا وسهلا بكم.",</span>
+<span class="s1">    "ref_audio": "file:///path/to/references/voice.wav",</span>
+<span class="s1">    "ref_text": "النص المطابق للمقطع المرجعي.",</span>
+<span class="s1">    "response_format": "wav"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>audar.wav
+</pre></div>
+</div>
+<p>The response is 24 kHz mono audio. A request with <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> is accepted, but the audio arrives in one piece after generation finishes.</p>
 <p><a id="numa"></a></p>
 </section>
 </section>
@@ -958,6 +989,7 @@ Tensor-parallel ranks still use the smallest result.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
