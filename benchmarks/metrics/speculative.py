@@ -18,7 +18,9 @@ NEVER_WORSE_LATENCY_RATIO = 1.05
 # note (daii-0818): first output also gets the roadmap's 5 ms absolute allowance.
 FIRST_OUTPUT_LATENCY_SLACK_S = 0.005
 # note (wilsonzheng0327): the first allocation is the target's pool; a draft then allocates its own with the same token count.
-KV_POOL_PATTERN = re.compile(r"KV Cache is allocated\..*?#tokens: (\d+)")
+KV_POOL_PATTERN = re.compile(
+    r"(?:KV Cache is allocated|Post-capture KV sizing: KV cache allocated)\..*?#tokens: (\d+)"
+)
 TOKEN_USAGE_PATTERN = re.compile(r"token usage: ([0-9.]+)")
 RETRACTION_PATTERN = re.compile(r"#retracted_reqs: (\d+)")
 ACCEPT_LENGTH_PATTERN = re.compile(r"(?<!block )accept len: ([0-9.]+)")
