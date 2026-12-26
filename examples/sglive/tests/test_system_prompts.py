@@ -348,6 +348,7 @@ def windows_desktop_page(monkeypatch: pytest.MonkeyPatch, state: dict) -> tuple:
     mouse_obj.controller = mouse_ctrl
     mouse_obj.size = (1280, 720)
     mouse_obj.guard = page.leave_system_prompts
+    mouse_obj.bar = None
     keyboard_obj = windows_desktop.DesktopKeyboard.__new__(
         windows_desktop.DesktopKeyboard
     )

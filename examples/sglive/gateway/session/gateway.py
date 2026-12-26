@@ -16,7 +16,7 @@ from gateway.bar.state import BarProcess, one_line
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
-from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS
+from gateway.executor.options import DESKTOP, DUMP_DIR
 from gateway.executor.requests import DIRECT_LOOPBACK
 from gateway.session.bar_control import BarControl
 from gateway.session.front import REQUEST_ID, Front
@@ -319,7 +319,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             event = {"request": request_id, **event}
         else:
             pass
-        if MACOS and self.bar and not self.bar_is_available():
+        if DESKTOP and self.bar and not self.bar_is_available():
             if self.bar_cleanup is None:
                 self.bar_cleanup = asyncio.create_task(self.close_bar())
             if self.native_controls_active:

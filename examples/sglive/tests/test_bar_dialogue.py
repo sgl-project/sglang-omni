@@ -5,7 +5,7 @@ import json
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar.state import Bar, BarProcess, Phase
+from gateway.bar.state import Bar, BarProcess, Phase, box_content
 
 
 def test_question_survives_noise_and_ignores_progress_and_stale_answers() -> None:
@@ -33,9 +33,14 @@ def test_question_survives_noise_and_ignores_progress_and_stale_answers() -> Non
     assert answered.phase is Phase.HEARING
 
 
-def test_repeated_progress_is_new_and_confirmation_keeps_priority() -> None:
+def test_repeated_status_reply_is_new_and_confirmation_keeps_priority() -> None:
     bar = Bar()
-    message = {"type": "assistant_message", "kind": "progress", "text": "Working\ud800"}
+    message = {
+        "type": "assistant_message",
+        "kind": "progress",
+        "text": "Working\ud800",
+        "requested": True,
+    }
     first, second = bar.apply(message), bar.apply(message)
     assert second.assistant_revision > first.assistant_revision
     assert second.assistant_text == "Working"
@@ -49,7 +54,7 @@ def test_repeated_progress_is_new_and_confirmation_keeps_priority() -> None:
         question.confirming
         and question.confirmation_action == confirm.confirmation_action == "click Send"
     )
-    assert question.question_id is None and question.assistant_text == ""
+    assert question.question_id is None and box_content(question) is None
 
 
 @pytest.mark.parametrize(
@@ -70,7 +75,7 @@ def test_terminal_events_clear_question(ending: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize("status", [None, "completed"])
-def test_done_answer_becomes_transient_assistant_text(status: str | None) -> None:
+def test_done_answer_becomes_assistant_text(status: str | None) -> None:
     event = {"type": "done", "answer": "已找到包含 error 的记录。"}
     if status is not None:
         event["status"] = status
@@ -115,8 +120,8 @@ def test_done_answer_becomes_transient_assistant_text(status: str | None) -> Non
         },
     ],
 )
-def test_failures_clear_pointer_subtitle(ending: dict[str, object]) -> None:
-    """Internal failure results must not become speech bubbles or leave old progress visible."""
+def test_failures_never_show_as_a_reply(ending: dict[str, object]) -> None:
+    """Internal failure results stay out of the box, which keeps what got done before."""
     bar = Bar(chinese=True)
     bar.apply({"type": "task", "text": "查找报告", "route": "look"})
     bar.apply(
@@ -124,7 +129,7 @@ def test_failures_clear_pointer_subtitle(ending: dict[str, object]) -> None:
     )
     view = bar.apply(ending)
     assert view.assistant_text == "" and view.assistant_kind is None
-    assert view.question_id is None
+    assert view.question_id is None and view.rows == ("正在查找报告。",)
 
 
 def test_native_reply_protocol_carries_question_identity_and_keeps_plain_text() -> None:

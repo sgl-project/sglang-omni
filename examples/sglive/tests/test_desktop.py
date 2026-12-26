@@ -1363,6 +1363,115 @@ def test_windows_process_at_uses_top_level_owner_for_webview2_child_windows(
     user32.GetAncestor.assert_called_once_with(child_hwnd, windows_desktop.GA_ROOT)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_input_on_the_windows_bar_is_not_a_takeover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar's own process counts, not the launcher that a virtual environment starts first. Escape stops everywhere."""
+    monkeypatch.setattr(windows_desktop, "process_at", lambda x, y: x)
+    monkeypatch.setattr(windows_desktop, "window_process_id", lambda window: 42)
+    monkeypatch.setattr(windows_desktop, "user32", Mock())
+    events: list[tuple[bool, ...]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard_listener,
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(lambda *event: events.append(event))
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse, page.monitor = Mock(), listeners
+    page.pointer_bar = Mock(process=Mock(pid=41), window_process_id=42)
+    click = mouse_listener.call_args.kwargs["win32_event_filter"]
+    press = keyboard_listener.call_args.kwargs["win32_event_filter"]
+    for process_id in (42, 41):
+        click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=process_id, y=0)))
+    for virtual_key in (0x41, 0x1B):
+        press(windows_desktop.WM_KEYDOWN, Mock(flags=0, vkCode=virtual_key))
+    assert events == [(False, True), (False, False), (False, True), (True, False)]
+    page.pointer_bar = None
+    click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=42, y=0)))
+    assert events[-1] == (False,)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "front, program, is_client",
+    [
+        (42, r"C:\Windows\SystemApps\TextInputHost.exe", True),
+        (42, r"C:\Windows\notepad.exe", False),
+        (42, None, False),
+        # The user types into another program, so this is a takeover.
+        (7, r"C:\Windows\SystemApps\TextInputHost.exe", False),
+    ],
+)
+def test_picking_a_candidate_while_typing_into_the_windows_bar_is_not_a_takeover(
+    monkeypatch: pytest.MonkeyPatch, front: int, program: str | None, is_client: bool
+) -> None:
+    monkeypatch.setattr(windows_desktop, "process_at", lambda x, y: 99)
+    monkeypatch.setattr(windows_desktop, "window_process_id", lambda window: front)
+    monkeypatch.setattr(windows_desktop, "process_executable", lambda pid: program)
+    monkeypatch.setattr(windows_desktop, "user32", Mock())
+    events: list[tuple[bool, ...]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(lambda *event: events.append(event))
+    listeners.bar = Mock(window_process_id=42)
+    click = mouse_listener.call_args.kwargs["win32_event_filter"]
+    click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=0, y=0)))
+    assert events == [(False, is_client)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize("is_over_bar", [False, True])
+def test_windows_actions_wait_until_the_bar_lets_them_through(
+    monkeypatch: pytest.MonkeyPatch, is_over_bar: bool
+) -> None:
+    async def run() -> None:
+        order: list[str] = []
+        controller = Mock(position=(0, 0))
+        controller.click.side_effect = lambda *arguments: order.append("click")
+        controller.press.side_effect = lambda button: order.append("press")
+        controller.scroll.side_effect = lambda dx, dy: order.append("scroll")
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", AsyncMock())
+        monkeypatch.setattr(
+            windows_desktop, "process_at", lambda x, y: 42 if is_over_bar else 7
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+        desktop_mouse.bar = Mock(
+            window_process_id=42,
+            lock_pointer=AsyncMock(side_effect=lambda: order.append("lock")),
+            unlock_pointer=Mock(side_effect=lambda pointer_id: order.append("unlock")),
+        )
+        await desktop_mouse.click(100, 100)
+        await desktop_mouse.dblclick(100, 100)
+        await desktop_mouse.wheel(0, 400)
+        expected = ["press", "click", "scroll"]
+        assert order == (
+            [step for name in expected for step in ("lock", name, "unlock")]
+            if is_over_bar
+            else expected
+        )
+        order.clear()
+        # A drag that starts elsewhere may still cross the bar.
+        await desktop_mouse.drag(100, 100, 200, 200)
+        assert order == ["lock", "press", "unlock"]
+        if is_over_bar:
+            desktop_mouse.bar.lock_pointer.side_effect = TimeoutError
+            order.clear()
+            with pytest.raises(PlaywrightError):
+                await desktop_mouse.click(100, 100)
+            assert order == []
+        else:
+            pass
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 def test_windows_click_releases_button_when_cancelled_during_hold(
     monkeypatch: pytest.MonkeyPatch,
@@ -3206,7 +3315,9 @@ def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_c
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.foreground = Mock(return_value=10)
     page.leave_system_prompts = Mock()
-    page.mouse = types.SimpleNamespace(size=(1280, 800), click=AsyncMock())
+    page.mouse = types.SimpleNamespace(
+        size=(1280, 800), click=AsyncMock(), point=Mock(return_value=(221, 775))
+    )
     page.click_taskbar_button = AsyncMock(return_value=(222, 775))
     page.title = AsyncMock(return_value="Example window")
     button = {
@@ -3902,9 +4013,14 @@ def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not sent
 
 
-@pytest.mark.parametrize("native_enabled", [True, False])
+@pytest.mark.parametrize(
+    "native_enabled, reply_seconds", [(True, None), (True, 12.5), (False, None)]
+)
 def test_desktop_lifetime_stops_listener_and_releases_client(
-    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, native_enabled: bool
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    native_enabled: bool,
+    reply_seconds: float | None,
 ) -> None:
     async def run() -> None:
         gateway = Gateway()
@@ -3923,6 +4039,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         )
         patch_all(monkeypatch, "session", "FRONT_WS", "")
         monkeypatch.setattr(server, "STATUS_BAR", native_enabled)
+        monkeypatch.setattr(bar_control, "REPLY_SECONDS", reply_seconds)
         bar = MagicMock(pid=4242)
         bar.poll.return_value = None
         # Note (Jinyan): an empty mock stdout reports EOF, but this fixture represents a live bar.
@@ -3988,6 +4105,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                     bar_control.BAR_MODULE,
                     "--controls",
                     "--cursor",
+                    *(["--reply-seconds", "12.5"] if reply_seconds else []),
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -4784,6 +4902,7 @@ def test_a_select_line_on_the_windows_desktop_fails_the_step(
     patch_all(monkeypatch, "executor", "MACOS", False)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     page = Mock(spec=windows_desktop.DesktopPage)
+    page.mouse = Mock()
     page.foreground.return_value = 7
     page.title = AsyncMock(return_value="Editor")
     page.elements = AsyncMock(return_value=[])

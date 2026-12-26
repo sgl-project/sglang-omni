@@ -7,11 +7,13 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from ctypes import wintypes
 from pathlib import PureWindowsPath
 
 import comtypes
+from gateway.bar.state import BarProcess
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
@@ -264,6 +266,12 @@ def user_object_name(handle: int | None) -> str | None:
     ):
         return None
     return buffer.value
+
+
+def system_is_chinese() -> bool:
+    """Whether Windows shows its own texts to this user in Chinese."""
+    # The low ten bits of a language identifier are the language, and the others the region.
+    return kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
 
 
 def is_secure_desktop() -> bool:
@@ -703,17 +711,44 @@ class DesktopMouse:
         self.size = ImageGrab.grab().size
         self.guard = guard
         self.is_held = False
+        self.bar: BarProcess | None = None
 
     def check_guard(self) -> None:
         if self.guard is not None:
             self.guard()
+        else:
+            pass
 
-    def move(self, x: float, y: float) -> None:
-        self.check_guard()
-        self.controller.position = (
+    @asynccontextmanager
+    async def bar_out_of_the_way(self, crosses: bool = False) -> AsyncIterator[None]:
+        """Has a status bar under the pointer, or one that a drag may cross, pass input through to the window below."""
+        bar = self.bar
+        if bar is None or not (
+            crosses or process_at(*self.controller.position) == bar.window_process_id
+        ):
+            yield
+        else:
+            try:
+                pointer_id = await bar.lock_pointer()
+            except TimeoutError as exc:
+                raise PlaywrightError(
+                    "Desktop panel did not release pointer control"
+                ) from exc
+            try:
+                yield
+            finally:
+                bar.unlock_pointer(pointer_id)
+
+    def point(self, x: float, y: float) -> tuple[int, int]:
+        """The pixel of the screen at this point of the picture that the model sees."""
+        return (
             int(x / VIEWPORT["width"] * self.size[0]),
             int(y / VIEWPORT["height"] * self.size[1]),
         )
+
+    def move(self, x: float, y: float) -> None:
+        self.check_guard()
+        self.controller.position = self.point(x, y)
 
     def hold(self) -> None:
         self.is_held = True
@@ -725,6 +760,10 @@ class DesktopMouse:
 
     async def click(self, x: float, y: float) -> None:
         self.move(x, y)
+        async with self.bar_out_of_the_way():
+            await self.press()
+
+    async def press(self) -> None:
         # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
@@ -738,10 +777,17 @@ class DesktopMouse:
 
     async def dblclick(self, x: float, y: float) -> None:
         self.move(x, y)
-        self.controller.click(mouse.Button.left, 2)
-        await asyncio.sleep(SETTLE_S)
+        async with self.bar_out_of_the_way():
+            self.controller.click(mouse.Button.left, 2)
+            await asyncio.sleep(SETTLE_S)
 
     async def drag(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> None:
+        async with self.bar_out_of_the_way(crosses=True):
+            await self.drag_between(start_x, start_y, end_x, end_y)
+
+    async def drag_between(
         self, start_x: float, start_y: float, end_x: float, end_y: float
     ) -> None:
         self.move(start_x, start_y)
@@ -764,9 +810,12 @@ class DesktopMouse:
     async def wheel(self, dx: float, dy: float) -> None:
         self.check_guard()
         steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
-        if steps_x or steps_y:
-            self.controller.scroll(steps_x, steps_y)
-        await asyncio.sleep(SETTLE_S)
+        async with self.bar_out_of_the_way():
+            if steps_x or steps_y:
+                self.controller.scroll(steps_x, steps_y)
+            else:
+                pass
+            await asyncio.sleep(SETTLE_S)
 
 
 def scroll_steps(delta_pixels: float) -> int:
@@ -914,6 +963,18 @@ class DesktopPage:
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
         self.monitor: InputListeners | None = None
+
+    @property
+    def pointer_bar(self) -> BarProcess | None:
+        return self.mouse.bar
+
+    @pointer_bar.setter
+    def pointer_bar(self, bar: BarProcess | None) -> None:
+        self.mouse.bar = bar
+        if self.monitor is not None:
+            self.monitor.bar = bar
+        else:
+            pass
 
     def leave_system_prompts(self) -> None:
         """UAC, SmartScreen and credential dialogs are for the user alone: no picture and no act while Windows asks."""
@@ -1203,6 +1264,15 @@ MOUSE_INTERRUPTS = (
 )
 
 
+# These draw the candidates of the input methods of Windows, outside the program that the user types into.
+INPUT_METHOD_PROGRAMS = {
+    "textinputhost.exe",
+    "chsime.exe",
+    "chtime.exe",
+    "jpnime.exe",
+}
+
+
 def is_user_pointer(event) -> bool:
     """Whether a mouse hook event is the user's: from a device, or a touch or pen contact, not other injected input."""
     return (
@@ -1227,14 +1297,20 @@ def process_at(x: int, y: int) -> int | None:
 
 
 class InputListeners(tuple):
-    """Started Windows input listeners that can exempt one client process during prompts."""
+    """Started Windows input listeners that exempt the status bar, and one client process during prompts."""
 
     client_process_id: int | None
+    bar: BarProcess | None
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
-        instance.client_process_id = None
+        instance.client_process_id = instance.bar = None
         return instance
+
+    def exempt_process_ids(self) -> set[int]:
+        """The processes whose windows take input that is not a takeover."""
+        bar_process_id = self.bar.window_process_id if self.bar is not None else None
+        return {self.client_process_id, bar_process_id} - {None}
 
 
 def on_physical_input(callback) -> InputListeners:
@@ -1243,11 +1319,10 @@ def on_physical_input(callback) -> InputListeners:
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             is_escape = data.vkCode == 0x1B
-            if listeners.client_process_id is not None:
+            if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape
-                    and window_process_id(user32.GetForegroundWindow())
-                    == listeners.client_process_id
+                    and window_process_id(user32.GetForegroundWindow()) in exempt
                 )
                 callback(is_escape, is_client)
             else:
@@ -1258,9 +1333,13 @@ def on_physical_input(callback) -> InputListeners:
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
-            if listeners.client_process_id is not None:
-                is_client = (
-                    process_at(data.pt.x, data.pt.y) == listeners.client_process_id
+            if exempt := listeners.exempt_process_ids():
+                process_id = process_at(data.pt.x, data.pt.y)
+                # A click on a candidate belongs to the text that the user is typing.
+                is_client = process_id in exempt or (
+                    window_process_id(user32.GetForegroundWindow()) in exempt
+                    and os.path.basename(process_executable(process_id) or "").lower()
+                    in INPUT_METHOD_PROGRAMS
                 )
                 callback(False, is_client)
             else:
