@@ -711,6 +711,7 @@ class SophonFront(FrontHooks):
         """Sophon decided what the user wants; every call gets exactly one result."""
         gateway = self.gateway
         call_id, name = event.get("call_id", ""), event.get("name", "")
+        pending = gateway.pending_confirm
         args = event.get("arguments") or {}
         if isinstance(args, str):
             try:
@@ -741,7 +742,7 @@ class SophonFront(FrontHooks):
         elif name == "answer_confirmation":
             approve = args.get("approve")
             if isinstance(approve, bool):
-                output, spoken = await self.answer_confirmation(approve)
+                output, spoken = await self.answer_confirmation(approve, pending)
             else:
                 # Only a real true confirms: "false" or "no" as a string must not run the submit.
                 output, spoken = NOT_BOOLEAN, None
@@ -754,10 +755,14 @@ class SophonFront(FrontHooks):
         if spoken:
             await self.send(say(spoken))
 
-    async def answer_confirmation(self, approve: bool) -> tuple[str, str | None]:
+    async def answer_confirmation(
+        self, approve: bool, pending: asyncio.Future[bool] | None
+    ) -> tuple[str, str | None]:
         gateway = self.gateway
-        if not (gateway.pending_confirm and not gateway.pending_confirm.done()):
+        if pending is None or pending.done() or gateway.pending_confirm is not pending:
             return NO_CONFIRMATION, NO_CONFIRMATION
+        else:
+            pass
         if approve and not self.utterance_closed.is_set():
             # The user has only paused: "confirm" may be followed by "no, wait". The approval waits for the end of the
             # utterance and does not count if words came after the call.
@@ -771,13 +776,13 @@ class SophonFront(FrontHooks):
             self.utterance_closed.set()
             if spoke_on or not self.decided or self.called_at != called_at:
                 return SPOKE_ON[self.task_lang], None
-            elif not (gateway.pending_confirm and not gateway.pending_confirm.done()):
+            elif pending.done() or gateway.pending_confirm is not pending:
                 return NO_CONFIRMATION, NO_CONFIRMATION
             else:
                 pass
         else:
             pass
-        gateway.pending_confirm.set_result(approve)
+        pending.set_result(approve)
         self.task_refused = not approve
         output = (APPROVED if approve else REFUSED)[self.task_lang]
         # "cancel": Sophon already answers it while it makes the call ("Understood, I won't submit it"), so the result
