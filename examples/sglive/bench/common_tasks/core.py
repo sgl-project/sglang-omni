@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib
+import json
 import os
 import re
 import unicodedata
@@ -19,6 +20,9 @@ from playwright.async_api import Browser, BrowserContext, Dialog, Locator, Page,
 HERE = Path(__file__).resolve().parent
 APPS = HERE / "apps"
 FAMILIES = HERE / "families"
+RECORDINGS = HERE / "recordings"
+# What is said in each recording, and by which voice.
+TEXTS = json.loads((RECORDINGS / "texts.json").read_text(encoding="utf-8"))
 VIEWPORT = {"width": 1280, "height": 800}
 # After the last input: time for the app to finish what the input started.
 SETTLE_S = 0.4
@@ -84,6 +88,14 @@ class Utterance:
 
     text: str
     after_actions: int | None = 0
+    # Played into the microphone instead of sending the text: names of recordings, and seconds of silence between them.
+    recordings: tuple[str | float, ...] = ()
+
+
+def spoken(*parts: str | float, after_actions: int | None = 0) -> Utterance:
+    """An utterance that is heard; its text is what the recordings say."""
+    text = "".join(TEXTS[part]["text"] for part in parts if isinstance(part, str))
+    return Utterance(text, after_actions, parts)
 
 
 Target = str | Locator
@@ -109,6 +121,10 @@ class Task:
     # The label of the control worth asking about, as a regular expression; a question about any other control is unexpected.
     confirm_on: str = ""
     time_limit_s: float = 90
+    # The recording that answers a question confirm_on names, in a spoken task; it must say what confirm says.
+    confirm_recording: str = ""
+    # How long to keep watching after the last request has ended, for a task in which nothing more may happen.
+    watch_s: float = 0
     # What it needs besides clicks, from ORACLE_TAGS and PAGE_TAGS.
     tags: tuple[str, ...] = ()
 
@@ -124,6 +140,13 @@ class Task:
             problems.append("the first utterance cannot wait")
         if self.confirm_on and self.confirm == "none":
             problems.append("confirm_on needs confirm=approve or decline")
+        if len({bool(words.recordings) for words in self.utterances}) > 1:
+            problems.append("either every utterance is spoken or none")
+        if self.is_spoken and (self.confirm != "none") != bool(self.confirm_recording):
+            problems.append("a spoken task needs confirm_recording with confirm")
+        for path in self.recording_files:
+            if not path.is_file():
+                problems.append(f"no such recording: {path.name}")
         for page in self.pages:
             # Note (Jiaxin Deng): the gateway splits its START_URL at commas.
             if "," in page or not (APPS / page.split("?")[0]).is_file():
@@ -168,10 +191,19 @@ class Task:
         )
 
     @property
+    def is_spoken(self) -> bool:
+        return bool(self.utterances[0].recordings)
+
+    @property
+    def recording_files(self) -> list[Path]:
+        parts = [part for words in self.utterances for part in words.recordings]
+        names = [part for part in [*parts, self.confirm_recording] if part]
+        return [RECORDINGS / f"{name}.wav" for name in names if isinstance(name, str)]
+
+    @property
     def content_hash(self) -> str:
-        return digest(
-            [HERE / "core.py", FAMILIES / f"{self.family}.py", *self.app_files]
-        )
+        files = [HERE / "core.py", FAMILIES / f"{self.family}.py", *self.app_files]
+        return digest([*files, *self.recording_files])
 
 
 def digest(paths: Iterable[Path]) -> str:

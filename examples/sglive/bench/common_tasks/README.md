@@ -4,7 +4,7 @@ A benchmark of things people do in a browser every day, for the SGLive gateway: 
 
 ## The tasks
 
-There are 72 tasks in six families, and five in `sample`, the example for new families. Each of the six has four short, four medium and four long tasks, half of them asked in Chinese and half in English.
+There are 72 tasks in six families, ten spoken tasks in `voice`, and five in `sample`, the example for new families. Each of the six has four short, four medium and four long tasks, half of them asked in Chinese and half in English.
 
 | family | pages |
 |---|---|
@@ -41,12 +41,24 @@ python bench/common_tasks/run.py --tasks quick --runs 3 --parallel 4 --variant a
 python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl bench/common_tasks/results/after.jsonl
 ```
 
-* Without `--tasks` every task runs. `--family comms,office` and `--tasks comms.save_draft,office.fix_amount` narrow a run, and `--family comms --tasks quick` takes the quick tasks of one family; `--time-limit 30` replaces the limit of every task; `--out FILE` names the file, which is appended to.
+* Without `--family` and `--tasks` every task runs except the spoken ones, which need a speech recognizer. `--family comms,office` and `--tasks comms.save_draft,office.fix_amount` narrow a run, and `--family comms --tasks quick` takes the quick tasks of one family; `--time-limit 30` replaces the limit of every task; `--out FILE` names the file, which is appended to.
 * To compare two versions of the gateway, check the other one out in a worktree of its own and set `SGLIVE_GATEWAY_ROOT=<worktree>/examples/sglive`. It must be recent enough to have `gateway/session/gateway.py`. Tasks and pages always come from this folder.
 * Model servers drift, so alternate the variants (`--runs 1` of each, several times, into the same files) instead of measuring one after the other. Keep `--parallel` equal: the runs share the servers.
 * `--env DUMP_DIR=<folder>` makes the gateway write every screenshot a model saw. With `--parallel` above 1 the workers overwrite each other's, so use it for one task at a time.
 
 `run.py` starts `--parallel` worker processes. Each has one run at a time, with a new gateway object, a new browser and an empty session memory, and goes through the gateway's own `lifespan` and websocket handler with a stand-in for the web client. The screen frames of a connected client are taken as usual. The gateway's warm-up is off, so that its requests do not count as those of a task; the first request of every run therefore opens its own connection to the model server, which is part of `first_action_ms`. A worker that hangs or dies is replaced, and its run is a failed row. Importing the gateway creates an empty `results/sessions` folder in its tree; the session log itself is not written, because every event is in the row. `run.py` exits 1 only if no run could be measured.
+
+## Spoken tasks
+
+The tasks of `voice` go through the microphone: `run.py` plays recordings to the gateway as the web client sends sound, in pieces of 128 ms, with silence before, between and after them. The gateway finds the end of the speech, has it recognized and acts on it. The tasks are what only a microphone can test: a correction or a stop in the middle of the work, a "no" to a confirmation, a pause inside a sentence, somebody else in the room, and a remark that asks for nothing.
+
+```bash
+python bench/common_tasks/run.py --family voice --runs 3 --env ASR_BASE_URL=http://127.0.0.1:28902/v1
+```
+
+* Every time counts from the end of the recording, so `first_action_ms` includes the silence the gateway waits for and the recognition. A recording can end with up to 0.26 s of sound too quiet for the gateway, which is the same in every run, so compare a task only with itself.
+* The recordings are synthetic, no real person's voice: `recordings/make.py` spoke `recordings/texts.json` with Qwen3-TTS, in voices made with Kokoro. Kokoro itself spoke `search_great_wall` and `change_search`, in the same voice. The bystander is a different voice and quieter, but loud enough for the gateway to hear.
+* `spoken("fill_name", 2.0, "name_margaret", after_actions=1)` in place of `Utterance(...)` plays recordings with seconds of silence between them. `confirm_recording` answers the expected confirmation, and `watch_s` keeps watching after the last request for actions that should not come.
 
 ## What a row holds
 
@@ -61,6 +73,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 | `gaps_ms`, `action_count`, `actions` | time between the actions of one request, their number, and each as a line in order, with waits and the failed and skipped ones |
 | `total_ms` | from the first words to the end of the last request |
 | `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. With `EXECUTOR_DRAFT=1` a draft counts as a `step`, also one that is thrown away |
+| `asr_ms` | the time of each speech recognition, in a spoken task |
 | `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`; the tokens are those of the steps |
 | `confirmations` | what the gateway asked about, whether the task expected it, and the answer |
 | `confirmations_unexpected`, `confirmation_missing` | questions about anything else; none of the expected questions came |
@@ -68,7 +81,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 | `gateway`, `task_hash`, `env`, `parallel` | commit and content hash of the gateway, content hash of the task's files, and the settings, without secrets and what follows `?` in an address |
 | `page_problems`, `events` | what a page did wrong; everything the gateway told its client |
 
-The simulated user answers a confirmation at once, so no waiting for a person is in the times. An unexpected question is approved and counted, so it does not also fail the task.
+The simulated user answers a confirmation at once, so no waiting for a person is in the times; in a spoken task the answer is a recording, and `approved` is what the user says, not what the gateway understood. An unexpected question is approved and counted, so it does not also fail the task.
 
 `commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
