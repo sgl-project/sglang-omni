@@ -647,7 +647,7 @@ extension AppModel {
             settings.speech.localRecognition = choice
         }
         if item.engine == .local, settings.speech.engine != .local {
-            let hasCloudLLM = !configuredLanguageAccounts.isEmpty || !settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasCloudLLM = isActiveLanguageModelConfigured
             let hasLocalCleanup = isLocalCleanupModelInstalled(settings.speech.localCleanupModel)
             if hasCloudLLM && !hasLocalCleanup {
                 settings.speech.localCleanup = false

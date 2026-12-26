@@ -206,7 +206,7 @@ private final class InMemoryKeyStore: SyncCapableKeyStore, @unchecked Sendable {
         let account = try #require(model.settings.providerAccounts.first(where: { $0.id == "openai" }))
         #expect(account.llmBaseURL == "https://fresh.example/v1")
         #expect(account.speechEndpoint == "https://fresh-asr.example/v1")
-        #expect(model.settings.resolvedLLMForSummary(keys: keys).provider.baseURL == "https://fresh.example/v1")
+        #expect(model.settings.resolvedLLMForSummary(keys: keys)?.provider.baseURL == "https://fresh.example/v1")
     }
 
     @Test func previewCountsProtectedNonActiveSavedProviderEndpoints() {

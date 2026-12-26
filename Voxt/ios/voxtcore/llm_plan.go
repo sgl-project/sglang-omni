@@ -80,7 +80,7 @@ type ResolvedLLMPlan struct {
 func ResolveLLMPlan(req LLMPlanRequest) (ResolvedLLMPlan, error) {
 	presetID := strings.TrimSpace(req.Preset)
 	if presetID == "" {
-		presetID = "openai"
+		return ResolvedLLMPlan{}, &Error{Code: CodeConfig, Message: "language model provider is required"}
 	}
 	apiFormat := strings.TrimSpace(req.API)
 	rawBase := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
@@ -157,9 +157,11 @@ func ResolveLLMPlan(req LLMPlanRequest) (ResolvedLLMPlan, error) {
 
 	var extraBodyJSON string
 	if len(resolved.ExtraBody) > 0 {
-		if raw, err := json.Marshal(resolved.ExtraBody); err == nil {
-			extraBodyJSON = string(raw)
+		raw, err := json.Marshal(resolved.ExtraBody)
+		if err != nil {
+			return ResolvedLLMPlan{}, err
 		}
+		extraBodyJSON = string(raw)
 	}
 
 	maxTokensField := resolved.MaxTokensField
@@ -168,6 +170,9 @@ func ResolveLLMPlan(req LLMPlanRequest) (ResolvedLLMPlan, error) {
 	}
 
 	model := strings.TrimSpace(resolved.DefaultModel)
+	if model == "" {
+		return ResolvedLLMPlan{}, &Error{Code: CodeConfig, Message: "language model is required"}
+	}
 	return ResolvedLLMPlan{
 		Preset:                   resolved.ID,
 		Model:                    model,

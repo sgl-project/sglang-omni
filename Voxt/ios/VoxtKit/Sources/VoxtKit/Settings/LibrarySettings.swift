@@ -96,11 +96,11 @@ public extension AppSettings {
         l.targetLanguage = translate.targetLanguage
         l.rewrite = .init(cleanup: rewrite.cleanup, prompt: rewrite.prompt)
 
-        // Export active language model plus all saved language model profiles.
-        l.languageModel = CoreProvider(preset: languageModel.preset, baseURL: languageModel.baseURL, model: languageModel.model)
+        // Export active language model plus all saved language model profiles (never export empty unconfigured preset).
         var exportedLLMs = savedLanguageModels
         let activeLM = activeLanguageModelProfile
         if !activeLM.id.isEmpty {
+            l.languageModel = CoreProvider(preset: languageModel.preset, baseURL: languageModel.baseURL, model: languageModel.model)
             if let idx = exportedLLMs.firstIndex(where: { $0.id == activeLM.id }) {
                 exportedLLMs[idx] = activeLM
             } else {
@@ -204,7 +204,7 @@ public extension AppSettings {
         let importedSpacing = l.transcribe.chineseSpacing.flatMap { ChineseSpacingMode.parse($0) }
         transcribe = FeatureSettings(
             cleanup: l.transcribe.cleanup,
-            structure: l.transcribe.structure ?? false,
+            structure: l.transcribe.structure ?? transcribe.structure,
             prompt: filled(l.transcribe.prompt) ?? transcribe.prompt,
             omitTrailingPeriod: l.transcribe.omitTrailingPeriod ?? transcribe.omitTrailingPeriod,
             chineseSpacing: importedSpacing ?? transcribe.chineseSpacing
@@ -258,8 +258,14 @@ public extension AppSettings {
                 appID: s.appID ?? "",
                 recognitionPrompt: s.recognitionPrompt ?? ""
             )
-            speech.engine = .remote
-            upsertSavedSpeechService(profile, activate: true)
+            let hasImportedSpeechKey = hasKey(KeyAccount.speech(s.preset))
+            if hasImportedSpeechKey {
+                speech.engine = .remote
+                upsertSavedSpeechService(profile, activate: true)
+            } else {
+                upsertSavedSpeechService(profile, activate: false)
+                result.keptSpeech = true
+            }
         } else {
             result.keptSpeech = (l.skipped ?? []).contains(Library.localSpeechModel)
         }

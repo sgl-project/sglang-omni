@@ -189,7 +189,7 @@ func TestCallTranscribeSendsTheRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{
-		Path: path, Endpoint: srv.URL + "/v1", Model: "whisper-1", Key: "sk-test", Terms: []Term{{Term: "Voxt"}},
+		Path: path, Preset: "openai", Endpoint: srv.URL + "/v1", Model: "whisper-1", Key: "sk-test", Terms: []Term{{Term: "Voxt"}},
 	})
 	if r.Error != nil || r.Result.Text != "hello world" {
 		t.Fatalf("reply = %+v", r)
@@ -201,7 +201,7 @@ func TestCallTranscribeSendsTheRecording(t *testing.T) {
 	if missing.Error == nil || missing.Error.Code != CodeSpeech {
 		t.Fatalf("missing file: %+v", missing.Error)
 	}
-	refused := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: path, Endpoint: srv.URL + "/v1", Key: "wrong"})
+	refused := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: path, Preset: "openai", Endpoint: srv.URL + "/v1", Key: "wrong"})
 	if refused.Error == nil || refused.Error.Code != CodeConfig {
 		t.Fatalf("refused key: %+v, want %s (the settings to check)", refused.Error, CodeConfig)
 	}
@@ -227,7 +227,7 @@ func TestCallTranscribeRejectsNon16kMonoWAV(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, p := range map[string]string{"corrupt": bad, "44.1kHz": wrongRate} {
-		r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: p, Endpoint: "http://127.0.0.1:1/v1", Key: "k"})
+		r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: p, Preset: "openai", Endpoint: "http://127.0.0.1:1/v1", Key: "k"})
 		if r.Error == nil || r.Error.Code != CodeSpeech {
 			t.Errorf("%s: error %+v, want %s", name, r.Error, CodeSpeech)
 		}

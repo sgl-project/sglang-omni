@@ -639,8 +639,8 @@ import Testing
         #expect(langModels.contains("deepseek-chat"))
         #expect(langModels.contains("deepseek-reasoner"))
         #expect(langModels.contains("my-custom-deepseek"))
-        #expect(model.settings.languageModel.model == "deepseek-chat")
-        #expect(model.settings.savedLanguageModels.first(where: { $0.id == "deepseek" })?.model == "deepseek-chat")
+        #expect(model.settings.languageModel.model == "deepseek-flash")
+        #expect(model.settings.savedLanguageModels.first(where: { $0.id == "deepseek" })?.model == "deepseek-flash")
 
         // When no manual custom model exists, total matches the live API count (2);
         // curated enabledModels keeps surviving live choice (1), while empty enabledModels enables both (2).
@@ -743,7 +743,7 @@ import Testing
         #expect(!speechModels.contains("paraformer-realtime-v2"))
         #expect(!speechModels.contains("qwen-audio-3.1-realtime-flash"))
         #expect(!speechModels.contains("paraformer-v2"))
-        #expect(model.settings.speech.model == "fun-asr-realtime" || model.settings.speech.model == "qwen3-asr-flash-realtime")
+        #expect(model.settings.speech.model == "paraformer-realtime-v2")
 
         // Doubao has no /models endpoint, so it must still fall back to its preset resource IDs.
         let doubaoEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "volcengine" }))

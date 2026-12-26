@@ -609,7 +609,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         guard isAvailable, let config = currentMicConfig(), config.supportsStandaloneCapture else {
             return false
         }
-        let isAliyunWSOnly = (config.asrPlan?.transport == "ws_aliyun")
+        let isAliyunWSOnly = (config.asrPlan?.transport == "ws_aliyun_inference" || config.asrPlan?.transport == "ws_aliyun_realtime")
             || (config.asrPlan == nil && config.speechPreset.lowercased() == "aliyun")
         let trimmedLive = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         if isAliyunWSOnly && trimmedLive.isEmpty {
@@ -659,7 +659,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     return v > 0 ? v : nil
                 }()
                 let thermal = Self.currentThermalState()
-                let warningText = res.status.hasPrefix("err:") ? String(res.status.dropFirst(4)) : ""
+                let warningText: String = {
+                    if res.status.hasPrefix("err:") { return String(res.status.dropFirst(4)) }
+                    if res.status == "no_key" { return "Missing language model API key" }
+                    if res.status == "no_config" { return "Language model is not configured" }
+                    if res.status == "empty_output" { return "Language model returned empty output" }
+                    return ""
+                }()
+                let translateFailed = (feature == .translate && res.status != "ok")
                 let llmRan = (reportedLlmMs != nil)
                 let historyItem = PendingKeyboardHistoryItem(
                     date: Date(),
@@ -704,6 +711,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     pcm16: config.archiveAudio ? pcm16 : nil,
                     archiveActiveSpool: config.archiveAudio
                 )
+                if translateFailed {
+                    let message = warningText.isEmpty ? "Translation failed (\(res.status))" : warningText
+                    await MainActor.run {
+                        onComplete(.failure(PipelineError.httpStatus(502, message)))
+                    }
+                    return
+                }
                 await MainActor.run { onComplete(.success(finalText)) }
             }
             return true
@@ -966,7 +980,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     detail: "raw=\(rawPreview) | out=\(outPreview)"
                 )
             }
-            let warningText = llmStatus.hasPrefix("err:") ? String(llmStatus.dropFirst(4)) : ""
+            let warningText: String = {
+                if llmStatus.hasPrefix("err:") { return String(llmStatus.dropFirst(4)) }
+                if llmStatus == "no_key" { return "Missing language model API key" }
+                if llmStatus == "no_config" { return "Language model is not configured" }
+                if llmStatus == "empty_output" { return "Language model returned empty output" }
+                return ""
+            }()
+            let translateFailed = (feature == .translate && llmStatus != "ok")
             let endBat = await MainActor.run { Self.currentBatterySample() }
             let endResident = Self.currentResidentMB()
             let charging = startBatteryCharging || endBat.charging
@@ -1030,7 +1051,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 archiveActiveSpool: config.archiveAudio && !hasResumedPrefix
             )
 
-            await MainActor.run { onComplete(.success(cleaned)) }
+            if translateFailed {
+                let message = warningText.isEmpty ? "Translation failed (\(llmStatus))" : warningText
+                await MainActor.run {
+                    onComplete(.failure(PipelineError.httpStatus(502, message)))
+                }
+            } else {
+                await MainActor.run { onComplete(.success(cleaned)) }
+            }
         } catch is CancellationError {
             activeStreamer?.cancel()
             activeSpeculative?.cancelAll()
@@ -1991,7 +2019,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         if let planModel = plan?.model, !planModel.isEmpty {
             model = planModel
         } else {
-            model = config.speechModel.isEmpty ? "gpt-4o-mini-transcribe" : config.speechModel
+            let configured = config.speechModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !configured.isEmpty else {
+                throw PipelineError.badEndpoint
+            }
+            model = configured
         }
         let resolvedURL: URL?
         if let planEP = plan?.endpoint, !planEP.isEmpty {
@@ -2280,6 +2312,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let error_message: String?
         }
         let deadline = ContinuousClock.now + .seconds(25)
+        var completed = false
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             var pollReq = URLRequest(url: statusURL, timeoutInterval: 10)
@@ -2293,12 +2326,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
             let st = try JSONDecoder().decode(StatusReply.self, from: stData)
             if st.status == "completed" {
+                completed = true
                 break
             }
             if st.status == "error" {
                 throw PipelineError.httpStatus(502, st.error_message ?? "Soniox async error")
             }
             try await Task.sleep(for: .milliseconds(250))
+        }
+        guard completed else {
+            throw PipelineError.httpStatus(504, "Soniox transcription timed out")
         }
 
         var trReq = URLRequest(url: transcriptURL, timeoutInterval: 10)
@@ -2403,19 +2440,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     }
 
     nonisolated private static func resolveExecutionPlan(for config: ExperimentalKeyboardMicConfig) -> ResolvedLLMPlan? {
-        if let plan = config.llmPlan, !plan.endpoint.isEmpty, !plan.model.isEmpty {
-            return plan
+        guard let plan = config.llmPlan, !plan.endpoint.isEmpty, !plan.model.isEmpty else {
+            return nil
         }
-        let base = config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawModel = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = rawModel.isEmpty && config.llmPreset == "openai" ? "gpt-4.1-mini" : rawModel
-        guard !base.isEmpty, !model.isEmpty else { return nil }
-        return UniversalLLMExecutor.fallbackPlan(
-            preset: config.llmPreset,
-            baseURL: base,
-            model: model,
-            keyOptional: config.llmKeyOptional
-        )
+        return plan
     }
 
     /// Prefers the exact Go `internal/compose` system prompts synced from the main app

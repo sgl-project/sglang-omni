@@ -294,7 +294,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             if self.language == nil {
                 if config.mainLanguage.lowercased().hasPrefix("zh") {
                     promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
-                } else {
+                } else if config.mainLanguage.lowercased().hasPrefix("en") {
                     promptParts.append("Transcribe accurately in English.")
                 }
             }

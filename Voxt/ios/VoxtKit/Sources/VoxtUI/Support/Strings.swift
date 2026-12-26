@@ -221,6 +221,8 @@ public enum VoxtErrorDisplay {
                 return L("Enter the API address in Settings → Language models.")
             case .unsupportedWireAPI(let api):
                 return L("Unsupported language model API: %@", api)
+            case .unsupportedAuthKind(let kind):
+                return L("Unsupported language model auth: %@", kind)
             case .missingCredential:
                 return L("Add the API key in Settings → Language models.")
             case .invalidOAuthSession, .oauthRefreshFailed:

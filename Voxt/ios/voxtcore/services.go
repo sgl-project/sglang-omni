@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/codexauth"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -179,7 +178,7 @@ func providerSignedOutError(err error) *Error {
 func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (TestResult, error) {
 	preset := strings.TrimSpace(p.Preset)
 	if preset == "" {
-		preset = openai.ID
+		return TestResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	res := providers.TestSpeech(ctx, settings.Provider{
 		ID: preset, Endpoint: p.Endpoint, Model: p.Model, AppID: p.AppID,
@@ -210,7 +209,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
-		preset = openai.ID
+		return SpeechResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	hints := make([]string, 0, len(req.Terms))
 	for _, t := range req.Terms {

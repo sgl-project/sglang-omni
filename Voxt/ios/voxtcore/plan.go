@@ -79,7 +79,7 @@ type ResolvedASRPlan struct {
 func ResolveASRPlan(req ASRPlanRequest) (ResolvedASRPlan, error) {
 	presetID := strings.TrimSpace(req.Preset)
 	if presetID == "" {
-		presetID = openai.ID
+		return ResolvedASRPlan{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	pr, ok := providers.LookupSpeech(presetID)
 	if !ok {

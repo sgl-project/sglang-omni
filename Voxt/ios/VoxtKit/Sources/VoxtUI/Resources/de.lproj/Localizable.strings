@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "Noch kein Textmodell gewählt.";
 "No speech or language model is selected yet." = "Noch kein Sprach- oder Textmodell gewählt.";
 "Choose a model below if you want to switch." = "Wähle unten ein Modell, wenn du wechseln möchtest.";
+"Auto-send failed for %d connector(s)." = "Automatisches Senden für %d Konnektor(en) fehlgeschlagen.";
+"Enter owner/repo to search GitHub repositories." = "Geben Sie owner/repo ein, um GitHub-Repositorys zu suchen.";
+"No language model configured for summaries." = "Kein Sprachmodell für Zusammenfassungen konfiguriert.";
+"No language model is configured." = "Es ist kein Sprachmodell konfiguriert.";
+"Unsupported language model auth: %@" = "Nicht unterstützte Sprachmodell-Authentifizierung: %@";

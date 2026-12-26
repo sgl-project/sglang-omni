@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "Языковая модель еще не выбрана.";
 "No speech or language model is selected yet." = "Модели речи и языка еще не выбраны.";
 "Choose a model below if you want to switch." = "Чтобы переключиться, выберите модель ниже.";
+"Auto-send failed for %d connector(s)." = "Не удалось автоматически отправить в %d коннектор(ов).";
+"Enter owner/repo to search GitHub repositories." = "Введите owner/repo для поиска репозиториев GitHub.";
+"No language model configured for summaries." = "Не настроена языковая модель для сводок.";
+"No language model is configured." = "Языковая модель не настроена.";
+"Unsupported language model auth: %@" = "Неподдерживаемая авторизация языковой модели: %@";

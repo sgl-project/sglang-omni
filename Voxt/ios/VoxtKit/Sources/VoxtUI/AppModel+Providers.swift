@@ -119,9 +119,9 @@ extension AppModel {
         return !key.isEmpty
     }
 
-    /// True when cleanup is off, local cleanup is active, or the active remote language slot has a configured account or key.
+    /// True when cleanup is off, local cleanup is active on a local speech engine, or the active remote language slot has a configured account or key.
     public var isActiveLanguageModelConfigured: Bool {
-        guard settings.transcribe.cleanup, !settings.speech.localCleanup else { return true }
+        guard settings.transcribe.cleanup, !settings.speech.hasLocalCleanupActive else { return true }
         let activeSlot = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !activeSlot.isEmpty else { return false }
         if configuredLanguageAccounts.contains(where: { llmSlotID(for: $0) == activeSlot }) {
@@ -318,89 +318,41 @@ extension AppModel {
             settings.providerAccounts.append(updated)
         }
 
-        // Project into legacy saved profiles so active execution, Keyboard, and `.voxtlibrary` stay 100% aligned.
+        // Project metadata into saved profiles without silently switching or resurrecting an active model.
         if let llmSlot {
             let existing = settings.savedLanguageModels.first(where: { $0.id == llmSlot })
             let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-            let defaultModel = presets.first(where: { $0.id == canonical })?.defaultModel ?? ""
-            let resolvedModel: String = {
-                let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !existingModel.isEmpty,
-                   updated.enabledModels.isEmpty || updated.enabledModels.contains(existingModel) {
-                    return existingModel
-                }
-                if !defaultModel.isEmpty,
-                   updated.enabledModels.isEmpty || updated.enabledModels.contains(defaultModel) {
-                    return defaultModel
-                }
-                if let firstEnabled = updated.enabledModels.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
-                }) {
-                    return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if let firstCustom = updated.customModelIDs.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
-                }) {
-                    return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                return defaultModel
-            }()
+            let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let profile = SavedProviderProfile(
                 id: llmSlot,
                 preset: canonical,
                 label: updated.label,
                 endpoint: updated.llmBaseURL,
-                model: resolvedModel
+                model: existingModel
             )
-            let isActive = settings.languageModel.preset == llmSlot
-            settings.upsertSavedLanguageModel(profile, activate: isActive)
+            settings.upsertSavedLanguageModel(profile, activate: false)
+            if settings.languageModel.preset == llmSlot {
+                settings.languageModel.baseURL = updated.llmBaseURL
+            }
         }
         if let speechSlot {
             let existing = settings.savedSpeechServices.first(where: { $0.id == speechSlot })
             let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-            let defaultModel = speechPresets.first(where: { $0.id == canonical })?.defaultModel ?? ""
             let effectiveEP = updated.effectiveSpeechEndpoint
-            let hasEnabledSpeech = updated.enabledModels.contains(where: { Self.isSpeechModelCandidate($0, for: updated, canonical: canonical) })
-            let resolvedModel: String = {
-                let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !existingModel.isEmpty,
-                   updated.enabledModels.isEmpty || updated.enabledModels.contains(existingModel) || !hasEnabledSpeech {
-                    return existingModel
-                }
-                if !defaultModel.isEmpty,
-                   updated.enabledModels.isEmpty || updated.enabledModels.contains(defaultModel) || !hasEnabledSpeech {
-                    return defaultModel
-                }
-                if let firstSpeech = updated.enabledModels.first(where: {
-                    Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
-                }) {
-                    return firstSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if !updated.supportsLanguage,
-                   let firstEnabled = updated.enabledModels.first(where: {
-                       Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
-                   }) {
-                    return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if let firstCustomSpeech = updated.customModelIDs.first(where: {
-                    Self.isSpeechModelCandidate($0, for: updated, canonical: canonical)
-                }) {
-                    return firstCustomSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                return defaultModel
-            }()
+            let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let profile = SavedProviderProfile(
                 id: speechSlot,
                 preset: canonical,
                 label: updated.label,
                 endpoint: effectiveEP,
-                model: resolvedModel,
+                model: existingModel,
                 appID: updated.appID
             )
-            let isActive = settings.speech.preset == speechSlot
-            settings.upsertSavedSpeechService(profile, activate: isActive)
+            settings.upsertSavedSpeechService(profile, activate: false)
+            if settings.speech.preset == speechSlot {
+                settings.speech.endpoint = effectiveEP
+                settings.speech.appID = updated.appID
+            }
         }
 
         saveNow()
@@ -493,7 +445,7 @@ extension AppModel {
             owned.speechSlots.contains(settings.speech.preset)
                 || owned.speechSlots.contains(settings.activeSpeechServiceID)
         )
-        let wasActivelyUsingLanguage = settings.transcribe.cleanup && !settings.speech.localCleanup && (
+        let wasActivelyUsingLanguage = settings.transcribe.cleanup && !settings.speech.hasLocalCleanupActive && (
             owned.llmSlots.contains(settings.languageModel.preset)
                 || owned.llmSlots.contains(settings.activeLanguageModelID)
         )
@@ -740,17 +692,32 @@ extension AppModel {
             enabledIDSet = defaultsSet
         } else {
             let allowed = Set(account.enabledModels)
-            let filteredSpeech = speechModels.filter { allowed.contains($0) }
-            enabledSpeech = filteredSpeech.isEmpty ? Array(speechModels.prefix(2)) : filteredSpeech
-            let filteredLang = languageModels.filter { allowed.contains($0) }
-            enabledLanguage = filteredLang.isEmpty ? Array(languageModels.prefix(2)) : filteredLang
+            var enabledS = speechModels.filter { allowed.contains($0) }
+            var enabledL = languageModels.filter { allowed.contains($0) }
+            for raw in account.enabledModels {
+                let m = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !m.isEmpty else { continue }
+                if account.supportsSpeech,
+                   let speechCanonical,
+                   !enabledS.contains(m),
+                   Self.isSpeechModelCandidate(m, for: account, canonical: speechCanonical) {
+                    enabledS.append(m)
+                }
+                if account.supportsLanguage,
+                   !enabledL.contains(m),
+                   (!account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(m)) {
+                    enabledL.append(m)
+                }
+            }
+            enabledSpeech = enabledS
+            enabledLanguage = enabledL
             enabledIDSet = allowed
         }
 
         var uniqueEnabled = Set<String>()
         if account.supportsSpeech { uniqueEnabled.formUnion(enabledSpeech) }
         if account.supportsLanguage { uniqueEnabled.formUnion(enabledLanguage) }
-        let enabledCount = max(uniqueEnabled.count, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
+        let enabledCount = uniqueEnabled.count
 
         var uniqueCatalog = Set<String>()
         if account.supportsSpeech { uniqueCatalog.formUnion(speechModels) }
@@ -865,6 +832,8 @@ extension AppModel {
                     + Array(suggestedLanguageModels(for: account).prefix(4))
             )).sorted()
         }
+        var clearedActiveSpeech = false
+        var clearedActiveLanguage = false
         if enabled {
             if !updated.enabledModels.contains(cleanModel) {
                 updated.enabledModels.append(cleanModel)
@@ -874,31 +843,30 @@ extension AppModel {
             if let llmSlot = llmSlotID(for: updated),
                let idx = settings.savedLanguageModels.firstIndex(where: { $0.id == llmSlot }),
                settings.savedLanguageModels[idx].model == cleanModel {
-                let fallback = updated.enabledModels.first(where: {
-                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
-                }) ?? ""
-                settings.savedLanguageModels[idx].model = fallback
+                settings.savedLanguageModels[idx].model = ""
                 if settings.languageModel.preset == llmSlot {
-                    settings.languageModel.model = fallback
+                    settings.languageModel.model = ""
+                    clearedActiveLanguage = true
                 }
             }
             if let speechSlot = speechSlotID(for: updated),
                let idx = settings.savedSpeechServices.firstIndex(where: { $0.id == speechSlot }),
                settings.savedSpeechServices[idx].model == cleanModel {
-                let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-                let fallback = updated.enabledModels.first(where: {
-                    Self.isSpeechModelCandidate($0, for: updated, canonical: speechCanonical)
-                }) ?? ""
-                settings.savedSpeechServices[idx].model = fallback
+                settings.savedSpeechServices[idx].model = ""
                 if settings.speech.preset == speechSlot {
-                    settings.speech.model = fallback
+                    settings.speech.model = ""
+                    clearedActiveSpeech = true
                 }
             }
         }
         _ = saveProviderAccount(updated)
         if !enabled {
             pruneStaleModelRefs()
+            if clearedActiveSpeech {
+                pendingModelReselection = .speech
+            } else if clearedActiveLanguage {
+                pendingModelReselection = .language
+            }
             saveNow()
             objectWillChange.send()
         }
@@ -917,13 +885,15 @@ extension AppModel {
         if !savedModel.isEmpty, account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
             return savedModel
         }
-        if let firstEnabled = enabledLanguageModels(for: account).first?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !firstEnabled.isEmpty {
-            return firstEnabled
+        if let firstEnabled = enabledLanguageModels(for: account).first(where: {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
+        }) {
+            return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let firstCustom = account.customModelIDs.first(where: {
             let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !trimmed.isEmpty && (!account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(trimmed))
+            return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
         }) {
             return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1055,25 +1025,17 @@ extension AppModel {
             updated.customModelIDs.append(clean)
         }
         if !updated.enabledModels.contains(clean) {
-            if updated.enabledModels.isEmpty, updated.providerID != "custom" {
-                updated.enabledModels = Array(Set(
-                    Array(suggestedSpeechModels(for: account).prefix(4))
-                        + Array(suggestedLanguageModels(for: account).prefix(4))
-                )).sorted()
-            }
             updated.enabledModels.append(clean)
         }
-        if let llmSlot = llmSlotID(for: updated),
-           let idx = settings.savedLanguageModels.firstIndex(where: { $0.id == llmSlot }) {
-            let cur = settings.savedLanguageModels[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if cur.isEmpty || !updated.enabledModels.contains(cur) {
-                settings.savedLanguageModels[idx].model = clean
-                if settings.languageModel.preset == llmSlot {
-                    settings.languageModel.model = clean
-                }
-            }
-        }
         _ = saveProviderAccount(updated)
+        if updated.providerID == "custom",
+           let llmSlot = llmSlotID(for: updated),
+           let idx = settings.savedLanguageModels.firstIndex(where: { $0.id == llmSlot }),
+           settings.savedLanguageModels[idx].model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.savedLanguageModels[idx].model = clean
+            saveNow()
+            objectWillChange.send()
+        }
     }
 
     /// Updates a custom provider's primary saved model without switching the globally active provider.
@@ -1230,106 +1192,13 @@ extension AppModel {
         updated.enabledModels.removeAll(where: isStalePreset)
         updated.customModelIDs.removeAll(where: isStalePreset)
 
-        // Never bloat built-in providers' `enabledModels` with raw `/v1/models` dumps (e.g. Aliyun's 100 chat/omni models).
-        let autoEnableAll = updated.providerID == "custom"
+        // Discovery updates catalog cache only — never auto-enables 100 models or silently overwrites active selections.
         for id in discovered {
             if !updated.customModelIDs.contains(id) && updated.customModelIDs.count < ProviderModelDiscovery.maxDiscoveredModels {
                 updated.customModelIDs.append(id)
             }
-            if autoEnableAll && !updated.enabledModels.contains(id) && updated.enabledModels.count < ProviderModelDiscovery.maxDiscoveredModels {
-                updated.enabledModels.append(id)
-            }
         }
-        let existingSavedModel: String = {
-            guard updated.supportsLanguage, let llmSlot else { return "" }
-            return settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }()
-        let existingSavedSpeechModel: String = {
-            guard updated.supportsSpeech, let speechSlot else { return "" }
-            return settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }()
-        let builtInLLMDefault = llmSlot.flatMap { slot in
-            presets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.defaultModel
-        }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let builtInSpeechDefault = speechSlot.flatMap { slot in
-            speechPresets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.defaultModel
-        }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         _ = saveProviderAccount(updated)
-
-        if updated.supportsLanguage,
-           let llmSlot,
-           !liveLangList.isEmpty,
-           !existingSavedModel.isEmpty,
-           presetLangSet.contains(existingSavedModel),
-           !liveLangSet.contains(existingSavedModel),
-           let replacement = ProviderModelDiscovery.pickDefaultLanguageModel(from: liveLangList) ?? liveLangList.first {
-            let llmCanonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-            let isActive = settings.languageModel.preset == llmSlot
-            settings.upsertSavedLanguageModel(
-                SavedProviderProfile(
-                    id: llmSlot,
-                    preset: llmCanonical,
-                    label: updated.label,
-                    endpoint: updated.llmBaseURL,
-                    model: replacement
-                ),
-                activate: isActive
-            )
-            saveNow()
-            objectWillChange.send()
-        } else if updated.supportsLanguage,
-           existingSavedModel.isEmpty,
-           builtInLLMDefault.isEmpty,
-           let defaultModel = ProviderModelDiscovery.pickDefaultLanguageModel(from: discovered) {
-            setCustomPrimaryModelID(defaultModel, for: accountID)
-        }
-        if updated.supportsSpeech,
-           let speechSlot,
-           !liveSpeechList.isEmpty,
-           !existingSavedSpeechModel.isEmpty,
-           presetSpeechSet.contains(existingSavedSpeechModel),
-           !liveSpeechSet.contains(existingSavedSpeechModel),
-           let replacement = ProviderModelDiscovery.pickDefaultSpeechModel(from: liveSpeechList, providerID: SavedProviderProfile.canonicalPreset(for: speechSlot)) ?? liveSpeechList.first {
-            let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-            let isActive = settings.speech.preset == speechSlot
-            let effectiveEP = updated.effectiveSpeechEndpoint
-            settings.upsertSavedSpeechService(
-                SavedProviderProfile(
-                    id: speechSlot,
-                    preset: speechCanonical,
-                    label: updated.label,
-                    endpoint: effectiveEP,
-                    model: replacement,
-                    appID: updated.appID
-                ),
-                activate: isActive
-            )
-            saveNow()
-            objectWillChange.send()
-        } else if updated.supportsSpeech,
-           existingSavedSpeechModel.isEmpty,
-           builtInSpeechDefault.isEmpty,
-           let speechSlot,
-           let defaultSpeech = ProviderModelDiscovery.pickDefaultSpeechModel(from: discovered, allowAnyFallback: !updated.supportsLanguage) {
-            let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-            let isActive = settings.speech.preset == speechSlot
-            let effectiveEP = updated.effectiveSpeechEndpoint
-            settings.upsertSavedSpeechService(
-                SavedProviderProfile(
-                    id: speechSlot,
-                    preset: speechCanonical,
-                    label: updated.label,
-                    endpoint: effectiveEP,
-                    model: defaultSpeech,
-                    appID: updated.appID
-                ),
-                activate: isActive
-            )
-            saveNow()
-            objectWillChange.send()
-        }
         pruneStaleModelRefs()
         return discovered
     }

@@ -911,7 +911,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var appID: String
     public var scratch: URL
 
-    public init(core: CoreService, preset: String = "openai", endpoint: String, model: String, key: String?,
+    public init(core: CoreService, preset: String, endpoint: String, model: String, key: String?,
                 appID: String = "", scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
         self.preset = preset
@@ -932,14 +932,18 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public static func shouldCompressToM4A(preset: String, durationSeconds: Double) -> Bool {
         guard durationSeconds >= 15.0 else { return false }
         let normalized = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let effective = normalized.isEmpty ? "openai" : normalized
-        return m4aBatchPresets.contains(effective)
+        guard !normalized.isEmpty else { return false }
+        return m4aBatchPresets.contains(normalized)
     }
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
+        let cleanPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPreset.isEmpty else {
+            throw CoreError(code: CoreError.config, message: "No speech provider configured.")
+        }
         let trimmedRecording = AudioTrimmer.trimSilence(input.recording)
         let url: URL
-        if Self.shouldCompressToM4A(preset: preset, durationSeconds: trimmedRecording.duration) {
+        if Self.shouldCompressToM4A(preset: cleanPreset, durationSeconds: trimmedRecording.duration) {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let m4aURL = scratch.appendingPathComponent("\(UUID().uuidString).m4a")
             let pcm16 = WAV.encodePCM16(trimmedRecording.samples[...])
@@ -954,7 +958,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
         defer { try? FileManager.default.removeItem(at: url) }
         let result = try await core.transcribe(SpeechRequest(
             path: url.path,
-            preset: preset.isEmpty ? nil : preset,
+            preset: cleanPreset,
             endpoint: endpoint.isEmpty ? nil : endpoint,
             model: model.isEmpty ? nil : model,
             key: key,
@@ -984,8 +988,12 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     public func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?, enableSpeakerDiarization: Bool) async throws -> (any StreamingSpeechSession)? {
+        let cleanPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPreset.isEmpty else {
+            throw CoreError(code: CoreError.config, message: "No speech provider configured.")
+        }
         let res = try await core.streamStart(StreamStartRequest(
-            preset: preset.isEmpty ? nil : preset,
+            preset: cleanPreset,
             endpoint: endpoint.isEmpty ? nil : endpoint,
             model: model.isEmpty ? nil : model,
             key: key,

@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "言語モデルがまだ選択されていません。";
 "No speech or language model is selected yet." = "音声モデルと言語モデルがまだ選択されていません。";
 "Choose a model below if you want to switch." = "切り替える場合は下のボタンから選択してください。";
+"Auto-send failed for %d connector(s)." = "%d 件のコネクタへの自動送信に失敗しました。";
+"Enter owner/repo to search GitHub repositories." = "GitHub リポジトリを検索するには owner/repo を入力してください。";
+"No language model configured for summaries." = "要約用の言語モデルが設定されていません。";
+"No language model is configured." = "言語モデルが設定されていません。";
+"Unsupported language model auth: %@" = "未対応の言語モデル認証方式: %@";

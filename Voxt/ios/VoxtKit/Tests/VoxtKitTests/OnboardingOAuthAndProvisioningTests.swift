@@ -16,8 +16,8 @@ struct OnboardingOAuthAndProvisioningTests {
         #expect(model.llmReady == false)
         _ = model.applyOpenRouterAuthResult(ProviderAuthResult(provider: "openrouter", credentialKind: "api_key", secret: "sk-or-test-123"))
 
-        #expect(model.llmReady == true)
-        #expect(model.settings.languageModel.preset == "openrouter")
+        #expect(model.llmReady == false)
+        #expect(model.pendingModelReselection == .language)
         #expect(model.keys.key(KeyAccount.languageModel("openrouter")) == "sk-or-test-123")
     }
 

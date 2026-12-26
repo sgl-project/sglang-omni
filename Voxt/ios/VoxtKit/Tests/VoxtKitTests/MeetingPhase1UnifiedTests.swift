@@ -199,7 +199,7 @@ struct MeetingPhase1UnifiedTests {
         ) == false)
     }
 
-    @Test func fourRoleRoutingInheritsPrimaryAndRespectsExplicitOverrides() {
+    @Test func fourRoleRoutingInheritsPrimaryAndRespectsExplicitOverrides() throws {
         let keys = MemoryKeyStore([
             KeyAccount.languageModel("openai"): "sk-openai",
             KeyAccount.languageModel("anthropic"): "sk-claude",
@@ -215,11 +215,11 @@ struct MeetingPhase1UnifiedTests {
         ]
 
         // Default nil overrides inherit primary settings cleanly.
-        let inheritedLLM = settings.resolvedLLMForSummary(keys: keys)
+        let inheritedLLM = try #require(settings.resolvedLLMForSummary(keys: keys))
         #expect(inheritedLLM.provider.preset == "openai")
         #expect(inheritedLLM.provider.model == "gpt-4.1-mini")
         #expect(inheritedLLM.provider.key == "sk-openai")
-        #expect(settings.resolvedSpeechForLongSession().engine == .onDevice)
+        #expect(settings.resolvedSpeechForLongSession()?.engine == .onDevice)
 
         // Explicit secondary role overrides resolve configured provider & key.
         settings.summaryLLMOverride = AppSettings.LanguageRoleOverride(
@@ -233,19 +233,19 @@ struct MeetingPhase1UnifiedTests {
             slotID: "soniox",
             model: "stt-rt-v4"
         )
-        let customLLM = settings.resolvedLLMForSummary(keys: keys)
+        let customLLM = try #require(settings.resolvedLLMForSummary(keys: keys))
         #expect(customLLM.provider.preset == "anthropic")
         #expect(customLLM.provider.model == "claude-sonnet-4-5")
         #expect(customLLM.provider.key == "sk-claude")
 
-        let longSpeech = settings.resolvedSpeechForLongSession()
+        let longSpeech = try #require(settings.resolvedSpeechForLongSession())
         #expect(longSpeech.engine == .remote)
         #expect(longSpeech.preset == "soniox")
         #expect(longSpeech.model == "stt-rt-v4")
 
         // Voxt's own recognition is not a remote service: it must not fall back to the primary engine.
         settings.speechLongOverride = AppSettings.SpeechRoleOverride(engine: .local, accountID: "", slotID: "", model: "")
-        #expect(settings.resolvedSpeechForLongSession().engine == .local)
+        #expect(settings.resolvedSpeechForLongSession()?.engine == .local)
     }
 
     @Test @MainActor func pauseResumePreservesLiveDiarizationAndStreamsSummaryWithVersionsAndFollowUp() async throws {
@@ -816,6 +816,9 @@ struct MeetingPhase1UnifiedTests {
         let history = HistoryStore(directory: dir)
         let keys = MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-openai"])
         var appSettings = AppSettings()
+        appSettings.providerAccounts = [
+            ProviderAccount(id: "openai", providerID: "openai", supportsSpeech: true, supportsLanguage: true)
+        ]
         appSettings.transcribe.cleanup = false // Raw dictation mode!
         appSettings.summaryLLMOverride = AppSettings.LanguageRoleOverride(
             accountID: "openai",

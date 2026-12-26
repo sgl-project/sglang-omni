@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "目前尚未選擇語言模型。";
 "No speech or language model is selected yet." = "目前尚未選擇語音和語言模型。";
 "Choose a model below if you want to switch." = "如需切換，可前往選擇模型。";
+"Auto-send failed for %d connector(s)." = "%d 個連接器自動傳送失敗。";
+"Enter owner/repo to search GitHub repositories." = "請填寫 owner/repo 以搜尋 GitHub 儲存庫。";
+"No language model configured for summaries." = "尚未設定用於產生摘要的語言模型。";
+"No language model is configured." = "尚未設定語言模型。";
+"Unsupported language model auth: %@" = "不支援的語言模型驗證方式：%@";

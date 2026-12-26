@@ -1206,3 +1206,8 @@
 "No language model is selected yet." = "No language model is selected yet.";
 "No speech or language model is selected yet." = "No speech or language model is selected yet.";
 "Choose a model below if you want to switch." = "Choose a model below if you want to switch.";
+"Auto-send failed for %d connector(s)." = "Auto-send failed for %d connector(s).";
+"Enter owner/repo to search GitHub repositories." = "Enter owner/repo to search GitHub repositories.";
+"No language model configured for summaries." = "No language model configured for summaries.";
+"No language model is configured." = "No language model is configured.";
+"Unsupported language model auth: %@" = "Unsupported language model auth: %@";

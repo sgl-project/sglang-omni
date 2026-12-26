@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -122,7 +121,7 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
-		preset = openai.ID
+		return SpeechResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	p, err := providers.NewASR(settings.Provider{
 		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
