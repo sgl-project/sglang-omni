@@ -5464,6 +5464,16 @@ class OmniScheduler(Generic[RequestDataT]):
             }
         else:
             pass
+        # note (emre570): refuse before the pause, because pausing and aborting drop active requests for an update that can not run.
+        blocked_reason = self.model_worker.weight_update_blocked_reason()
+        if blocked_reason is not None:
+            return {
+                "success": False,
+                "message": blocked_reason,
+                "error": blocked_reason,
+            }
+        else:
+            pass
         keep_pause = bool(payload.get("keep_pause", False))
         keep_engine_paused = keep_pause
         with self.admin_lock:

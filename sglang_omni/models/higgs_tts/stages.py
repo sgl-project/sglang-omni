@@ -574,6 +574,7 @@ def create_sglang_tts_engine_executor(
     initial_chunk_frames: int = DEFAULT_HIGGS_INITIAL_CHUNK_FRAMES,
     prefill_coalesce_requests: int = 0,
     prefill_coalesce_wait_ms: float = 60.0,
+    enable_fp8_decoder: bool = True,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[HiggsSGLangRequestData]:
     """sglang-backed AR engine for Higgs TTS."""
@@ -590,6 +591,7 @@ def create_sglang_tts_engine_executor(
         initial_chunk_frames=initial_chunk_frames,
         prefill_coalesce_requests=prefill_coalesce_requests,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
+        enable_fp8_decoder=enable_fp8_decoder,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     ).build(
         model_path,

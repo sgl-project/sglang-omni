@@ -1,5 +1,6 @@
-"""FP8 e4m3 decoder linears for Qwen3-ASR on SM120: a weight-only decode kernel and the W8A8 prefill dispatch."""
+"""FP8 e4m3 decoder linears for Qwen3 decoders on SM120: a weight-only decode kernel and the W8A8 prefill dispatch."""
 
+import logging
 from typing import NamedTuple
 
 import cuda.bindings.driver as cuda
@@ -9,14 +10,17 @@ import torch
 import torch.nn as nn
 from cutlass.base_dsl.jit_executor import JitCompiledFunction
 from cutlass.cute.runtime import from_dlpack, make_fake_stream
+from sglang.srt.utils.custom_op import register_custom_op
 
-from sglang_omni.models.qwen3_asr import w8a8_linear
-from sglang_omni.models.qwen3_asr.w8a8_linear import (
+from sglang_omni.kernels import w8a8_linear
+from sglang_omni.kernels.w8a8_linear import (
     copy_rows_tile,
     make_gmem_tiled_copy,
     make_smem_layout_ab,
     store_tile,
 )
+
+logger = logging.getLogger(__name__)
 
 MMA_SHAPE = (16, 8, 16)
 FP8_MAX = 448.0
@@ -352,6 +356,18 @@ CONFIG_BY_SHAPE: dict[tuple[int, int], tuple[WeightOnlyConfig, WeightOnlyConfig]
         WeightOnlyConfig((16, 32, 64), 2),
         WeightOnlyConfig((64, 64, 64), 2),
     ),  # lm_head
+    (2560, 4096): (
+        WeightOnlyConfig((16, 64, 256), 2),
+        WeightOnlyConfig((32, 64, 256), 2),
+    ),  # o_proj, 4B
+    (19456, 2560): (
+        WeightOnlyConfig((16, 64, 128), 2),
+        WeightOnlyConfig((32, 64, 64), 2),
+    ),  # gate_up, 4B
+    (2560, 9728): (
+        WeightOnlyConfig((16, 64, 256), 3),
+        WeightOnlyConfig((32, 64, 256), 2),
+    ),  # down, 4B
 }
 DEFAULT_CONFIGS = (
     WeightOnlyConfig((16, 64, 128), 2),
@@ -444,6 +460,20 @@ def precompile(N: int, K: int, device: torch.device) -> None:
     w8a8_linear.get_compiled(N, K, device)
 
 
+def fake_fp8_weight_only_linear(
+    x: torch.Tensor,
+    weight_fp8: torch.Tensor,
+    scale_vector: torch.Tensor,
+) -> torch.Tensor:
+    return x.new_empty((x.shape[0], weight_fp8.shape[0]), dtype=torch.bfloat16)
+
+
+# note (emre570): torch.compile can not trace a CuTe DSL call, so it sees one opaque op.
+@register_custom_op(
+    op_name="omni_fp8_weight_only_linear",
+    mutates_args=[],
+    fake_impl=fake_fp8_weight_only_linear,
+)
 def fp8_weight_only_linear(
     x: torch.Tensor,
     weight_fp8: torch.Tensor,
@@ -516,19 +546,34 @@ class Fp8LMHead(nn.Module):
         set_fp8_weight(self, weight.detach())
 
 
-def install_fp8_linears(language_model: nn.Module) -> int:
+def install_fp8_linears(
+    language_model: nn.Module,
+    *,
+    is_lm_head_used: bool = True,
+) -> int:
     """Swap lm_head and the decoder linears to FP8 where is_fp8_supported allows. Returns the decoder count."""
-    is_lm_head_converted = is_fp8_supported(language_model.lm_head.weight)
+    decoder_linears = []
+    for name, module in language_model.model.named_modules():
+        if name.split(".")[-1] in DECODER_LINEAR_NAMES:
+            decoder_linears.append(module)
+        else:
+            pass
+    # note (emre570): cpu_offload_gb keeps layers on the host and moves their bf16 parameters for each call.
+    if any(not module.weight.is_cuda for module in decoder_linears):
+        logger.info("FP8 linears are off, because decoder weights are offloaded to CPU")
+        return 0
+    else:
+        pass
+    is_lm_head_converted = is_lm_head_used and is_fp8_supported(
+        language_model.lm_head.weight
+    )
     if is_lm_head_converted:
         language_model.lm_head = Fp8LMHead(language_model.lm_head.weight)
     else:
         pass
     count = 0
-    for name, module in language_model.model.named_modules():
-        short_name = name.split(".")[-1]
-        if short_name not in DECODER_LINEAR_NAMES:
-            continue
-        elif not is_fp8_supported(module.weight):
+    for module in decoder_linears:
+        if not is_fp8_supported(module.weight):
             continue
         else:
             pass

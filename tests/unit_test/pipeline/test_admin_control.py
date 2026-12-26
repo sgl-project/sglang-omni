@@ -67,6 +67,7 @@ from sglang_omni.proto.messages import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
@@ -276,8 +277,9 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
     scheduler = object.__new__(OmniScheduler)
     scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
+        weight_update_blocked_reason=lambda: None,
         update_weights_from_disk=lambda payload: update_calls.append(payload)
-        or (True, "ok")
+        or (True, "ok"),
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
@@ -317,6 +319,7 @@ def test_weight_update_waits_for_entry_rank_alignment(
     else:
         scheduler.last_pause_mode = None
     scheduler.model_worker = mock.Mock()
+    scheduler.model_worker.weight_update_blocked_reason.return_value = None
     scheduler.model_worker.update_weights_from_disk.return_value = (True, "swapped")
     scheduler.prompt_cache_epoch = 0
     scheduler.resolve_pending_async = lambda: None
@@ -346,6 +349,30 @@ def test_weight_update_waits_for_entry_rank_alignment(
         scheduler.tp_all_gather_objects.assert_called_with([])
     else:
         pass
+
+
+@pytest.mark.parametrize(
+    "admin_method",
+    ["admin_update_weights_from_disk", "admin_update_weights_from_distributed"],
+)
+def test_a_blocked_weight_update_keeps_active_requests(admin_method: str) -> None:
+    """A refused update used to abort the streams first, and a distributed one left the engine paused."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_worker = mock.Mock()
+    scheduler.model_worker.weight_update_blocked_reason.return_value = "FP8 weights"
+    scheduler.admin_lock = threading.Lock()
+    scheduler.pause_state = mock.Mock(paused=False)
+    scheduler.abort_all_requests = mock.Mock()
+
+    result = getattr(scheduler, admin_method)(
+        {"model_path": "/tmp/new-model", "abort_all_requests": True}
+    )
+
+    assert (result["success"], result["message"]) == (False, "FP8 weights")
+    scheduler.abort_all_requests.assert_not_called()
+    scheduler.pause_state.pause.assert_not_called()
+    scheduler.model_worker.update_weights_from_disk.assert_not_called()
+    scheduler.model_worker.update_weights_from_distributed.assert_not_called()
 
 
 def test_omni_scheduler_weights_checker_compare_change_is_success() -> None:
@@ -401,7 +428,9 @@ def test_omni_scheduler_weight_updates_flush_and_advance_epoch(
 
     scheduler = object.__new__(OmniScheduler)
     scheduler.tp_size = 1
-    scheduler.model_worker = SimpleNamespace(**{worker_method: update_weights})
+    scheduler.model_worker = SimpleNamespace(
+        weight_update_blocked_reason=lambda: None, **{worker_method: update_weights}
+    )
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
@@ -436,7 +465,8 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
-        update_weights_from_disk=lambda _: (True, "swapped")
+        weight_update_blocked_reason=lambda: None,
+        update_weights_from_disk=lambda _: (True, "swapped"),
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.request_admission_lock = threading.RLock()
@@ -477,7 +507,8 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
-        update_weights_from_tensor=update_weights_from_tensor
+        weight_update_blocked_reason=lambda: None,
+        update_weights_from_tensor=update_weights_from_tensor,
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
@@ -638,7 +669,8 @@ def test_omni_scheduler_distributed_update_aborts_and_flushes_cache() -> None:
 
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_worker = SimpleNamespace(
-        update_weights_from_distributed=update_weights_from_distributed
+        weight_update_blocked_reason=lambda: None,
+        update_weights_from_distributed=update_weights_from_distributed,
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
@@ -688,7 +720,8 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
     scheduler = object.__new__(OmniScheduler)
     scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
-        update_weights_from_distributed=update_weights_from_distributed
+        weight_update_blocked_reason=lambda: None,
+        update_weights_from_distributed=update_weights_from_distributed,
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
