@@ -259,7 +259,9 @@ def build_c0_logit_ids(stop_token: int, device: torch.device) -> torch.Tensor:
     return torch.cat((torch.tensor([stop_token], device=device), codes))
 
 
-def forward_prepare_unfused_qk_norm(self, positions, hidden_states):
+def forward_prepare_unfused_qk_norm(self, positions, hidden_states, forward_batch):
+    # note (ratish): the attention forward passes forward_batch by keyword;
+    # the unfused path reads nothing from it.
     from sglang.srt.models.utils import apply_qk_norm
 
     qkv, _ = self.qkv_proj(hidden_states)

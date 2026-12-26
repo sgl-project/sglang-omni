@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Drama 3's generation: prefill, the per-frame step and its sampling, voices,
 // and speech for text chunk by chunk.
-#include <CommonCrypto/CommonDigest.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -33,7 +31,6 @@ constexpr double kMinTemperature = 1e-5;
 constexpr int kCodebookTopK = 30;
 constexpr int kPrefillChunkRows = 256;
 constexpr int kStreamIntervalFrames = 7;
-constexpr size_t kVoiceCacheSize = 4;
 
 // One id per row of logits [rows, vocabulary], drawn as the model was trained:
 // temperature before top-p, the cumulative probability over the full
@@ -69,21 +66,6 @@ mx::array SampleTopKTopP(const mx::array &logits, double temperature,
       -1);
   return mx::squeeze(mx::take_along_axis(ids, mx::expand_dims(choice, -1), -1),
                      -1);
-}
-
-// Adds part to digest, prefixed by its length so bytes cannot move between
-// parts.
-void DigestPart(CC_SHA256_CTX &digest, const void *bytes, size_t byte_count) {
-  const uint64_t length = byte_count;
-  CC_SHA256_Update(&digest, &length, sizeof(length));
-  const auto *position = static_cast<const uint8_t *>(bytes);
-  while (byte_count > 0) {
-    const CC_LONG piece = static_cast<CC_LONG>(
-        std::min<size_t>(byte_count, std::numeric_limits<CC_LONG>::max()));
-    CC_SHA256_Update(&digest, position, piece);
-    position += piece;
-    byte_count -= piece;
-  }
 }
 
 } // namespace
@@ -289,30 +271,25 @@ bool Drama3Model::GenerateChunk(
 
 std::shared_ptr<Voice>
 Drama3Model::GetVoice(const std::vector<ReferenceInput> &references) {
-  CC_SHA256_CTX digest;
-  CC_SHA256_Init(&digest);
+  std::vector<std::string_view> key_parts;
   for (const ReferenceInput &reference : references) {
     if (reference.codes.has_value()) {
-      DigestPart(digest, "codes", 5);
+      key_parts.push_back("codes");
       for (const std::vector<int32_t> &codebook : *reference.codes) {
-        DigestPart(digest, codebook.data(), codebook.size() * sizeof(int32_t));
+        key_parts.push_back(omni_common::BytesOf(codebook));
       }
     } else {
-      DigestPart(digest, reference.samples.data(),
-                 reference.samples.size() * sizeof(float));
+      key_parts.push_back(omni_common::BytesOf(reference.samples));
     }
-    DigestPart(digest, reference.text.data(), reference.text.size());
+    key_parts.push_back(reference.text);
   }
-  std::string reference_key(CC_SHA256_DIGEST_LENGTH, '\0');
-  CC_SHA256_Final(reinterpret_cast<unsigned char *>(reference_key.data()),
-                  &digest);
-  for (auto cached = voices_.begin(); cached != voices_.end(); ++cached) {
-    if (cached->first == reference_key) {
-      voices_.splice(voices_.begin(), voices_, cached);
-      return voices_.front().second;
-    } else {
-    }
-  }
+  return voices_.Get(omni_common::ReferenceKey(key_parts),
+                     [&] { return EncodeVoice(references); });
+}
+
+std::shared_ptr<Voice>
+Drama3Model::EncodeVoice(const std::vector<ReferenceInput> &references) const {
+  fish_dac::AudioEncoder encoder(model_directory_);
   auto voice = std::make_shared<Voice>();
   for (const ReferenceInput &reference : references) {
     if (reference.codes.has_value()) {
@@ -333,14 +310,8 @@ Drama3Model::GetVoice(const std::vector<ReferenceInput> &references) {
                                      mx::int32)});
     } else {
       voice->references.push_back(
-          {reference.text, codec_.Encode(reference.samples)});
-      // Temporaries sized by this reference rarely fit a later allocation.
-      mx::clear_cache();
+          {reference.text, encoder.Encode(reference.samples)});
     }
-  }
-  voices_.emplace_front(reference_key, voice);
-  while (voices_.size() > kVoiceCacheSize) {
-    voices_.pop_back();
   }
   return voice;
 }

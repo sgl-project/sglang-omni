@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { program, start } from './computer.mjs';
+
+async function stub(t, body) {
+    const dir = await mkdtemp(join(tmpdir(), 'voxt-computer-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, 'helper.mjs');
+    await writeFile(path, '#!' + process.execPath + '\n' + body, { mode: 0o700 });
+    return path;
+}
+
+test('only fixed control actions; field contents stay literal', async () => {
+    const app = 'com.apple.Safari';
+    const value = '"); throw Error("unexpected"); //';
+    let stored = '';
+    const target = {
+        getAccessibilityTree: () =>
+            '- [e1] AXTextField focused valueWritable=true "To" = ' + JSON.stringify(stored) + ' selection=[0,0]',
+        setValue: (id, input) => {
+            assert.equal(id, 'e1');
+            stored = input;
+        },
+    };
+    const code = program({ app, action: 'fill', value, element: 'e1' }, { app, tree: target.getAccessibilityTree() });
+    await runFill(code, target);
+    assert.equal(stored, value);
+    assert.throws(() => program({ app: '/tmp/app', action: 'read' }));
+    assert.throws(() => program({ app, action: 'shell' }));
+    for (const id of ['com.google.Chrome', 'com.google.chrome.beta', 'com.microsoft.edgemac.Beta', 'com.brave.Browser.nightly', 'company.thebrowser.Browser', 'org.chromium.Chromium', 'com.vivaldi.Vivaldi', 'com.operasoftware.OperaGX'])
+        assert.throws(() => program({ app: id, action: 'read' }), /isolated/);
+});
+
+test('missing component, timeout and cancellation reject only the current call', async (t) => {
+    const path = await stub(t, 'process.stdin.resume();');
+    const run = (cli, timeout, signal) => start([cli], timeout).run('test', 'Test', () => false, signal);
+    await assert.rejects(run(path + '.missing', 2000, new AbortController().signal), /unavailable/);
+    await assert.rejects(run(path, 50, new AbortController().signal), /unavailable/);
+    const controller = new AbortController();
+    const pending = run(path, 5000, controller.signal);
+    controller.abort();
+    await assert.rejects(pending, /cancelled/);
+});
+
+test('forward only explicit app consent, never a persistent grant', async (t) => {
+    const path = await stub(
+        t,
+        `
+    import {createInterface} from 'node:readline';
+    if (process.env.ELECTRON_RUN_AS_NODE !== '1' || process.env.DSH_CUA_CONSENT !== 'elicit' || process.env.VOXT_TASK_KEY) process.exit(1);
+    const send = data => console.log(JSON.stringify(data));
+    let id;
+    createInterface({input:process.stdin}).on('line', line => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize' || msg.params?.name === 'cua_get_api_reference') send({id:msg.id, result:{}});
+      if (msg.params?.name === 'cua_run_code') {
+        id=msg.id;
+        send({id:42,method:'elicitation/create',params:{
+          message:'Allow computer use to launch if needed, read, capture, and control Safari?',
+          requestedSchema:{properties:{decision:{enum:['Allow for this session','Always allow','Deny']}}}
+        }});
+      }
+      if (msg.id === 42 && msg.result) send({id,result:{content:[{type:'text',text:msg.result.content?.decision ?? msg.result.action}]}});
+    });`,
+    );
+    const client = start([path]);
+    t.after(() => client.close());
+    for (const allow of [false, true]) {
+        const result = await client.run(
+            'test',
+            'Test',
+            async (question) => {
+                assert.match(question, /^voxt-session:.*Safari/);
+                return allow;
+            },
+            new AbortController().signal,
+        );
+        assert.equal(result, allow ? 'Allow for this session' : 'decline');
+    }
+});
+
+async function runFill(code, target) {
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    return new AsyncFunction('cua', 'inspect', code)({ getApp: () => target }, () => {});
+}
+
+test('refuse unfocused fields and detect silently ignored writes', async () => {
+    const app = 'com.apple.Safari';
+    let focused = false;
+    let writes = 0;
+    const target = {
+        getAccessibilityTree: () =>
+            '- [13] AXTextArea ' + (focused ? 'focused ' : '') + 'valueWritable=true "Body" value="" selection=[0,0]',
+        performAction: (...args) => assert.deepEqual(args, ['13', 'AXTextArea.AXFocused.Set', true]),
+        setValue: () => writes++,
+    };
+    const code = program({ app, action: 'fill', value: 'Tuesday', element: '13' }, { app, tree: target.getAccessibilityTree() });
+    await assert.rejects(runFill(code, target), /did not receive focus/);
+    assert.equal(writes, 0);
+    focused = true;
+    await assert.rejects(runFill(code, target), /Could not verify/);
+    assert.equal(writes, 1);
+});
+
+test('bind invocation to the last app, window and control, including after approval', async () => {
+    const app = 'com.apple.Safari';
+    const args = { app, action: 'invoke', element: '7' };
+    const tree = '- [0] AXWindow "Compose"\n  - [7] AXButton "Preview"';
+    assert.throws(() => program(args), /Read this app/);
+    assert.throws(() => program(args, { app: 'com.apple.mail', tree }), /Read this app/);
+    const code = program(args, { app, tree });
+    let calls = 0;
+    const check = (actual) => runFill(code, { getAccessibilityTree: () => actual, invoke: () => calls++ });
+    for (const [from, to] of [['Compose', 'Other'], ['Preview', 'Send'], ['AXButton', 'AXLink'], ['7', '8']])
+        await assert.rejects(check(tree.replace(from, to)), /Read the app again/);
+    assert.equal(calls, 0);
+    await check(tree);
+    assert.equal(calls, 1);
+});
+
+test('refuse a replacement field that reuses the same ID while acquiring focus', async () => {
+    const app = 'com.apple.mail';
+    const tree = '- [7] AXTextField valueWritable=true "To" value=""';
+    const code = program({ app, action: 'fill', element: '7', value: 'test' }, { app, tree });
+    let current = tree;
+    let writes = 0;
+    await assert.rejects(runFill(code, {
+        getAccessibilityTree: () => current,
+        performAction: () => { current = tree.replace('To', 'Body').replace('valueWritable', 'focused valueWritable'); },
+        setValue: () => writes++,
+    }), /Control changed/);
+    assert.equal(writes, 0);
+});

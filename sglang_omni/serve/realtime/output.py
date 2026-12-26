@@ -18,6 +18,14 @@ class ResponseStarted(ResponseEvent):
     pass
 
 
+PlaybackControlCommand = Literal["yield_output", "resume_output", "interrupt"]
+
+
+@dataclass(frozen=True)
+class PlaybackControl(ResponseEvent):
+    command: PlaybackControlCommand
+
+
 @dataclass(frozen=True)
 class TextDelta(ResponseEvent):
     item_id: str
@@ -43,6 +51,7 @@ class ResponseProgress(ResponseEvent):
     item_id: str
     text_end: int
     audio_ms: float
+    aligned: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,8 +63,25 @@ class ResponseHeard(ResponseEvent):
 
 
 @dataclass(frozen=True)
+class ResponseScreen(ResponseEvent):
+    item_id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class AudioFinished(ResponseEvent):
     item_id: str
+
+
+@dataclass(frozen=True)
+class FunctionCallFinished(ResponseEvent):
+    """The response asks the client to run the function name with the JSON arguments and to answer under call_id; the response goes on while the call runs."""
+
+    item_id: str
+    output_index: int
+    call_id: str
+    name: str
+    arguments: str
 
 
 @dataclass(frozen=True)
@@ -123,12 +149,15 @@ class InputTranscription:
 
 OutputEvent = (
     ResponseStarted
+    | PlaybackControl
     | TextDelta
     | TextFinished
     | AudioDelta
     | ResponseProgress
     | ResponseHeard
+    | ResponseScreen
     | AudioFinished
+    | FunctionCallFinished
     | ResponseFinished
     | TurnFailure
     | SpeechStarted

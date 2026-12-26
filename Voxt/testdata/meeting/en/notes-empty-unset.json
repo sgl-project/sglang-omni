@@ -1,0 +1,37 @@
+{
+  "name": "notes-empty-unset",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "Say a thought in any app, and Voxt keeps it here as a note",
+      "keys": "",
+      "problems": null,
+      "problem_codes": null,
+      "system_codes": null,
+      "empty_hint": "Pick a key to start one."
+    },
+    "key_notice": {
+      "text": "Notes has no key yet. Pick one to save a note from any app.",
+      "key": {
+        "id": "note/0",
+        "label": "Notes",
+        "text": "Choose a key"
+      }
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "Notes",
+      "text": "Choose a key"
+    }
+  }
+}

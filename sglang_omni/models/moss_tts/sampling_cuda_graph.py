@@ -430,8 +430,8 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
 
     Besides the full-width graph per backbone bucket, this runner captures
     narrower text-draw graphs so a step that only has a few live text rows does
-    not pay for the whole bucket's ``[rows, text_vocab]`` Hash32/FP64 draw. Every
-    width samples exactly the rows the caller names in ``text_rows``; rows
+    not pay for the whole bucket's [rows, text_vocab] Hash32/FP64 draw. Every
+    width samples exactly the rows the caller names in text_rows; rows
     outside that set are FSM-fixed by the Delay countdown and never read the
     drawn token.
     """
@@ -584,7 +584,7 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
         self.stage_audio_rows(inputs, audio_logits, batch, batch_size, bucket)
         if width is None:
             # Full-width graph: the sampler draws text for every bucket row, so
-            # ``text_rows`` is ignored and only the control logits are staged.
+            # text_rows is ignored and only the control logits are staged.
             inputs.control_logits[:batch_size].copy_(control_logits)
             if batch_size < bucket:
                 inputs.control_logits[batch_size:bucket].zero_()
@@ -594,7 +594,7 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
         else:
             # Compacted graph: gather the live text rows, then repeat the first
             # one into the padding slots (same state/seed/logits, so the same
-            # token lands on a duplicate index that ``index_copy_`` overwrites).
+            # token lands on a duplicate index that index_copy_ overwrites).
             text_count = int(text_rows.numel())
             torch.index_select(
                 control_logits,

@@ -80,6 +80,13 @@ type Generation struct {
 	// PromptCache: Anthropic's Messages API keeps the system prompt in its
 	// prompt cache.
 	PromptCache bool `json:"promptCache,omitempty"`
+	// OutputCapRatio caps each request's output at this many times its
+	// input's tokens (0: off): a model that runs away writes the text two
+	// or three times over.
+	OutputCapRatio float64 `json:"outputCapRatio,omitempty"`
+	// WarmUp sends the clean-up's prompt for one output token when a
+	// recording starts (an OpenAI-compatible service's prompt cache).
+	WarmUp bool `json:"warmUp,omitempty"`
 	// ExtraBodyJSON is the dialog's Request parameters: a JSON object
 	// applied to the request body last as a JSON merge patch (RFC 7386),
 	// so its keys win, an object merges into the one Voxt sends (Ollama's

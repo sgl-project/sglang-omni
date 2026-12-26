@@ -8,22 +8,21 @@ orphan: true
 
 ## Benchmarking
 
-Prepare the SeedTTS dataset, then run the English split against 0.6B Base. The benchmark launches the configured TTS server on port 8000 and starts the ASR server after generation.
+Prepare the SeedTTS dataset, then run the English split against 0.6B Base. `run` launches the configured TTS server on port 8000 and stops it after generation; `score` then starts its own ASR server.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset seedtts
 
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
+python -m benchmarks run tts/seedtts-en \
   --model Qwen/Qwen3-TTS-12Hz-0.6B-Base \
-  --server-config examples/configs/qwen3_tts_0_6b.yaml \
-  --port 8000 \
+  --serve-config examples/configs/qwen3_tts_0_6b.yaml \
   --output-dir results/qwen3_tts_0_6b_en \
-  --lang en \
-  --max-concurrency 16
+  --concurrency 16
+
+python -m benchmarks score results/qwen3_tts_0_6b_en --metrics wer
 ```
 
-For the Chinese split, set `--lang zh` and use a separate output directory. For 1.7B Base, set `--model Qwen/Qwen3-TTS-12Hz-1.7B-Base` and `--server-config examples/configs/qwen3_tts_1_7b.yaml`. See the [TTS benchmark reference](../../developer_reference/tts_bench.md) for methodology and additional workloads.
+For the Chinese split, run `tts/seedtts-zh` and use a separate output directory. For 1.7B Base, set `--model Qwen/Qwen3-TTS-12Hz-1.7B-Base` and `--serve-config examples/configs/qwen3_tts_1_7b.yaml`. See the [TTS benchmark reference](../../developer_reference/tts_bench.md) for methodology and additional workloads.
 
 ## Benchmark Results
 
