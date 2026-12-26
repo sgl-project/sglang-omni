@@ -501,28 +501,15 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
-    async def check_text_length(
-        self, text: str, *, append: bool, continuation: bool = False
-    ) -> None:
-        """Check the field limit, allowing the page to advance through a complete date."""
+    async def check_text_length(self, text: str, *, append: bool) -> None:
+        """Check the native limit before selecting or typing, including for each new part."""
         generation = self.may_act.generation
         page = self.page
-        # note (Songyi Li): A one-character box can pass focus to the next box while the browser types a code.
         limits = await self.answered(
             self.read_pressed(
-                """field => {
-                    if (!field?.matches('input,textarea') || field.maxLength < 0 || field.maxLength === 1 ||
-                        !['text','search','url','tel','email','password','textarea'].includes(field.type)) return [];
-                    const middle = field.nextElementSibling, last = middle?.nextElementSibling;
-                    const dateFields = middle?.maxLength === 2 &&
-                        ((field.maxLength === 2 && last?.maxLength === 4) ||
-                         (field.maxLength === 4 && last?.maxLength === 2)) &&
-                        [field, middle, last].every(part => part.matches('input:enabled') &&
-                            ['text','tel'].includes(part.type) && part.form === field.form &&
-                            !part.readOnly && !part.value &&
-                            part.checkVisibility({visibilityProperty:true, opacityProperty:true}));
-                    return [field.localName, field.maxLength, field.value.length, dateFields];
-                }"""
+                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&"
+                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+                "?[field.localName,field.maxLength,field.value.length]:[]"
             )
         )
         if (
@@ -535,12 +522,9 @@ class BrowserActions:
             pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
-            case ["input", maximum, used, date_fields]:
-                if date_fields and not continuation and re.fullmatch(r"[0-9]{8}", text):
-                    return
-                else:
-                    text = text.rstrip("\r\n")
-            case ["textarea", maximum, used, _]:
+            case ["input", maximum, used]:
+                text = text.rstrip("\r\n")
+            case ["textarea", maximum, used]:
                 pass
             case _:
                 return
@@ -555,6 +539,83 @@ class BrowserActions:
         else:
             pass
 
+    async def type_across_fields(self, text: str, *, append: bool) -> bool:
+        """Follow page-driven focus changes. False leaves the original length error intact."""
+        page = self.page
+        permission = self.may_act.generation
+        tab = self.tabs.generation
+        first = await self.answered(self.innermost())
+        if (
+            first is None
+            or not text.isprintable()
+            or await self.left_field(self.focus_read)
+        ):
+            return False
+        else:
+            # note (Songyi Li): A page can capitalize a code or move focus before a box fills. Check length and focus before each key.
+            check = await self.answered(
+                first.evaluate_handle(
+                    """(first, append) => {
+                        const form = first.form, root = first.getRootNode();
+                        const textTypes = ['text', 'tel'];
+                        const plain = textTypes.includes(first.type);
+                        if (!first.matches('input') || first.maxLength < 1 ||
+                            (!plain && first.maxLength !== 1)) return () => 'stop';
+                        const types = plain ? textTypes : [first.type];
+                        let field = first, used = 0;
+                        return character => {
+                            const replace = !used && !append && first.maxLength === 1 && first.value;
+                            if (!replace && field.value.length !== used) return 'changed';
+                            if (!character) return 'done';
+                            if (!field.matches(':focus')) {
+                                if (!used || used !== field.maxLength) return 'stop';
+                                field = root.activeElement;
+                                if (field?.value) return 'stop';
+                                used = 0;
+                            }
+                            if (!field?.matches('input:enabled:focus') || field.readOnly ||
+                                !types.includes(field.type) || field.form !== form) return 'stop';
+                            used += character.length;
+                            if (field.maxLength >= 0 && used > field.maxLength) return 'stop';
+                            if (replace) field.select();
+                            return 'type';
+                        };
+                    }""",
+                    append,
+                )
+            )
+            self.handles.append(check)
+        for index in range(len(text) + 1):
+            character = text[index : index + 1]
+            try:
+                result = await self.answered(
+                    check.evaluate("(check, character) => check(character)", character)
+                )
+            except PlaywrightError:
+                # note (Songyi Li): The last key can submit the form and replace the page.
+                result = "changed"
+            if (
+                page is not self.page
+                or self.tabs.generation != tab
+                or self.may_act.generation != permission
+                or self.stopped.is_set()
+                or not self.may_act.is_set()
+            ):
+                break
+            elif result == "done":
+                return True
+            elif result == "type":
+                await page.keyboard.type(character)
+            elif not index:
+                return False
+            else:
+                break
+        if result == "changed":
+            progress = f"Confirmed {max(0, index - 1)} of {len(text)} characters before the field changed."
+        else:
+            progress = f"Entered {index} of {len(text)} characters."
+        raise TextTooLong(f"{progress} Check the fields and focus before continuing.")
+
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
@@ -568,7 +629,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], append=True, continuation=True)
+            await self.check_text_length(action["text"], append=True)
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
