@@ -10,27 +10,28 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func sgliveInSidebar(a *app) (shown bool, badge string) {
+func sgliveInSidebar(a *app) (group, badge string) {
 	for _, group := range a.navModel().Groups {
 		for _, page := range group.Pages {
 			if page.Path == sglivePath {
-				return true, page.Badge
+				return group.Title, page.Badge
 			}
 		}
 	}
-	return false, ""
+	return "", ""
 }
 
 // TestSGLivePageShows: the page is in the sidebar, the rail and the palette only if
-// this Voxt contains SGLive and it is on. Turning it off leaves the page.
+// this Voxt contains SGLive and it is on, in the sidebar with the other features. Turning it off leaves the page.
 func TestSGLivePageShows(t *testing.T) {
 	a, tt, _, fake := newSGLiveApp(t)
 	check := func(want bool) {
 		t.Helper()
 		frames(tt)
 		listed := slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == "go"+sglivePath })
-		if shown, _ := sgliveInSidebar(a); shown != want || listed != want {
-			t.Fatalf("in the sidebar %t, in the palette %t, want %t", shown, listed, want)
+		group, _ := sgliveInSidebar(a)
+		if want && group != "Features" || !want && group != "" || listed != want {
+			t.Fatalf("in the sidebar's group %q, in the palette %t, want %t", group, listed, want)
 		}
 	}
 	check(true)

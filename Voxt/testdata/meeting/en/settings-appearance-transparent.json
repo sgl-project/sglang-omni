@@ -150,6 +150,8 @@
         "mono"
       ],
       "reduce_motion": false,
+      "notes": true,
+      "meetings": true,
       "palette": "#b25280",
       "default_palette": "#0d9384"
     }

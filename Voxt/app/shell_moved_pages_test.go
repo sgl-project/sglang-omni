@@ -47,12 +47,12 @@ func TestMovedPages(t *testing.T) {
 	}
 }
 
-// TestSidebarItems: the sidebar has what was saved, what is the user's,
-// and Lab and Settings; the features are in the last two.
+// TestSidebarItems: the sidebar has the features with a page, what
+// every feature uses, and Lab and Settings; the features are in the last two.
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "Saved", "History", "Notes", "Meetings", "Tasks", "Yours", "Dictionary", "Snippets", "Settings", "Lab"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings", "Lab"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}

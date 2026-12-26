@@ -126,7 +126,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Lab lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
-| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | In this file only. A hidden feature’s shortcut is off |
+| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Appearance → Features in the sidebar. A hidden feature’s shortcut is off |
 
 ### Appearance (Settings → Appearance)
 
@@ -479,7 +479,6 @@ These are only in the settings file: every setting taken out of the window is he
 
 | Setting | What it is | Values, Voxt's own first |
 |---|---|---|
-| `features.hidden` | Left out of the sidebar | `[]`; any of `notes`, `meetings` |
 | `general.copyResult` | Also copy the result to the clipboard | `false` |
 | `general.closeToTray` | Keep running when the window closes | `true` |
 | `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |

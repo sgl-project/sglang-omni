@@ -25,7 +25,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	sec, ms, words, chars, mins := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("min")
 	asr, clean, meeting := &s.Tuning.ASR, &s.Tuning.Clean, &s.Tuning.Meeting
 	return []fileOnlySetting{
-		{"features.hidden", translator.T("Left out of the sidebar"), "", &s.Features.Hidden},
 		{"general.copyResult", translator.T("Also copy the result to the clipboard"), "", &s.General.CopyResult},
 		{"general.closeToTray", translator.T("Keep running when the window closes"), "", &s.General.CloseToTray},
 		{"privacy.sendClipboardImageWithSelection", translator.T("Send selected text and a copied picture together"), "", &s.Privacy.SendClipboardImageWithSelection},

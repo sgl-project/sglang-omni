@@ -14,7 +14,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 
 ## Try it in the app
 
-Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. Quit a Voxt that is already open first.
+Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. The gateway takes one client on the desktop, and on a Mac that is its own floating controls, so start it with `python -m gateway --desktop --no-native-client`. Quit a Voxt that is already open first.
 
 ```sh
 open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws build/darwin-arm64/Voxt.app
@@ -58,7 +58,7 @@ If the gateway runs from a folder that must not change, such as a signed app, pa
 
 ## The page of the SGLive in Voxt
 
-While SGLive is on, it has a page in the sidebar, under Home (`TestSGLivePageShows`). It is there and not under Saved, because nothing of SGLive is saved. The page has no number shortcut, and those of the other pages stay as they were.
+While SGLive is on, it has a page in the sidebar, under Features (`TestSGLivePageShows`). The page has no number shortcut, and those of the other pages stay as they were.
 
 The page has one main button. It opens SGLive with the microphone on, or closes it (`TestSGLivePageOpens`). The second click of a double click does nothing, so closing does not turn the microphone on again. While SGLive waits for a permission, the main button opens System Settings, and **Close SGLive** is next to it. The microphone also turns on after that wait, or if you open it again there after a failure. If a model, a speech model or a consent is missing, the page says so and the button leads to where you solve it (`TestSGLivePageSetup`). After a failure you can open SGLive again, and a second button leads to the service or the permission that was the reason (`TestSGLivePageAfterAFailure`). Below are the shortcut, Esc, the model, a link to the settings and three examples. The sidebar says **Open** while SGLive is open. If you turn SGLive off, the page goes away and Home takes its place.
 

@@ -114,6 +114,12 @@ class ScreenPrefill(FramePrefill):
 
 
 SENT_NOTE = "   (it happened and cannot be undone)"
+# The screenshot cannot show that a page is the one before, or that it was loaded again, and the model pressed the key once more.
+PAGE_STEP_NOTES = {
+    "go_back": "   (the browser went back one page)",
+    "go_forward": "   (the browser went forward one page)",
+    "reload": "   (the page was loaded again)",
+}
 
 
 Emit = Callable[[dict], Awaitable[None]]
@@ -334,8 +340,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if last_screen_history_index is not None
                     else []
                 )
+                settled_shot, settled_page = None, None if DESKTOP else self.page
                 if needs_settle:
-                    await self.settle(
+                    settled_shot = await self.settle(
                         task,
                         screen_history,
                         previous_shot,
@@ -434,6 +441,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     ):
                         shot = pending[1].data
+                    elif settled_shot is not None and self.page is settled_page:
+                        shot = settled_shot
                     else:
                         shot = await self.screenshot()
                 if MACOS or CLIENT:
@@ -1369,7 +1378,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         else:
                                             await frame_scope.aclose()
                                     else:
+                                        self.page_step = None
                                         await self.execute(action)
+                                        line += PAGE_STEP_NOTES.get(self.page_step, "")
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.

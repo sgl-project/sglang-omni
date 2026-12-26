@@ -29,13 +29,13 @@ type navGroup struct {
 var navGroups = []navGroup{
 	{"", []navPage{
 		{"/home", "Home", homeIcon},
-		{sglivePath, "SGLive", sgliveIcon},
-	}},
-	{"Saved", []navPage{
 		{"/history", "History", historyIcon},
+	}},
+	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
 		{"/meetings", "Meetings", meetingIcon},
 		{tasksPath, "Tasks", tasksIcon},
+		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
 		{"/dictionary", "Dictionary", dictionaryIcon},
@@ -133,10 +133,10 @@ func pageKeys(path string) string {
 
 func groupTitleFor(translator *i18n.Translator, id string) string {
 	switch id {
-	case "Saved":
-		return translator.T("Saved")
+	case "Features":
+		return translator.T("Features")
 	case "Resources":
-		return translator.T("Yours")
+		return translator.T("Across features")
 	case "System":
 		return translator.T("System")
 	}
