@@ -886,6 +886,23 @@ def test_sentences_share_one_reference_and_get_independent_ar_inputs() -> None:
         assert torch.equal(row.bert_features[0], row.phone_ids.float())
 
 
+def test_sentences_get_a_duration_aware_eos_floor() -> None:
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=PhoneIdBertEncoder(),
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=False,
+    )
+    request = voice_request("这是第一句话。第二句话要更长！", 0.0)
+    state = preprocessor(StagePayload(request_id="r", request=request, data=None)).data
+    # issue #5560: StubFrontend makes two phones per character and the stub
+    # reference clip carries five semantic tokens over four prompt phones, so
+    # each sentence floors EOS at ceil(target_phones * 5 / 4): 18 and 20 here.
+    assert [sentence.min_semantic_tokens for sentence in state.sentences] == [18, 20]
+
+
 def test_streamed_first_sentence_keeps_its_seed_and_only_encodes_the_voice_once() -> (
     None
 ):

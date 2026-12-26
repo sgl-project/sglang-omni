@@ -82,6 +82,9 @@ class TextToSemanticState:
     seed: int | None
     semantic_ids: torch.Tensor | None = None
     finish_reason: str | None = None
+    # issue #5560: duration-aware floor; EOS stays masked out until the row has
+    # produced this many semantic tokens (0 disables the guard).
+    min_semantic_tokens: int = 0
 
 
 @dataclass
@@ -321,6 +324,9 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             pool_row_count, dtype=torch.int64, device=device
         )
         self.max_new_tokens = torch.zeros(
+            pool_row_count, dtype=torch.int64, device=device
+        )
+        self.min_eos_tokens = torch.zeros(
             pool_row_count, dtype=torch.int64, device=device
         )
         self.row_finished = torch.zeros(
@@ -604,9 +610,16 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         use_gdc: bool = False,
     ) -> None:
         logits = self.graph_logits[:batch_size]
+        pool_rows = self.graph_pool_rows[:batch_size]
+        # issue #5560: while a row is below its duration-aware floor, EOS cannot
+        # be selected -- mask it before the top-k draw reads the logits.
+        logits[:, self.eos_token_id].masked_fill_(
+            self.generated_counts[pool_rows] < self.min_eos_tokens[pool_rows],
+            float("-inf"),
+        )
         draw_top_k(
             logits,
-            self.graph_pool_rows[:batch_size],
+            pool_rows,
             self.seen_semantic_ids,
             self.sampling_knobs,
             self.top_ks,
@@ -624,6 +637,11 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
     def draw_graph_rows(self, batch_size: int) -> None:
         """The captured draw: both the seeded and the unseeded draw for every row, picked per row by its seeded flag on the GPU."""
         pool_rows = self.graph_pool_rows[:batch_size]
+        # issue #5560: same duration-aware EOS floor for the captured row draw.
+        self.graph_logits[:batch_size, self.eos_token_id].masked_fill_(
+            self.generated_counts[pool_rows] < self.min_eos_tokens[pool_rows],
+            float("-inf"),
+        )
         probabilities, penalized_argmax = self.sorted_draw_distribution(
             self.graph_logits[:batch_size],
             pool_rows,
@@ -717,7 +735,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         pool_rows = forward_batch.req_pool_indices[: len(requests)]
         # note (XXXXRT666): send one buffer per dtype. Keep 63-bit seeds out of the float32 sampling parameters.
         history_lengths = [history.numel() for history in semantic_histories]
-        phones, generated, max_tokens, lengths, top_ks, seeds, seeded = (
+        phones, generated, max_tokens, lengths, top_ks, seeds, seeded, floors = (
             host_values_on_device(
                 [
                     phone_counts,
@@ -730,6 +748,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                     [state.top_k for state in states],
                     [0 if state.seed is None else state.seed for state in states],
                     [int(state.seed is not None) for state in states],
+                    [state.min_semantic_tokens for state in states],
                 ],
                 torch.int64,
                 device,
@@ -738,6 +757,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         model.request_phone_counts[pool_rows] = phones
         self.generated_counts[pool_rows] = generated
         self.max_new_tokens[pool_rows] = max_tokens
+        # Cap the floor at max_new_tokens so a tight cap still ends on schedule.
+        self.min_eos_tokens[pool_rows] = torch.minimum(floors, max_tokens)
         self.row_finished.index_fill_(0, pool_rows, 0)
         self.seen_semantic_ids.index_fill_(0, pool_rows, False)
         if len(semantic_histories) == 1:
@@ -986,8 +1007,16 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         states = [
             scheduler_request.data.text_to_semantic for scheduler_request in requests
         ]
+        logits = logits_output.next_token_logits[:request_count]
+        blocked = self.generated_counts[pool_rows] < self.min_eos_tokens[pool_rows]
+        if bool(blocked.any()):
+            logits = logits.clone()
+            # issue #5560: same duration-aware EOS floor for the eager draw.
+            logits[:, self.eos_token_id].masked_fill_(blocked, float("-inf"))
+        else:
+            pass
         probabilities, penalized_argmax = self.draw_distribution(
-            logits_output.next_token_logits[:request_count],
+            logits,
             pool_rows,
             self.seen_semantic_ids,
             self.sampling_knobs,
