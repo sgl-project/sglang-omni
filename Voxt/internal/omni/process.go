@@ -63,7 +63,11 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	args := []string{"--supervised", "--host", "127.0.0.1", "--port", "0",
 		"--model-directory", shortPath(dir), "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
 	bin := cfg.Binary
-	if spec.Binary != "" {
+	if b := exportedServer(cfg.Binary, spec, dir); b != "" {
+		bin, draft = b, "" // the programs include their draft
+	} else if exported(dir) {
+		return nil, nil, fmt.Errorf("the speech runtime has no server for %s's exported programs", spec.ID)
+	} else if spec.Binary != "" {
 		// A runtime without Silero's copy (built before it, or sglang's
 		// own build) runs it on qwen3_asr_server; the other kinds need
 		// their own server.
@@ -291,7 +295,29 @@ func (t *tail) String() string {
 	return strings.Join(t.lines, " | ")
 }
 
-// exists reports whether path is a file that can be found.
+// exported reports whether dir holds a model exported for ExecuTorch
+// (examples/executorch_asr/export.py), which only the servers of
+// sglang_omni_mlx/native/executorch run.
+func exported(dir string) bool { return exists(filepath.Join(dir, "decoder.ptd")) }
+
+// exportedServer is the ExecuTorch server for spec's model in dir, from the
+// executorch folder beside binary's: the exported models', and Silero's, which
+// there runs on the CPU and takes no GPU memory. "" for none.
+func exportedServer(binary string, spec Spec, dir string) string {
+	if !exported(dir) && spec.Kind != kindSileroVAD {
+		return ""
+	}
+	name := spec.Binary
+	if name == "" {
+		name = filepath.Base(ServerBinary)
+	}
+	server := serverPath(filepath.Join(filepath.Dir(filepath.Dir(binary)), "executorch"), name)
+	if !exists(server) {
+		return ""
+	}
+	return server
+}
+
 // serverPath is server name's binary in dir, with the .exe Windows gives it.
 func serverPath(dir, name string) string {
 	p := filepath.Join(dir, name)
@@ -301,6 +327,7 @@ func serverPath(dir, name string) string {
 	return p
 }
 
+// exists reports whether path is a file that can be found.
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
