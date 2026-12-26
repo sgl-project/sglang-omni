@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Protocol
 
 import anthropic
 import httpx
+from gateway import timing
 from gateway.config import settings
 from gateway.executor import browser
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
@@ -369,6 +370,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             lost_replies = 0
             terminal_eligible = False
             for step in range(MAX_STEPS + 1):
+                timing.begin_step(step)
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -457,6 +459,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.tabs.follow()
                 else:
                     pass
+                looked = time.perf_counter()
                 fence = self.page.foreground() if DESKTOP and not CLIENT else None
                 look: ClientLook | None = None
                 for _ in range(10):
@@ -469,6 +472,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     raise PlaywrightError(
                         "The front window is on no display; action cancelled"
                     )
+                timing.mark("foreground", looked)
                 if MACOS:
                     await self.page.page_ready(fence)
                 focus = self.page.focus(fence) if MACOS else None
@@ -1324,6 +1328,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         await accept()
                         action_id += 1
+                        timing.begin_action(action_id, action["action"])
+                        timing.mark(
+                            "first_action", started, at=started + model_ms / 1000
+                        )
                         pixel = self.pixel(action) if "x" in action else None
                         if pixel is None or not all(
                             0 <= action[axis] <= 1000 for axis in ("x", "y")
@@ -1611,7 +1619,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                                 if clicked:
-                                    await asyncio.sleep(0.08)
+                                    await timing.fixed_wait(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
                             elif entry is not None and "taskbar_runtime_id" in entry:
@@ -1776,6 +1784,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             call["id"] if isinstance(call, dict) else None
                         )
                         exec_ms = (time.perf_counter() - started) * 1000
+                        timing.mark("dispatch", started, ok=status == "succeeded")
                         focused = self.focus_read if unfinished else self.read_focus()
                         metric = StepMetric(
                             step,

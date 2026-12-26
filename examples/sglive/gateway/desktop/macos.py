@@ -19,6 +19,7 @@ import ApplicationServices as AX
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
+from gateway import timing
 from gateway.bar.state import BarProcess
 from gateway.desktop import accessibility as ax
 from gateway.desktop.macos_app_lookup import (
@@ -525,6 +526,7 @@ class DesktopPage:
                     names.append(app.localizedName())
         return list(dict.fromkeys(names))
 
+    @timing.timed("page_ready")
     async def page_ready(self, target: Target) -> bool:
         """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
         if target.pid not in self.building:
@@ -554,6 +556,7 @@ class DesktopPage:
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
 
+    @timing.timed("screenshot", "bytes")
     async def screenshot(
         self,
         type: str = "jpeg",
@@ -585,6 +588,7 @@ class DesktopPage:
                 self.leave_system_prompts()
                 return image
 
+    @timing.timed("elements", "count")
     async def elements(self, target: Target) -> list[ax.Control]:
         if target.pid in self.clicked:
             self.clicked[target.pid].seen = True
@@ -1173,7 +1177,7 @@ class DesktopPage:
             await still_ours()
             if kind == "open_app":
                 await open_app(action["name"], still_ours)
-                await asyncio.sleep(SETTLE_S)
+                await timing.fixed_wait(SETTLE_S)
             elif is_typing:
                 was_rebuilt = await self.type_text(
                     target,
@@ -1182,7 +1186,7 @@ class DesktopPage:
                     accept_rebuilt_field,
                     check_input=check_input,
                 )
-                await asyncio.sleep(KEY_SETTLE_S)
+                await timing.fixed_wait(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 current_focus = ax.focus(target.pid)
@@ -1196,12 +1200,12 @@ class DesktopPage:
                 keypress(key)
                 modifiers, name = split_shortcut(key)
                 fast = not modifiers and name not in SLOW_KEYS
-                await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
+                await timing.fixed_wait(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind == "hold":
                 check_hold_time(action["ms"])
                 ax.check_input(ax.focus(target.pid))
                 await hold(action["key"], action["ms"], check_target)
-                await asyncio.sleep(KEY_SETTLE_S)
+                await timing.fixed_wait(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 # From before this click, which can check twice.
                 seen = target.pid not in self.clicked or self.clicked[target.pid].seen
@@ -1339,7 +1343,7 @@ class DesktopPage:
                     execution_method = "accessibility"
                 if control and control.get("role") == "menu":
                     # Note (Shuo Huang): a chosen item leaves its menu open for about 0.35 s, and the menu takes the next click.
-                    await asyncio.sleep(SETTLE_S)
+                    await timing.fixed_wait(SETTLE_S)
                 return {
                     "execution_method": execution_method,
                     "desktop_point": target.point(action["x"], action["y"]),
@@ -1348,7 +1352,7 @@ class DesktopPage:
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
                 await drag(start_x, start_y, end_x, end_y, still_ours)
-                await asyncio.sleep(SETTLE_S)
+                await timing.fixed_wait(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
                 if "x" in action:
@@ -1358,7 +1362,7 @@ class DesktopPage:
                 else:
                     point = self.pointer_position(target)
                 scroll(action["dy"])
-                await asyncio.sleep(SETTLE_S)
+                await timing.fixed_wait(SETTLE_S)
                 return {"execution_method": "pointer", "desktop_point": point}
             else:
                 raise PlaywrightError(f"Unsupported macOS action {kind!r}")

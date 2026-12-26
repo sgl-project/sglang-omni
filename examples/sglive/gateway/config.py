@@ -193,7 +193,9 @@ class Settings(BaseModel):
         None, "debug", "file for microphone levels and transcripts"
     )
     session_log_dir: str | None = option(
-        None, "debug", "folder for browser session logs (default: results/sessions)"
+        None,
+        "debug",
+        "folder for browser session logs (default: results/sessions) and, if set, for step times",
     )
     cdp_port: int | None = option(
         None,

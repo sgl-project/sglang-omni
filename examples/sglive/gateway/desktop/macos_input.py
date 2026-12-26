@@ -11,6 +11,7 @@ from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway import timing
 from gateway.config import settings
 from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
@@ -193,6 +194,7 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             event = Q.CGEventCreateKeyboardEvent(None, KEYS[name], False)
             Q.CGEventSetFlags(event, 0)
             post(event)
+        timing.mark("released")
 
 
 def type_characters(text: str) -> None:
@@ -227,7 +229,7 @@ async def click(
     )
     # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
     # a held press make the click visible.
-    await asyncio.sleep(HOVER_S)
+    await timing.fixed_wait(HOVER_S)
     await before_press()
 
     def button(kind: int, count: int) -> None:
@@ -241,7 +243,7 @@ async def click(
         for count in range(1, 3 if double else 2):
             button(Q.kCGEventLeftMouseDown, count)
             try:
-                await asyncio.sleep(HOLD_S)
+                await timing.fixed_wait(HOLD_S)
             finally:
                 # A task cancelled during the hold must not leave the button down.
                 button(Q.kCGEventLeftMouseUp, count)
@@ -252,6 +254,7 @@ async def click(
                 event = Q.CGEventCreateKeyboardEvent(None, key_code, False)
                 Q.CGEventSetFlags(event, 0)
                 post(event)
+        timing.mark("released")
 
 
 async def drag(
@@ -268,7 +271,7 @@ async def drag(
             None, Q.kCGEventMouseMoved, (start_x, start_y), Q.kCGMouseButtonLeft
         )
     )
-    await asyncio.sleep(HOVER_S)
+    await timing.fixed_wait(HOVER_S)
     await before_press()
     down_event = Q.CGEventCreateMouseEvent(
         None, Q.kCGEventLeftMouseDown, (start_x, start_y), Q.kCGMouseButtonLeft
@@ -277,7 +280,7 @@ async def drag(
     post(down_event)
     last_point = (start_x, start_y)
     try:
-        await asyncio.sleep(HOLD_S)
+        await timing.fixed_wait(HOLD_S)
         for step_index in range(1, step_count + 1):
             progress = step_index / step_count
             point = (
@@ -298,6 +301,7 @@ async def drag(
         )
         Q.CGEventSetIntegerValueField(up_event, Q.kCGMouseEventClickState, 1)
         post(up_event)
+        timing.mark("released")
 
 
 async def hover(x: float, y: float) -> None:
@@ -306,7 +310,7 @@ async def hover(x: float, y: float) -> None:
             None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
         )
     )
-    await asyncio.sleep(HOVER_S)
+    await timing.fixed_wait(HOVER_S)
 
 
 def scroll(pixels: int) -> None:

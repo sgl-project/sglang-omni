@@ -490,7 +490,12 @@ def test_a_new_start_knows_nothing_of_the_last_conversation(
     request = ask(second, "what did I say")
     assert "blue door" not in request and "hello" not in request
     logs = tmp_path / "session-logs"
-    assert not any(path.is_file() for path in logs.rglob("*"))
+    files = [path for path in logs.rglob("*") if path.is_file()]
+    assert [path.name for path in files] == ["timing.jsonl"]
+    timings = files[0].read_text()
+    assert timings
+    for words in ("hello", "blue door", "what did I say"):
+        assert words not in timings
 
 
 @pytest.mark.parametrize("modes", ["bar-is-mute", "bar-is-mute bar-hangs"])

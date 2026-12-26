@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import WebSocket
-from gateway import front_hooks
+from gateway import front_hooks, timing
 from gateway.bar.state import BarProcess, one_line
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
@@ -574,6 +574,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             executor.stopped.set()
         else:
             pass
+        blocked = time.perf_counter()
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
@@ -626,6 +627,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
+            timing.mark("stop_received", since, at=started)
+            timing.mark("stop_blocked", since or started, at=blocked)
+            timing.mark("stopped", since or started)
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if (

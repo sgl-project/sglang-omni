@@ -11,6 +11,7 @@ from contextlib import aclosing, asynccontextmanager
 
 import anthropic
 import httpx
+from gateway import timing
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
@@ -714,6 +715,7 @@ class ModelCalls:
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )
 
+    @timing.timed_reply
     async def deltas(
         self,
         client: httpx.AsyncClient,

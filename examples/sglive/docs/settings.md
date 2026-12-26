@@ -88,4 +88,4 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * `--permissions` (macOS): prints whether this process has the permissions of `--desktop`, as `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`, and exits. It opens no dialog, takes no screenshot and needs no key. macOS counts the permissions for the app that started the process.
 
-* `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
+* `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app. When it is set, also with `--desktop`, `timing.jsonl` in it says how long each step took. It has fixed names, numbers and ids only: no words, nothing from the screen, no names of apps or files. It stays on this machine and, with the one older file that is kept, under about 10 MB. `python -m bench.timing_report FOLDER` prints where the time went.
