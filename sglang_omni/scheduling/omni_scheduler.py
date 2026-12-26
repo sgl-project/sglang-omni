@@ -5940,7 +5940,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def drain_ready_requests(self) -> None:
         received_requests = self.recv_requests()
-        if self.running:
+        # note (wangzihao): A local stop must not leave peers alone in this step's collectives.
+        if self.running or self.tp_size > 1:
             received_requests.extend(self.take_deferred_request_payloads())
             self.process_input_requests(received_requests)
         else:
@@ -5971,7 +5972,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.drain_ready_requests()
             else:
                 pass
-            if not self.running:
+            if not self.running and self.tp_size == 1:
                 break
             elif self.pause_state.paused:
                 self.process_admin_requests()

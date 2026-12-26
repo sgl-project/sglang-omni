@@ -5031,6 +5031,33 @@ def test_scheduler_admits_arrivals_before_prefill_only_when_requested(
 
 
 @pytest.mark.parametrize("tp_size", [1, 2])
+def test_normal_loop_finishes_the_current_tp_step_on_shutdown(tp_size: int) -> None:
+    scheduler = tp_rank_scheduler(0, tp_size, "idle")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    payload = new_stage_payload("in-flight")
+
+    def receive_during_shutdown() -> list[StagePayload]:
+        scheduler.running = False
+        return [payload]
+
+    scheduler.recv_requests = receive_during_shutdown
+    scheduler.process_input_requests = Mock()
+    scheduler.get_next_batch_to_run = lambda: scheduler.running_batch
+    scheduler.run_batch = Mock()
+    scheduler.process_batch_result = Mock()
+    scheduler.event_loop_normal()
+
+    if tp_size == 1:
+        scheduler.process_input_requests.assert_not_called()
+        scheduler.run_batch.assert_not_called()
+    else:
+        scheduler.process_input_requests.assert_called_once_with([payload])
+        scheduler.run_batch.assert_called_once_with(scheduler.running_batch)
+
+
+@pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize(
     "timeout_env,placement",
     [
