@@ -328,6 +328,45 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
         for entry in pending:
             self.set_exception(entry, exc)
 
+    def dispatch_batch(self, batch: list[QueueEntry[ItemT, ResultT]]) -> None:
+        """Keep encoder inputs and results out of the worker's idle frame."""
+        self.notify_batch_start(batch)
+        items = [entry.item for entry in batch]
+        encode_start = time.perf_counter()
+        try:
+            embeddings = self.execute_batch(items)
+        except Exception as batch_exc:
+            batch_exc = self.handle_batch_failure(batch, batch_exc)
+            if not self.retry_batch(batch, batch_exc):
+                recovered = None
+                for entry in batch:
+                    self.set_exception(entry, batch_exc)
+            else:
+                recovered = 0
+                for entry in batch:
+                    try:
+                        embedding = self.execute_batch([entry.item])[0]
+                        self.set_result(entry, embedding)
+                        recovered += 1
+                    except Exception as item_exc:
+                        item_exc = self.handle_item_failure(entry, item_exc)
+                        self.set_exception(entry, item_exc)
+            self.notify_batch_finished(
+                batch,
+                batch_exc,
+                recovered,
+                time.perf_counter() - encode_start,
+            )
+        else:
+            for entry, embedding in zip(batch, embeddings):
+                self.set_result(entry, embedding)
+            self.notify_batch_finished(
+                batch,
+                None,
+                None,
+                time.perf_counter() - encode_start,
+            )
+
     def worker(self) -> None:
         batch: list[QueueEntry[ItemT, ResultT]] = []
         try:
@@ -336,65 +375,11 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
                 if not batch:
                     return
                 else:
-                    pass
-                self.notify_batch_start(batch)
-                items = [entry.item for entry in batch]
-                encode_start = time.perf_counter()
-                try:
-                    embeddings = self.execute_batch(items)
-                except Exception as batch_exc:
-                    batch_exc = self.handle_batch_failure(batch, batch_exc)
-                    if not self.retry_batch(batch, batch_exc):
-                        for entry in batch:
-                            self.set_exception(entry, batch_exc)
-                        self.notify_batch_finished(
-                            batch,
-                            batch_exc,
-                            None,
-                            time.perf_counter() - encode_start,
-                        )
-                        if shutdown:
-                            return
-                        else:
-                            pass
-                        batch = []
-                        continue
-                    else:
-                        pass
-                    recovered = 0
-                    for entry in batch:
-                        try:
-                            embedding = self.execute_batch([entry.item])[0]
-                            self.set_result(entry, embedding)
-                            recovered += 1
-                        except Exception as item_exc:
-                            item_exc = self.handle_item_failure(entry, item_exc)
-                            self.set_exception(entry, item_exc)
-                    self.notify_batch_finished(
-                        batch,
-                        batch_exc,
-                        recovered,
-                        time.perf_counter() - encode_start,
-                    )
-                    if shutdown:
-                        return
-                    else:
-                        pass
-                    batch = []
-                    continue
-                for entry, embedding in zip(batch, embeddings):
-                    self.set_result(entry, embedding)
-                self.notify_batch_finished(
-                    batch,
-                    None,
-                    None,
-                    time.perf_counter() - encode_start,
-                )
+                    self.dispatch_batch(batch)
                 if shutdown:
                     return
                 else:
-                    pass
-                batch = []
+                    batch = []
         except Exception as worker_exc:
             logger.exception("pre-LM encoder worker failed")
             self.fail_worker(worker_exc, batch)
