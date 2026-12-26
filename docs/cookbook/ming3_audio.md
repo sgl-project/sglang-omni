@@ -40,7 +40,7 @@ MTP uses additional GPU memory: the Kimi delta attention layers keep state for e
 Usage notes:
 
 - MTP decodes synchronously by default. Add `--thinker.factory.enable_async_decode true` to overlap each verify round with the host work of the previous one. `--thinker.factory.async_decode_min_batch_size N` keeps batches of fewer than N requests synchronous. On 4×H20 at TP4, overlap raised MTP transcription throughput by 5–6% at 16 and 32 running requests and made no measurable difference at 8 or fewer, so leave it off at low load.
-- Keep `speculative_eagle_topk=1`. On CUDA, MTP applies `repetition_penalty` exactly as decoding without it does. Prefix caching and chunked prefill are unavailable for this model.
+- Keep `speculative_eagle_topk=1`. On CUDA, MTP applies `repetition_penalty` and `presence_penalty` exactly as decoding without it does. Prefix caching and chunked prefill are unavailable for this model.
 
 For MTP acceptance statistics, set `return_spec_tokens_details=true` on chat or transcription requests and read `sglext.spec_tokens_details` in the JSON response.
 
@@ -82,7 +82,7 @@ Usage notes:
 
 - Verifying on the Kimi delta attention layers records each proposed token's inputs in a ring buffer and folds the accepted prefix into the state (`--thinker.engine.enable_linear_replayssm_spec`, on by default with the draft).
 - SeedTTS English WER is 1.227% and Chinese CER 0.747% with the draft, against 1.219% and 0.741% without it. One at a time at TP 2, MTP output is identical to the server without a draft; at TP 4, greedy chat answers with MTP diverge from it after about 90 characters, with the same transcription WER and MMSU accuracy. The draft's is identical on 81 of 84 held-out transcripts and differs more on long answers. At 8 at a time, both agree with the server without a draft on 263-264 of 280 transcripts, because greedy decoding on this thinker depends on the batch.
-- The draft decodes synchronously. Keep `repetition_penalty=1`. The draft rejects a request `seed` when sampling; greedy and one-token requests still accept a seed. Standalone speech synthesis is unaffected.
+- The draft decodes synchronously. On CUDA, verify applies `repetition_penalty` and `presence_penalty` to each verified position over the output so far and the proposals before it. Off CUDA the draft owns neither, so a non-zero value gets 400. The draft rejects a request `seed` when sampling; greedy and one-token requests still accept a seed. Standalone speech synthesis is unaffected.
 
 ## Transcription
 

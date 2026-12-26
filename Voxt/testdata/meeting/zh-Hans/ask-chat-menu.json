@@ -1,0 +1,25 @@
+{
+  "name": "ask-chat-menu",
+  "kind": "meeting-ask",
+  "ask": {
+    "visible": true,
+    "title": "要录制这场会议吗？",
+    "detail": "Slack正在使用你的麦克风",
+    "start": "录制",
+    "menu_open": true,
+    "menu": [
+      {
+        "id": "auto",
+        "label": "直接录制通话，不再询问"
+      },
+      {
+        "id": "disable",
+        "label": "不再询问"
+      },
+      {
+        "id": "settings",
+        "label": "会议设置…"
+      }
+    ]
+  }
+}

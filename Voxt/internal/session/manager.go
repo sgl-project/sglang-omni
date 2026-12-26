@@ -36,14 +36,15 @@ func newPublisher(onChange func(Snapshot)) *publisher {
 	return p
 }
 
-func (p *publisher) enqueue(publication publication) {
+func (p *publisher) enqueue(publication publication) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return
+		return false
 	}
 	p.queue = append(p.queue, publication)
 	p.wake.Signal()
+	return true
 }
 
 func (p *publisher) close() {
@@ -86,9 +87,9 @@ type Manager struct {
 	foregroundPub *publisher
 	backgroundPub *publisher
 	cur           *run
-	// bg is the backgrounded run; its snapshots are its own (run.own),
-	// published like the current session's (their IDs differ).
-	bg   *run
+	// bg are the backgrounded runs; their snapshots are their own
+	// (run.own), published like the current session's (their IDs differ).
+	bg   []*run
 	snap Snapshot // the current (or last) session's
 	rev  uint64
 	last string // the last result delivered or shown, for "paste the last result"
@@ -167,12 +168,12 @@ func (m *Manager) Current() Snapshot {
 	return m.snap.clone()
 }
 
-// snapshot is run r's own snapshot: the backgrounded run's is not the
+// snapshot is run r's own snapshot: a backgrounded run's is not the
 // current session's.
 func (m *Manager) snapshot(r *run) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.bg == r {
+	if slices.Contains(m.bg, r) {
 		return r.own.clone()
 	}
 	return m.snap.clone()
@@ -197,14 +198,10 @@ func (m *Manager) SetLast(text string) {
 }
 
 // Start begins a session: it records at once, and resolves the services
-// meanwhile. It fails with ErrBusy while the current session is live, or
-// while a background answer is live and the new one is not Transcribe.
+// meanwhile. It fails with ErrBusy while the current session is live; a
+// backgrounded answer does not hold it up.
 func (m *Manager) Start(req StartRequest) (string, error) {
 	m.mu.Lock()
-	if m.bg != nil && m.bg.own.State.Live() && (req.Kind != store.KindTranscribe || req.Try) {
-		m.mu.Unlock()
-		return "", ErrBusy
-	}
 	if m.cur != nil && m.snap.State.Live() {
 		m.mu.Unlock()
 		return "", ErrBusy
@@ -220,13 +217,16 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 		svcResolved: make(chan struct{}), cleanupWake: make(chan struct{}, 1), cleanupGeneration: 1,
 	}
 	r.llmCtx, r.llmStop = context.WithCancel(ctx)
+	r.kind.Store(req.Kind)
+	r.box = req.Box
 	r.think = req.Thinking
 	m.cur = r
 	m.rev++
 	m.snap = Snapshot{
-		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, HoldBinding: req.HoldBinding,
+		Rev: m.rev, ID: r.id, Kind: req.Kind, StartKind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, Task: req.Task, HoldBinding: req.HoldBinding,
 		Target: req.Target, StartedAt: at, MaxLen: time.Duration(r.settings.Audio.MaxSeconds) * time.Second,
 	}
+	m.snap.Switchable = r.switchable()
 	if req.Kind == store.KindTranslate {
 		r.target = TranslateTarget(r.settings, m.cfg.Locale(), req.TargetLanguage)
 		m.snap.TargetLanguage = r.target
@@ -252,23 +252,25 @@ func (m *Manager) Background(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.cur
-	if r == nil || r.id != id || m.snap.State != Composing || m.bg != nil ||
-		!slices.Contains([]store.Kind{store.KindRewrite, store.KindTranslate}, r.req.Kind) {
+	if r == nil || r.id != id || m.snap.State != Composing ||
+		!slices.Contains([]store.Kind{store.KindRewrite, store.KindTranslate}, r.kindNow()) {
 		return false
 	}
 	r.own = m.snap.clone()
-	m.bg, m.cur = r, nil
+	m.bg, m.cur = append(m.bg, r), nil
 	return true
 }
 
 // find is the run session id names and its snapshot: the current
-// session's, or the backgrounded one's.
+// session's, or a backgrounded one's.
 func (m *Manager) find(id string) (*run, *Snapshot) {
 	if r := m.cur; r != nil && r.id == id {
 		return r, &m.snap
 	}
-	if r := m.bg; r != nil && r.id == id {
-		return r, &r.own
+	for _, r := range m.bg {
+		if r.id == id {
+			return r, &r.own
+		}
 	}
 	return nil, nil
 }
@@ -291,7 +293,7 @@ func (m *Manager) Cancel(id string) {
 	r, snap := m.find(id)
 	ok := r != nil && snap.State.Live()
 	alreadyCancelled := r != nil && r.cancelled.Load()
-	logCleanupCancellation := ok && !alreadyCancelled && r.req.Kind == store.KindTranscribe && snap.State == Composing && r.cleanupChoice == cleanupUndecided
+	logCleanupCancellation := ok && !alreadyCancelled && r.kindNow() == store.KindTranscribe && snap.State == Composing && r.cleanupChoice == cleanupUndecided
 	if ok {
 		r.cancelled.Store(true)
 		if logCleanupCancellation {
@@ -375,7 +377,7 @@ func (m *Manager) update(r *run, fn func(*Snapshot)) bool {
 	})
 }
 
-// updateIf routes snapshot changes for the current session or the one
+// updateIf routes snapshot changes for the current session or a
 // background answer. History retries own a private snapshot instead and
 // may report Draft changes to History without publishing a session.
 func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
@@ -385,7 +387,7 @@ func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
 	switch {
 	case m.cur == r && !r.ended:
 		snap, pub = &m.snap, m.foregroundPub
-	case m.bg == r && !r.ended:
+	case slices.Contains(m.bg, r) && !r.ended:
 		snap, pub = &r.own, m.backgroundPub
 	case r.historyRetry && !r.ended:
 		was := r.own.Draft
@@ -420,40 +422,60 @@ func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
 func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot)) bool {
 	m.mu.Lock()
 	if m.cur != r || r.ended {
-		if m.bg != r || r.ended {
+		if r.ended || !slices.Contains(m.bg, r) {
 			m.mu.Unlock()
 			return false
 		}
+		r.pcm.close()
 		if fn != nil {
 			fn(&r.own)
 		}
 		r.own.State = st
 		r.ended = true
-		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note {
+		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note && !r.own.Task {
 			m.last = r.own.Result
 		}
 		m.rev++
 		r.own.Rev = m.rev
 		s := r.own.clone()
-		m.bg = nil
-		m.backgroundPub.enqueue(publication{snapshot: s, kept: kept})
+		m.bg = slices.DeleteFunc(m.bg, func(b *run) bool { return b == r })
+		queued := r.publishEnd(m.backgroundPub, s, kept)
 		m.mu.Unlock()
+		if !queued {
+			r.discardPCM()
+		}
 		return true
 	}
+	r.pcm.close()
 	if fn != nil {
 		fn(&m.snap)
 	}
 	m.snap.State = st
 	r.ended = true
-	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note {
+	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note && !m.snap.Task {
 		m.last = m.snap.Result
 	}
 	m.rev++
 	m.snap.Rev = m.rev
 	s := m.snap.clone()
-	m.foregroundPub.enqueue(publication{snapshot: s, kept: kept})
+	queued := r.publishEnd(m.foregroundPub, s, kept)
 	m.mu.Unlock()
+	if !queued {
+		r.discardPCM()
+	}
 	return true
+}
+
+// publishEnd queues r's final snapshot. The recording is released once kept
+// has run; it reports false when the publisher is closed and the caller must
+// release it.
+func (r *run) publishEnd(pub *publisher, s Snapshot, kept func(Snapshot)) bool {
+	return pub.enqueue(publication{snapshot: s, kept: func(s Snapshot) {
+		defer r.discardPCM()
+		if kept != nil {
+			kept(s)
+		}
+	}})
 }
 
 // Close drains both publication queues and stops their publishers. Late

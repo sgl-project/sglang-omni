@@ -11,13 +11,17 @@ from sglang.srt.arg_groups.model_override_base import (
 from sglang.srt.dllm.algorithm import algo_name_to_cls
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.environ import envs
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
 from sglang_omni.models.llada2_uni.cfg_attention_backend import (
     CFG_ATTENTION_BACKEND,
     register_llada2_cfg_flashinfer_backend,
+)
+from sglang_omni.models.llada2_uni.cfg_attention_backend_triton import (
+    TRITON_CFG_ATTENTION_BACKEND,
+    register_llada2_cfg_triton_backend,
 )
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
@@ -36,6 +40,7 @@ def register_llada2_uni_cfg() -> None:
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
     register_llada2_cfg_flashinfer_backend()
+    register_llada2_cfg_triton_backend()
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -45,12 +50,28 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg()
-    if any(backend != CFG_ATTENTION_BACKEND for backend in attention_backends_of(cfg)):
-        raise ValueError("LowConfidenceCFG requires llada2_uni_cfg_flashinfer")
+    if any(
+        backend not in (CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND)
+        for backend in attention_backends_of(cfg)
+    ):
+        raise ValueError(
+            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
+            f"{TRITON_CFG_ATTENTION_BACKEND}"
+        )
     else:
         pass
     if cfg.dllm_fdfo:
         raise ValueError("LowConfidenceCFG requires synchronous DLLM, not FDFO")
+    else:
+        pass
+    if (
+        TRITON_CFG_ATTENTION_BACKEND in attention_backends_of(cfg)
+        and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+    ):
+        raise ValueError(
+            f"{TRITON_CFG_ATTENTION_BACKEND} masks CFG padding only in eager "
+            "mode; set disable_cuda_graph=true"
+        )
     else:
         pass
     if (
@@ -76,8 +97,8 @@ def create_dllm_thinker_scheduler(
 ) -> DllmScheduler:
     """Create an DllmScheduler for the LLaDA2-Uni thinker.
 
-    Returns a ``DllmScheduler`` with ``dllm_config`` set, ready to be
-    driven by a ``Stage``.
+    Returns a DllmScheduler with dllm_config set, ready to be
+    driven by a Stage.
     """
     validate_cfg(server_args)
     dllm_config = DllmConfig.from_server_args(server_args)

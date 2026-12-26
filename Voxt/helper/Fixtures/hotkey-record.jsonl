@@ -1,3 +1,5 @@
+{"to":"helper","msg":{"id":"r0","method":"hotkey.pause","params":{"paused":true,"sequence":1}}}
+{"to":"app","msg":{"id":"r0","result":{}}}
 {"to":"helper","msg":{"id":"r1","method":"hotkey.record","params":{"timeoutSeconds":15}}}
 {"to":"app","msg":{"id":"r1","result":{"keys":"RightCommand+Space"}}}
 {"to":"helper","msg":{"id":"r2","method":"hotkey.record","params":{}}}

@@ -119,7 +119,7 @@ class MossTTSDelayAudioGraphSampler(nn.Module):
 
     The graph path is specialized to the checkpoint-default stochastic profile.
     Arbitrary request parameters continue to use the general eager sampler in
-    :mod:`model_runner`.
+    model_runner.
     """
 
     def __init__(self, config: PretrainedConfig) -> None:
@@ -327,17 +327,8 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
                 text_audio_only[token_id] = False
             else:
                 pass
-        token_ids = torch.arange(text_vocab, dtype=torch.long)
         self.register_buffer("text_excluded_mask", text_excluded, persistent=False)
         self.register_buffer("text_audio_only_mask", text_audio_only, persistent=False)
-        self.register_buffer(
-            "text_delay_slot_mask",
-            token_ids == self.delay_slot_token_id,
-            persistent=False,
-        )
-        self.register_buffer(
-            "text_im_end_mask", token_ids == self.im_end_token_id, persistent=False
-        )
         self.register_buffer(
             "audio_invalid_mask",
             torch.arange(audio_vocab) >= self.audio_pad_code,
@@ -359,13 +350,13 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
     ) -> DelaySamplingOutput:
         """Static Delay step, optionally sampling text on a row subset.
 
-        ``text_rows`` compacts the full-vocabulary text draw to the rows that
-        can actually consume it: a row with ``delayed <= n_vq`` at this step
+        text_rows compacts the full-vocabulary text draw to the rows that
+        can actually consume it: a row with delayed <= n_vq at this step
         has its text token fixed by the Delay FSM, so drawing one for it is
         dead work. The caller proves that property on the host from the Delay
         countdown (it advances one step per decode step after the first
-        ``delay_slot`` row), so rows omitted here never read ``sampled_text``.
-        Rows listed in ``text_rows`` keep the unmodified checkpoint masking,
+        delay_slot row), so rows omitted here never read sampled_text.
+        Rows listed in text_rows keep the unmodified checkpoint masking,
         Hash32 inputs, original token IDs and FP64 Gumbel-max rule.
         """
         batch_size = int(batch.delay_state.shape[0])
@@ -409,20 +400,22 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
             row_is_audio = is_audio[text_rows]
             row_steps = generation_steps[text_rows]
             row_seeds = seeds[text_rows]
-        masked_text_logits = text_logits.float().masked_fill(
-            (~row_is_audio).unsqueeze(1) & self.text_excluded_mask, _NEG_INF
+        text_mask = torch.where(
+            row_is_audio.unsqueeze(1),
+            self.text_audio_only_mask,
+            self.text_excluded_mask,
         )
-        masked_text_logits = masked_text_logits.masked_fill(
-            row_is_audio.unsqueeze(1) & self.text_audio_only_mask, _NEG_INF
-        )
-        masked_text_logits = masked_text_logits.masked_fill(
-            (row_steps == 0).unsqueeze(1) & self.text_delay_slot_mask,
-            _NEG_INF,
-        )
-        masked_text_logits = masked_text_logits.masked_fill(
-            (row_steps <= self.n_vq).unsqueeze(1) & self.text_im_end_mask,
-            _NEG_INF,
-        )
+        if 0 <= self.delay_slot_token_id < text_mask.size(1):
+            text_mask.select(1, self.delay_slot_token_id).logical_or_(row_steps == 0)
+        else:
+            pass
+        if 0 <= self.im_end_token_id < text_mask.size(1):
+            text_mask.select(1, self.im_end_token_id).logical_or_(
+                row_steps <= self.n_vq
+            )
+        else:
+            pass
+        masked_text_logits = text_logits.float().masked_fill(text_mask, _NEG_INF)
         sampled_rows = sample_default_text_tokens(
             masked_text_logits,
             seeds=row_seeds,
