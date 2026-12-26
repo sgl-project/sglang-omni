@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from typing import Awaitable
 
@@ -39,6 +40,8 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from gateway.executor.targets import (
+    CHINESE_ROLES,
+    KINDS,
     changed_under,
     control_key,
     hits_named,
@@ -51,6 +54,10 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
 
 SNAP_RADIUS_PX = 80
+# Note (if212): Chinese has no space before a role word, so 下一步按钮 (Next button) is one word that no label has. Words for a text field stay out, or a click on 搜索输入框 (search field) would move to the button 搜索 beside it.
+CHINESE_ROLE = re.compile(
+    rf"\W*(\w.*?)(?![+#])\W*({'|'.join(word for word, role in CHINESE_ROLES.items() if role in KINDS)})\W*"
+)
 
 
 class Unanswered(PlaywrightError):
@@ -114,6 +121,33 @@ class PageChecks:
                 centre = await self.page.evaluate(
                     SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
                 )
+            name = action["element"].lower()
+            described = CHINESE_ROLE.fullmatch(name)
+            # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
+            if (
+                centre is None
+                and described
+                and (RISKY.search(name) or not RISKY.search("".join(name.split())))
+            ):
+                # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
+                role = CHINESE_ROLES[described[2]]
+                kind = (
+                    BUTTONS
+                    if role == "button" and not target["control"]
+                    else KINDS[role]
+                )
+                # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
+                label = r"\s*".join(
+                    re.escape(part)
+                    for part in re.findall(r"[a-z0-9]+|\S", described[1])
+                )
+                # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
+                whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
+                )
+            else:
+                pass
         except PlaywrightError:
             return
         if centre:
@@ -589,11 +623,13 @@ class PageChecks:
         again,
         acted,
         *,
+        check_controls: bool = False,
         check_context: bool = False,
         dispatch_screenshots: list[bytes] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
+        check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
@@ -631,14 +667,14 @@ class PageChecks:
                         list(zip([aim, *points[1:]], points)),
                         again,
                         acted,
-                        check_context=strong and not spatial and (not changed or again),
+                        check_context=(check_controls or strong)
+                        and not spatial
+                        and (not changed or again),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 target_moved = place is False or (changed and not (again and place))
-                moved = target_moved or (
-                    check_context and strong and (spatial or context_changed)
-                )
+                moved = target_moved or spatial or context_changed
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
