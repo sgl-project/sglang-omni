@@ -629,7 +629,12 @@ class MiniMaxMusic3ModelRunner(ModelRunner["MiniMaxMusic3SGLangRequestData"]):
     ) -> None:
         chunk = ar_state.frames.concatenate(window.start, window.end)
         self.dump_chunk(chunk, ar_state.seed, window)
-        torch.get_device_module(chunk.device).current_stream(chunk.device).synchronize()
+        if chunk.device.type == "cpu":
+            pass
+        else:
+            torch.get_device_module(chunk.device).current_stream(
+                chunk.device
+            ).synchronize()
         ar_state.pending_chunks.append(
             (
                 chunk,

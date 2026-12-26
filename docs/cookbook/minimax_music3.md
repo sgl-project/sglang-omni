@@ -59,6 +59,52 @@ sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 \
   --minimax_music3_ar.engine.enable_deterministic_inference False
 ```
 
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The acoustic stage uses SGLang's diffusion layers, whose dependencies the CPU install leaves out, so add them to the same environment:
+
+```bash
+uv pip install addict==2.4.0 cache-dit==1.3.0 imageio==2.36.0
+```
+
+A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload). Without tcmalloc, a 200-frame acoustic window at three solver steps took over 55 s instead of 3.5 s.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000
+```
+
+On a two-socket host each stage gets [its own NUMA node](../other_platforms/installation_cpu.md#numa). Keep other jobs off those cores: with 32 of the AR stage's 128 cores busy, one second of audio took 110 s of AR time instead of 3.4 s.
+
+To run both stages on one socket, give each half of its cores. For a Xeon 6980P, add:
+
+```bash
+  --minimax_music3_ar.env.SGLANG_CPU_OMP_THREADS_BIND 0-63 \
+  --dit_dav.env.SGLANG_CPU_OMP_THREADS_BIND 64-127
+```
+
+The AR stage runs in bf16 on SGLang's `intel_amx` attention backend. The acoustic stage stays FP32 except for the DIT block matmuls, which use SGLang's AMX bf16 kernel; without AMX they stay FP32. Graph capture and `compile_acoustic` are off.
+
+The KV pool is capped at one 10,240-token context per CFG row, 327,680 tokens or 45 GiB at the default 16 requests. Lower `--minimax_music3_ar.engine.max_running_requests`, or set `--minimax_music3_ar.engine.max_total_tokens` or `--minimax_music3_ar.engine.kv_cache_bytes`, to use less.
+
+Measured on a Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, using the default launch on two idle sockets, all from one server:
+
+| Request | Audio | Latency | RTF |
+| --- | ---: | ---: | ---: |
+| 25 frames | 1 s | 11.3 s | 11.3 |
+| 50 frames | 2 s | 14.3 s | 7.2 |
+| 250 frames | 10 s | 71.0 s | 7.1 |
+| 750 frames | 30 s | 198.1 s | 6.6 |
+
+The server is ready in about 40 s and peaks at 66 GiB resident memory in the AR process and 22 GiB in the acoustic process. Two and four simultaneous 50-frame requests finish in 23.5 s and 41.3 s, against 14.3 s for one.
+
+Accuracy was checked by replaying two served songs (254 frames) through the Transformers FP32 Qwen3 backbone: every sampled `c0` was in the reference's top 50 and the top choice agreed on at least 99% of frames. Audio served with the AMX DIT differs from the FP32 DIT by 0.4% relative RMS. No listening test or music-quality benchmark was run on CPU.
+
+Limits on CPU:
+
+- It is slower than real time, so use it for offline generation.
+- A seed is byte-reproducible, across restarts too, only with the same cores per stage and when the request decodes alone. SGLang has no deterministic CPU attention backend, so requests decoded together can produce a different song for the same seed.
+- `--stage-offload-components` is not supported.
+
 ## Apple Silicon: native MLX
 
 The standalone `music3_server` runs entirely in C++ under
