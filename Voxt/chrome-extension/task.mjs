@@ -45,11 +45,14 @@ export function makeTasks(api) {
         clearTimeout(t.timer);
         t.answer?.(false);
         badge('');
-        if (t.tab === undefined) return;
+        // If grouping is still in flight, open releases the group when Chrome returns its ID.
+        if (t.group !== undefined) await release(t, close);
+    }
+    async function release(t, close) {
         try {
             const tab = await api.tabs.get(t.tab);
-            if (tab.groupId !== t.group || tab.pendingUrl) return;
-            if (close && t.phase === 'ready' && tab.url === t.href && await execute(t, 'check').catch(() => false))
+            if (tab.groupId !== t.group) return;
+            if (close && !tab.pendingUrl && t.phase === 'ready' && tab.url === t.href && await execute(t, 'check').catch(() => false))
                 await api.tabs.remove(t.tab);
             else await api.tabs.ungroup(t.tab);
         } catch { /* Tab already closed or moved. */ }
@@ -72,8 +75,12 @@ export function makeTasks(api) {
         check(t, 'opening');
         t.tab = tab.id;
         t.group = await api.tabs.group({ tabIds: [t.tab] });
-        check(t, 'opening');
+        if (task !== t) {
+            await release(t, false);
+            throw Error('Task stopped.');
+        }
         await api.tabGroups.update(t.group, { title: label('reading'), color: 'yellow' });
+        check(t, 'opening');
         badge('ON');
         for (let i = 0; i < 80; i++) {
             check(t, 'opening');

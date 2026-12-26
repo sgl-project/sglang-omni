@@ -82,6 +82,26 @@ test('a fresh grant and fresh task decision are both mandatory; cancellation wak
     assert.ok(!log.some(item => item.active));
 });
 
+test('stopping while Chrome groups or labels the tab releases it and clears the badge', async () => {
+    for (const scenario of ['group', 'update', 'moved']) {
+        const { tasks, api, control, approve, log, tab } = fixture();
+        const stage = scenario === 'update' ? 'update' : 'group';
+        const target = stage === 'group' ? api.tabs : api.tabGroups;
+        const original = target[stage];
+        target[stage] = async (...args) => {
+            const result = await original(...args);
+            tab.pendingUrl = url;
+            if (scenario === 'moved') tab.groupId = 8;
+            await control('stop');
+            return result;
+        };
+        assert.equal((await approve()).ok, false);
+        assert.deepEqual(tasks.state(), {});
+        assert.deepEqual(log.filter(Array.isArray), scenario === 'moved' ? [] : [['release', 3]]);
+        assert.deepEqual(log.filter(item => typeof item === 'string'), ['?', '']);
+    }
+});
+
 test('one approved tab, one session, one document; pause and takeover prevent reads and automatic close', async () => {
     const { tasks, control, approve, log } = fixture();
     assert.equal((await approve()).ok, true);
