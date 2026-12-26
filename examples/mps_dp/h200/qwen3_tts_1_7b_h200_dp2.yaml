@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# Qwen3-TTS 1.7B Base, 2 replicas on one 141 GB H200 under native MPS, each with preprocessing, engine and vocoder in processes of their own.
+# sgl-omni serve --model-path Qwen/Qwen3-TTS-12Hz-1.7B-Base serves this config by default on an H200 (see docs/basic_usage/mps_dp.md).
+
+config_cls: Qwen3TTSPipelineConfig
+model_path: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+mps: 'on'
+stages:
+  preprocessing:
+    gpu: 0
+    gpu_memory_fraction: 0.03
+    process: frontend
+  tts_engine:
+    gpu: 0
+    gpu_memory_fraction: 0.2
+    engine:
+      mem_fraction_static: 0.8865
+      max_total_tokens: 98304
+  vocoder:
+    gpu: 0
+    gpu_memory_fraction: 0.08
+    process: vocoder
+processes:
+  frontend:
+    num_replicas: 2
+    fill_requests: 32
+    replica_devices: [0, 0]
+  pipeline:
+    num_replicas: 2
+    fill_requests: 32
+    replica_devices: [0, 0]
+  vocoder:
+    num_replicas: 2
+    fill_requests: 32
+    replica_devices: [0, 0]

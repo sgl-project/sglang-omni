@@ -34,6 +34,7 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     Qwen3TTSIncrementalCodecCudaGraphRunner,
 )
 from sglang_omni.models.qwen3_tts.payload_types import Qwen3TTSState
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import (
     DeviceGraphBackend,
@@ -94,6 +95,7 @@ QWEN3_TTS_FULL_DECODE_GRAPH_MAX_REQUESTS = 4
 QWEN3_TTS_FULL_DECODE_GRAPH_FRAME_STEP = 16
 # note (ratish): first-chunk widths with tail graphs; longer first chunks use the window graphs.
 QWEN3_TTS_TAIL_GRAPH_FRAMES = (32, 48, 64, 96, 128, 192, 256)
+STREAM_CHUNK_BATCH_MAX = 256
 _CODEC_STATS_LOG_INTERVAL_S = 60.0
 _QWEN3_TTS_INCREMENTAL_CODEC_WARM_GRAPH_BATCH_SIZES = (1, 2, 4, 8)
 _QWEN3_TTS_CODEBOOK_SIZE = 2048
@@ -678,6 +680,8 @@ class Qwen3TTSStreamingVocoderScheduler(
 ):
     """Decode Qwen3-TTS codec frames on a priority device stream."""
 
+    pump_on_chunk_batch = False
+
     def __init__(
         self,
         tokenizer: "Qwen3TTSTokenizer",
@@ -947,6 +951,9 @@ class Qwen3TTSStreamingVocoderScheduler(
             enable_stateful_codec_decoder=self.enable_stateful_codec_decoder,
             enable_deterministic_inference=self.deterministic_inference,
         )
+        # The decode workers own every asynchronous decode, so ingesting chunks only queues them.
+        self.can_batch_stream_chunks = self.async_decode
+        self.stream_chunk_batch_max = STREAM_CHUNK_BATCH_MAX
         # note (ratish): a whole-utterance graph runs the conv stack eagerly on every padded
         # frame; the window graphs decode the same frames with the codec's fused kernels.
         self.decodes_whole_requests = bool(
@@ -1639,7 +1646,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     def validate_chunk(
         self, request_id: str, state: Qwen3TTSStreamState, codes: torch.Tensor
     ) -> torch.Tensor:
-        chunk = codes.detach().to(dtype=torch.long)
+        chunk = codes if codes.dtype == torch.long else codes.to(dtype=torch.long)
         if chunk.ndim == 1:
             chunk = chunk.unsqueeze(0)
         elif chunk.ndim != 2:
@@ -1664,12 +1671,15 @@ class Qwen3TTSStreamingVocoderScheduler(
             )
         else:
             pass
-        if chunk.device.type == "cpu" and (
-            bool((chunk < 0).any()) or bool((chunk >= _QWEN3_TTS_CODEBOOK_SIZE).any())
-        ):
-            raise ValueError(
-                f"Qwen3-TTS stream chunk for {request_id!r} contains codec ids outside [0, {_QWEN3_TTS_CODEBOOK_SIZE})"
-            )
+        if chunk.device.type == "cpu":
+            # note (XXXXRT666): numpy holds the GIL over a frame's few codes; each torch operation would give it to a decode worker and wait for it again, once per frame and stream.
+            codec_ids = chunk.numpy()
+            if codec_ids.min() < 0 or codec_ids.max() >= _QWEN3_TTS_CODEBOOK_SIZE:
+                raise ValueError(
+                    f"Qwen3-TTS stream chunk for {request_id!r} contains codec ids outside [0, {_QWEN3_TTS_CODEBOOK_SIZE})"
+                )
+            else:
+                pass
         else:
             pass
         return chunk
@@ -3941,6 +3951,17 @@ class Qwen3TTSStreamingVocoderScheduler(
             self.cleanup_aborted_request(request_id)
         else:
             pass
+
+    def on_stream_chunk_batch(self, items: list[tuple[str, StreamItem]]) -> None:
+        """Ingest the queued chunks under one lock, then queue the decodes they made due."""
+        super().on_stream_chunk_batch(items)
+        with self.state_lock:
+            for request_id in dict.fromkeys(request_id for request_id, _ in items):
+                state = self.stream_states.get(request_id)
+                if state is None:
+                    pass
+                else:
+                    self.decode_and_emit(request_id, state)
 
     def handle_message(
         self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop

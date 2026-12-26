@@ -560,9 +560,9 @@ def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
             self.speech_tokenizer = tokenizer
 
         def capture_predictor_graphs(
-            self, *, do_sample: bool, top_k: int, top_p: float
+            self, *, do_sample: bool, top_k: int, top_p: float, semantic_top_k: int
         ) -> int:
-            predictor_captures.append((do_sample, top_k, top_p))
+            predictor_captures.append((do_sample, top_k, top_p, semantic_top_k))
             return 6
 
     qwen_tts_module = types.ModuleType("qwen_tts")
@@ -604,7 +604,7 @@ def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
         shares_engine_speech_tokenizer=shares_engine_speech_tokenizer,
     )
     talker = FakeTalker()
-    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=0)
+    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=0, async_decode=False)
     builder.dtype = "bfloat16"
     try:
         builder.before_memory_pool(
@@ -630,7 +630,7 @@ def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
     assert predictor_captures == (
         []
         if disable_cuda_graph
-        else [(expected.do_sample, expected.top_k, expected.top_p)]
+        else [(expected.do_sample, expected.top_k, expected.top_p, 50)]
     )
 
 
@@ -689,7 +689,7 @@ def test_qwen3_tts_engine_probes_silence_ids_only_for_base(
         lambda **kwargs: None,
     )
 
-    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=2)
+    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=2, async_decode=False)
     builder.dtype = "bfloat16"
     builder.before_memory_pool(
         model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=FakeTalker())),
@@ -805,6 +805,7 @@ def test_qwen3_tts_deterministic_inference_configures_pipeline() -> None:
 
     assert preprocessing["max_concurrency"] == 1
     assert tts_engine["server_args_overrides"]["enable_deterministic_inference"]
+    assert tts_engine["async_decode"] is False
     assert vocoder["enable_deterministic_inference"]
     assert vocoder["initial_cuda_graph"] is False
     assert vocoder["followup_cuda_graph"] is False
@@ -818,7 +819,7 @@ def test_qwen3_tts_breakable_prefill_enabled_by_default() -> None:
         build_generation_batch_overrides,
     )
 
-    builder = Qwen3TtsEngineBuilder()
+    builder = Qwen3TtsEngineBuilder(mixed_prefill_decode=False)
     defaults = builder.generation_defaults(dtype="bfloat16")
     overrides = build_generation_batch_overrides(**defaults)
 
@@ -923,12 +924,27 @@ def test_qwen3_tts_prefill_ladder_starts_at_one_and_reaches_the_chunk(
         server_args=server_args,
         allowed_prefill_backends=("breakable", "full"),
     )
-    assert prefill.max_bs == resolved.chunked_prefill_size
-    assert prefill.bs == [
-        1,
-        *generate_prefill_cuda_graph_batch_sizes(resolved.chunked_prefill_size),
-    ]
+    # A mixed prefill holds whole prompts, so its ladder ends at the prefill budget instead.
+    longest_prefill = resolved.chunked_prefill_size or resolved.max_prefill_tokens
+    assert prefill.max_bs == longest_prefill
+    assert prefill.bs == [1, *generate_prefill_cuda_graph_batch_sizes(longest_prefill)]
     assert prefill.full_prefill_max_req is None
+
+
+def test_qwen3_tts_mixed_prefill_keeps_whole_prompts_and_needs_the_lookahead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        qwen3_engine_builder.current_platform, "is_cuda", lambda: True, raising=False
+    )
+
+    mixed = Qwen3TtsEngineBuilder()
+    separate = Qwen3TtsEngineBuilder(async_decode=False)
+
+    assert mixed.generation_defaults(dtype="bfloat16")["chunked_prefill_size"] == 0
+    assert mixed.extra_scheduler_kwargs()["mixed_prefill_decode"] is True
+    assert "chunked_prefill_size" not in separate.generation_defaults(dtype="bfloat16")
+    assert separate.extra_scheduler_kwargs()["mixed_prefill_decode"] is False
 
 
 @pytest.mark.parametrize(
@@ -5318,6 +5334,56 @@ def test_qwen3_tts_vocoder_workers_have_distinct_native_names(
     assert {native_name for _, native_name in observed_names} == expected_names
 
 
+def test_qwen3_tts_async_vocoder_ingests_queued_chunks_as_one_batch() -> None:
+    """Every stream the batch made due is queued once, and a bad chunk fails only its own request."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        async_decode=True,
+        initial_chunk_frames=2,
+    )
+    # The workers are not started, so the queued decodes stay readable.
+    scheduler.initial_worker = threading.current_thread()
+    request_ids = ("ready", "invalid", "early")
+    for request_id in request_ids:
+        payload = make_payload(inputs="target", params={"stream": True})
+        payload.request_id = request_id
+        scheduler.handle_streaming_new_request(request_id, payload)
+
+    def message(request_id: str, chunk_id: int, code: int) -> IncomingMessage:
+        return IncomingMessage(
+            request_id=request_id,
+            type="stream_chunk",
+            data=qwen3_tts_stream_item(
+                torch.full((2,), code, dtype=torch.long),
+                chunk_id=chunk_id,
+                ref_code_len=0 if chunk_id == 0 else None,
+            ),
+        )
+
+    scheduler.handle_stream_chunk_batch(
+        [
+            message("ready", 0, 1),
+            message("invalid", 0, 2048),
+            message("early", 0, 3),
+            message("ready", 1, 2),
+            message("ready", 2, 3),
+        ]
+    )
+
+    assert scheduler.can_batch_stream_chunks
+    queued = [
+        scheduler.initial_queue.get_nowait()
+        for _ in range(scheduler.initial_queue.qsize())
+    ]
+    assert [request_id for request_id, _ in queued] == ["ready"]
+    assert set(scheduler.stream_states) == {"ready", "early"}
+    failures = [scheduler.outbox.get_nowait() for _ in range(scheduler.outbox.qsize())]
+    assert [(failure.request_id, failure.type) for failure in failures] == [
+        ("invalid", "error")
+    ]
+
+
 def test_qwen3_tts_deterministic_streaming_vocoder_decodes_each_plan_at_b1() -> None:
     """Match each streaming row to its independent batch-one decode."""
     tokenizer = FakeQwen3TTSSpeechTokenizer()
@@ -5688,8 +5754,7 @@ def test_qwen3_tts_streaming_vocoder_keeps_codec_chunks_on_source_device() -> No
     transfers: list[dict[str, object]] = []
 
     class DeviceTrackingCodes:
-        def detach(self):
-            return self
+        dtype = torch.int32
 
         def to(self, **kwargs):
             transfers.append(kwargs)
@@ -5714,24 +5779,15 @@ def test_qwen3_tts_streaming_vocoder_avoids_accelerator_value_sync(
     class AcceleratorChunk:
         ndim = 2
         shape = (1, 2)
+        dtype = torch.long
         device = SimpleNamespace(type=device_type)
 
-        def __lt__(self, other):
-            raise AssertionError("accelerator codec validation must not reduce here")
-
-        def __ge__(self, other):
-            raise AssertionError("accelerator codec validation must not reduce here")
+        def numpy(self):
+            raise AssertionError("accelerator codec validation must not read here")
 
     chunk = AcceleratorChunk()
 
-    class Codes:
-        def detach(self):
-            return self
-
-        def to(self, **kwargs):
-            return chunk
-
-    assert scheduler.validate_chunk("request", state, Codes()) is chunk
+    assert scheduler.validate_chunk("request", state, chunk) is chunk
 
 
 def test_qwen3_tts_decode_plan_waits_for_the_talker_chunk_event(
@@ -7115,6 +7171,7 @@ def test_qwen3_tts_stream_output_prepends_reference_once(device_type: str) -> No
     _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
         model=None,
         wrapper=None,
+        samples_on_device=False,
     )
     data = Qwen3TTSSGLangRequestData(
         ref_code=torch.tensor([[10, 11], [12, 13]]),
@@ -7164,6 +7221,7 @@ def test_qwen3_tts_stream_output_marks_bootstrap_silence_suppression() -> None:
     _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
         model=None,
         wrapper=None,
+        samples_on_device=False,
     )
     data = Qwen3TTSSGLangRequestData(
         latest_stream_code_chunk=torch.tensor([1, 2]),
@@ -7390,6 +7448,7 @@ def test_qwen3_tts_bootstrap_suppression_keeps_the_extra_frame_when_the_payload_
         qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
             model=None,
             wrapper=None,
+            samples_on_device=False,
         )
     )
     data = Qwen3TTSSGLangRequestData(
@@ -7496,6 +7555,7 @@ def test_qwen3_tts_stream_output_skips_when_codec_streaming_is_disabled() -> Non
     _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
         model=None,
         wrapper=None,
+        samples_on_device=False,
     )
     data = Qwen3TTSSGLangRequestData(
         latest_stream_code_chunk=torch.tensor([1, 2]),
@@ -8662,6 +8722,7 @@ def test_qwen3_tts_default_stream_reads_complete_stream_codes() -> None:
         qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
             model=None,
             wrapper=None,
+            samples_on_device=False,
         )
     )
     talker_stream = torch.cuda.Stream(device)
@@ -8911,6 +8972,7 @@ def test_qwen3_tts_request_data_keeps_decode_tensors_on_prepared_device(
             config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
 
     assert data.prompt_input_embeds is prepared.prompt_input_embeds
@@ -8968,6 +9030,7 @@ def test_qwen3_tts_request_data_uses_private_sampling_seeds(
             config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
 
     assert data.semantic_sampling_seed == 12345
@@ -9007,6 +9070,7 @@ def test_qwen3_tts_request_data_uses_public_seed_split(
             config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
     expected_semantic_seed, expected_subtalker_seed = derive_qwen3_tts_sampling_seeds(
         123
@@ -9050,6 +9114,7 @@ def build_qwen3_tts_sglang_request(monkeypatch: pytest.MonkeyPatch):
             config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
 
 
@@ -9126,6 +9191,7 @@ def test_qwen3_tts_prepared_payload_missing_state_fails_without_rebuild(
                 config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
             ),
             wrapper=object(),
+            samples_on_device=False,
         )
 
 
@@ -10337,7 +10403,7 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
     from transformers.utils import generic
 
     from sglang_omni.models.qwen3_tts import engine_builder
-    from sglang_omni.models.qwen3_tts import model_runner as model_runner_mod
+    from sglang_omni.models.qwen3_tts import engine_builder as engine_builder_mod
     from sglang_omni.models.qwen3_tts import request_builders as request_builders_mod
     from sglang_omni.models.qwen3_tts import stages
     from sglang_omni.models.qwen3_tts.request_builders import (
@@ -10379,6 +10445,7 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
     events: list[str] = []
 
     class FakeModel:
+        frame_state = None
         vocab_size = 3072
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
         speaker_encoder_graph_runner = None
@@ -10391,10 +10458,10 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
             self.speech_tokenizer = tokenizer
 
         def capture_predictor_graphs(
-            self, *, do_sample: bool, top_k: int, top_p: float
+            self, *, do_sample: bool, top_k: int, top_p: float, semantic_top_k: int
         ) -> int:
             events.append("predictor_capture")
-            predictor_captures.append((do_sample, top_k, top_p))
+            predictor_captures.append((do_sample, top_k, top_p, semantic_top_k))
             return 6
 
     class FakePool:
@@ -10569,7 +10636,7 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
         lambda **kwargs: SimpleNamespace(**kwargs),
     )
     monkeypatch.setattr(
-        model_runner_mod,
+        engine_builder_mod,
         "Qwen3TTSModelRunner",
         lambda *args, **kwargs: SimpleNamespace(args=args, kwargs=kwargs),
     )
@@ -10584,6 +10651,7 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
             "model",
             device=None,
             leading_silence_mask_frames=0,
+            async_decode=False,
             server_args_overrides={
                 "cuda_graph_max_bs": 64,
                 "torch_compile_max_bs": 64,
@@ -10637,7 +10705,7 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
 
     assert infrastructure_saw_deferred_capture == [True]
     assert init_graph_calls == [True]
-    assert predictor_captures == [(True, 50, 1.0)]
+    assert predictor_captures == [(True, 50, 1.0, 50)]
     assert events == ["predictor_capture", "memory_pool", "init_graphs"]
     assert scheduler.server_args.cuda_graph_bs == expected_cuda_graph_bs
     assert scheduler.server_args.cuda_graph_max_bs == 64
@@ -11151,7 +11219,9 @@ def test_qwen3_tts_prepared_payload_round_trips_tensors_and_clears_fields() -> N
         )
     )
     loaded = qwen3_request_builders.load_prepared_qwen3_tts_request(
-        stored, model=engine_model
+        stored,
+        model=engine_model,
+        keeps_codes_on_host=False,
     )
     assert loaded is not None
     assert loaded.prompt_input_embeds.dtype == torch.bfloat16
@@ -11169,7 +11239,9 @@ def test_qwen3_tts_prepared_payload_round_trips_tensors_and_clears_fields() -> N
     assert not [key for key in stored.data if key.startswith("prepared_")]
     assert (
         qwen3_request_builders.load_prepared_qwen3_tts_request(
-            stored, model=engine_model
+            stored,
+            model=engine_model,
+            keeps_codes_on_host=False,
         )
         is None
     )
@@ -11191,6 +11263,7 @@ def test_qwen3_tts_request_builder_consumes_prepared_payload(
             model=SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4)),
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
     assert torch.equal(data.prompt_input_embeds, prepared.prompt_input_embeds)
     assert data.prefill_input_embeds is data.prompt_input_embeds
@@ -11248,6 +11321,7 @@ def test_qwen3_tts_subtalker_follows_greedy_talker(
             model=SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4)),
         ),
         wrapper=object(),
+        samples_on_device=False,
     )
 
     assert request_data.subtalker_dosample is expected_do_sample
@@ -11339,7 +11413,9 @@ def test_qwen3_tts_standalone_preprocessing_ships_tensors_without_registry(
     )  # noqa: leading-underscore  # production name
     assert qwen3_request_builders.pop_prepared_qwen3_tts_request(out) is None
     loaded = qwen3_request_builders.load_prepared_qwen3_tts_request(
-        out, model=FakeModel()
+        out,
+        model=FakeModel(),
+        keeps_codes_on_host=False,
     )
     assert loaded is not None
     assert torch.equal(

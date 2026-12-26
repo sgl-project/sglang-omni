@@ -41,6 +41,8 @@ else:
 
 # note (ratish): official qwen-tts generates the talker with min_new_tokens=2; an EOS on the first frame ended a request with no audio.
 QWEN3_TTS_MIN_NEW_FRAMES = 2
+# The talker vocabulary's last ids are control ids, of which only EOS is ever sampled.
+CODEC_CONTROL_ID_COUNT = 1024
 
 
 class Qwen3TTSModelInfo(TypedDict):
@@ -164,10 +166,8 @@ class Qwen3TTSModelRunner(ModelRunner):
         else:
             pass
 
-        # Qwen3-TTS reserves the final 1024 configured token IDs for codec
-        # control and suppresses that range except for codec EOS.
         configured_vocab = int(self.model.config.vocab_size)
-        suppress_start = max(0, configured_vocab - 1024)
+        suppress_start = max(0, configured_vocab - CODEC_CONTROL_ID_COUNT)
         suppress_stop = min(configured_vocab, logits.shape[1])
         if suppress_start >= suppress_stop:
             return
