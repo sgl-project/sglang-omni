@@ -658,6 +658,37 @@ def test_maxlength_follows_the_page_across_fields(
 
 
 @pytest.mark.parametrize(
+    "advance", ["setTimeout(go, 0)", "requestAnimationFrame(go)", "setTimeout(go, 30)"]
+)
+def test_maxlength_waits_for_the_page_to_advance(
+    monkeypatch: pytest.MonkeyPatch, advance: str
+) -> None:
+    """Typing stopped after the day when a date form moved focus on a later turn."""
+    content = f"""<input maxlength=2>/<input maxlength=2>/<input maxlength=4>
+    <button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    for (const field of [fields[0], fields[1]]) field.oninput = () => {{
+        if (field.value.length !== field.maxLength) return;
+        const go = () => field.nextElementSibling.focus();
+        {advance};
+    }};
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["12", "03", "2026"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, ["type 12032026\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
     "first,second,move,expected,progress",
     [
         (1, "", "", ["1", ""], "1 of 5"),
