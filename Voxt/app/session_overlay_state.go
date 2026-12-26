@@ -454,7 +454,6 @@ type sessionOverlayStillKey struct {
 
 func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now time.Time) sessionPillProjectionKey {
 	snapshot := input.Snapshot
-	elapsed := snapshot.Elapsed(now)
 	captured := snapshot.CapturedElapsed(now)
 	key := sessionPillProjectionKey{
 		sessionID: snapshot.ID, kind: string(snapshot.Kind), state: string(snapshot.State),
@@ -469,7 +468,7 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 		maxLen: snapshot.MaxLen, uploadLen: snapshot.UploadLen,
 	}
 	if input.ShowTime {
-		key.elapsedSecond = int(elapsed.Seconds())
+		key.elapsedSecond = int(snapshot.Elapsed(now).Seconds())
 	}
 	if snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute {
 		key.lengthNear = true
