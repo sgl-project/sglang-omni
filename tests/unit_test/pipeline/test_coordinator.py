@@ -15,7 +15,7 @@ from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.replicas import ReplicaTopology, expand_replica_stages
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
-from sglang_omni.proto.messages import AbortMessage
+from sglang_omni.proto.messages import AbortMessage, SubmitMessage
 from sglang_omni.proto.request import RequestState
 from sglang_omni.proto.session import SESSION_METADATA_KEY, TimedChunk
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
@@ -196,6 +196,42 @@ def test_coordinator_stream_uses_request_terminal_subset_after_cleanup() -> None
         await asyncio.wait_for(task, timeout=1)
 
         assert [event.from_stage for event in events] == ["decode"]
+
+    asyncio.run(run())
+
+
+def test_text_stream_ends_when_decode_completes_during_submit() -> None:
+    """A text-only stream waited for audio if decoding finished before submit returned."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+            terminal_stages=["decode", "code2wav"],
+            terminal_stages_resolver=lambda request: ["decode"],
+        )
+
+        class EarlyCompletion(RecordingCoordinatorControlPlane):
+            async def submit_to_stage(
+                self, stage: str, endpoint: str, message: SubmitMessage
+            ) -> None:
+                await super().submit_to_stage(stage, endpoint, message)
+                await coordinator.handle_completion(
+                    CompleteMessage(
+                        message.request_id, "decode", True, result={"text": "hi"}
+                    )
+                )
+
+        coordinator.control_plane = EarlyCompletion()
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        stream = coordinator.stream("text", "hello")
+        completion = await anext(stream)
+        assert isinstance(completion, CompleteMessage)
+        assert completion.result == {"text": "hi"}
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), timeout=1)
+        assert not coordinator.request_id_is_reserved("text")
 
     asyncio.run(run())
 
