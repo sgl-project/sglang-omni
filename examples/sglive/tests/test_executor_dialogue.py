@@ -25,7 +25,7 @@ from PIL import Image
 def test_cli_main_enables_execution_and_asks_free_text_separately_from_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    page = AsyncMock()
+    page = AsyncMock(on=Mock())
     page.context = Mock()
     browser = AsyncMock()
     browser.new_page.return_value = page
