@@ -270,6 +270,11 @@ class SpeechRequestValidator:
                 "stream is not supported for batch speech requests",
                 param="stream",
             )
+        elif default_payload.get("stream_format") == "sse":
+            raise bad_request(
+                "stream is not supported for batch speech requests",
+                param="stream_format",
+            )
         else:
             pass
         self.validate_batch_defaults(request)
