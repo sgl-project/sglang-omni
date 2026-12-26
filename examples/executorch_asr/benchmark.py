@@ -181,6 +181,7 @@ class Recognizer:
         self.is_moss = settings["model"] == "moss-transcribe-diarize"
         self.cache_length: int = settings["cache_length"]
         self.encoder_windows: int = settings["encoder_windows"]
+        self.most_rows: int = settings["prefill_rows"]
         system = "windows" if sys.platform == "win32" else "linux"
         if system == "windows":
             load_windows_backend()
@@ -425,7 +426,21 @@ class Recognizer:
     ) -> list[int]:
         """Store token_ids from position start on and return the token after each of the last outputs ones."""
         end = len(token_ids)
+        if end > self.most_rows:
+            # The last step has all the rows whose outputs are asked for.
+            count = min(self.most_rows, end - max(2, outputs))
+            self.prefill_tokens(
+                token_ids[:count], audio, audio_rows[:count], start, outputs=1
+            )
+            return self.prefill_tokens(
+                token_ids[count:], audio, audio_rows[count:], start + count, outputs
+            )
         first_output = end - outputs
+        # Only the audio of these rows, and the two that the programs need at least.
+        first_audio = next((row for row in audio_rows if row >= 0), 0)
+        first_audio = min(first_audio, len(audio) - 2)
+        audio = audio[first_audio : max(first_audio + 2, max(audio_rows) + 1)]
+        audio_rows = [row - first_audio if row >= 0 else -1 for row in audio_rows]
         fixed = self.fixed_prefills.get(
             -(-end // PREFILL_STEP_ROWS) * PREFILL_STEP_ROWS
         )
@@ -445,12 +460,9 @@ class Recognizer:
             ).tolist()
         # note (XXXXRT): the rows after the end are filler, which later calls overwrite before anything reads it.
         filler = fixed.rows - end
-        first_audio = next((row for row in audio_rows if row >= 0), 0)
-        moved_rows = [row - first_audio if row >= 0 else -1 for row in audio_rows]
         inputs = torch.tensor(
-            [token_ids + [0] * filler, moved_rows + [-1] * filler]
+            [token_ids + [0] * filler, audio_rows + [-1] * filler]
         ).cuda()
-        audio = audio[first_audio : first_audio + fixed.rows]
         output_rows = self.positions[
             first_output : first_output + self.fixed_output_rows
         ]

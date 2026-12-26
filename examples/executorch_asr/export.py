@@ -7,7 +7,9 @@ import importlib
 import json
 import os
 import platform
+import re
 import shutil
+import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -200,6 +202,24 @@ def compile_for_other_machines(is_for_windows: bool) -> None:
     cpp_builder.get_cpp_torch_device_options = without_executable_stack
 
 
+def asks_for_executable_stack(program: bytes) -> bool:
+    """Whether a Linux library in the program asks for an executable stack, as one without a GNU_STACK header does."""
+    for magic in re.finditer(b"\x7fELF\x02\x01", program):
+        start = magic.start()
+        machine = struct.unpack_from("<H", program, start + 18)[0]
+        if machine not in (62, 183):  # x86-64 and AArch64; the others are GPU code
+            continue
+        first_header = start + struct.unpack_from("<Q", program, start + 32)[0]
+        size, count = struct.unpack_from("<HH", program, start + 54)
+        headers = [
+            struct.unpack_from("<II", program, first_header + index * size)
+            for index in range(count)
+        ]
+        if not any(kind == 0x6474E551 and not flags & 1 for kind, flags in headers):
+            return True
+    return False
+
+
 def lower(
     programs: dict[str, ExportedProgram], name: str, output: Path, is_for_windows: bool
 ) -> None:
@@ -238,8 +258,11 @@ def lower(
         )
     )
     (output / system).mkdir(exist_ok=True)
-    with (output / system / f"{name}.pte").open("wb") as file:
+    path = output / system / f"{name}.pte"
+    with path.open("wb") as file:
         program.write_to_file(file)
+    if asks_for_executable_stack(path.read_bytes()):
+        raise RuntimeError(f"glibc 2.41 and newer refuse the libraries in {path}")
     program.write_tensor_data_to_file(str(output))
     print(f"{name}: exported in {time.perf_counter() - started:.0f} s", flush=True)
 
