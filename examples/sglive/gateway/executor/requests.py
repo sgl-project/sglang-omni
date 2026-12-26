@@ -71,11 +71,12 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
 
 
 def rejects_custom_temperature(model: str) -> bool:
-    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
-    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
+    """Whether the maker's hosted API for this model only accepts the default temperature (1), rejecting any
+    other value outright. True of OpenAI's gpt-6 family and Moonshot's Kimi K3; gpt-4o and gpt-5 still accept
+    temperature 0.
     """
     name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith("gpt-6")
+    return name.startswith(("gpt-6", "kimi-k3"))
 
 
 def with_reasoning(body: dict, reasoning: str | None) -> dict:

@@ -514,7 +514,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_claude_router_omits_temperature_and_priority(self) -> None:
-        """Claude's Chat Completions endpoint rejects temperature, and priority is only for our own server."""
+        """Claude's Chat Completions endpoint and Kimi K3 reject temperature, and priority is only for our own server."""
         call = {
             "type": "function",
             "id": "a",
@@ -528,7 +528,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B"):
+            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B", "kimi-k3.1"):
                 route = await route_request(
                     client, "https://example.org/v1", model, "填表", [], "", ""
                 )
@@ -536,6 +536,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("temperature", bodies[0])
         self.assertNotIn("priority", bodies[0])
         self.assertEqual(bodies[1]["temperature"], 0)
+        self.assertNotIn("temperature", bodies[2])
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
