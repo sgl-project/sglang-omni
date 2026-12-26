@@ -329,6 +329,27 @@ def test_a_stop_releases_the_button(
     on_page(check)
 
 
+def test_stop_releases_the_button_on_the_tab_that_received_the_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script(monkeypatch, "hold 500 450 9000 Record\n")
+
+    async def check(page, gateway) -> None:
+        gateway.task = asyncio.create_task(gateway.executor.run("request"))
+        await page.wait_for_function("strokes.length === 1", timeout=5000)
+        async with page.expect_popup() as popup:
+            await page.evaluate("window.open('about:blank')")
+        other = await popup.value
+        gateway.tabs.opened.append(other)
+        # The preview can follow a new tab once stop clears the task, before cancellation runs.
+        asyncio.get_running_loop().call_soon(gateway.tabs.follow)
+        await gateway.stop("user")
+        assert gateway.tabs.page is other
+        await page.wait_for_function("presses.length === 1", timeout=2000)
+
+    on_page(check)
+
+
 def test_a_stop_while_the_path_is_written_draws_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
