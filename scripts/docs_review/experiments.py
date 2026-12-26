@@ -728,12 +728,23 @@ def compare_arms(
         "No significance is claimed: repeat each arm to estimate run-to-run noise "
         "before reading a difference as an effect.",
     ]
+
+    def caught_by(name: str, sample_id: str) -> str:
+        row = scored[name][sample_id]
+        caught, missed = len(row["matched"]), len(row["missed"])  # type: ignore[arg-type]
+        return f"{name} caught {caught} of {caught + missed}"
+
     for name, other in (("baseline", "candidate"), ("candidate", "baseline")):
         only_here = sorted(set(excluded[name]) - set(excluded[other]))
         if only_here:
+            # What the other arm caught there says which way leaving the case out moved the comparison.
             notes.append(
                 f"Excluded by the view in the {name} arm only, so left out of both "
-                f"arms: {', '.join(only_here)}"
+                "arms: "
+                + ", ".join(
+                    f"{s} ({caught_by(other, s)})" if done(other, s) else s
+                    for s in only_here
+                )
             )
         else:
             pass

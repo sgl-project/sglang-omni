@@ -6,7 +6,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from scripts.docs_review.experiments import compare_arms
 from scripts.review_docs import main
+from tests.unit_test.scripts.test_docs_review_experiments import (
+    THRESHOLDS,
+    arm_run,
+    make_case,
+    manifest,
+    mark_unknown,
+)
 from tests.unit_test.scripts.test_docs_review_gate import (
     PORT_LABEL,
     replay_cases,
@@ -88,3 +96,28 @@ def test_a_legacy_report_has_no_such_field(tmp_path: Path) -> None:
         "left out of the pairing hold" in note
         for note in saved["notes"]  # type: ignore[union-attr]
     )
+
+
+def test_the_ablation_says_what_the_other_arm_caught_on_a_case_one_arm_excluded(
+    tmp_path: Path,
+) -> None:
+    """A case left out of both arms because the view excluded it in one arm showed no trace of what the other arm had caught there, so a comparison it had moved toward the candidate looked unaffected."""
+    cases = [make_case("a"), make_case("b")]
+    base_run = arm_run(tmp_path / "base", cases, {"a", "b"}, {})
+    cand_run = arm_run(tmp_path / "cand", cases, {"a"}, {"b": 1})
+    mark_unknown(cand_run, "b")
+
+    comparison = compare_arms(
+        cases,
+        base_run,
+        cand_run,
+        manifest(base_run, cases, "base"),
+        manifest(cand_run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+    )
+
+    assert (
+        "Excluded by the view in the candidate arm only, so left out of both arms: "
+        "b (baseline caught 1 of 1)"
+    ) in comparison.notes
