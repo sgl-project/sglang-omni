@@ -933,7 +933,7 @@
 <p>A DFlash2 draft supports greedy text generation. The server downloads the pinned draft when you opt in:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Zyphra/ZONOS3-Small<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tts_engine.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--tts_engine.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/Zonos3-Small-DFlash2-draft
+<span class="w">    </span>--tts_engine.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/ZONOS3-Small-dflash2
 </pre></div>
 </div>
 <p>Speculative decoding is <strong>off by default</strong> because a drafted server serves only greedy text:</p>
@@ -943,7 +943,7 @@
 <li><p><strong>Concurrency:</strong> a drafted engine runs at most 4 requests at once on one H200, 12 on two H100s and 32 on two H200s. Further requests wait in the queue.</p></li>
 <li><p><strong>Answers:</strong> greedy answers can differ slightly between ordinary and speculative decoding, as they already do across batch sizes.</p></li>
 </ul>
-<p>On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:</p>
+<p>On one H200, the default limit makes chat slower than no draft at 16 clients. On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.91<span class="w"> </span>--tts_engine.engine.max_running_requests<span class="w"> </span><span class="m">12</span>
 </pre></div>
 </div>
@@ -1034,88 +1034,50 @@
 </section>
 <section id="zonos3-small-with-a-dflash-draft">
 <h3>ZONOS3-Small with a DFlash draft<a class="headerlink" href="#zonos3-small-with-a-dflash-draft" title="Link to this heading">#</a></h3>
-<p>The measurements below are historical. They do not establish performance on the released NVFP4 checkpoint with its own wave encoder.</p>
-<p>The DFlash2 draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft">wilsonzheng0327/Zonos3-Small-DFlash2-draft</a> with CUDA graphs and <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code> 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine’s limit (4 on one H200 by default, 12 on two H100s), extra requests wait in the queue. Each cell is output tokens per second with the draft, and in parentheses the speedup over the same GPUs without one:</p>
+<p>The Apache-2.0 DFlash2 draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/ZONOS3-Small-dflash2">wilsonzheng0327/ZONOS3-Small-dflash2</a> is trained on the released checkpoint. Measured on one H200 with sglang-omni <code class="docutils literal notranslate"><span class="pre">c3b49b0b5</span></code>, <code class="docutils literal notranslate"><span class="pre">Zyphra/ZONOS3-Small</span></code> at revision <code class="docutils literal notranslate"><span class="pre">39209811e793187767dc8cd633aee2314c5b44ae</span></code>, CUDA graphs and <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code> 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, none of them used in training, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine’s limit, extra requests wait in the queue. Each cell is output tokens per second with the draft, averaged over one run on each of two GPUs, and in parentheses the speedup over a server without a draft at its default settings:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Workload</p></th>
-<th class="head"><p>GPUs</p></th>
+<th class="head"><p>Draft setting</p></th>
 <th class="head"><p>1</p></th>
 <th class="head"><p>4</p></th>
 <th class="head"><p>8</p></th>
 <th class="head"><p>16</p></th>
-<th class="head"><p>32</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p>Chat</p></td>
-<td><p>1x H200, 4 requests (default)</p></td>
-<td><p>299 (2.09x)</p></td>
-<td><p>664 (1.81x)</p></td>
-<td><p>678 (1.29x)</p></td>
-<td><p>674 (1.17x)</p></td>
-<td><p>-</p></td>
+<td><p>4 requests (default)</p></td>
+<td><p>254 (1.71x)</p></td>
+<td><p>605 (1.50x)</p></td>
+<td><p>612 (0.99x)</p></td>
+<td><p>616 (0.69x)</p></td>
 </tr>
 <tr class="row-odd"><td><p>Chat</p></td>
-<td><p>1x H200, 12 requests</p></td>
-<td><p>297 (2.07x)</p></td>
-<td><p>660 (1.80x)</p></td>
-<td><p>884 (1.68x)</p></td>
-<td><p>1102 (1.91x)</p></td>
-<td><p>-</p></td>
+<td><p>12 requests</p></td>
+<td><p>254 (1.70x)</p></td>
+<td><p>610 (1.51x)</p></td>
+<td><p>842 (1.36x)</p></td>
+<td><p>1105 (1.24x)</p></td>
 </tr>
 <tr class="row-even"><td><p>ASR</p></td>
-<td><p>1x H200, 4 requests (default)</p></td>
-<td><p>350 (2.62x)</p></td>
-<td><p>672 (2.05x)</p></td>
-<td><p>729 (1.54x)</p></td>
-<td><p>722 (1.14x)</p></td>
-<td><p>-</p></td>
+<td><p>4 requests (default)</p></td>
+<td><p>353 (2.70x)</p></td>
+<td><p>663 (2.11x)</p></td>
+<td><p>714 (1.59x)</p></td>
+<td><p>713 (1.17x)</p></td>
 </tr>
 <tr class="row-odd"><td><p>ASR</p></td>
-<td><p>1x H200, 12 requests</p></td>
-<td><p>344 (2.58x)</p></td>
-<td><p>669 (2.04x)</p></td>
-<td><p>896 (1.90x)</p></td>
-<td><p>1127 (1.77x)</p></td>
-<td><p>-</p></td>
-</tr>
-<tr class="row-even"><td><p>Chat</p></td>
-<td><p>2x H200</p></td>
-<td><p>372 (2.36x)</p></td>
-<td><p>917 (2.11x)</p></td>
-<td><p>1356 (2.10x)</p></td>
-<td><p>1950 (2.06x)</p></td>
-<td><p>2389 (3.18x)</p></td>
-</tr>
-<tr class="row-odd"><td><p>ASR</p></td>
-<td><p>2x H200</p></td>
-<td><p>404 (2.89x)</p></td>
-<td><p>852 (2.34x)</p></td>
-<td><p>1163 (2.18x)</p></td>
-<td><p>1575 (2.10x)</p></td>
-<td><p>1934 (1.97x)</p></td>
-</tr>
-<tr class="row-even"><td><p>Chat</p></td>
-<td><p>2x H100</p></td>
-<td><p>333 (2.22x)</p></td>
-<td><p>779 (1.96x)</p></td>
-<td><p>1081 (1.89x)</p></td>
-<td><p>1411 (1.77x)</p></td>
-<td><p>1300 (1.63x)</p></td>
-</tr>
-<tr class="row-odd"><td><p>ASR</p></td>
-<td><p>2x H100</p></td>
-<td><p>361 (2.64x)</p></td>
-<td><p>764 (2.22x)</p></td>
-<td><p>1076 (2.10x)</p></td>
-<td><p>1355 (1.92x)</p></td>
-<td><p>1349 (1.54x)</p></td>
+<td><p>12 requests</p></td>
+<td><p>356 (2.72x)</p></td>
+<td><p>673 (2.14x)</p></td>
+<td><p>899 (2.00x)</p></td>
+<td><p>1134 (1.85x)</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p>Without the draft, chat on two H200s at 32 clients runs slower than at 16 (752 and 947 tokens per second), which inflates that speedup. LibriSpeech WER is 2.2-2.3% with and without the draft on two GPUs.</p>
+<p>With the 12-request setting, GSM8K accuracy over all 1,319 test questions is 85.7% with the draft and 85.2% without, and WER on the 200 clips is 1.2-1.3% with and without the draft. The draft has not been measured on two GPUs or on H100.</p>
 </section>
 </section>
 </section>
