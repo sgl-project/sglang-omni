@@ -8,8 +8,8 @@
 #include <stdexcept>
 #include <typeinfo>
 
-#include "common/audio.h"
 #include "common/http.h"
+#include "common/wav.h"
 
 namespace silero_vad {
 

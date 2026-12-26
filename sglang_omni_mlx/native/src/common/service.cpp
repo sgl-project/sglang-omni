@@ -21,8 +21,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "common/engine.h"
 #include "common/http.h"
-#include "common/layers.h"
 
 namespace omni_server {
 
@@ -150,7 +150,7 @@ Arguments ParseArguments(int argc, char **argv,
     } else if (flag == "--full-precision") {
       // Note (XXXXRT666): loads the weights as stored, without the models'
       // load-time quantization.
-      omni_common::SetLoadTimeQuantization(false);
+      LoadFullPrecision();
     } else if (flag == "--model-kind") {
       value(); // Note (khazic): NamedKind already read it.
     } else if (flag == "--startup-timeout-s") {

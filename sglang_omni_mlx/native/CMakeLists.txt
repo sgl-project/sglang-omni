@@ -100,6 +100,8 @@ add_library(common STATIC
   src/common/chunk_decoder.cpp
   src/common/cohere_language.cpp
   src/common/dflash_draft.cpp
+  src/common/draft_options.cpp
+  src/common/files.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
   src/common/gpu_clock.cpp
@@ -116,7 +118,9 @@ add_library(common STATIC
   src/common/text.cpp
   src/common/tokenizer.cpp
   src/common/transcription.cpp
+  src/common/wav.cpp
   src/common/whisper_encoder.cpp
+  src/common/windowed_transcription.cpp
   src/common/worker.cpp)
 if(NOT APPLE)
   # Note (Jiaxin Deng): only the TTS and AuK runtimes read this macOS-only file.
@@ -148,12 +152,13 @@ set_source_files_properties(src/common/fastconformer.cpp
 add_library(qwen3_asr STATIC
   src/qwen3_asr/qwen3_audio.cpp
   src/qwen3_asr/qwen3_asr_model.cpp
+  src/qwen3_asr/qwen3_asr_text.cpp
   src/qwen3_asr/qwen3_asr_transcriber.cpp
   src/qwen3_asr/realtime.cpp)
 target_link_libraries(qwen3_asr PUBLIC common)
 target_compile_options(qwen3_asr PRIVATE ${OMNI_WARNINGS})
 
-add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp src/silero_vad/speech_segments.cpp)
+add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp src/silero_vad/speech_segments.cpp src/silero_vad/timestamps.cpp)
 # Note (Jiaxin Deng): speech_segments keeps the no-fused-multiply-add rounding
 # it was built with as part of cohere_asr.
 set_source_files_properties(src/silero_vad/speech_segments.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
@@ -169,7 +174,7 @@ target_include_directories(sortformer PUBLIC src)
 target_link_libraries(sortformer PUBLIC common)
 target_compile_options(sortformer PUBLIC ${MLX_CXX_FLAGS} PRIVATE ${OMNI_WARNINGS})
 
-add_library(omni_service STATIC src/common/service.cpp src/common/http.cpp)
+add_library(omni_service STATIC src/common/service.cpp src/common/http.cpp src/common/mlx_engine.cpp)
 target_link_libraries(omni_service PUBLIC common civetweb-c-library)
 target_compile_options(omni_service PRIVATE ${OMNI_WARNINGS})
 
@@ -182,7 +187,8 @@ add_library(speech_service STATIC src/common/speech_service.cpp)
 target_link_libraries(speech_service PUBLIC asr_service)
 target_compile_options(speech_service PRIVATE ${OMNI_WARNINGS})
 
-add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/silero_vad/vad_service.cpp
+add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/qwen3_asr/qwen3_asr_service.cpp
+  src/silero_vad/vad_service.cpp
   src/sortformer/sortformer_service.cpp)
 target_link_libraries(qwen3_asr_server PRIVATE qwen3_asr asr_service silero_vad sortformer)
 
@@ -300,12 +306,13 @@ set_target_properties(cohere2_transcribe_server cohere2_transcribe PROPERTIES
 install(TARGETS cohere2_transcribe_server cohere2_transcribe RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): MOSS-Transcribe-Diarize on Qwen3-ASR's decoder, WAV and
 # form handling, with its own server and parity tool.
-add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_transcriber.cpp src/moss/moss_realtime.cpp)
+add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_text.cpp src/moss/moss_transcriber.cpp
+  src/moss/moss_realtime.cpp)
 target_link_libraries(moss_asr PUBLIC common)
 target_compile_options(moss_asr PRIVATE ${OMNI_WARNINGS})
 # Note (Dayuxiaoshui): a long recording's cut is the minimum of energy sums,
 # which fused multiply-adds would round differently from Voxt's Swift.
-set_source_files_properties(src/moss/moss_transcriber.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
+set_source_files_properties(src/moss/moss_text.cpp PROPERTIES COMPILE_OPTIONS ${OMNI_NO_FP_CONTRACT})
 add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_server.cpp)
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)

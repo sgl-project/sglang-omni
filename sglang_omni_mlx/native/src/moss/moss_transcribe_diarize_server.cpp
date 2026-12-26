@@ -20,6 +20,7 @@
 #include <stdexcept>
 
 #include "common/asr_service.h"
+#include "common/engine.h"
 #include "moss/moss_realtime.h"
 #include "moss/moss_transcriber.h"
 
@@ -30,7 +31,7 @@ public:
   MossModelService(const std::filesystem::path &model_directory,
                    const omni_common::DraftOptions &draft)
       : transcriber_(model_directory, draft) {
-    mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
+    omni_server::SetCacheLimit(asr_service::kDecodeBufferCacheLimitBytes);
   }
   void WarmKernels() override {
     asr_service::ServedModel::WarmKernels();

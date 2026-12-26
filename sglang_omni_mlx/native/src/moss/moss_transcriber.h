@@ -14,39 +14,12 @@
 #include <vector>
 
 #include "common/dflash_draft.h"
-#include "common/tokenizer.h"
 #include "common/transcription.h"
 #include "common/worker.h"
 #include "moss/moss_model.h"
+#include "moss/moss_text.h"
 
 namespace moss {
-
-struct MossOptions {
-  // The task instruction; blank is the model's default diarization prompt.
-  std::optional<std::string> prompt;
-  // Note (Dayuxiaoshui): unset or zero is Voxt's final-pass budget for the
-  // audio's duration, applied per chunk; with independent_chunks it is each
-  // chunk's own.
-  std::optional<int> max_new_tokens;
-  // Note (Dayuxiaoshui): decoding always stops at <|im_end|>; these add the
-  // checks Voxt's Swift port always applied.
-  bool stop_at_end_of_text = false;
-  bool stop_on_token_loop = false;
-  // Cuts audio over 65 s into chunks of at most 60 s decoded side by side,
-  // which is faster, but each chunk numbers its speakers anew: for a caller
-  // that wants the words only.
-  bool independent_chunks = false;
-  // Text the audio likely holds, such as a live preview's without its tags.
-  // Only what greedy decoding also writes is kept, so it changes the time and
-  // not the output. Read with the draft loaded, for audio decoded as one chunk.
-  std::string guessed_text;
-  // Leaves the prefilled window for the next transcription too: this one is
-  // provisional.
-  bool keeps_prefilled_window = false;
-  // Realtime: decode the samples as one window that starts this far into the
-  // session, without chunking or padding.
-  std::optional<double> window_offset_seconds;
-};
 
 // One request of a batch: its audio, options and cancel flag.
 struct BatchRequest {
@@ -78,8 +51,6 @@ public:
   void PrefillWindow(const std::vector<float> &samples,
                      const std::optional<std::string> &prompt,
                      const std::atomic<bool> &cancel) const;
-  std::vector<int> PromptIds(int audio_token_count,
-                             const std::optional<std::string> &prompt) const;
   // Whether the request can decode together with others: one chunk, without
   // a guessed text, which a request keeps by decoding alone.
   bool CanBatch(const std::vector<float> &samples,
@@ -91,17 +62,6 @@ public:
                        const BatchFinished &on_finished) const;
 
 private:
-  // Generated ids of a chunk, why decoding stopped, and how much of its prompt
-  // was prefilled ahead.
-  struct ChunkOutput {
-    std::vector<int> output_ids;
-    omni_common::FinishReason finish_reason =
-        omni_common::FinishReason::kLength;
-    int reused_prompt_token_count = 0;
-  };
-  // Whether the last kTagLoopTokens decode to tags alone, checked every
-  // kTagLoopCheckTokens.
-  bool IsTagLoop(const std::vector<int> &output_ids) const;
   // A recording's first window and the prompt up to its last audio token,
   // which the caches hold; draft_caches are the draft's context, empty without
   // a draft.
@@ -134,13 +94,6 @@ private:
   omni_common::DraftSequence
   PrefillWithDraft(ChunkPrompt prompt, int max_new_tokens,
                    const std::atomic<bool> &cancel) const;
-  // Appends the token to the output; true once the chunk is finished.
-  bool Commit(ChunkOutput &output, int token_id, const MossOptions &options,
-              int max_new_tokens) const;
-  omni_common::TranscriptionResult
-  ChunkResult(const ChunkOutput &output, int sample_count,
-              double offset_seconds,
-              const omni_common::DraftStatistics &draft_statistics) const;
   omni_common::TranscriptionResult
   TranscribeChunk(const std::vector<float> &samples, const MossOptions &options,
                   int max_new_tokens, double offset_seconds,
@@ -161,22 +114,13 @@ private:
                   const BatchFinished &on_finished) const;
   // A final pass's chunks, decoded as rows of batches, in order.
   std::vector<omni_common::TranscriptionResult>
-  TranscribeChunksTogether(const std::vector<std::vector<float>> &chunks,
-                           const std::vector<double> &offsets_seconds,
+  TranscribeChunksTogether(const std::vector<AudioChunk> &chunks,
                            const MossOptions &options,
                            const std::atomic<bool> &cancel) const;
-  std::vector<int> AudioSpanIds(int audio_token_count) const;
-
   MossTranscribeDiarize model_;
+  MossText text_;
   std::optional<omni_common::DFlashDraft> draft_;
   int draft_bits_ = 0;
-  omni_common::Tokenizer tokenizer_;
-  std::vector<int> digit_token_ids_;
-  int end_of_text_id_ = 0;
-  int im_end_id_ = 0;
-  float audio_tokens_per_second_ = 12.5f;
-  int time_marker_every_seconds_ = 5;
-  bool enable_time_marker_ = true;
   // Written by PrefillWindow and taken by EncodePrompt, both on the worker's
   // one thread.
   mutable std::optional<PrefilledWindow> prefilled_window_;
@@ -199,20 +143,5 @@ struct BatchableTranscription {
 // The worker's batching of consecutive BatchableTranscription requests,
 // decoded together by their transcriber's TranscribeBatch.
 omni_server::BatchRunner BatchableTranscriptionRunner();
-
-// Throws std::invalid_argument for a prompt with more than one audio
-// placeholder, so the server can reject it before decoding.
-void ValidatePrompt(const std::optional<std::string> &prompt);
-
-// Whether text holds timestamp and speaker tags alone, whole or cut: the
-// decoder counting them up over sound that is not speech.
-bool IsTagsOnly(std::string_view text);
-// Timestamp tags [12.34] shifted by offset_seconds, printed with 2 decimals.
-std::string OffsetTimestampTags(const std::string &text, double offset_seconds);
-// [start][Sxx]text[end] segments; one unlabelled segment spanning the audio
-// when none parse.
-std::vector<omni_common::SpeakerSegment> ParseSegments(const std::string &text,
-                                                       double duration_seconds,
-                                                       double offset_seconds);
 
 } // namespace moss

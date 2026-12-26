@@ -2,14 +2,11 @@
 #include "qwen3_asr/qwen3_asr_transcriber.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
-#include <map>
 #include <utility>
 
 #include "common/audio.h"
-#include "common/audio_chunks.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/text.h"
@@ -18,75 +15,22 @@
 namespace qwen3_asr {
 
 using omni_common::DraftStatistics;
-
-using omni_common::KVCache;
-
-using omni_common::CollapseTokenLoop;
 using omni_common::FinishReason;
 using omni_common::GenerationCancelled;
 using omni_common::IsTokenLoop;
-using omni_common::IsUnicodeSpace;
+using omni_common::KVCache;
 using omni_common::TranscriptionResult;
 
 namespace mx = mlx::core;
 
 namespace {
 
-constexpr const char *kAsrTextMarker = "<asr_text>";
-constexpr const char *kAudioPad = "<|audio_pad|>";
-constexpr int kOutputTokensPerAudioSecond = 10;
-constexpr int kMinDefaultOutputTokens = 128;
 // The last mel frames, whose STFT windows take the reflected tail, change as
 // realtime audio arrives.
 constexpr int kReflectedTailFrames = 2;
 // Tokens of a Final's prompt head one background job prefills, so that a live
 // refresh waits for no more than this long.
 constexpr int kFinalPrefillChunkTokens = 256;
-constexpr size_t kChunkSearchSamples = 5 * omni_common::kSampleRate;
-constexpr size_t kChunkEnergyWindowSamples = omni_common::kSampleRate / 10;
-constexpr size_t kMinTailSamples = 5 * omni_common::kSampleRate;
-
-const std::map<std::string, std::string> &LanguageCodeToName() {
-  static const std::map<std::string, std::string> table = {
-      {"ar", "Arabic"},     {"yue", "Cantonese"}, {"zh", "Chinese"},
-      {"cs", "Czech"},      {"da", "Danish"},     {"nl", "Dutch"},
-      {"en", "English"},    {"fil", "Filipino"},  {"fi", "Finnish"},
-      {"fr", "French"},     {"de", "German"},     {"el", "Greek"},
-      {"hi", "Hindi"},      {"hu", "Hungarian"},  {"id", "Indonesian"},
-      {"it", "Italian"},    {"ja", "Japanese"},   {"ko", "Korean"},
-      {"mk", "Macedonian"}, {"ms", "Malay"},      {"fa", "Persian"},
-      {"pl", "Polish"},     {"pt", "Portuguese"}, {"ro", "Romanian"},
-      {"ru", "Russian"},    {"es", "Spanish"},    {"sv", "Swedish"},
-      {"th", "Thai"},       {"tr", "Turkish"},    {"vi", "Vietnamese"},
-  };
-  return table;
-}
-
-std::string Strip(const std::string &text) {
-  const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
-  size_t begin = 0;
-  size_t end = text.size();
-  while (begin < end && is_space(text[begin]))
-    ++begin;
-  while (end > begin && is_space(text[end - 1]))
-    --end;
-  return text.substr(begin, end - begin);
-}
-
-std::optional<size_t> FindSubsequence(const std::vector<int> &values,
-                                      const std::vector<int> &pattern) {
-  if (pattern.size() > values.size()) {
-    return std::nullopt;
-  } else {
-  }
-  for (size_t start = 0; start + pattern.size() <= values.size(); ++start) {
-    if (std::equal(pattern.begin(), pattern.end(), values.begin() + start)) {
-      return start;
-    } else {
-    }
-  }
-  return std::nullopt;
-}
 
 // The log-mel features the prompt's audio is encoded from.
 mx::array PromptMel(const std::vector<float> &samples, AudioLayout layout) {
@@ -108,38 +52,10 @@ void TrimTo(RefreshReuse &reuse, int length) {
 
 } // namespace
 
-std::optional<std::string> NormalizeLanguage(const std::string &language) {
-  const std::string stripped = Strip(language);
-  const std::string normalized = omni_common::AsciiLowercase(stripped);
-  if (stripped.empty()) {
-    return std::nullopt;
-  } else if (normalized == "cn" || normalized.rfind("zh-", 0) == 0 ||
-             normalized.rfind("zh_", 0) == 0) {
-    return std::string("Chinese");
-  } else {
-  }
-  const auto code = LanguageCodeToName().find(normalized);
-  if (code != LanguageCodeToName().end()) {
-    return code->second;
-  } else {
-  }
-  for (const auto &[unused_code, name] : LanguageCodeToName()) {
-    if (omni_common::AsciiLowercase(name) == normalized) {
-      return name;
-    } else {
-    }
-  }
-  return stripped;
-}
-
 Qwen3ASRTranscriber::Qwen3ASRTranscriber(
     const std::filesystem::path &model_directory,
     const omni_common::DraftOptions &draft)
-    : model_(model_directory), tokenizer_(model_directory),
-      audio_pad_id_(tokenizer_.AddedTokenId(kAudioPad)),
-      end_of_text_id_(tokenizer_.AddedTokenId("<|endoftext|>")),
-      im_end_id_(tokenizer_.AddedTokenId("<|im_end|>")),
-      asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)) {
+    : model_(model_directory), text_(model_directory) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
     draft_bits_ = draft.quantization_bits;
@@ -156,7 +72,7 @@ void Qwen3ASRTranscriber::WarmKernels() const {
   // from the rows of a prefill, and each tile is a separate ~30 s NVRTC
   // compile.
   for (int rows : {12, 24, 48}) {
-    std::vector<int> ids(rows, end_of_text_id_);
+    std::vector<int> ids(rows, text_.end_of_text_id());
     std::vector<omni_common::KVCache> caches = model_.NewCaches();
     mx::eval(model_.Decode(
         model_.EmbedTokens(mx::array(ids.data(), {1, rows}, mx::int32)),
@@ -174,87 +90,19 @@ void Qwen3ASRTranscriber::WarmKernels() const {
   }
 }
 
-std::vector<int>
-Qwen3ASRTranscriber::PromptIds(int audio_token_count,
-                               const TranscriptionOptions &options) const {
-  std::string prompt = "<|im_start|>system\n" +
-                       Strip(options.context.value_or("")) +
-                       "<|im_end|>\n<|im_start|>user\n<|audio_start|>";
-  for (int i = 0; i < audio_token_count; ++i)
-    prompt += kAudioPad;
-  prompt += "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
-  const std::optional<std::string> language =
-      NormalizeLanguage(options.language.value_or(""));
-  if (language.has_value()) {
-    prompt += "language " + *language + kAsrTextMarker;
-  } else {
-  }
-  std::vector<int> ids = tokenizer_.Encode(prompt);
-  ids.insert(ids.end(), options.prefix_token_ids.begin(),
-             options.prefix_token_ids.end());
-  return ids;
-}
-
-RetainedText
-Qwen3ASRTranscriber::RetainedPrefix(const std::string &text,
-                                    int rollback_token_count) const {
-  const std::vector<int> token_ids = tokenizer_.Encode(text);
-  const size_t keep =
-      token_ids.size() > static_cast<size_t>(rollback_token_count)
-          ? token_ids.size() - rollback_token_count
-          : 0;
-  std::vector<int> retained(token_ids.begin(), token_ids.begin() + keep);
-  static const std::string replacement = "\xEF\xBF\xBD";
-  while (!retained.empty()) {
-    const std::string decoded = tokenizer_.Decode(retained, false);
-    if (decoded.size() >= replacement.size() &&
-        decoded.compare(decoded.size() - replacement.size(), replacement.size(),
-                        replacement) == 0) {
-      retained.pop_back();
-    } else {
-      return {retained, decoded,
-              std::vector<int>(token_ids.begin() + retained.size(),
-                               token_ids.end())};
-    }
-  }
-  return {{}, "", token_ids};
-}
-
-std::vector<int>
-Qwen3ASRTranscriber::AutoLanguageGuesses(const std::string &language,
-                                         const std::string &text) const {
-  const auto normalized = NormalizeLanguage(language);
-  if (!normalized.has_value() || text.empty()) {
-    return {};
-  }
-  return RetainedPrefix("language " + *normalized + kAsrTextMarker + text, 0)
-      .prefix_ids;
-}
-
-int Qwen3ASRTranscriber::MaxNewTokens(size_t sample_count,
-                                      const TranscriptionOptions &options) {
-  // Note (Jiaxin Deng): an unset or zero budget means the default.
-  return options.max_new_tokens.value_or(0) != 0
-             ? *options.max_new_tokens
-             : std::max(kMinDefaultOutputTokens,
-                        static_cast<int>(
-                            std::ceil(static_cast<double>(sample_count) /
-                                      omni_common::kSampleRate *
-                                      kOutputTokensPerAudioSecond)));
-}
-
 Qwen3ASRTranscriber::Prompt
 Qwen3ASRTranscriber::BuildPrompt(const std::vector<float> &samples,
                                  const TranscriptionOptions &options) const {
   const mx::array mel = PromptMel(samples, options.layout);
   const int audio_token_count = TokenCount(mel.shape(-1), options.layout);
-  const std::vector<int> prompt_ids = PromptIds(audio_token_count, options);
+  const std::vector<int> prompt_ids =
+      text_.PromptIds(audio_token_count, options);
   const mx::array audio_features = model_.EncodeAudio(mel, options.layout);
   const mx::array input_ids(
       prompt_ids.data(), {1, static_cast<int>(prompt_ids.size())}, mx::int32);
   mx::array embeddings = model_.EmbedTokens(input_ids);
   const int audio_start = static_cast<int>(
-      std::find(prompt_ids.begin(), prompt_ids.end(), audio_pad_id_) -
+      std::find(prompt_ids.begin(), prompt_ids.end(), text_.audio_pad_id()) -
       prompt_ids.begin());
   // Note (Jiaxin Deng): the Swift layout can reserve more placeholders than
   // encoder rows; those keep the audio_pad embedding, surplus rows are dropped.
@@ -267,7 +115,7 @@ Qwen3ASRTranscriber::BuildPrompt(const std::vector<float> &samples,
                                  embeddings.dtype()),
                       0),
       mx::Shape{0, audio_start, 0}, mx::Shape{1, audio_start + filled, hidden});
-  return {embeddings, MaxNewTokens(samples.size(), options)};
+  return {embeddings, text_.MaxNewTokens(samples.size(), options)};
 }
 
 Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
@@ -277,9 +125,10 @@ Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
   const int mel_bins = mel.shape(0);
   const int frame_count = mel.shape(-1);
   const int audio_token_count = TokenCount(frame_count, options.layout);
-  const std::vector<int> prompt_ids = PromptIds(audio_token_count, options);
+  const std::vector<int> prompt_ids =
+      text_.PromptIds(audio_token_count, options);
   const int audio_start = static_cast<int>(
-      std::find(prompt_ids.begin(), prompt_ids.end(), audio_pad_id_) -
+      std::find(prompt_ids.begin(), prompt_ids.end(), text_.audio_pad_id()) -
       prompt_ids.begin());
   const std::vector<int> head_ids(prompt_ids.begin(),
                                   prompt_ids.begin() + audio_start);
@@ -378,13 +227,6 @@ Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
           held_rows, reused_length};
 }
 
-std::vector<int>
-Qwen3ASRTranscriber::HeadIds(const TranscriptionOptions &options) const {
-  std::vector<int> ids = PromptIds(1, options);
-  ids.erase(std::find(ids.begin(), ids.end(), audio_pad_id_), ids.end());
-  return ids;
-}
-
 bool Qwen3ASRTranscriber::ExtendFinalPrefill(
     const RefreshReuse &recording_reuse,
     const std::vector<float> &recording_samples, long recording_start_sample,
@@ -396,7 +238,7 @@ bool Qwen3ASRTranscriber::ExtendFinalPrefill(
   }
   const bool uses_draft =
       draft_.has_value() && options.repetition_penalty == 1.0f;
-  const std::vector<int> head_ids = HeadIds(options);
+  const std::vector<int> head_ids = text_.HeadIds(options);
   const int head_length = static_cast<int>(head_ids.size());
   const auto has_caches = [&](const RefreshReuse &reuse) {
     return reuse.head_ids == head_ids && !reuse.caches.empty() &&
@@ -521,49 +363,13 @@ TranscriptionResult Qwen3ASRTranscriber::Transcribe(
       !options.prefix_token_ids.empty()) {
     return TranscribeChunk(samples, options, cancel, reuse);
   } else {
+    return TranscribeInChunks(
+        samples, options,
+        [&](const std::vector<float> &chunk_samples,
+            const TranscriptionOptions &chunk_options) {
+          return TranscribeChunk(chunk_samples, chunk_options, cancel, nullptr);
+        });
   }
-  TranscriptionResult merged;
-  merged.language = NormalizeLanguage(options.language.value_or(""));
-  merged.finish_reason = FinishReason::kStop;
-  const int max_new_tokens = options.max_new_tokens.value_or(0);
-  TranscriptionOptions chunk_options = options;
-  // The guesses are the whole recording's text, which no chunk is.
-  chunk_options.guessed_token_ids.clear();
-  std::vector<std::string> texts;
-  for (const auto &[start_sample, end_sample] :
-       omni_common::BoundedEnergyCutChunks(
-           samples, kMaxChunkSamples, kChunkSearchSamples,
-           kChunkEnergyWindowSamples, kMinTailSamples)) {
-    if (omni_common::PeakIsSilent(samples.data() + start_sample,
-                                  end_sample - start_sample, kSilentPeak)) {
-      continue;
-    } else if (max_new_tokens != 0 &&
-               merged.generated_token_count >= max_new_tokens) {
-      merged.finish_reason = FinishReason::kLength;
-      break;
-    } else if (max_new_tokens != 0) {
-      chunk_options.max_new_tokens =
-          max_new_tokens - merged.generated_token_count;
-    } else {
-    }
-    const TranscriptionResult chunk = TranscribeChunk(
-        {samples.begin() + start_sample, samples.begin() + end_sample},
-        chunk_options, cancel, nullptr);
-    texts.push_back(chunk.text);
-    if (!merged.language.has_value()) {
-      merged.language = chunk.language;
-    } else {
-    }
-    merged.generated_token_count += chunk.generated_token_count;
-    merged.draft_statistics += chunk.draft_statistics;
-    // One truncated chunk cuts the whole transcript short.
-    if (chunk.finish_reason == FinishReason::kLength) {
-      merged.finish_reason = FinishReason::kLength;
-    } else {
-    }
-  }
-  merged.text = omni_common::JoinTranscriptParts(texts);
-  return merged;
 }
 
 TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
@@ -573,12 +379,12 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
     throw GenerationCancelled();
   } else {
   }
-  const int max_new_tokens = MaxNewTokens(samples.size(), options);
+  const int max_new_tokens = text_.MaxNewTokens(samples.size(), options);
   std::vector<int> guessed_ids = options.guessed_token_ids;
   guessed_ids.resize(
       std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
   const auto is_stop = [&](int token_id) {
-    return IsStopToken(token_id, options);
+    return text_.IsStopToken(token_id, options);
   };
   std::vector<int> output_ids;
   FinishReason finish_reason = FinishReason::kLength;
@@ -683,38 +489,13 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   } else {
   }
   TranscriptionResult result =
-      FinishedResult(output_ids, options, finish_reason, stopped_on_token_loop,
-                     draft_statistics);
+      text_.FinishedResult(output_ids, options, finish_reason,
+                           stopped_on_token_loop, draft_statistics);
   result.reused_audio_token_count = reused_audio_token_count;
   result.reused_prompt_token_count = reused_prompt_token_count;
   result.verified_guess_token_count = verified_guess_token_count;
   result.accepted_guess_token_count = accepted_guess_token_count;
   return result;
-}
-
-bool Qwen3ASRTranscriber::IsStopToken(
-    int token_id, const TranscriptionOptions &options) const {
-  return token_id == im_end_id_ ||
-         (options.stop_at_end_of_text && token_id == end_of_text_id_);
-}
-
-TranscriptionResult Qwen3ASRTranscriber::FinishedResult(
-    const std::vector<int> &output_ids, const TranscriptionOptions &options,
-    FinishReason finish_reason, bool stopped_on_token_loop,
-    const DraftStatistics &draft_statistics) const {
-  const bool ended_on_stop =
-      !output_ids.empty() && IsStopToken(output_ids.back(), options);
-  // Note (Minyi Tang): the repeats are the model feeding on its own output,
-  // not speech, so the transcript keeps one copy of the looping unit.
-  auto [text, language] = SplitOutput(
-      stopped_on_token_loop ? CollapseTokenLoop(output_ids) : output_ids,
-      options);
-  return {options.prefix_text + text,
-          language,
-          static_cast<int>(output_ids.size()) - (ended_on_stop ? 1 : 0),
-          finish_reason,
-          {},
-          draft_statistics};
 }
 
 struct Qwen3ASRTranscriber::BatchRow {
@@ -780,17 +561,17 @@ bool Qwen3ASRTranscriber::AcceptToken(BatchRow &row, int token_id,
                                       const TranscriptionOptions &options,
                                       BatchOutcome &outcome) const {
   row.output_ids.push_back(token_id);
-  if (IsStopToken(token_id, options)) {
-    outcome.result =
-        FinishedResult(row.output_ids, options, FinishReason::kStop, false);
+  if (text_.IsStopToken(token_id, options)) {
+    outcome.result = text_.FinishedResult(row.output_ids, options,
+                                          FinishReason::kStop, false);
     return true;
   } else if (options.stop_on_token_loop && IsTokenLoop(row.output_ids)) {
-    outcome.result =
-        FinishedResult(row.output_ids, options, FinishReason::kStop, true);
+    outcome.result = text_.FinishedResult(row.output_ids, options,
+                                          FinishReason::kStop, true);
     return true;
   } else if (static_cast<int>(row.output_ids.size()) >= row.max_new_tokens) {
-    outcome.result =
-        FinishedResult(row.output_ids, options, FinishReason::kLength, false);
+    outcome.result = text_.FinishedResult(row.output_ids, options,
+                                          FinishReason::kLength, false);
     return true;
   } else {
     return false;
@@ -842,46 +623,6 @@ void Qwen3ASRTranscriber::DecodeRows(const std::vector<BatchRequest> &requests,
       return is_done;
     });
   }
-}
-
-std::pair<std::string, std::optional<std::string>>
-Qwen3ASRTranscriber::SplitOutput(const std::vector<int> &output_ids,
-                                 const TranscriptionOptions &options) const {
-  const std::optional<size_t> marker =
-      FindSubsequence(output_ids, asr_text_ids_);
-  std::optional<std::string> detected;
-  if (!options.language.has_value() && marker.has_value()) {
-    const std::string prefix = Strip(tokenizer_.Decode(
-        std::vector<int>(output_ids.begin(), output_ids.begin() + *marker),
-        true));
-    const size_t separator = prefix.find(' ');
-    if (separator != std::string::npos &&
-        omni_common::AsciiLowercase(prefix.substr(0, separator)) ==
-            "language") {
-      const std::string value = Strip(prefix.substr(separator + 1));
-      if (!value.empty() && omni_common::AsciiLowercase(value) != "none") {
-        detected = value;
-      } else {
-      }
-    } else if (!prefix.empty()) {
-      detected = prefix;
-    } else {
-    }
-  } else {
-  }
-  const std::vector<int> transcript_ids =
-      marker.has_value() ? std::vector<int>(output_ids.begin() + *marker +
-                                                asr_text_ids_.size(),
-                                            output_ids.end())
-                         : output_ids;
-  const std::string text = tokenizer_.Decode(transcript_ids, true);
-  std::optional<std::string> language =
-      NormalizeLanguage(options.language.value_or(""));
-  if (!language.has_value() && detected.has_value()) {
-    language = NormalizeLanguage(*detected);
-  } else {
-  }
-  return {text, language};
 }
 
 omni_server::BatchRunner BatchableTranscriptionRunner() {

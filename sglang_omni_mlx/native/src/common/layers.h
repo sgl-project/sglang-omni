@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "common/files.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
@@ -23,9 +24,6 @@ struct QuantizationConfig {
 
 using WeightMap = std::unordered_map<std::string, mlx::core::array>;
 
-// A file's bytes; throws std::runtime_error when it cannot be read.
-std::string ReadFile(const std::filesystem::path &path);
-nlohmann::json ReadJson(const std::filesystem::path &path);
 // A YAML file as JSON, its plain scalars typed as PyYAML's safe loader types
 // them and its quoted scalars kept as strings.
 nlohmann::json ReadYaml(const std::filesystem::path &path);

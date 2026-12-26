@@ -3,8 +3,8 @@
 
 #include <utility>
 
-#include "common/audio.h"
 #include "common/text.h"
+#include "common/wav.h"
 
 namespace omni_server {
 

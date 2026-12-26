@@ -1,33 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-// Shared WAV decoding, mel filters, Whisper features and silence detection.
+// Mel filters and Whisper features on MLX.
 #pragma once
 
-#include <cstdint>
-#include <string>
-#include <string_view>
 #include <vector>
 
+#include "common/wav.h"
 #include "mlx/mlx.h"
 
 namespace omni_common {
 
-inline constexpr int kSampleRate = 16000;
 inline constexpr int kHopLength = 160;
 inline constexpr int kFftSize = 400;
 inline constexpr int kMelBinCount = 128;
 // Log-mel floor and the dynamic range kept below the loudest bin.
 inline constexpr float kLogMelFloor = 1e-10f;
 inline constexpr float kLogMelDynamicRange = 8.0f;
-// Mono PCM16 or float32 WAV at sample_rate to float32 samples; throws
-// std::invalid_argument for anything else.
-std::vector<float> DecodeWav(std::string_view wav_bytes,
-                             int sample_rate = kSampleRate);
-// Samples as 16-bit little-endian PCM, clipped to [-1, 1] and scaled by
-// 32767 as the CUDA server's encode_pcm does.
-std::string Pcm16Bytes(const std::vector<float> &samples);
-// A 16-bit WAV file around PCM bytes, channels interleaved.
-std::string WavBytes(const std::string &pcm, int sample_rate,
-                     int channel_count = 1);
 
 // Slaney-scale, Slaney-normalized filters [fft_size / 2 + 1, mel_bins] for
 // 16 kHz audio, built in float32 in the same order as Voxt's Swift front end.
@@ -52,8 +39,5 @@ inline constexpr int kWhisperWindowSampleCount = 30 * kSampleRate;
 mlx::core::array
 WhisperWindowFeatures(const float *samples, int sample_count, int mel_bin_count,
                       int window_sample_count = kWhisperWindowSampleCount);
-
-bool PeakIsSilent(const float *samples, size_t sample_count,
-                  float peak_threshold);
 
 } // namespace omni_common

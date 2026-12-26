@@ -2,20 +2,13 @@
 #include "moss/moss_transcriber.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <fstream>
-#include <regex>
+#include <stdexcept>
 
 #include "common/audio.h"
-#include "common/audio_chunks.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/text.h"
 #include "common/transcription.h"
-#include "nlohmann/json.hpp"
 
 namespace moss {
 
@@ -23,106 +16,32 @@ namespace mx = mlx::core;
 using omni_common::DraftStatistics;
 using omni_common::FinishReason;
 using omni_common::GenerationCancelled;
-using omni_common::IsTokenLoop;
 using omni_common::kHopLength;
 using omni_common::kSampleRate;
 using omni_common::KVCache;
 using omni_common::kWhisperWindowSampleCount;
 using omni_common::PrefilledSequence;
-using omni_common::SpeakerSegment;
 using omni_common::StripUnicodeWhitespace;
 using omni_common::TranscriptionResult;
 using omni_common::WhisperWindowFeatures;
 
 namespace {
 
-constexpr const char *kAudioPad = "<|audio_pad|>";
-constexpr const char *kAudioStart = "<|audio_start|>";
-constexpr const char *kAudioEnd = "<|audio_end|>";
-constexpr const char *kDefaultPrompt =
-    "Transcribe the audio into text. Start each segment with the start "
-    "timestamp and speaker label ([S01], [S02], [S03], ...), write the "
-    "corresponding spoken content, and end each segment with the ending "
-    "timestamp to clearly mark the segment range.";
 // Note (Dayuxiaoshui): with the 10 ms hop and the adaptor's frame merge, this
 // stride sets how many samples make one audio token.
 constexpr int kWhisperEncoderStride = 2;
 constexpr int kPrefillStepTokens = 2048;
+// Note (Dayuxiaoshui): Voxt's final pass cuts at this length.
+constexpr float kChunkDurationSeconds = 1200.0f;
 constexpr int kEncoderLengthStepSamples =
     kDenseFrameStep * kWhisperEncoderStride * kHopLength;
 // The silence a shorter window carries after its audio, rounded up to a whole
 // second; EncodeAudio extends it to 30 s.
 constexpr int kWindowSilenceSeconds = 1;
-// Note (Dayuxiaoshui): Voxt's final-pass budget, 28 tokens per second of
-// audio plus headroom, clamped.
-constexpr double kDefaultTokensPerAudioSecond = 28.0;
-constexpr int kDefaultExtraTokens = 64;
-// About eight empty segments. A transcript has words well inside that.
-constexpr size_t kTagLoopTokens = 128;
-constexpr size_t kTagLoopCheckTokens = 16;
-constexpr int kDefaultMinTokens = 256;
-constexpr int kDefaultMaxTokens = 8192;
-// Note (Dayuxiaoshui): Voxt's final pass cuts at these lengths.
-constexpr float kChunkDurationSeconds = 1200.0f;
-constexpr float kMinChunkDurationSeconds = 1.0f;
-// Note (XXXXRT666): with independent_chunks, a final pass longer than 65 s is
-// cut into chunks of at most 60 s, at the quietest 400 ms of the last 10 s
-// before each limit (a pause between sentences rather than a breath, where MOSS
-// keeps the sentences on both sides), with a last chunk of at least 5 s, and up
-// to 4 chunks decode as rows of one batch. Audio up to 65 s stays whole, as
-// Voxt's 60 s requests with their 5 s cut search do. Other requests keep the
-// 1200 s chunks, so a speaker keeps one label.
-constexpr float kIndependentChunkSeconds = 60.0f;
-constexpr float kIndependentWholeSeconds = 65.0f;
-constexpr float kIndependentCutSearchSeconds = 10.0f;
-constexpr float kIndependentCutWindowMilliseconds = 400.0f;
-constexpr float kIndependentMinTailSeconds = 5.0f;
 // Note (XXXXRT666): on a 14-minute recording, 8 rows a batch took the server
 // to 4.8 GB and 4 rows to 3.6 GB, as Qwen3-ASR's 60 s chunks do, for 16% more
 // time.
 constexpr size_t kChunkBatchRows = 4;
-// Note (Dayuxiaoshui): a cut lands on the quietest 100 ms within 5 s of the
-// chunk boundary, as MLXAudio's splitter cuts.
-constexpr float kCutSearchSeconds = 5.0f;
-constexpr float kCutEnergyWindowMilliseconds = 100.0f;
-// Note (XXXXRT666): MOSS writes its timestamps with decimals; a bare [1] is a
-// reference in the speech.
-const char *const kTimestampPattern = R"(\[(\d+[\.,]\d+)\])";
-const char *const kSegmentPattern =
-    R"(\[(\d+(?:[\.,]\d+)?)\]\[(S\d+)\]([\s\S]*?)\[(\d+(?:[\.,]\d+)?)\])";
-
-double TimestampValue(std::string text) {
-  std::replace(text.begin(), text.end(), ',', '.');
-  // Note (Dayuxiaoshui): strtod, not stod: a huge digit run reads as infinity,
-  // as Voxt's Swift Double() reads it, instead of throwing.
-  return std::strtod(text.c_str(), nullptr);
-}
-
-std::string FormatTimestamp(double seconds) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "[%.2f]", seconds);
-  return buffer;
-}
-
-// The token budget per chunk of a final pass.
-int FinalMaxNewTokens(size_t sample_count, const MossOptions &options) {
-  const double duration_seconds =
-      static_cast<double>(sample_count) / kSampleRate;
-  return options.max_new_tokens.value_or(0) != 0
-             ? *options.max_new_tokens
-             : std::min(kDefaultMaxTokens,
-                        std::max(kDefaultMinTokens,
-                                 static_cast<int>(
-                                     std::ceil(duration_seconds *
-                                               kDefaultTokensPerAudioSecond)) +
-                                     kDefaultExtraTokens));
-}
-
-struct AudioChunk {
-  std::vector<float> samples;
-  double offset_seconds = 0.0;
-};
-
 // The samples of the window features for sample_count samples of audio.
 int WindowSampleCount(int sample_count) {
   const int whole_seconds = (sample_count + kSampleRate - 1) / kSampleRate;
@@ -130,207 +49,16 @@ int WindowSampleCount(int sample_count) {
                   (whole_seconds + kWindowSilenceSeconds) * kSampleRate);
 }
 
-std::vector<float> PaddedTo(std::vector<float> samples, size_t min_samples) {
-  if (samples.size() < min_samples) {
-    samples.resize(min_samples, 0.0f);
-  } else {
-  }
-  return samples;
-}
-
-// Note (Dayuxiaoshui): a chunk shorter than the minimum is padded up to it, as
-// MLXAudio pads it.
-std::vector<AudioChunk> SplitAudio(const std::vector<float> &samples,
-                                   float chunk_duration_seconds,
-                                   float min_chunk_duration_seconds) {
-  const int sample_rate = kSampleRate;
-  const int total_samples = static_cast<int>(samples.size());
-  const float total_seconds =
-      static_cast<float>(total_samples) / static_cast<float>(sample_rate);
-  const size_t min_samples =
-      static_cast<size_t>(min_chunk_duration_seconds * sample_rate);
-  if (total_seconds <= chunk_duration_seconds) {
-    return {{PaddedTo(samples, min_samples), 0.0}};
-  } else {
-  }
-  const int max_chunk_samples =
-      static_cast<int>(chunk_duration_seconds * sample_rate);
-  const int search_samples = static_cast<int>(kCutSearchSeconds * sample_rate);
-  const int energy_window_samples =
-      static_cast<int>(kCutEnergyWindowMilliseconds * sample_rate / 1000.0f);
-  std::vector<AudioChunk> chunks;
-  int start_sample = 0;
-  while (start_sample < total_samples) {
-    const int end_sample =
-        std::min(start_sample + max_chunk_samples, total_samples);
-    const double offset_seconds =
-        static_cast<float>(start_sample) / static_cast<float>(sample_rate);
-    if (end_sample >= total_samples) {
-      chunks.push_back(
-          {PaddedTo({samples.begin() + start_sample, samples.end()},
-                    min_samples),
-           offset_seconds});
-      break;
-    } else {
-    }
-    const int search_start =
-        std::max(start_sample, end_sample - search_samples);
-    const int search_end = std::min(total_samples, end_sample + search_samples);
-    int cut_sample = end_sample;
-    if (search_end - search_start > energy_window_samples) {
-      cut_sample = static_cast<int>(omni_common::QuietestAudioPosition(
-          samples, search_start, search_end, energy_window_samples));
-    } else {
-    }
-    cut_sample = std::max(cut_sample, start_sample + sample_rate);
-    const int actual_end = std::min(cut_sample, total_samples);
-    chunks.push_back({PaddedTo({samples.begin() + start_sample,
-                                samples.begin() + actual_end},
-                               min_samples),
-                      offset_seconds});
-    start_sample = cut_sample;
-  }
-  return chunks;
-}
-
 } // namespace
-
-bool IsTagsOnly(std::string_view text) {
-  return !text.empty() && text.find_first_not_of("[]S0123456789., \t\r\n") ==
-                              std::string_view::npos;
-}
-
-std::string OffsetTimestampTags(const std::string &text,
-                                double offset_seconds) {
-  if (offset_seconds == 0.0) {
-    return text;
-  } else {
-  }
-  static const std::regex pattern(kTimestampPattern);
-  std::string output;
-  auto cursor = text.cbegin();
-  for (std::sregex_iterator match(text.begin(), text.end(), pattern), end;
-       match != end; ++match) {
-    output.append(cursor, text.cbegin() + match->position(0));
-    output +=
-        FormatTimestamp(TimestampValue((*match)[1].str()) + offset_seconds);
-    cursor = text.cbegin() + match->position(0) + match->length(0);
-  }
-  output.append(cursor, text.cend());
-  return output;
-}
-
-std::vector<SpeakerSegment> ParseSegments(const std::string &text,
-                                          double duration_seconds,
-                                          double offset_seconds) {
-  static const std::regex pattern(kSegmentPattern);
-  std::vector<SpeakerSegment> segments;
-  for (std::sregex_iterator match(text.begin(), text.end(), pattern), end;
-       match != end; ++match) {
-    const double start = TimestampValue((*match)[1].str());
-    const double end_seconds = TimestampValue((*match)[4].str());
-    const std::string segment_text = StripUnicodeWhitespace((*match)[3].str());
-    if (end_seconds < start || segment_text.empty()) {
-      continue;
-    } else {
-    }
-    SpeakerSegment segment;
-    segment.start_seconds = start + offset_seconds;
-    segment.end_seconds = end_seconds + offset_seconds;
-    segment.speaker = (*match)[2].str();
-    segment.text = segment_text;
-    segments.push_back(std::move(segment));
-  }
-  if (segments.empty()) {
-    SpeakerSegment segment;
-    segment.start_seconds = offset_seconds;
-    segment.end_seconds = offset_seconds + std::max(duration_seconds, 0.0);
-    segment.text = text;
-    segments.push_back(std::move(segment));
-  } else {
-  }
-  return segments;
-}
-
-void ValidatePrompt(const std::optional<std::string> &prompt) {
-  const std::string &instruction = prompt.value_or("");
-  const size_t first = instruction.find(kAudioPad);
-  if (first != std::string::npos &&
-      instruction.find(kAudioPad, first + std::string(kAudioPad).size()) !=
-          std::string::npos) {
-    throw std::invalid_argument(
-        "prompt must carry at most one <|audio_pad|> placeholder");
-  } else {
-  }
-}
 
 MossTranscriber::MossTranscriber(const std::filesystem::path &model_directory,
                                  const omni_common::DraftOptions &draft)
-    : model_(model_directory), tokenizer_(model_directory) {
+    : model_(model_directory), text_(model_directory, model_.audio_token_id()) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
     draft_bits_ = draft.quantization_bits;
   } else {
   }
-  for (char digit = '0'; digit <= '9'; ++digit) {
-    const std::vector<int> ids = tokenizer_.Encode(std::string(1, digit));
-    if (ids.size() != 1) {
-      throw std::runtime_error(std::string("digit ") + digit +
-                               " is not a single token");
-    } else {
-    }
-    digit_token_ids_.push_back(ids[0]);
-  }
-  end_of_text_id_ = tokenizer_.AddedTokenId("<|endoftext|>");
-  im_end_id_ = tokenizer_.AddedTokenId("<|im_end|>");
-  std::ifstream processor_stream(model_directory / "processor_config.json");
-  if (processor_stream) {
-    const nlohmann::json processor = nlohmann::json::parse(processor_stream);
-    audio_tokens_per_second_ =
-        processor.value("audio_tokens_per_second", audio_tokens_per_second_);
-    time_marker_every_seconds_ = processor.value("time_marker_every_seconds",
-                                                 time_marker_every_seconds_);
-    enable_time_marker_ =
-        processor.value("enable_time_marker", enable_time_marker_);
-  } else {
-  }
-}
-
-std::vector<int> MossTranscriber::AudioSpanIds(int audio_token_count) const {
-  const int audio_token_id = model_.audio_token_id();
-  const int tokens_per_marker =
-      static_cast<int>(audio_tokens_per_second_ *
-                       static_cast<float>(time_marker_every_seconds_));
-  if (!enable_time_marker_ || audio_token_count <= 0 ||
-      time_marker_every_seconds_ <= 0 || tokens_per_marker <= 0) {
-    return std::vector<int>(std::max(audio_token_count, 0), audio_token_id);
-  } else {
-  }
-  // Note (Dayuxiaoshui): tokens per marker are truncated as the reference
-  // truncates them, so markers drift half a token every 5 s there too.
-  const float duration_seconds =
-      static_cast<float>(audio_token_count) / audio_tokens_per_second_;
-  std::vector<int> ids;
-  int consumed = 0;
-  for (int seconds = time_marker_every_seconds_;
-       seconds <= static_cast<int>(duration_seconds);
-       seconds += time_marker_every_seconds_) {
-    const int position =
-        (seconds / time_marker_every_seconds_) * tokens_per_marker;
-    if (position > consumed) {
-      ids.insert(ids.end(), position - consumed, audio_token_id);
-      consumed = position;
-    } else {
-    }
-    for (const char digit : std::to_string(seconds)) {
-      ids.push_back(digit_token_ids_[digit - '0']);
-    }
-  }
-  if (audio_token_count > consumed) {
-    ids.insert(ids.end(), audio_token_count - consumed, audio_token_id);
-  } else {
-  }
-  return ids;
 }
 
 void MossTranscriber::WarmKernels() const {
@@ -346,34 +74,8 @@ void MossTranscriber::WarmKernels() const {
        sample_count += kEncoderLengthStepSamples) {
     mx::eval(PromptEmbeddings(
         std::vector<float>(sample_count),
-        PromptIds(AudioTokenCount(sample_count), std::nullopt)));
+        text_.PromptIds(AudioTokenCount(sample_count), std::nullopt)));
   }
-}
-
-std::vector<int>
-MossTranscriber::PromptIds(int audio_token_count,
-                           const std::optional<std::string> &prompt) const {
-  ValidatePrompt(prompt);
-  const std::string instruction =
-      StripUnicodeWhitespace(prompt.value_or("")).empty()
-          ? std::string(kDefaultPrompt)
-          : *prompt;
-  const std::string rendered =
-      instruction.find(kAudioPad) != std::string::npos
-          ? instruction
-          : "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
-            "<|im_start|>user\n" +
-                std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
-                instruction + "<|im_end|>\n<|im_start|>assistant\n";
-  const size_t pad = rendered.find(kAudioPad);
-  const std::string after =
-      rendered.substr(pad + std::string(kAudioPad).size());
-  std::vector<int> ids = tokenizer_.Encode(rendered.substr(0, pad));
-  const std::vector<int> span = AudioSpanIds(audio_token_count);
-  ids.insert(ids.end(), span.begin(), span.end());
-  const std::vector<int> suffix = tokenizer_.Encode(after);
-  ids.insert(ids.end(), suffix.begin(), suffix.end());
-  return ids;
 }
 
 int MossTranscriber::AudioTokenCount(int sample_count) const {
@@ -476,7 +178,7 @@ MossTranscriber::PromptEmbeddings(std::span<const float> samples,
 MossTranscriber::ChunkPrompt
 MossTranscriber::EncodePrompt(const std::vector<float> &samples,
                               const MossOptions &options) const {
-  const std::vector<int> prompt_ids = PromptIds(
+  const std::vector<int> prompt_ids = text_.PromptIds(
       AudioTokenCount(static_cast<int>(samples.size())), options.prompt);
   const auto begins_with = [](const auto &whole, const auto &beginning) {
     return beginning.size() <= whole.size() &&
@@ -512,7 +214,7 @@ void MossTranscriber::PrefillWindow(const std::vector<float> &samples,
   window.samples.assign(samples.begin(),
                         samples.begin() + kWhisperWindowSampleCount);
   window.prompt_ids =
-      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt);
+      text_.PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt);
   while (window.prompt_ids.back() != model_.audio_token_id()) {
     window.prompt_ids.pop_back();
   }
@@ -600,57 +302,6 @@ MossTranscriber::PrefillWithDraft(ChunkPrompt prompt, int max_new_tokens,
           max_new_tokens};
 }
 
-// Over a few notification chimes in a silent track the
-// decoder wrote [0.00][S01][0.20][0.20][S02]... to the budget, 2921 tokens
-// for 102 seconds. The numbers count up, so IsTokenLoop sees no repeat.
-bool MossTranscriber::IsTagLoop(const std::vector<int> &output_ids) const {
-  if (output_ids.size() < kTagLoopTokens ||
-      output_ids.size() % kTagLoopCheckTokens != 0) {
-    return false;
-  } else {
-  }
-  return IsTagsOnly(tokenizer_.Decode(
-      std::vector<int>(output_ids.end() - kTagLoopTokens, output_ids.end()),
-      true));
-}
-
-bool MossTranscriber::Commit(ChunkOutput &output, int token_id,
-                             const MossOptions &options,
-                             int max_new_tokens) const {
-  if (token_id == im_end_id_ ||
-      (options.stop_at_end_of_text && token_id == end_of_text_id_)) {
-    output.finish_reason = FinishReason::kStop;
-    return true;
-  } else {
-  }
-  output.output_ids.push_back(token_id);
-  if (options.stop_on_token_loop &&
-      (IsTokenLoop(output.output_ids) || IsTagLoop(output.output_ids))) {
-    output.finish_reason = FinishReason::kStop;
-    return true;
-  } else {
-    return static_cast<int>(output.output_ids.size()) >= max_new_tokens;
-  }
-}
-
-TranscriptionResult
-MossTranscriber::ChunkResult(const ChunkOutput &output, int sample_count,
-                             double offset_seconds,
-                             const DraftStatistics &draft_statistics) const {
-  const std::string raw_text =
-      StripUnicodeWhitespace(tokenizer_.Decode(output.output_ids, true));
-  TranscriptionResult result;
-  result.text = OffsetTimestampTags(raw_text, offset_seconds);
-  result.segments =
-      ParseSegments(raw_text, static_cast<double>(sample_count) / kSampleRate,
-                    offset_seconds);
-  result.generated_token_count = static_cast<int>(output.output_ids.size());
-  result.finish_reason = output.finish_reason;
-  result.draft_statistics = draft_statistics;
-  result.reused_prompt_token_count = output.reused_prompt_token_count;
-  return result;
-}
-
 TranscriptionResult
 MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
                                  const MossOptions &options, int max_new_tokens,
@@ -660,13 +311,12 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
   ChunkOutput output;
   output.reused_prompt_token_count = prompt.caches[0].offset();
   const auto commit = [&](int token_id) {
-    return Commit(output, token_id, options, max_new_tokens);
+    return text_.Commit(output, token_id, options, max_new_tokens);
   };
   DraftStatistics draft_statistics;
   if (draft_.has_value()) {
-    std::vector<int> guessed_ids = tokenizer_.Encode(options.guessed_text);
-    guessed_ids.resize(
-        std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
+    const std::vector<int> guessed_ids =
+        text_.GuessedIds(options, max_new_tokens);
     draft_statistics = draft_->Decode(
         model_.decoder(), prompt.embeddings, guessed_ids, max_new_tokens,
         kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches);
@@ -675,8 +325,8 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
     model_.decoder().DecodePlain(sequence.first_token, sequence.caches, 1.0f,
                                  commit, cancel);
   }
-  return ChunkResult(output, static_cast<int>(samples.size()), offset_seconds,
-                     draft_statistics);
+  return text_.ChunkResult(output, static_cast<int>(samples.size()),
+                           offset_seconds, draft_statistics);
 }
 
 TranscriptionResult
@@ -694,11 +344,12 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
                            *options.window_offset_seconds, cancel);
   } else {
   }
-  const int max_new_tokens = FinalMaxNewTokens(samples.size(), options);
+  const std::vector<AudioChunk> chunks =
+      FinalPassChunks(samples, options, kChunkDurationSeconds);
   std::vector<TranscriptionResult> results;
-  if (!options.independent_chunks) {
-    const std::vector<AudioChunk> chunks =
-        SplitAudio(samples, kChunkDurationSeconds, kMinChunkDurationSeconds);
+  if (chunks.size() > 1 && options.independent_chunks) {
+    results = TranscribeChunksTogether(chunks, options, cancel);
+  } else {
     MossOptions chunk_options = options;
     if (chunks.size() > 1) {
       // Note (XXXXRT666): the guess is of the whole audio, not of a chunk.
@@ -707,75 +358,24 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
     }
     for (const AudioChunk &chunk : chunks) {
       results.push_back(TranscribeChunk(chunk.samples, chunk_options,
-                                        max_new_tokens, chunk.offset_seconds,
-                                        cancel));
+                                        chunk.max_new_tokens,
+                                        chunk.offset_seconds, cancel));
       mx::clear_cache();
     }
-  } else {
-    std::vector<std::vector<float>> chunks;
-    std::vector<double> offsets_seconds;
-    const std::vector<std::pair<size_t, size_t>> ranges =
-        samples.size() <=
-                static_cast<size_t>(kIndependentWholeSeconds * kSampleRate)
-            ? std::vector<std::pair<size_t, size_t>>{{0, samples.size()}}
-            : omni_common::BoundedEnergyCutChunks(
-                  samples,
-                  static_cast<size_t>(kIndependentChunkSeconds * kSampleRate),
-                  static_cast<size_t>(kIndependentCutSearchSeconds *
-                                      kSampleRate),
-                  static_cast<size_t>(kIndependentCutWindowMilliseconds *
-                                      kSampleRate / 1000.0f),
-                  static_cast<size_t>(kIndependentMinTailSeconds *
-                                      kSampleRate));
-    for (const auto &[start, end] : ranges) {
-      chunks.push_back(PaddedTo(
-          {samples.begin() + start, samples.begin() + end},
-          static_cast<size_t>(kMinChunkDurationSeconds * kSampleRate)));
-      offsets_seconds.push_back(static_cast<double>(start) / kSampleRate);
-    }
-    if (chunks.size() == 1) {
-      results.push_back(TranscribeChunk(chunks[0], options, max_new_tokens,
-                                        offsets_seconds[0], cancel));
-    } else {
-      results =
-          TranscribeChunksTogether(chunks, offsets_seconds, options, cancel);
-    }
-    mx::clear_cache();
   }
-  TranscriptionResult combined;
-  combined.finish_reason = FinishReason::kStop;
-  for (const TranscriptionResult &result : results) {
-    const std::string text = StripUnicodeWhitespace(result.text);
-    if (!text.empty()) {
-      combined.text += (combined.text.empty() ? "" : "\n") + text;
-    } else {
-    }
-    combined.segments.insert(combined.segments.end(), result.segments.begin(),
-                             result.segments.end());
-    combined.generated_token_count += result.generated_token_count;
-    combined.draft_statistics += result.draft_statistics;
-    combined.reused_prompt_token_count += result.reused_prompt_token_count;
-    // Note (Dayuxiaoshui): one truncated chunk cuts the whole transcript short.
-    if (result.finish_reason == FinishReason::kLength) {
-      combined.finish_reason = FinishReason::kLength;
-    } else {
-    }
-  }
-  return combined;
+  return JoinChunks(results);
 }
 
 std::vector<TranscriptionResult> MossTranscriber::TranscribeChunksTogether(
-    const std::vector<std::vector<float>> &chunks,
-    const std::vector<double> &offsets_seconds, const MossOptions &options,
+    const std::vector<AudioChunk> &chunks, const MossOptions &options,
     const std::atomic<bool> &cancel) const {
   std::vector<TranscriptionResult> results(chunks.size());
   for (size_t first = 0; first < chunks.size(); first += kChunkBatchRows) {
     std::vector<DecodeRow> rows;
     for (size_t chunk = first;
          chunk < std::min(chunks.size(), first + kChunkBatchRows); ++chunk) {
-      rows.push_back({chunks[chunk], offsets_seconds[chunk],
-                      FinalMaxNewTokens(chunks[chunk].size(), options),
-                      &options, &cancel});
+      rows.push_back({chunks[chunk].samples, chunks[chunk].offset_seconds,
+                      chunks[chunk].max_new_tokens, &options, &cancel});
     }
     std::exception_ptr error;
     DecodeRows(std::move(rows), [&](size_t row, BatchOutcome outcome) {
@@ -876,8 +476,8 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
   // its request cancelled.
   const auto accept = [&](size_t index, int token_id) {
     const DecodeRow &row = rows[sequence_rows[index]];
-    return row.cancel->load() ||
-           Commit(outputs[index], token_id, *row.options, row.max_new_tokens);
+    return row.cancel->load() || text_.Commit(outputs[index], token_id,
+                                              *row.options, row.max_new_tokens);
   };
   const auto finish = [&](size_t index, const DraftStatistics &statistics) {
     const DecodeRow &row = rows[sequence_rows[index]];
@@ -886,11 +486,11 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
           sequence_rows[index],
           {std::nullopt, std::make_exception_ptr(GenerationCancelled())});
     } else {
-      on_finished(
-          sequence_rows[index],
-          {ChunkResult(outputs[index], static_cast<int>(row.samples.size()),
-                       row.offset_seconds, statistics),
-           nullptr});
+      on_finished(sequence_rows[index],
+                  {text_.ChunkResult(outputs[index],
+                                     static_cast<int>(row.samples.size()),
+                                     row.offset_seconds, statistics),
+                   nullptr});
     }
   };
   if (draft_.has_value()) {
