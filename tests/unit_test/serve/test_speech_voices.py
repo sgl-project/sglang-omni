@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -18,7 +20,7 @@ from sglang_omni.serve import create_app
 from sglang_omni.serve.openai_api import VoiceUploadBodyLimitMiddleware
 from sglang_omni.serve.speech_errors import SpeechAPIError
 from sglang_omni.serve.speech_service import SpeechRequestValidator
-from sglang_omni.serve.speech_voices import SpeakerSampleStore
+from sglang_omni.serve.speech_voices import SpeakerSampleStore, VoiceListResponse
 
 
 class RecordingSpeechClient:
@@ -164,6 +166,40 @@ def test_voice_routes_upload_list_use_and_delete(tmp_path: Path, monkeypatch) ->
         "success": False,
         "error": "Voice 'Narrator_01' not found",
     }
+
+
+@pytest.mark.asyncio
+async def test_voice_list_and_delete_run_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing or deleting voices could stall unrelated requests during an upload."""
+    event_loop_thread = threading.current_thread()
+
+    class RecordingStore(SpeakerSampleStore):
+        def list_response(self) -> VoiceListResponse:
+            assert threading.current_thread() is not event_loop_thread
+            return super().list_response()
+
+        def uploaded_voice_names(self) -> list[str]:
+            assert threading.current_thread() is not event_loop_thread
+            return super().uploaded_voice_names()
+
+        def delete(self, name: str) -> bool:
+            assert threading.current_thread() is not event_loop_thread
+            return super().delete(name)
+
+    monkeypatch.setenv("SPEAKER_SAMPLES_DIR", str(tmp_path))
+    app = create_app(RecordingSpeechClient(), model_name="tts")
+    app.state.speaker_sample_store = RecordingStore(root_dir=tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        listed = await client.get("/v1/audio/voices")
+        assert listed.json()["uploaded_voices"] == []
+        names = await client.get("/v1/audio/voices?names_only=true")
+        assert names.json() == {"uploaded_voice_names": []}
+        missing = await client.delete("/v1/audio/voices/missing")
+        assert missing.status_code == 404
 
 
 def test_voice_store_restores_overwrites_and_invalidates_cache(tmp_path: Path) -> None:

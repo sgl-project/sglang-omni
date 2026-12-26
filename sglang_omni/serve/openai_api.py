@@ -656,7 +656,7 @@ def register_images(
 
 def register_voices(app: FastAPI) -> None:
     @app.get("/v1/audio/voices")
-    async def list_voices(names_only: bool = False) -> JSONResponse:
+    def list_voices(names_only: bool = False) -> JSONResponse:
         voice_store: SpeakerSampleStore = app.state.speaker_sample_store
         if names_only:
             return JSONResponse(
@@ -703,7 +703,7 @@ def register_voices(app: FastAPI) -> None:
         return JSONResponse(content=response)
 
     @app.delete("/v1/audio/voices/{name}")
-    async def delete_voice(name: str) -> JSONResponse:
+    def delete_voice(name: str) -> JSONResponse:
         voice_store: SpeakerSampleStore = app.state.speaker_sample_store
         try:
             deleted = voice_store.delete(name)
