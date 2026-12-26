@@ -1686,6 +1686,93 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
     assert seen == set(PENDING_KINDS)
 
 
+@pytest.mark.parametrize("rule_scored", [True, False])
+def test_a_model_finding_under_a_process_rule_takes_part_in_what_rescore_asks(
+    tmp_path: Path, rule_scored: bool
+) -> None:
+    """model_only leaves out the model's findings under a process rule, but on a case that scores the rule, rescore scores them with every other finding: one worded as a label's note takes that label there, so rescore asks about a model finding the rule credits with it in model_only, which must wait. Every test case used to ignore the rule, so leaving such findings out of what decides the questions went unseen."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL])
+    if rule_scored:
+        case = case.model_copy(update={"ignored_rule_ids": []})
+    else:
+        pass
+    spanning = AUDIT_SHAPED_FINDINGS["spanning port and flag"]
+    report = make_report([model("CONTRIBUTOR_CHECKLIST", 5, PORT_NOTE), spanning])
+
+    asked = asked_by_rescore(case, report, {}, tmp_path / "rescore")
+    counts, scored = model_only_counts(case, report, {}, [], {})
+
+    # model_only credits port by the rule either way; only the scoring of every finding differs.
+    assert counts == (1, 0, 1, 0)
+    if rule_scored:
+        assert [
+            (q.finding_id, q.ambiguity, [l.defect_id for l in q.labels]) for q in asked
+        ] == [(finding_key(spanning), "several_labels", ["flag", "port"])]
+        assert [q.pending_kind for q in scored.waiting] == ["legacy_undecided"]
+    else:
+        assert (asked, scored.waiting) == ([], [])
+    assert [MatchQuestion.model_validate(dict(q)) for q in scored.waiting] == asked
+
+
+def test_a_question_about_a_left_out_finding_shows_what_replaced_a_retired_label(
+    tmp_path: Path,
+) -> None:
+    """A question about an audit finding on no label's line, decided as a retired label or with a saved verdict on one, must show the label that replaced it, as rescore's question does; every earlier test gave such a finding a replacing label that was also a candidate of the finding, so a question that dropped the replacing labels went unseen."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, FLAG_NEW])
+    decided = finding(
+        "PERFORMANCE_EVIDENCE",
+        43,
+        "The upgrade guide omits the database migration.",
+        relation="introduced",
+    )
+    judged = finding(
+        "PERFORMANCE_EVIDENCE",
+        44,
+        "The quick start skips the environment variables.",
+        relation="introduced",
+    )
+    report = make_report([decided, judged, PENDING_FINDINGS["caught"]])
+    decisions = {finding_key(decided): "flag-old"}
+    judgements = {
+        finding_key(judged): Judgement(
+            verdict="same_defect", defect_id="flag-old", reason="saved"
+        )
+    }
+
+    asked = asked_by_rescore(case, report, decisions, tmp_path / "rescore")
+    counts, scored = model_only_counts(case, report, decisions, [], judgements)
+
+    replaced = "label flag-old was replaced by flag-new"
+    assert counts == (1, 0, 1, 0)
+    assert [
+        (
+            q.finding_id,
+            q.pending_kind,
+            q.ambiguity,
+            [l.defect_id for l in q.labels],
+            q.stale_reason,
+        )
+        for q in scored.waiting
+    ] == [
+        (
+            finding_key(decided),
+            "audit_undecided",
+            "stale_decision",
+            ["flag-new"],
+            replaced,
+        ),
+        (
+            finding_key(judged),
+            "audit_stale_judgement",
+            "stale_judgement",
+            ["flag-new"],
+            replaced,
+        ),
+    ]
+    # The question about the decided finding is rescore's, field for field.
+    assert [MatchQuestion.model_validate(dict(scored.waiting[0]))] == asked
+
+
 def test_no_answer_moves_a_case_with_nothing_waiting_on_every_small_case(
     remembered_wording: None,
 ) -> None:
