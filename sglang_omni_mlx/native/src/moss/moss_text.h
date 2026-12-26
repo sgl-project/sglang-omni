@@ -86,6 +86,8 @@ private:
   int audio_token_id_;
   omni_common::Tokenizer tokenizer_;
   std::vector<int> digit_token_ids_;
+  // The tokens before the digits of a speaker label.
+  std::vector<int> speaker_token_ids_;
   int end_of_text_id_ = 0;
   int im_end_id_ = 0;
   float audio_tokens_per_second_ = 12.5f;

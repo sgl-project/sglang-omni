@@ -299,6 +299,11 @@ MossText::MossText(const std::filesystem::path &model_directory,
     }
     digit_token_ids_.push_back(ids[0]);
   }
+  // "[S" at the start, but "][" and "S" after a timestamp.
+  for (const char *label : {"[S0", "][S0"}) {
+    const std::vector<int> ids = tokenizer_.Encode(label);
+    speaker_token_ids_.push_back(ids.at(ids.size() - 2));
+  }
   end_of_text_id_ = tokenizer_.AddedTokenId("<|endoftext|>");
   im_end_id_ = tokenizer_.AddedTokenId("<|im_end|>");
   std::ifstream processor_stream(model_directory / "processor_config.json");
@@ -398,15 +403,21 @@ bool MossText::IsTagLoop(const std::vector<int> &output_ids) const {
 }
 
 // note (XXXXRT): copies can differ in their digits, because repeated sentences
-// can have timestamps or count up.
+// can have timestamps or count up. Speaker labels have to be the same, because
+// several people can say the same short reply in turn.
 size_t MossText::CountWithoutRepeats(std::vector<int> output_ids) const {
-  std::replace_if(
-      output_ids.begin(), output_ids.end(),
-      [&](int token_id) {
-        return std::find(digit_token_ids_.begin(), digit_token_ids_.end(),
-                         token_id) != digit_token_ids_.end();
-      },
-      digit_token_ids_.front());
+  const auto contains = [](const std::vector<int> &ids, int token_id) {
+    return std::find(ids.begin(), ids.end(), token_id) != ids.end();
+  };
+  bool is_in_label = false;
+  for (int &token_id : output_ids) {
+    if (!contains(digit_token_ids_, token_id)) {
+      is_in_label = contains(speaker_token_ids_, token_id);
+    } else if (!is_in_label) {
+      token_id = digit_token_ids_.front();
+    } else {
+    }
+  }
   const size_t count = output_ids.size();
   for (size_t unit = 1; kLeastCopies * unit <= count; ++unit) {
     size_t start = count - unit;
