@@ -7,20 +7,68 @@ from collections.abc import Iterable
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.models.bailing_moe_nextn import BailingMoeForCausalLMNextN
 from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM
+from transformers import PretrainedConfig
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
+def hold_short_convolutions_in_activation_dtype(model: torch.nn.Module) -> None:
+    """Rebuild every linear-attention short convolution in the activation dtype.
+
+    The CPU convolution kernels dispatch over reduced floating types alone and
+    require the weight to carry the activation dtype, while the linear-attention
+    layer allocates this weight as float32 for the accelerator kernels. The
+    checkpoint stores it in the activation dtype, so the rebuilt weight holds
+    every value the checkpoint does.
+    """
+    activation_dtype = torch.get_default_dtype()
+    for module in model.modules():
+        convolution = getattr(module, "qkv_conv1d", None)
+        attention = getattr(module, "attn", None)
+        if convolution is None or not isinstance(attention, RadixLinearAttention):
+            continue
+        else:
+            pass
+        weight = convolution.weight
+        if weight.dtype == activation_dtype:
+            continue
+        else:
+            pass
+        rebuilt = torch.nn.Parameter(
+            weight.data.to(activation_dtype), requires_grad=False
+        )
+        # Carries the weight loader and the shard dimensions the loader reads.
+        rebuilt.__dict__ = weight.__dict__
+        convolution.weight = rebuilt
+        attention.refresh_conv_weights(rebuilt)
+
+
 class Ming3AudioThinker(BailingMoeV3ForCausalLM):
+    def __init__(
+        self,
+        *,
+        config: PretrainedConfig,
+        quant_config: QuantizationConfig | None = None,
+        prefix: str = "",
+    ) -> None:
+        super().__init__(config=config, quant_config=quant_config, prefix=prefix)
+        if current_platform.is_cpu():
+            hold_short_convolutions_in_activation_dtype(self)
+        else:
+            pass
+
     def forward(
         self,
         input_ids: torch.Tensor,
