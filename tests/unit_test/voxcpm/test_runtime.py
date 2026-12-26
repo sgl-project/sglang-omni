@@ -1458,6 +1458,73 @@ def test_async_audio_failure_reaches_result(
         )
 
 
+@pytest.mark.parametrize("use_pcm16", [False, True])
+def test_stream_completion_does_not_replay_published_audio(
+    runner: VoxCPMModelRunner, tokenizer: MagicMock, use_pcm16: bool
+) -> None:
+    """The client received every sample twice, once in the stream and again at completion."""
+    runner.set_stream_outbox(Queue(), threading.RLock(), set())
+    _, finish = engine_io.make_voxcpm_scheduler_adapters(
+        model=runner.model,
+        tokenizer=tokenizer,
+        vae=runner.vae,
+        variant="voxcpm2",
+        reset_request=runner.reset_request,
+        flush_audio=runner.flush_audio_queue,
+    )
+    request = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1, 2]),
+        state=VoxCPMState(generation_kwargs={"min_len": 1, "max_new_tokens": 1}),
+        is_streaming=True,
+    )
+    request.stage_payload = StagePayload(
+        request_id="speech", request=OmniRequest(inputs="hello"), data={}
+    )
+    if use_pcm16:
+        runner.ring_audio_host[0].fill_(7)
+        runner.ring_latents_host[0].zero_()
+        runner.ring_stopped_host[0].zero_()
+        runner.ring_reached_limit_host[0].fill_(True)
+        runner.emit_queue.put(
+            PendingAudioBatch(
+                ring_slot_index=0,
+                request_count=1,
+                vae_done_event=Mock(),
+                request_entries=[
+                    PendingRequestEmit(
+                        request_id="speech",
+                        request_data=request,
+                        step_count=1,
+                        is_streaming=True,
+                    )
+                ],
+                sample_rate=16000,
+            )
+        )
+    else:
+        runner.collect_host(
+            packed_cpu=torch.tensor([[0.0, 0.5, 0.0]]),
+            latent_shape=(1, 1),
+            audio_width=1,
+            step_counts=[1],
+            requests=[SimpleNamespace(request_id="speech", data=request)],
+        )
+    result = finish(request).data
+    chunk = runner.stream_outbox.get_nowait()
+    if use_pcm16:
+        assert chunk.data["audio_data"] == array("h", [7]).tobytes()
+    else:
+        assert chunk.data["audio_waveform"] == array("f", [0.5]).tobytes()
+    assert runner.stream_outbox.empty()
+    assert not {"audio_data", "audio_waveform", "audio_waveform_bytes"}.intersection(
+        result
+    )
+    assert result["modality"] == "audio"
+    assert result["sample_rate"] == 16000
+    assert result["finish_reason"] == "length"
+    assert result["usage"]["completion_tokens"] == 1
+
+
 def test_abort_before_stream_publication_drops_only_cancelled_audio(
     runner: VoxCPMModelRunner,
 ) -> None:

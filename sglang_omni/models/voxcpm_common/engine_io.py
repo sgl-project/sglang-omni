@@ -164,6 +164,7 @@ class VoxCPMSGLangRequestData(SGLangARRequestData):
     stop_step: int | None = None
     finish_kind: str | None = None
     is_streaming: bool = False
+    has_streamed_audio: bool = False
     decode_whole_utterance: bool = False
 
 
@@ -568,7 +569,12 @@ def make_voxcpm_scheduler_adapters(
             payload = data.stage_payload
             state = data.state
             assert state is not None
-            if data.decode_whole_utterance and data.generated_latents:
+            waveform: torch.Tensor | None = None
+            pcm_bytes: bytes | None = None
+            if data.is_streaming and data.has_streamed_audio:
+                # note (caimingshuo): The client already received these samples through the stream.
+                pass
+            elif data.decode_whole_utterance and data.generated_latents:
                 latents = torch.cat(data.generated_latents, dim=0)
                 context = data.initial_decode_context
                 if context is not None:
@@ -609,47 +615,34 @@ def make_voxcpm_scheduler_adapters(
                 waveform = decoded.flatten()[prefix_samples:kept_samples].cpu()
             elif data.generated_pcm16:
                 pcm_bytes = b"".join(data.generated_pcm16)
-                sample_rate = int(vae.out_sample_rate)
-                state.sample_rate = sample_rate
-                state.prompt_tokens = int(data.input_ids.shape[0])
-                state.completion_tokens = data.step_count_done or len(
-                    data.generated_pcm16
-                )
-                state.engine_time_s = time.perf_counter() - data.engine_start_s
-                payload.data = state.to_dict()
-                payload.data.update(
-                    {
-                        "audio_data": pcm_bytes,
-                        "sample_rate": sample_rate,
-                        "modality": "audio",
-                    }
-                )
-                usage = build_usage(state)
-                if usage is not None:
-                    payload.data["usage"] = usage
-                else:
-                    pass
-                payload.data["finish_reason"] = data.finish_kind or "stop"
-                return payload
             elif data.generated_audio:
                 waveform = torch.cat(data.generated_audio, dim=-1)
             else:
                 waveform = torch.empty(0, dtype=torch.float32)
-            sample_rate = int(vae.out_sample_rate)
             state.audio_waveform = waveform
-            state.sample_rate = sample_rate
+            state.sample_rate = int(vae.out_sample_rate)
             state.prompt_tokens = int(data.input_ids.shape[0])
-            state.completion_tokens = len(data.generated_latents)
+            state.completion_tokens = (
+                data.step_count_done or len(data.generated_pcm16)
+                if data.generated_pcm16
+                else len(data.generated_latents)
+            )
             state.engine_time_s = time.perf_counter() - data.engine_start_s
             payload.data = state.to_dict()
-            payload.data.update(
-                audio_waveform_payload(
-                    waveform,
-                    sample_rate=sample_rate,
-                    modality="audio",
-                    source_hint="VoxCPM",
+            payload.data["modality"] = "audio"
+            if waveform is not None:
+                payload.data.update(
+                    audio_waveform_payload(
+                        waveform,
+                        sample_rate=state.sample_rate,
+                        modality="audio",
+                        source_hint="VoxCPM",
+                    )
                 )
-            )
+            elif pcm_bytes is not None:
+                payload.data["audio_data"] = pcm_bytes
+            else:
+                pass
             usage = build_usage(state)
             if usage is not None:
                 payload.data["usage"] = usage
