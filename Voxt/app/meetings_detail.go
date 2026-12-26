@@ -149,7 +149,7 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 				}
 			})
 		}
-		if state.CanRevealAudio && menu.Item(i18n.T("Show in Finder")).Chosen() {
+		if state.CanRevealAudio && menu.Item(i18n.Platform("Show in Finder", "Show in File Explorer")).Chosen() {
 			actions.showMeetingInFinder(state.ID)
 		}
 		menu.Separator()

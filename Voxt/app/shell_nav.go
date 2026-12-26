@@ -167,7 +167,7 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 	ic := navIcon(p.Path)
 	tip := p.Title
 	if p.Keys != "" {
-		tip += " (" + p.Keys + ")"
+		tip += " (" + i18n.Keys(p.Keys) + ")"
 	}
 	if p.Path != settingsPath {
 		railButton(c, "rail"+p.Path, ic, navTint(c.Theme(), p.Path), p.Title, tip, p.Selected, p.Badge, func() { actions.navigate(p.Path) })
@@ -328,7 +328,7 @@ func sidebarSearch(c *ui.Context, actions navActions) {
 		b.Children(func() {
 			ui.Icon(c, icons.LineSearch.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2)
 			ui.Text(c, i18n.T("Search")).TextColor(k.Text2).SingleLine().Grow(1).MinWidth(0)
-			ui.Text(c, "⌘K").FontSize(px(t, fsMicro)).TextColor(k.Text3)
+			ui.Text(c, i18n.Keys("⌘K")).FontSize(px(t, fsMicro)).TextColor(k.Text3)
 		})
 		if b.Clicked() {
 			actions.openPalette()

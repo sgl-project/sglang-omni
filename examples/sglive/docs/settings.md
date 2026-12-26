@@ -70,6 +70,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 
+* `--front-hooks` (`module:Class`, off by default): hooks for a front that does more than talk; see `gateway/front_hooks.py` and the Sophon section of the [README](../README.md).
 * `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
 
 * `--supervised`: for a program that starts the gateway as its child, with `--desktop` or `--client-screen`. With `--desktop --native-client` it runs the floating bar and the microphone too, and the other program can turn the microphone on or off or hold it. It chooses the port, so `--host` and `--port` are refused. [The gateway inside Voxt](../../../Voxt/docs/sglive.md#the-gateway-inside-voxt-for-mac) describes the start and the end. Without it nothing changes.

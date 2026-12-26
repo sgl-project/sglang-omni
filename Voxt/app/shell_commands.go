@@ -51,7 +51,7 @@ func commandIcon(id string) *icons.Icon {
 func kbd(c *ui.Context, keys string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	return ui.Text(c, keys).FontSize(px(t, fsMicro)).TextColor(k.Text70).Padding(px(t, 1), px(t, 5)).Radius(px(t, 4)).
+	return ui.Text(c, i18n.Keys(keys)).FontSize(px(t, fsMicro)).TextColor(k.Text70).Padding(px(t, 1), px(t, 5)).Radius(px(t, 4)).
 		Background(k.Ink(.10)).SingleLine().Shrink(0)
 }
 

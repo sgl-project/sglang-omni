@@ -47,7 +47,8 @@ else:
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
-# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+# An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
+# steady noise cannot grow it without end and a long sentence is kept.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
@@ -104,8 +105,12 @@ class Speech:
                 and not CLIENT
                 and self.tabs.page.foreground() != self.input_target
             )
-            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
-            self.carried = self.pending_audio if keep else b""
+            if moved:
+                self.carried = b""
+            elif self.carried_bytes <= MAX_CARRIED_BYTES:
+                self.carried = self.pending_audio
+            else:
+                self.carried = self.pending_audio[: self.carried_bytes]
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
@@ -129,7 +134,7 @@ class Speech:
         else:
             pass
         self.held_progress = None
-        if self.executor and not self.composing:
+        if self.executor and not self.composing and self.hooks.may_release():
             self.executor.may_act.set()
         else:
             pass
@@ -317,6 +322,7 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
+                self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
@@ -418,7 +424,13 @@ class Speech:
                 or self.consumed_speech_reason is not None
             )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if (
+            if self.hooks.hears_user:
+                # The front heard the words itself: no transcript and no routing.
+                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
+                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
+                else:
+                    pass
+            elif (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
                 and not self.pending
@@ -447,6 +459,7 @@ class Speech:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
+                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
             self.notify_speech_change()
@@ -460,4 +473,5 @@ class Speech:
                 }
             )
             self.front_seq += 1
-        self.mic_ms += seconds * 1000
+            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
+            self.mic_ms += seconds * 1000

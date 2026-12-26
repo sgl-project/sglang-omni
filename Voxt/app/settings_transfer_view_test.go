@@ -27,6 +27,8 @@ func TestSettingsTransferPanel(t *testing.T) {
 		Selected: true, Folder: "/shared", Mode: "Send only", Modes: []string{"Send only", "Receive only"},
 		Sections: []transferToggleView{{Key: "prompts", Title: "My prompts", Checked: true}},
 		History:  []transferToggleView{{Key: "undo-1", Title: "Before import"}},
+		Device:   "This device: 0a1b2c3d",
+		Devices:  []transferToggleView{{Key: "other", Title: "macOS 4e5f6a7b, revision 2", Checked: true}},
 	}
 	state := settingsStorageViewState{Transfer: s, Network: settingsStorageNetworkViewState{SourceLabels: []string{"Automatic"}}}
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -56,6 +58,30 @@ func TestSettingsTransferPanel(t *testing.T) {
 	if host.calls[0].Password != "" {
 		t.Fatal("unexpected password on legacy import")
 	}
+	expect("Choose folder…", "folder", "")
+	host.calls = nil
+	chooseOption(t, tt, "Sync direction", "Receive only")
+	if len(host.calls) != 1 || host.calls[0].Op != "mode" || host.calls[0].Value != "Receive only" {
+		t.Fatalf("choosing a direction sent %+v", host.calls)
+	}
+	expect("macOS 4e5f6a7b, revision 2", "device", "other")
+	if !has(tt, "/shared") || !has(tt, "This device: 0a1b2c3d") {
+		t.Fatal("the sync folder and this device must show")
+	}
+	for label, op := range map[string]string{"Set up automatic sync": "enable", "Review sync": "sync"} {
+		local.transferPassword = "folder-password"
+		expect(label, op, "")
+		if host.calls[0].Password != "folder-password" || local.transferPassword != "" {
+			t.Fatalf("%s must pass the password once and clear it", label)
+		}
+	}
+	s.Folder, host.calls = "", nil
+	click(t, tt, "Review sync")
+	click(t, tt, "Set up automatic sync")
+	if len(host.calls) != 0 {
+		t.Fatal("sync needs a folder")
+	}
+	s.Folder = "/shared"
 	local.transferPassword = "unused-before-undo"
 	expect("Review undo", "restore", "undo-1")
 	s.Review = true
@@ -92,6 +118,14 @@ func TestSettingsTransferPanel(t *testing.T) {
 	s.RetryStop, s.Enabled = false, true
 	local.transferPassword = "unrelated-file-password"
 	expect("Turn off sync", "stop", "")
+	local.transferPassword = "unrelated-file-password"
+	expect("Review sync", "sync", "")
+	if host.calls[0].Password != "" || local.transferPassword != "" {
+		t.Fatal("an active sync must use its saved credential")
+	}
+	if has(tt, "Set up automatic sync") {
+		t.Fatal("sync is already set up")
+	}
 	local.transferPassword = "clear-on-close"
 	expect("Close", "close", "")
 	if local.transferPassword != "" {

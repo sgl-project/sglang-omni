@@ -212,8 +212,8 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `overlay.position` | string | `top` | `bottom`, `top` (else `bottom`) | Position |
-| `overlay.margin` | number | `152` | 0–400 points (clamped) | Distance from the edge. A document from before `panel` with the old default, `bottom` and `96`, loads as `top` and `152` |
+| `overlay.position` | string | `bottom` | `bottom`, `top` (else `bottom`) | Position |
+| `overlay.margin` | number | `96` | 0–400 points (clamped) | Distance from the edge. A document with the default of a while, `top` and `152`, loads as `bottom` and `96` |
 | `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Ask are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
 | `panel.last` | string | absent | the screen dragged on last; a screen without a place of its own takes this one’s | As above |
 | `overlay.opacity` | number | `0.8` | 0.5–1 (clamped) | Opacity |

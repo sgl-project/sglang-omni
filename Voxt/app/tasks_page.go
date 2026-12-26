@@ -159,7 +159,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 	row.Children(func() {
 		ui.Row(c.Key("head")).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Gap(px(t, 4)).Grow(1).MinWidth(0).Children(func() { taskCardHead(c, task) })
-			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.Platform("Show the folder in Finder", "Show the folder in File Explorer")).Clicked() {
 				actions.showTaskFolder(task.ID)
 			}
 			if len(task.Asks) == 0 && !state.Sending && iconButton(c.Key("fold"), icons.AltArrowUp, i18n.T("Show less")).Clicked() {
@@ -209,7 +209,7 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 		if row.Clicked() {
 			actions.panelShowTask(task.ID)
 		}
-		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.Platform("Show the folder in Finder", "Show the folder in File Explorer")).Clicked() {
 			actions.showTaskFolder(task.ID)
 		}
 		if fix := task.Problem; fix != nil && fix.Action != "" && fix.Button != "" && !task.HasDraft {
