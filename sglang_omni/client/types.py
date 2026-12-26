@@ -67,9 +67,18 @@ class Message:
 
     role: str
     content: object
+    tool_calls: list[dict[str, object]] | None = None
+    tool_call_id: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {"role": self.role, "content": self.content}
+        data = {"role": self.role, "content": self.content}
+        if self.tool_calls is not None:
+            data["tool_calls"] = self.tool_calls
+        elif self.tool_call_id is not None:
+            data["tool_call_id"] = self.tool_call_id
+        else:
+            pass
+        return data
 
 
 @dataclass
@@ -237,6 +246,8 @@ class GenerateChunk:
     n_best: list[TranscriptHypothesis] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    tool_calls: list[dict[str, object]] | None = None
+    reasoning_content: str | None = None
 
     @property
     def reported_finish_reason(self) -> str:
@@ -395,6 +406,8 @@ class CompletionResult:
     n_best: list[TranscriptHypothesis] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    tool_calls: list[dict[str, object]] | None = None
+    reasoning_content: str | None = None
 
 
 @dataclass
@@ -409,6 +422,8 @@ class CompletionStreamChunk:
     usage: UsageInfo | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     stage_name: str | None = None
+    tool_calls: list[dict[str, object]] | None = None
+    reasoning_content: str | None = None
 
 
 @dataclass

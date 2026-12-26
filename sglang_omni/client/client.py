@@ -258,9 +258,13 @@ class Client:
         language: str | None = None
         streamed_segments: list[UMMSegment] | None = None
         image_base64: str | None = None
+        tool_calls = None
+        reasoning_content = None
 
         async for chunk in self.generate(request, request_id=request_id):
             last_chunk = chunk
+            tool_calls = chunk.tool_calls or tool_calls
+            reasoning_content = chunk.reasoning_content or reasoning_content
             if chunk.text:
                 text_parts.append(chunk.text)
             else:
@@ -357,9 +361,11 @@ class Client:
         result = CompletionResult(
             request_id=request_id,
             text=full_text,
+            tool_calls=tool_calls,
+            reasoning_content=reasoning_content,
             audio=audio,
             media=last_chunk.media,
-            finish_reason=finish_reason or "stop",
+            finish_reason="tool_calls" if tool_calls else finish_reason or "stop",
             usage=last_chunk.usage,
             output_token_logprobs=(
                 logprobs_parts if saw_output_token_logprobs else None
@@ -453,6 +459,8 @@ class Client:
 
                 stream_chunk = CompletionStreamChunk(
                     request_id=request_id,
+                    tool_calls=chunk.tool_calls,
+                    reasoning_content=chunk.reasoning_content,
                     text=text,
                     modality=chunk.modality,
                     audio_b64=audio_b64,
@@ -747,6 +755,11 @@ class Client:
                 pass
             dtype = np.dtype(data.get("audio_waveform_dtype", "float32"))
             arr = np.frombuffer(raw, dtype=dtype)
+            if not arr.size:
+                # Silent tool turns must not acquire a WAV header.
+                return
+            else:
+                pass
             shape = data.get("audio_waveform_shape")
             if shape:
                 arr = arr.reshape(shape)
@@ -875,6 +888,8 @@ class Client:
             else:
                 pass
             text = result.get("text")
+            chunk.tool_calls = result.get("tool_calls")
+            chunk.reasoning_content = result.get("reasoning_content")
             if isinstance(text, str):
                 chunk.text = text
             else:
