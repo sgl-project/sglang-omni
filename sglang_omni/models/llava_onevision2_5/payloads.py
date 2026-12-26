@@ -18,12 +18,16 @@ from sglang_omni.models.llava_onevision2_5.constants import (
 from sglang_omni.models.llava_onevision2_5.rope_positions import RopePositions
 from sglang_omni.models.llava_onevision2_5.visual_inputs import FrameGrid, VisualInput
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.proto.session import TimedChunk
 from sglang_omni.utils.json import JsonValue
 
 # note (Yanchuan): a stage input for the stage transport, which carries plain containers and tensors.
 StageInputFields = dict[
     str,
-    dict[str, int | torch.Tensor]
+    int
+    | str
+    | None
+    | dict[str, int | torch.Tensor]
     | list[JsonValue]
     | list[torch.Tensor]
     | list[dict[str, str | torch.Tensor | list[float] | list[dict[str, int]]]],
@@ -31,13 +35,9 @@ StageInputFields = dict[
 
 
 @dataclass(kw_only=True)
-class PreparedRequest:
-    """A chat request ready for the language model, but for the embeddings of its frames, which go to the span_starts of input_ids. The vision stage puts one CPU tensor per frame in embeddings."""
+class VisualStageInput:
+    """Visuals on their way to the language model; the vision stage puts one CPU tensor per frame in embeddings."""
 
-    input_ids: list[int]
-    positions: RopePositions
-    span_starts: list[int]
-    sampling_params: SamplingParams
     visuals: list[VisualInput]
     embeddings: list[torch.Tensor]
 
@@ -60,6 +60,29 @@ class PreparedRequest:
     @classmethod
     def from_dict(cls, fields: StageInputFields) -> Self:
         return msgspec.convert(fields, type=cls)
+
+
+@dataclass(kw_only=True)
+class PreparedRequest(VisualStageInput):
+    """A chat request ready for the language model, but for the embeddings of its frames, which go to the span_starts of input_ids."""
+
+    input_ids: list[int]
+    positions: RopePositions
+    span_starts: list[int]
+    sampling_params: SamplingParams
+
+
+@dataclass(kw_only=True)
+class LiveStep(VisualStageInput):
+    """One append of a session: its frames, its question if it has one, and the time of both."""
+
+    milliseconds: int
+    question: str | None
+
+
+def is_end_of_input(chunk: TimedChunk) -> bool:
+    """Whether an append is the empty one that ends the input, which runs no step."""
+    return chunk.eos and chunk.duration_ms == 0 and chunk.payload == b""
 
 
 class GeneratedAnswer(TypedDict):

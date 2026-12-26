@@ -14,7 +14,10 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.llava_onevision2_5.constants import INVALID_REQUEST_PREFIX
 from sglang_omni.models.llava_onevision2_5.hf_config import STOP_TOKEN_IDS
-from sglang_omni.models.llava_onevision2_5.rope_positions import RopePositions
+from sglang_omni.models.llava_onevision2_5.rope_positions import (
+    RopePositions,
+    visual_span_starts,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
@@ -23,7 +26,9 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 
 @dataclass(kw_only=True)
 class LlavaOnevision25RequestData(SGLangARRequestData):
-    """The embeddings of the frames are in session_embedding_spans, which a prefill reads for every request."""
+    """allowed_token_ids limits what every step of the request can sample; empty means no limit."""
+
+    allowed_token_ids: tuple[int, ...] = ()
 
 
 class LlavaOnevision25Request(Req):
@@ -36,10 +41,13 @@ class LlavaOnevision25Request(Req):
         *,
         defer_cow_slot: bool = False,
     ) -> None:
-        prompt_length = len(self.origin_input_ids)
-        self.multimodal_inputs.mrope_positions = self.multimodal_inputs.mrope_positions[
-            :, :prompt_length
-        ]
+        if self.multimodal_inputs is None:
+            pass
+        else:
+            prompt_length = len(self.origin_input_ids)
+            self.multimodal_inputs.mrope_positions = (
+                self.multimodal_inputs.mrope_positions[:, :prompt_length]
+            )
         super().init_next_round_input(
             tree_cache, cow_mamba, defer_cow_slot=defer_cow_slot
         )
@@ -65,6 +73,15 @@ def place_embeddings(
         )
         for span_start, frame_embeddings in zip(span_starts, embeddings, strict=True)
     ]
+
+
+def visual_embedding_spans(
+    input_ids: list[int], embeddings: list[torch.Tensor]
+) -> list[EmbeddingSpan]:
+    """Put each frame's embeddings on its run of image pads, in prompt order."""
+    return place_embeddings(
+        visual_span_starts(input_ids, list(map(len, embeddings))), embeddings
+    )
 
 
 def build_sampling_params(
@@ -107,13 +124,13 @@ def assemble_request(
     *,
     request_id: str,
     input_ids: list[int],
-    positions: RopePositions,
+    positions: RopePositions | None,
     embedding_spans: list[EmbeddingSpan],
     sampling_params: SamplingParams,
     vocab_size: int,
     tokenizer: PreTrainedTokenizerBase,
 ) -> LlavaOnevision25RequestData:
-    """A request over input_ids from finished parts."""
+    """A request over input_ids from finished parts. A step of a session has no positions yet, because they cover the history that the session puts ahead of its ids."""
     request = LlavaOnevision25Request(
         rid=request_id,
         origin_input_text="",
@@ -122,11 +139,47 @@ def assemble_request(
         vocab_size=vocab_size,
     )
     request.tokenizer = tokenizer
-    set_rope_positions(request, positions)
+    if positions is None:
+        pass
+    else:
+        set_rope_positions(request, positions)
     return LlavaOnevision25RequestData(
         req=request,
         input_ids=torch.tensor(input_ids, dtype=torch.int64),
         max_new_tokens=sampling_params.max_new_tokens,
         enforce_request_limits=True,
+        # note (Yanchuan): a prefill reads the spans here for every request; the session bridge fills the field for a session step.
         session_embedding_spans=embedding_spans,
+    )
+
+
+def build_generation_request(
+    *,
+    request_id: str,
+    input_ids: list[int],
+    positions: RopePositions | None,
+    embedding_spans: list[EmbeddingSpan],
+    max_new_tokens: int,
+    temperature: float,
+    top_p: float,
+    top_k: int,
+    vocab_size: int,
+    tokenizer: PreTrainedTokenizerBase,
+) -> LlavaOnevision25RequestData:
+    """A request over input_ids with its own sampling values; temperature 0 is greedy."""
+    return assemble_request(
+        request_id=request_id,
+        input_ids=input_ids,
+        positions=positions,
+        embedding_spans=embedding_spans,
+        sampling_params=build_sampling_params(
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            vocab_size=vocab_size,
+            tokenizer=tokenizer,
+        ),
+        vocab_size=vocab_size,
+        tokenizer=tokenizer,
     )
