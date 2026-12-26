@@ -16,7 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// TestLabTriesInstructionsInPlace: Lab sends the user's own text through
+// TestLabTriesInstructionsInPlace: Settings sends the user's own text through
 // the saved instructions, and shows the answer on the same page.
 func TestLabTriesInstructionsInPlace(t *testing.T) {
 	srv, requests := mockOpenAI(t, "Hello there.")
@@ -28,7 +28,7 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 		s.Features.Transcribe.Prompt = "MY-SAVED-RULES"
 	})
 	a.readUnreadKeys()
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	a.labTestFor("transcribe").input = "um hello there"
 	frames(tt)
@@ -38,11 +38,39 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "MY-SAVED-RULES") || !strings.Contains(got[0], "um hello there") {
 		t.Fatalf("requests %q", got)
 	}
-	if a.router.Path() != "/lab-transcribe" || !has(tt, "Hello there.") {
-		t.Fatalf("at %q: %q", a.router.Path(), tt.Texts())
+	if a.shownPath() != "/settings/transcribe" || !hasExact(tt, "Hello there.") {
+		t.Fatalf("at %q: %q", a.shownPath(), tt.Texts())
 	}
 	if a.labTestFor("translate").input == "um hello there" {
 		t.Error("another feature's test kept this one's text")
+	}
+}
+
+// TestLabTestShowsWhatIsInserted: the test's answer is tidied as a session's
+// is, for each feature.
+func TestLabTestShowsWhatIsInserted(t *testing.T) {
+	for feature, answer := range map[string]string{
+		"transcribe": "I removed the filler.\n<output>\nHello there.\n</output>",
+		"translate":  "“Hello there.”",
+		"rewrite":    "<selected_text>\nHello there.\n</selected_text>",
+	} {
+		srv, _ := mockOpenAI(t, answer)
+		useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
+		a, _, tt := newTestApp(t)
+		a.updateSettings(func(s *settings.Settings) {
+			s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
+			s.Features.Transcribe.Prompt = "MY-RULES"
+		})
+		a.readUnreadKeys()
+		a.runLabTest(feature)
+		frames(tt)
+		res := a.labTestFor(feature).res
+		if res == nil {
+			t.Fatalf("%s: no answer", feature)
+		}
+		if res.answer != "Hello there." {
+			t.Errorf("%s: %q, error %q", feature, res.answer, res.err)
+		}
 	}
 }
 
@@ -59,7 +87,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 	a.setRules(appctx.Rules{Groups: []appctx.Group{group}})
 	a.updateSettings(func(s *settings.Settings) { s.AppEnhancement.Enabled = true })
 	u := a.labTestFor("transcribe")
-	if model := a.labTestModel("transcribe"); !slices.Equal(model.Apps, []string{"Any other app", "Chat"}) || len(model.Layers) != 6 {
+	if model := a.labTestModel("transcribe"); !slices.Equal(model.Apps, []string{"Any other app", "Chat"}) || len(model.Layers) != 5 {
 		t.Fatalf("apps %q, layers %+v", model.Apps, model.Layers)
 	}
 	u.preset = "Chat"
@@ -71,7 +99,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 		}
 		return out.System
 	}
-	marks := map[string]string{layerRules: "MY-RULES", layerNotes: "MY-NOTES", layerApp: "MY-APP-RULE", layerWords: "MY-WORD",
+	marks := map[string]string{layerRules: "MY-RULES", layerApp: "MY-APP-RULE", layerWords: "MY-WORD",
 		layerCleanup: strings.SplitN(compose.CleanupRules(compose.Input{MainLanguage: "en"}), "\n", 2)[0]}
 	all := sent()
 	for id, mark := range marks {
@@ -79,7 +107,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 			t.Errorf("%s is not sent: %q", id, all)
 		}
 		u.skipped = map[string]bool{id: true}
-		if got := sent(); strings.Contains(got, mark) {
+		if got := sent(); strings.Contains(got, mark) || id == layerWords && strings.Contains(got, "MY-NOTES") {
 			t.Errorf("%s is sent with its eye off", id)
 		}
 	}
@@ -113,30 +141,6 @@ func TestLabMeetingRules(t *testing.T) {
 	}
 }
 
-// TestLabKeepsTheStep: the step chosen is there again after a visit to Settings.
-func TestLabKeepsTheStep(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab-transcribe")
-	frames(tt)
-	if err := tt.ClickControl("Hear: Not set up"); err != nil {
-		t.Fatalf("%v: %q", err, tt.AccessLabels())
-	}
-	frames(tt)
-	if !has(tt, "Say a word to stop") && !has(tt, "Use your dictionary as hints") {
-		t.Fatalf("no Hear step: %q", tt.Texts())
-	}
-	click(t, tt, "Open Settings › Transcribe")
-	if a.shownPath() != "/settings/transcribe" {
-		t.Fatalf("at %q", a.shownPath())
-	}
-	clickControl(t, tt, "Back to Transcribe")
-	frames(tt)
-	if a.shownPath() != "/lab-transcribe" || !has(tt, "Use your dictionary as hints") {
-		t.Errorf("back at %q: %q", a.shownPath(), tt.Texts())
-	}
-}
-
 // TestLabTestResult: the answer comes with its model, time and tokens, and
 // goes when anything it was made of changes.
 func TestLabTestResult(t *testing.T) {
@@ -148,7 +152,7 @@ func TestLabTestResult(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Providers.LLM = []settings.Provider{{ID: "ollama", Endpoint: "http://127.0.0.1:1/v1", Model: "qwen3"}}
 	})
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	u := a.labTestFor("transcribe")
 	for name, change := range map[string]func(){
@@ -187,7 +191,7 @@ func TestLabInstructionsList(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = "NOTES IN FULL" })
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	if has(tt, "NOTES IN FULL") || !has(tt, "Sent to the AI in this order, every time. Open one to read or change it.") {
 		t.Fatalf("at first: %q", tt.Texts())
@@ -196,41 +200,13 @@ func TestLabInstructionsList(t *testing.T) {
 	if !has(tt, "NOTES IN FULL") || !has(tt, "Hide the full text") {
 		t.Fatalf("full text: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Include Personal dictionary when testing")
-	if a.lab.ui.sheet.open || !a.labTestFor("transcribe").skipped[layerNotes] {
+	clickControl(t, tt, "Include Rules for Transcribe when testing")
+	if a.lab.ui.sheet.open || !a.labTestFor("transcribe").skipped[layerRules] {
 		t.Error("the eye opened the row, or did nothing")
 	}
-	clickControl(t, tt, "Personal dictionary")
-	if !a.lab.ui.sheet.open || a.lab.ui.sheet.id != labNotes || !has(tt, "Sent after the rules of Transcribe, Translate, Ask and meetings") {
+	clickControl(t, tt, "Rules for Transcribe")
+	if !a.lab.ui.sheet.open || a.lab.ui.sheet.id != labRulesPrefix+"transcribe" {
 		t.Errorf("the row opened %+v", a.lab.ui.sheet)
-	}
-}
-
-// TestCustomisedInLab: Settings lists what Lab changed, goes to it, and back.
-func TestCustomisedInLab(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 1600)
-	a.navigate("/settings/transcribe")
-	frames(tt)
-	if has(tt, "Customised") {
-		t.Fatal("customised at first")
-	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Transcribe.Prompt = a.promptBuiltin("transcribe") + "\nWrite 3 pm, not three pm."
-	})
-	frames(tt)
-	click(t, tt, "Customised")
-	click(t, tt, "Rules for Transcribe: added “Write 3 pm, not three pm.”")
-	if a.shownPath() != "/lab-transcribe" || a.lab.ui.step["transcribe"] != stepPolish {
-		t.Fatalf("at %q, step %v", a.shownPath(), a.lab.ui.step)
-	}
-	clickControl(t, tt, "Back to Settings")
-	if a.shownPath() != "/settings/transcribe" {
-		t.Errorf("back at %q", a.shownPath())
-	}
-	a.navigate("/lab-transcribe")
-	if title, _ := a.headerBack(); title != "" {
-		t.Errorf("a way back to %q from the sidebar", title)
 	}
 }
 

@@ -353,9 +353,9 @@ func TestTasksShowsByDefault(t *testing.T) {
 		}
 	}
 	check(true)
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
-	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != labExperimentsPath {
+	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != "/settings/experiments" {
 		t.Fatalf("Experiments: %q", tt.Texts())
 	}
 	a.navigate("/home")
@@ -434,7 +434,7 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
 	a.fixTask("", taskFixKey)
-	if !has(tt, "DeepSeek in AI and speech shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
+	if !has(tt, "DeepSeek in Models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
 		t.Fatal("missing shared key warning or offered key deletion")
 	}
 	a.provDlg.key = "replacement"

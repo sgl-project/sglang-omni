@@ -14,10 +14,9 @@ import (
 type navPageViewState struct {
 	Path     string `json:"path"`
 	Title    string `json:"title"`
-	Keys     string `json:"keys,omitempty"`    // its shortcut for the tooltip, "⌘1"
-	Badge    string `json:"badge,omitempty"`   // a count or state after the title
-	Changed  bool   `json:"changed,omitempty"` // Lab holds something changed from the defaults: a dot
-	Selected bool   `json:"selected"`          // the router shows it (the rail's rule)
+	Keys     string `json:"keys,omitempty"`  // its shortcut for the tooltip, "⌘1"
+	Badge    string `json:"badge,omitempty"` // a count or state after the title
+	Selected bool   `json:"selected"`        // the router shows it (the rail's rule)
 }
 
 // navGroupViewState is one section of the sidebar; the first has no
@@ -28,7 +27,7 @@ type navGroupViewState struct {
 	Pages []navPageViewState `json:"pages"`
 }
 
-// navShortcutViewState is one of the ⌘1–⌘6 pages: hidden ones keep
+// navShortcutViewState is one of the ⌘1–⌘5 pages: hidden ones keep
 // their numbers (hiding Notes leaves ⌘4 on Meetings).
 type navShortcutViewState struct {
 	Path string `json:"path"`
@@ -38,7 +37,6 @@ type navShortcutViewState struct {
 // navViewState is the sidebar's display data.
 type navViewState struct {
 	Footer           []navPageViewState     `json:"footer,omitempty"`
-	Lab              bool                   `json:"lab,omitempty"`
 	Groups           []navGroupViewState    `json:"groups"`
 	Current          string                 `json:"current"` // the router's section ("/home")
 	ShortcutPages    []navShortcutViewState `json:"shortcut_pages,omitempty"`
@@ -60,7 +58,6 @@ type navViewState struct {
 type navViewStateInput struct {
 	Appearance   settings.Appearance
 	Features     settings.Features
-	LabChanged   bool
 	Current      string // the router's section ("/home")
 	SettingsOpen bool
 	Notices      int
@@ -87,32 +84,10 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 		state.NoticesLabel = translator.N(input.Notices, "%d notification", "%d notifications", input.Notices)
 	}
 	for i, path := range shortcutPages {
-		if input.Features.IsHidden(path[1:]) || path == "/lab" && input.Appearance.HideLab {
+		if input.Features.IsHidden(path[1:]) {
 			continue
 		}
 		state.ShortcutPages = append(state.ShortcutPages, navShortcutViewState{Path: path, Num: i + 1})
-	}
-	state.Lab = inLab(input.Current) && !input.SettingsOpen // Settings opens over the main window
-	if state.Lab {
-		state.Footer = append(state.Footer, navPageViewState{Path: "/home", Title: translator.T("Back to %s", pageTitleFor(translator, "/home"))})
-		overview := navPageViewState{Path: "/lab", Title: translator.T("How it works"), Selected: input.Current == "/lab"}
-		state.Groups = append(state.Groups, navGroupViewState{Pages: []navPageViewState{overview}})
-		page := func(path string) navPageViewState {
-			return navPageViewState{Path: path, Title: pageTitleFor(translator, path), Selected: input.Current == path}
-		}
-		features := navGroupViewState{ID: "Features", Title: translator.T("Features")}
-		for _, p := range labFeaturePages {
-			if !input.Features.IsHidden(p.path[len("/lab-"):]) {
-				features.Pages = append(features.Pages, page(p.path))
-			}
-		}
-		state.Groups = append(state.Groups, features,
-			navGroupViewState{ID: "Across", Title: translator.T("Across features"), Pages: []navPageViewState{page("/app-enhancement")}},
-			navGroupViewState{ID: "Early", Title: translator.X("Lab section", "Early"), Pages: []navPageViewState{page(labExperimentsPath)}})
-		return state
-	}
-	if !input.Appearance.HideLab {
-		state.Footer = append(state.Footer, navPageViewState{Path: "/lab", Title: translator.T("Lab"), Keys: pageKeys("/lab"), Changed: input.LabChanged})
 	}
 	state.Footer = append(state.Footer, state.Settings)
 	for _, g := range navGroups {

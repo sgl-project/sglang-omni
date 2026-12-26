@@ -295,8 +295,8 @@ func TestTryPlace(t *testing.T) {
 		{"/home", *selfFront(), store.KindTranscribe, placeNone},
 		{"/home", *selfFront(), store.KindRewrite, placeNone},
 		{"/home", other, store.KindTranscribe, placeNone},
-		{"/lab-translate", *selfFront(), store.KindTranslate, placeNone},
-		{"/lab-translate", *selfFront(), store.KindTranscribe, placeNone},
+		{"/settings/translate", *selfFront(), store.KindTranslate, placeNone},
+		{"/settings/translate", *selfFront(), store.KindTranscribe, placeNone},
 		{"/dictionary", *selfFront(), store.KindTranscribe, placeNone},
 	}
 	for _, tc := range cases {
@@ -356,7 +356,7 @@ func TestHomeShortcutStartsNormalSession(t *testing.T) {
 // the window has the focus starts a session, with the overlay, that types
 // into the field as in another app, and one with no field focused shows as well.
 func TestShortcutInOwnField(t *testing.T) {
-	a, tt := pageTester(t, "/lab-transcribe")
+	a, tt := pageTester(t, "/settings/transcribe")
 	readyModels(a)
 	drain := queuePosts(a)
 	openInstructions(t, a, tt)
@@ -373,12 +373,12 @@ func TestShortcutInOwnField(t *testing.T) {
 	drain()
 	frames(tt)
 	// Nothing focused: still a session with the overlay, as the page shows no try.
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: selfFront()})
 	drain()
 	frames(tt)
 	if a.sess.ID == "" || a.sess.Try || !a.ov.shown {
-		t.Errorf("on Lab's page: %+v, overlay %v", a.sess, a.ov.shown)
+		t.Errorf("on the feature's section: %+v, overlay %v", a.sess, a.ov.shown)
 	}
 }
 

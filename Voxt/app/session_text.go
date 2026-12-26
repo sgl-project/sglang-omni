@@ -129,9 +129,9 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionLanguage:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:

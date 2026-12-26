@@ -17,15 +17,11 @@ func TestPageEntries(t *testing.T) {
 		entries []string
 	}{
 		{"/dictionary", []string{"Words", "Personal dictionary"}},
-		{"/lab", []string{"Dictionary", "Personal dictionary", "About the speech"}},
-		{"/settings/transcribe", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
-		{"/settings/translate", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
-		{"/settings/rewrite", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
-		{"/settings/meetings", []string{"Speech model", "AI service"}},
-		{"/lab-transcribe", []string{"Rules for Transcribe", "Dictionary", "Personal dictionary"}},
-		{"/lab-translate", []string{"Rules for Translate", "Dictionary", "Personal dictionary"}},
-		{"/lab-rewrite", []string{"Rules for Ask", "Dictionary", "Personal dictionary"}},
-		{"/lab-meetings", []string{"Correction rules", "Dictionary", "Personal dictionary"}},
+		{"/settings/how-it-works", []string{"Dictionary", "Personal dictionary", "About the speech"}},
+		{"/settings/transcribe", []string{"Speech model", "AI service", "Rules for Transcribe", "Dictionary", "Test"}},
+		{"/settings/translate", []string{"Speech model", "AI service", "Rules for Translate", "Dictionary", "Test"}},
+		{"/settings/rewrite", []string{"Speech model", "AI service", "Rules for Ask", "Dictionary", "Test"}},
+		{"/settings/meetings", []string{"Speech model", "AI service", "Correction rules", "Dictionary", "Test"}},
 	}
 	for _, filled := range []bool{false, true} {
 		a, _, tt := newTestApp(t)
@@ -37,9 +33,6 @@ func TestPageEntries(t *testing.T) {
 			a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = "Write Roth, not Ross." })
 		}
 		for _, page := range pages {
-			if len(page.path) > 5 && page.path[:5] == "/lab-" {
-				a.lab.ui.goTo(page.path[5:], stepPolish)
-			}
 			a.navigate(page.path)
 			frames(tt)
 			for _, entry := range page.entries {
@@ -70,7 +63,7 @@ func TestDictionaryViews(t *testing.T) {
 	}
 }
 
-// TestDictionaryInUse: a Dictionary row in Lab is on while either dictionary
+// TestDictionaryInUse: a Dictionary row in Settings is on while either dictionary
 // is, and says which.
 func TestDictionaryInUse(t *testing.T) {
 	translator := i18n.CurrentTranslator()
@@ -90,7 +83,7 @@ func TestDictionaryInUse(t *testing.T) {
 		prefs := settings.Defaults()
 		prefs.Dictionary.Enabled, prefs.Dictionary.Glossary, prefs.Dictionary.ASRHints, prefs.Dictionary.Notes = test.enabled, test.gloss, test.gloss, test.notes
 		if got := buildLabViewState(translator, labViewStateInput{Settings: prefs, Words: test.words}).Words; got != test.want {
-			t.Errorf("%s: Lab says %q, want %q", test.name, got, test.want)
+			t.Errorf("%s: the row says %q, want %q", test.name, got, test.want)
 		}
 		terms := make([]store.Term, test.words)
 		for i := range terms {
@@ -105,5 +98,46 @@ func TestDictionaryInUse(t *testing.T) {
 				t.Errorf("%s: the layer says %q, want %q", test.name, layer.Value, want)
 			}
 		}
+	}
+}
+
+// TestLabOpensPersonalDictionary: the rows in Settings open the Dictionary page on the
+// personal dictionary, whose box is large and has a search, and edit it nowhere else.
+func TestLabOpensPersonalDictionary(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600)
+	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = longNotes(60) })
+	open := func(path, row string) {
+		t.Helper()
+		a.dictUI.tab = dictTermsTab
+		a.navigate(path)
+		frames(tt)
+		click(t, tt, row)
+		frames(tt)
+	}
+	open("/settings/how-it-works", "Added after Voxt’s rules, everywhere")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictNotesTab || a.lab.ui.sheet.open {
+		t.Fatalf("How it works opens %s, tab %d, sheet %t", a.shownPath(), a.dictUI.tab, a.lab.ui.sheet.open)
+	}
+	tt.SetSize(windowWidth, windowHeight)
+	frames(tt)
+	if box, ok := tt.Find("Personal dictionary in Markdown"); !ok || box.W < 700 || box.H < 450 {
+		t.Errorf("the box is %+v", box)
+	}
+	a.dictUI.notesQuery = "ROW"
+	if frames(tt); !has(tt, "60 matches") {
+		t.Errorf("the search finds %q", tt.Texts())
+	}
+	tt.SetSize(windowWidth, 1600)
+	open("/settings/transcribe", "Personal dictionary")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictNotesTab {
+		t.Errorf("the layer opens %s, tab %d", a.shownPath(), a.dictUI.tab)
+	}
+	seedTerms(t, a)
+	a.loadDict()
+	a.loadGlossaryTerms()
+	open("/settings/transcribe", "4 words and personal dictionary")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictTermsTab {
+		t.Error("with words in use too, the layer leaves the page as it was")
 	}
 }

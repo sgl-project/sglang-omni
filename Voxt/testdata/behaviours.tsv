@@ -7,7 +7,7 @@ Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
-Lab lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
+How it works lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
@@ -16,7 +16,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
-Lab lists the settings changed in the settings file, and puts one back	L	TestLabPutsBackAFileSetting	none
+How it works lists the settings changed in the settings file, and puts one back	L	TestLabPutsBackAFileSetting	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPartsTogetherTuned	none
@@ -181,7 +181,7 @@ Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none
-Feature settings navigation	L	TestSettingsAndLabLinks	none
+Feature settings navigation	L	TestSettingsHoldLab	none
 Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
@@ -277,7 +277,7 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
-Lab: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
+Settings: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
 App rules: duplicate a rule	L	TestDuplicateAppRule	none
 Problem report preview without the home folder	L	TestReportPreviewHidesHome	GitHub itself
 Meeting list: number of speakers	L	TestMeetingSpeakerCounts	none

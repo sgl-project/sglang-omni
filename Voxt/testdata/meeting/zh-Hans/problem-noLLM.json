@@ -72,7 +72,7 @@
           "text": "还没设置语言模型",
           "more": "",
           "action": "language",
-          "action_label": "打开 AI 与语音"
+          "action_label": "打开模型"
         },
         "failure_text": "",
         "show_result": false,

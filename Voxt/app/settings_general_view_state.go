@@ -29,7 +29,6 @@ type settingsGeneralViewState struct {
 	Dock               bool                        `json:"dock"`
 	CloseToTray        bool                        `json:"close_to_tray"`
 	OpenAtLogin        bool                        `json:"open_at_login"`
-	Tasks              *settingsTasksViewState     `json:"tasks,omitempty"` // while Tasks is on
 }
 
 // settingsChineseViewState is the script the main language's tag names,

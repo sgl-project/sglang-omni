@@ -313,7 +313,7 @@ func meetingTranscriptCard(c *ui.Context, state *meetingDetailViewState, query s
 		if state.SpeakerHelp {
 			ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Padding(0, px(t, 18), px(t, sp2)).Shrink(0).Children(func() {
 				caption(c, i18n.T("Download MOSS-Transcribe-Diarize to tell the other speakers apart after a meeting")).Grow(1).MinWidth(0)
-				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open AI and speech")).Shrink(0).Clicked() {
+				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open Models")).Shrink(0).Clicked() {
 					actions.openMeetingSpeechModels()
 				}
 			})

@@ -105,10 +105,10 @@ type Input struct {
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
 	// KeepVariables leaves {{TARGET_LANGUAGE}} and the user's languages as
-	// written, for the built-in rules Lab lets the user edit.
+	// written, for the built-in rules Settings lets the user edit.
 	KeepVariables bool
 	// NoRules leaves the feature's own rules out, the user's and the
-	// built-in ones: Lab's test without them.
+	// built-in ones: the test without them.
 	NoRules bool
 	// Scene is the matched app enhancement group; nil for none.
 	Scene *Scene
@@ -357,9 +357,6 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
 	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
@@ -374,6 +371,9 @@ func Build(in Input) (Output, error) {
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	switch {
 	case in.Task == Rewrite && in.Answer:

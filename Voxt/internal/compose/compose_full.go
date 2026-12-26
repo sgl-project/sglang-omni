@@ -37,9 +37,6 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
 	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
@@ -52,6 +49,9 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	if in.Task == Transcribe && in.Cleanup {
 		// note (luojiaxuan): a prompt edited from the built-in one already

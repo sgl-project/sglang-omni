@@ -336,13 +336,13 @@ func TestTasksPageBackup(t *testing.T) {
 	}
 }
 
-// TestTasksPageAsksFirst: the page's line leads to Lab → Tasks, whose
+// TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, whose
 // switch is on: the next task asks before it changes other files, and its
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Change…")
-	if a.shownPath() != labTasksPath || !a.prefs.Features.TaskAsk || !has(tt, "Ask before changing other files") {
+	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "Ask before changing other files") {
 		t.Fatalf("Change… shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	a.navigate(tasksPath)

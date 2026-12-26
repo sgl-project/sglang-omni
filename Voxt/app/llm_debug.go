@@ -29,7 +29,7 @@ func llmDebugView(c *ui.Context, state *llmDebugViewState, actions llmDebugActio
 			caption(c, i18n.T("Try a prompt on your own text. Nothing is saved until you click Use this prompt."))
 			if !state.Ready {
 				caption(c, i18n.T("Set up a language model first."))
-				if ui.Button(c.Key("llmdbg-setup"), i18n.T("Open AI and speech")).AlignSelf(ui.Start).Clicked() {
+				if ui.Button(c.Key("llmdbg-setup"), i18n.T("Open Models")).AlignSelf(ui.Start).Clicked() {
 					actions.openRemoteLanguageModels()
 				}
 				return
