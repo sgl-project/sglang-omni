@@ -166,11 +166,20 @@ def is_close_request(payload: StagePayload) -> bool:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PrefixReplacement:
+    """Replace the session's leading old_length tokens with new_token_ids and rebuild KV from position 0."""
+
+    old_length: int
+    new_token_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class ARSessionPreparation:
     reset_history: bool = False
     bypass_generation: bool = False
     # note (ruoyu): The native tokens to keep before the unit is appended, a prefix of the last unit's prompt that ends between units; the tokens past it leave the session's arrays, spans and KV.
     kept_token_count: int | None = None
+    prefix_replacement: PrefixReplacement | None = None
 
 
 class ARSessionAdapter:
@@ -187,6 +196,27 @@ class ARSessionAdapter:
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         """Handle a control event; an adapter without control semantics lets it pass."""
+
+    def validate_control(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        retained_history_length: int,
+        max_req_len: int,
+        max_req_input_len: int,
+        speculative_reserve_tokens: int,
+    ) -> str | None:
+        """Return an error reason to reject a control event without failing the session, or None to accept."""
+        del (
+            session_identity,
+            event,
+            retained_history_length,
+            max_req_len,
+            max_req_input_len,
+            speculative_reserve_tokens,
+        )
+        return None
 
     def prepare_unit(
         self,
@@ -267,6 +297,22 @@ class ARSessionAdapter:
     ) -> None:
         """Rebase model-owned frame history after the native session has been shortened."""
 
+    def can_fit_prefix_replacement(
+        self,
+        session_identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+    ) -> bool:
+        """Return whether a prefix replacement can fit within history_capacity after any allowed history cut."""
+        return rebuilt_history_length <= history_capacity
+
+    def on_prefix_replacement_committed(
+        self, session_identity: SessionIdentity, replacement: PrefixReplacement
+    ) -> None:
+        """Commit model-owned prompt offsets once a feasible prefix replacement is accepted."""
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
@@ -336,6 +382,8 @@ class BridgeSession:
     continuation_failure: str | None = None
     # note (Junnan Li): KV rebuilds need embeddings from every completed unit.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
+    # Candidate leading prefix replacement validated in prepare_unit and committed in create_session_request if feasible.
+    pending_prefix_replacement: PrefixReplacement | None = None
     # The session's read; an AR stage emits only inside appends, so the close answers it.
     output_read: StagePayload | None = None
     # note (bianyutong): The finished unit a draft unit follows, until the draft starts or the next input arrives first.
@@ -364,6 +412,35 @@ class ARSessionBridge:
     def drain(self) -> None:
         self.bridge_scheduler.synchronize_launched_decode()
         self.bridge_scheduler.resolve_pending_async()
+
+    def scheduler_max_req_input_len(self) -> int:
+        """Return the scheduler's max_req_input_len, falling back to max_req_len - 1."""
+        raw_max_req_input_len = getattr(
+            self.bridge_scheduler, "max_req_input_len", None
+        )
+        if isinstance(raw_max_req_input_len, int) and not isinstance(
+            raw_max_req_input_len, bool
+        ):
+            return raw_max_req_input_len
+        else:
+            return self.bridge_scheduler.max_req_len - 1
+
+    def max_input_tokens_for_request(self, max_new_tokens: int) -> int:
+        """Return the largest origin_input_ids length accepted by OmniScheduler for a request."""
+        max_input_tokens = max(
+            0,
+            self.scheduler_max_req_input_len() - self.speculative_reserve_tokens,
+        )
+        # validate_input_length rejects len(origin_input_ids) >= max_input_tokens.
+        max_prompt_tokens = max(0, max_input_tokens - 1)
+        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
+        max_decode_input_tokens = (
+            self.bridge_scheduler.max_req_len
+            + 1
+            - max_new_tokens
+            - self.speculative_reserve_tokens
+        )
+        return min(max_prompt_tokens, max_decode_input_tokens)
 
     def apply_operation(
         self, payload: StagePayload, operation: SessionOperation
@@ -422,6 +499,34 @@ class ARSessionBridge:
                 return []
         elif operation_kind == "control":
             assert operation.chunk is not None, "control operation carries no event"
+            has_control_validator = (
+                isinstance(self.adapter, ARSessionAdapter)
+                and type(self.adapter).validate_control
+                is not ARSessionAdapter.validate_control
+            )
+            if has_control_validator:
+                native_session = self.bridge_scheduler.session_controller.get(
+                    session_identity.id
+                )
+                rejection = self.adapter.validate_control(
+                    session_identity,
+                    operation.chunk,
+                    retained_history_length=(
+                        retained_history_length(native_session)
+                        if native_session is not None
+                        else 0
+                    ),
+                    max_req_len=self.bridge_scheduler.max_req_len,
+                    max_req_input_len=self.scheduler_max_req_input_len(),
+                    speculative_reserve_tokens=self.speculative_reserve_tokens,
+                )
+            else:
+                rejection = None
+            if rejection is not None:
+                payload.data = {"controlled": False, "error": rejection}
+                return [payload]
+            else:
+                pass
             if operation.should_preempt and session.unit is not None:
                 self.cancel(session.unit.request_id)
             else:
@@ -516,18 +621,27 @@ class ARSessionBridge:
         )
         if preparation.reset_history:
             session_id = unit.session_identity.id
-            self.sessions[session_id].embedding_spans.clear()
+            session = self.sessions[session_id]
+            session.embedding_spans.clear()
+            session.pending_prefix_replacement = None
             self.release_streaming_session(session_id)
             if not self.open_streaming_session(session_id):
                 raise RuntimeError("native session reset failed")
             else:
                 pass
-        elif preparation.kept_token_count is not None:
-            self.rewind_streaming_session(
-                unit.session_identity.id, preparation.kept_token_count
-            )
         else:
-            pass
+            if preparation.kept_token_count is not None:
+                self.rewind_streaming_session(
+                    unit.session_identity.id, preparation.kept_token_count
+                )
+            else:
+                pass
+            if preparation.prefix_replacement is not None:
+                self.stage_prefix_replacement(
+                    unit.session_identity.id, preparation.prefix_replacement
+                )
+            else:
+                pass
         return preparation.bypass_generation
 
     def open_streaming_session(self, session_id: str) -> bool:
@@ -587,6 +701,57 @@ class ARSessionBridge:
                 span for span in session.embedding_spans if span.end <= kept_token_count
             ]
 
+    def build_rebuilt_history(
+        self, session_id: str, replacement: PrefixReplacement
+    ) -> tuple[list[int], list[EmbeddingSpan]]:
+        """Validate replacement boundaries and build candidate rebuilt history ids and spans without mutating KV."""
+        native_session = self.bridge_scheduler.session_controller.get(session_id)
+        session = self.sessions[session_id]
+        if not native_session.turns:
+            raise ValueError("a session prefix replacement requires committed history")
+        else:
+            pass
+        [last_request] = native_session.turns.values()
+        committed_token_count = native_session.committed_origin_len
+        if committed_token_count is None or not (
+            0 <= replacement.old_length <= committed_token_count
+        ):
+            raise ValueError(
+                "a session prefix replacement must stay within committed tokens"
+            )
+        elif any(
+            span.start < replacement.old_length for span in session.embedding_spans
+        ):
+            raise ValueError(
+                "a session prefix replacement cannot cut across an embedding span"
+            )
+        else:
+            retained_ids = [
+                *last_request.origin_input_ids[:committed_token_count],
+                *last_request.output_ids[: last_request.sampling_params.max_new_tokens],
+            ]
+            delta = len(replacement.new_token_ids) - replacement.old_length
+            rebuilt_ids = [
+                *replacement.new_token_ids,
+                *retained_ids[replacement.old_length :],
+            ]
+            rebuilt_spans = [
+                EmbeddingSpan(
+                    start=span.start + delta,
+                    end=span.end + delta,
+                    input_embeds=span.input_embeds,
+                )
+                for span in session.embedding_spans
+            ]
+            return rebuilt_ids, rebuilt_spans
+
+    def stage_prefix_replacement(
+        self, session_id: str, replacement: PrefixReplacement
+    ) -> None:
+        """Validate a prefix replacement and stage it for feasibility checking before KV is released."""
+        self.build_rebuilt_history(session_id, replacement)
+        self.sessions[session_id].pending_prefix_replacement = replacement
+
     def create_session_request(
         self, payload: StagePayload, request_data: SGLangARRequestData
     ) -> None:
@@ -620,19 +785,49 @@ class ARSessionBridge:
                 request_data.prefill_input_embeds = None
         else:
             pass
-        native_session = self.bridge_scheduler.session_controller.get(
-            unit.session_identity.id
+        session_id = unit.session_identity.id
+        native_session = self.bridge_scheduler.session_controller.get(session_id)
+        session = self.sessions[session_id]
+        history_capacity = self.max_input_tokens_for_request(
+            int(adapter_request.sampling_params.max_new_tokens or 0)
+        ) - len(adapter_request.origin_input_ids)
+        pending_replacement = (
+            None
+            if unit.is_draft
+            else getattr(session, "pending_prefix_replacement", None)
         )
-        session = self.sessions[unit.session_identity.id]
-        history_length = retained_history_length(native_session)
-        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
-        history_capacity = (
-            self.bridge_scheduler.max_req_len
-            + 1
-            - len(adapter_request.origin_input_ids)
-            - int(adapter_request.sampling_params.max_new_tokens or 0)
-            - self.speculative_reserve_tokens
-        )
+        rebuilt_history_ids: list[int] | None = None
+        rebuilt_history_spans: list[EmbeddingSpan] = []
+        if pending_replacement is not None:
+            session.pending_prefix_replacement = None
+            candidate_ids, candidate_spans = self.build_rebuilt_history(
+                session_id, pending_replacement
+            )
+            if self.adapter.can_fit_prefix_replacement(
+                unit.session_identity,
+                request_data,
+                pending_replacement,
+                len(candidate_ids),
+                history_capacity,
+            ):
+                self.adapter.on_prefix_replacement_committed(
+                    unit.session_identity, pending_replacement
+                )
+                rebuilt_history_ids = candidate_ids
+                rebuilt_history_spans = candidate_spans
+            else:
+                logger.warning(
+                    "Session %s: rejecting prefix replacement (%d rebuilt tokens cannot fit capacity %d); keeping existing instructions and KV",
+                    session_id,
+                    len(candidate_ids),
+                    history_capacity,
+                )
+        else:
+            pass
+        if rebuilt_history_ids is not None:
+            history_length = len(rebuilt_history_ids)
+        else:
+            history_length = retained_history_length(native_session)
         if unit.is_draft:
             history_cut = None
         else:
@@ -640,15 +835,41 @@ class ARSessionBridge:
                 unit.session_identity, request_data, history_length, history_capacity
             )
         if history_cut is not None:
-            self.drop_history(session, native_session, history_cut)
+            if rebuilt_history_ids is not None:
+                for start, end in reversed(history_cut.ranges):
+                    del rebuilt_history_ids[start:end]
+                rebuilt_history_spans = [
+                    EmbeddingSpan(
+                        start=history_cut.new_position(span.start),
+                        end=history_cut.new_position(span.end),
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in rebuilt_history_spans
+                    if not history_cut.drops(span.start, span.end)
+                ]
+            else:
+                self.drop_history(session, native_session, history_cut)
             self.adapter.on_history_cut(unit.session_identity, history_cut)
             history_length -= history_cut.length
         else:
             pass
+        if rebuilt_history_ids is not None:
+            session.embedding_spans.clear()
+            self.release_streaming_session(session_id)
+            if not self.open_streaming_session(session_id):
+                raise RuntimeError("native session reset failed")
+            else:
+                pass
+            native_session = self.bridge_scheduler.session_controller.get(session_id)
+            request_input_ids = array(
+                "q", [*rebuilt_history_ids, *adapter_request.origin_input_ids]
+            )
+        else:
+            request_input_ids = array("q", adapter_request.origin_input_ids)
         tokenized_input = TokenizedGenerateReqInput(
             rid=adapter_request.rid,
             input_text=None,
-            input_ids=array("q", adapter_request.origin_input_ids),
+            input_ids=request_input_ids,
             input_embeds=None,
             mm_inputs=None,
             token_type_ids=None,
@@ -695,12 +916,15 @@ class ARSessionBridge:
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
         unit.embedding_spans = [
-            EmbeddingSpan(
-                start=span.start + offset,
-                end=span.end + offset,
-                input_embeds=span.input_embeds,
-            )
-            for span in request_data.unit_embedding_spans
+            *rebuilt_history_spans,
+            *(
+                EmbeddingSpan(
+                    start=span.start + offset,
+                    end=span.end + offset,
+                    input_embeds=span.input_embeds,
+                )
+                for span in request_data.unit_embedding_spans
+            ),
         ]
         if any(span.start < 0 for span in unit.embedding_spans):
             raise ValueError("embedding span precedes the native sequence")

@@ -163,6 +163,13 @@ def audio_feature_batch(processor_output: ProcessorAudioFeatures) -> AudioFeatur
     )
 
 
+def encode_system_prompt(tokenizer: PreTrainedTokenizerBase, prompt: str) -> list[int]:
+    """Encode the system prompt prefix placed ahead of reference audio."""
+    return list(
+        tokenizer.encode(f"<|im_start|>system\n{prompt}\n", add_special_tokens=False)
+    )
+
+
 @dataclass(kw_only=True)
 class MiniCPMOPerceptionState:
     """All mutable checkpoint perception state owned by one session."""
@@ -230,11 +237,7 @@ class MiniCPMOPerceptionState:
             stack_frames=stack_frames,
             mel_filter_bank=mel_filter_bank,
         )
-        prompt_ids = list(
-            tokenizer.encode(
-                f"<|im_start|>system\n{prompt}\n", add_special_tokens=False
-            )
-        )
+        prompt_ids = encode_system_prompt(tokenizer, prompt)
         im_end_ids = list(tokenizer.encode("<|im_end|>", add_special_tokens=False))
         state.prefix_token_ids = list(prompt_ids)
         state.prefix_token_ids.append(
