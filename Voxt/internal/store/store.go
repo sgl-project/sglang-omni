@@ -327,6 +327,10 @@ type Meeting struct {
 	Chat       string // JSON array of Q&A (C1-7)
 	Audio      string // folder name under <data>/meetings/; "" when deleted
 	AudioUntil time.Time
+	// Context is what the user wrote for this one meeting (topic, names,
+	// terms). CreateMeeting stores it and SetMeetingContext edits it;
+	// UpdateMeeting leaves it alone, so a snapshot saved later keeps an edit.
+	Context string
 }
 
 // MeetingSegment is one sentence on a track.
@@ -363,7 +367,10 @@ type Meetings interface {
 	UpdateMeeting(ctx context.Context, m Meeting) error
 	// RenameSpeakers updates only the supplied voices. An empty name clears it.
 	RenameSpeakers(ctx context.Context, id string, names map[string]string) error
+	// SetMeetingContext saves the user's context for one meeting, during it or after.
+	SetMeetingContext(ctx context.Context, id, text string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
+	ClearSegmentTranslations(ctx context.Context, seq int64) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
@@ -375,6 +382,9 @@ type Meetings interface {
 	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)
+	// SpeakerCounts counts the speakers told apart in each meeting (the user
+	// included), by Seq; a meeting without speaker labels has none.
+	SpeakerCounts(ctx context.Context, seqs []int64) (map[int64]int, error)
 	DeleteMeeting(ctx context.Context, id string) error
 	Unfinished(ctx context.Context) ([]Meeting, error)
 	ExpiredAudio(ctx context.Context, now time.Time) ([]Meeting, error)

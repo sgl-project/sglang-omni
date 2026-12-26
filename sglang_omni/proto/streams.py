@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
@@ -101,6 +101,8 @@ REPLY_PROGRESS = "reply.progress"
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves
 REPLY_HEARD = "reply.heard"
+# {"text": str}; display-only content from a speech tool call
+REPLY_SCREEN = "reply.screen"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one
 REPLY_SENTENCE = "reply.sentence"
 # the synthesizer sends no more audio for the turn; a graph that paces that audio holds the turn.done after it until the audio's time has passed
@@ -223,6 +225,10 @@ class SessionPorts:
     skips_screen_blocks: bool = False
     # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
+    # note (BKtensor): Raises ValueError for the settings of a CONFIGURE control the Session's nodes would refuse, so the realtime endpoint can answer the client instead of sending them on.
+    settings_check: Callable[[Mapping[str, object]], None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
@@ -263,6 +269,7 @@ class SessionPorts:
             ),
             controls=self.controls | node.controls,
             hot_settings=self.hot_settings | node.hot_settings,
+            settings_check=self.settings_check or node.settings_check,
             sampling_parameters=self.sampling_parameters
             + tuple(
                 parameter

@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from threading import RLock, Thread, get_ident
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -24,10 +28,11 @@ from sglang.srt.managers.scheduler_components.request_list import (
     ListKind,
     move,
 )
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from torch import nn
 
 from sglang_omni.config.schema import EngineArgs
-from sglang_omni.models.gpt_sovits import decode_kernels
+from sglang_omni.models.gpt_sovits import decode_kernels, payload_types, stages
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSEngineFactoryArgs
 from sglang_omni.models.gpt_sovits.decode_kernels import (
     DECODE_BURST_STEPS,
@@ -55,8 +60,15 @@ from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSRequestData,
     TextToSemanticState,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    HandoffEvents,
+    SentenceStream,
+)
 from sglang_omni.models.gpt_sovits.scheduler import (
+    LARGE_BURST_MIN_ROWS,
+    SMALL_BATCH_BURST_STEPS,
+    WAV_REFILL_ROWS,
     GPTSoVITSScheduler,
     vocoder_stream_targets,
 )
@@ -121,21 +133,6 @@ def build_request(
     return builder(
         StagePayload(request_id="r", request=OmniRequest(inputs=None), data=state)
     )
-
-
-def test_one_nucleus_or_wide_draw_switches_the_whole_decode_batch() -> None:
-    first = build_request(64, 1536, (6, 7))
-    second = first.other_sentences[0]
-    requests = [SimpleNamespace(data=row) for row in (first, second)]
-    assert second.text_to_semantic is not None
-    state = second.text_to_semantic
-    state.top_k = 16
-    assert GPTSoVITSModelRunner.uses_top_k(requests)
-    state.top_p = 0.9
-    assert not GPTSoVITSModelRunner.uses_top_k(requests)
-    state.top_p = 1.0
-    state.top_k = 17
-    assert not GPTSoVITSModelRunner.uses_top_k(requests)
 
 
 @pytest.mark.parametrize("max_new_tokens,expected", [(90_000, 768), (1, 1)])
@@ -327,6 +324,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> GPTSoVITSScheduler:
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = True
+    scheduler.enable_overlap = False
     scheduler.max_req_len = 4095
     scheduler.max_queued_requests = None
     scheduler.enable_priority_scheduling = False
@@ -368,6 +366,98 @@ def test_document_refills_do_not_hold_other_requests_or_the_last_rows(
     short = build_request(10, 4096).req
     short.rid = "another"
     move([rows[31], short, rows[32]], scheduler.waiting_queue)
+    assert scheduler.get_new_batch_prefill(running) is running
+
+
+def test_one_frontend_event_orders_all_sentences_before_ar(
+    scheduler: GPTSoVITSScheduler,
+) -> None:
+    request = build_request(10, 4096, (6, 7))
+    ready = Mock(spec=torch.cuda.Event)
+    request.stage_payload.data.stream_event = ready
+    scheduler.enqueue_built_request(request.stage_payload, False, request)
+    assert len(scheduler.waiting_queue) == 2
+    ready.wait.assert_called_once_with()
+    ready.synchronize.assert_not_called()
+    assert request.stage_payload.data.stream_event is None
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_semantic_uploads_finish_once_at_vocoder_handoff(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    stream = Mock(spec=torch.cuda.Stream)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    handoff_events = Mock(spec=HandoffEvents)
+    scheduler.handoff_events = handoff_events
+    scheduler.prefix_rows = 8 if local else 0
+    request = build_request(10, 4096, (6, 7))
+    payload = request.stage_payload
+    assert payload is not None
+    for row in scheduler.built_request_rows(request):
+        row.output_ids = [1, 2, EOS_TOKEN_ID]
+        row.finish_reason = "stop"
+        scheduler.emit_request_result(row.req.rid, scheduler.result_adapter(row))
+    assert scheduler.outbox.get_nowait().data is payload
+    assert scheduler.outbox.empty()
+    if local:
+        handoff_events.record.assert_called_once_with(stream)
+        stream.synchronize.assert_not_called()
+        assert payload.data.stream_event is handoff_events.record.return_value
+    else:
+        handoff_events.record.assert_not_called()
+        stream.synchronize.assert_called_once_with()
+        assert payload.data.stream_event is None
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA events")
+def test_handoff_events_reuse_one_ring_per_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(payload_types, "HANDOFF_EVENT_COUNT", 2)
+    handoff_events = HandoffEvents()
+    stream = torch.cuda.Stream()
+    first, second, third = (handoff_events.record(stream) for _ in range(3))
+    assert second is not first
+    assert third is first
+    assert handoff_events.record(torch.cuda.Stream()) not in (first, second)
+
+
+def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        OmniScheduler, "get_new_batch_prefill", lambda self, batch: batch
+    )
+    scheduler.async_prefill = True
+    scheduler.max_running_requests = 32
+    pending = [build_request(100, 4096) for _ in range(WAV_REFILL_ROWS)]
+    for index, request in enumerate(pending):
+        request.req.rid = str(index)
+        request.req.omni_data = request
+        request.stage_payload.data.speaker_embedding = torch.zeros(1, 20480)
+    running = ScheduleBatch(
+        reqs=[build_request(100, 4096).req for _ in range(31)], batch_is_full=False
+    )
+    move([request.req for request in pending[:-1]], scheduler.waiting_queue)
+    assert scheduler.get_new_batch_prefill(running) is running
+    move([pending[-1].req], scheduler.waiting_queue)
+    assert scheduler.get_new_batch_prefill(running).batch_to_run is None
+    available = ScheduleBatch(
+        reqs=running.reqs[: 32 - WAV_REFILL_ROWS], batch_is_full=False
+    )
+    assert scheduler.get_new_batch_prefill(available) is available
+
+    second = pending[1].stage_payload
+    assert second is not None
+    second.request.params["stream"] = True
+    assert scheduler.get_new_batch_prefill(running) is running
+    second.request.params["stream"] = False
+    second.data.speaker_embedding = None
+    second.data.reference_mel = torch.ones(1, 80, 5)
     assert scheduler.get_new_batch_prefill(running) is running
 
 
@@ -510,23 +600,30 @@ def test_streamed_head_retires_once_and_the_tail_keeps_the_same_request(
 
 
 def test_listener_aborts_the_document_only_on_the_scheduler_thread(
-    scheduler: GPTSoVITSScheduler,
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Releasing sibling rows on the listener thread raced decode retirement when a client disconnected."""
+    monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "0")
+    monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
     scheduler.scheduler_thread_id = get_ident()
+    scheduler.tp_size = 1
     scheduler.inbox = Queue()
+    scheduler.idle_wait_message = None
     request = build_request(10, 4096, (6, 7, 8))
     scheduler.enqueue_built_request(request.stage_payload, False, request)
-    row_ids = set(scheduler.sentence_rows)
+    sentence_rows = scheduler.sentence_rows.copy()
+    row_ids = set(sentence_rows)
     listener = Thread(target=scheduler.abort, args=("r",))
     listener.start()
     listener.join()
+
     assert not scheduler.aborted_request_ids
-    message = scheduler.inbox.get_nowait()
-    assert message.type == "abort" and message.request_id == "r"
+    assert scheduler.sentence_rows == sentence_rows
+    assert scheduler.inbox.qsize() == 1
+    assert scheduler.recv_requests() == []
+    assert scheduler.aborted_request_ids == row_ids
+    assert not scheduler.sentence_rows
     assert scheduler.inbox.empty()
-    scheduler.abort(message.request_id)
-    assert scheduler.aborted_request_ids == row_ids and not scheduler.sentence_rows
 
 
 @pytest.mark.parametrize("reason", ["cancel", "timeout", "terminal", "queue_full"])
@@ -561,9 +658,26 @@ def test_one_abort_ends_all_sentences(
 
 
 @pytest.mark.parametrize("async_decode", [True, False])
-def test_the_engine_asks_for_async_decode_unless_turned_off(async_decode: bool) -> None:
+@pytest.mark.parametrize("cuda", [True, False])
+def test_only_cuda_lookahead_can_launch_whole_prompts(
+    async_decode: bool,
+    cuda: bool,
+    scheduler: GPTSoVITSScheduler,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: cuda)
     builder = engine_builder(GPTSoVITSEngineFactoryArgs(async_decode=async_decode))
-    assert builder.extra_scheduler_kwargs()["enable_async_decode"] is async_decode
+    settings = builder.extra_scheduler_kwargs()
+    assert settings["enable_async_decode"] is async_decode
+    scheduler.async_prefill = settings["async_prefill"]
+    scheduler.session_bridge = None
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    batch = ScheduleBatch(
+        reqs=[build_request(10, 4096).req],
+        forward_mode=ForwardMode.EXTEND,
+        batch_is_full=False,
+    )
+    assert scheduler.is_async_prefill_batch(batch) is (cuda and async_decode)
 
 
 @pytest.mark.parametrize(
@@ -613,7 +727,7 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
         return_hidden_states=False,
         seq_lens_cpu=torch.tensor([20, 20], dtype=torch.int64),
     )
-    assert scheduler.decode_burst_steps(batch) == DECODE_BURST_STEPS
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
     batch.seq_lens_cpu = torch.tensor([98, 20], dtype=torch.int64)
     assert scheduler.decode_burst_steps(batch) == 2
     batch.seq_lens_cpu = torch.tensor([20, 20], dtype=torch.int64)
@@ -626,12 +740,41 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
     del rows[0].output_ids[:]
     del rows[1].output_ids[:]
     scheduler.async_pending = SimpleNamespace(
-        batch=SimpleNamespace(out_cache_loc=torch.zeros(2, dtype=torch.int64))
+        batch=SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            out_cache_loc=torch.zeros(2, dtype=torch.int64),
+        )
     )
     assert scheduler.decode_burst_steps(batch) == 1
+    scheduler.async_prefill = True
+    scheduler.async_pending.batch.forward_mode = ForwardMode.EXTEND
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
+    runner.sampler_graph_batch_sizes = (1, 2, 4, 8, 16)
+    batch.reqs = rows.copy()
+    for _ in range(LARGE_BURST_MIN_ROWS - len(rows)):
+        extra = build_request(10, 4096)
+        extra.req.omni_data = extra
+        batch.reqs.append(extra.req)
+    batch.seq_lens_cpu = torch.full((LARGE_BURST_MIN_ROWS,), 20)
+    assert scheduler.decode_burst_steps(batch) == DECODE_BURST_STEPS
+    free_tokens[0] = 5 * LARGE_BURST_MIN_ROWS
+    assert scheduler.decode_burst_steps(batch) == 4
+    free_tokens[0] = 100
+    batch.seq_lens_cpu[-1] = 98
+    assert scheduler.decode_burst_steps(batch) == 2
+    batch.seq_lens_cpu[-1] = 20
+    batch.reqs.pop()
+    batch.seq_lens_cpu = batch.seq_lens_cpu[:-1]
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
+    batch.reqs = rows
+    batch.seq_lens_cpu = batch.seq_lens_cpu[: len(rows)]
+    for row in rows:
+        row.sampling_params.max_new_tokens = 3
+    assert scheduler.decode_burst_steps(batch) == 2
     scheduler.async_pending = None
     request.text_to_semantic.top_p = 0.9
-    assert scheduler.decode_burst_steps(batch) == 1
+    request.text_to_semantic.top_k = 200
+    assert scheduler.decode_burst_steps(batch) == min(SMALL_BATCH_BURST_STEPS, 3)
 
 
 @pytest.mark.accelerator
@@ -639,23 +782,25 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
     not torch.cuda.is_available() or torch.version.hip is not None,
     reason="NVIDIA CUDA required",
 )
+@pytest.mark.parametrize("burst_steps", [SMALL_BATCH_BURST_STEPS, DECODE_BURST_STEPS])
 @torch.inference_mode()
-def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> None:
+def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots(
+    burst_steps: int,
+) -> None:
     device = torch.device("cuda")
-    count, capacity, burst_steps = 3, 4, 3
+    count, capacity = 3, 4
     scratch_row = 5
     req_to_token = torch.zeros((scratch_row, 32), dtype=torch.int32, device=device)
     req_pool_indices = torch.tensor([1, 3, 0], dtype=torch.int64, device=device)
     seq_lens_before = torch.tensor([10, 12, 8], dtype=torch.int64, device=device)
     burst_slots = torch.tensor(
-        [[101, 102, 103], [201, 202, 203], [301, 302, 303]],
-        dtype=torch.int64,
-        device=device,
-    )
+        [[101], [201], [301]], dtype=torch.int64, device=device
+    ) + torch.arange(burst_steps, device=device)
     write_burst_slots(req_to_token, req_pool_indices, seq_lens_before, burst_slots)
-    assert req_to_token[1, 10:13].tolist() == [101, 102, 103]
-    assert req_to_token[3, 12:15].tolist() == [201, 202, 203]
-    assert req_to_token[0, 8:11].tolist() == [301, 302, 303]
+    for row, (pool_row, start) in enumerate(((1, 10), (3, 12), (0, 8))):
+        assert torch.equal(
+            req_to_token[pool_row, start : start + burst_steps], burst_slots[row]
+        )
 
     row_finished = torch.zeros(scratch_row + 1, dtype=torch.uint8, device=device)
     generated_counts = torch.tensor(
@@ -665,6 +810,22 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         [3, 10, 10, 10, 10, 0], dtype=torch.int64, device=device
     )
     decode_inputs = torch.zeros((4, capacity), dtype=torch.int64, device=device)
+    # note (XXXXRT666): The next launch sees a prompt's first token before host-side EOS and length checks.
+    prepare_burst_decode(
+        req_pool_indices,
+        torch.tensor([EOS_TOKEN_ID, 22, 33], dtype=torch.int64, device=device),
+        seq_lens_before + burst_steps,
+        burst_slots,
+        row_finished,
+        generated_counts,
+        torch.tensor([1, 10, 10, 10, 10, 0], dtype=torch.int64, device=device),
+        decode_inputs,
+        capacity,
+        scratch_row,
+        EOS_TOKEN_ID,
+    )
+    assert decode_inputs[0].tolist() == [scratch_row, 3, scratch_row, scratch_row]
+    assert decode_inputs[3].tolist() == [0, 201, 0, 0]
     input_ids = torch.tensor([11, 22, 33], dtype=torch.int64, device=device)
     prepare_burst_decode(
         req_pool_indices,
@@ -677,6 +838,7 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         decode_inputs,
         capacity,
         scratch_row,
+        EOS_TOKEN_ID,
     )
     assert decode_inputs[0].tolist() == [1, 3, 0, scratch_row]
     assert decode_inputs[1].tolist() == [11, 22, 33, 0]
@@ -687,12 +849,8 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         (count * burst_steps,), -9, dtype=torch.int64, device=device
     )
     last_tokens = torch.zeros(capacity, dtype=torch.int64, device=device)
-    step_draws = [
-        [50, EOS_TOKEN_ID, 70, 999],
-        [51, 998, 71, 999],
-        [52, 997, 72, 999],
-    ]
-    for step, draws in enumerate(step_draws):
+    for step in range(burst_steps):
+        draws = [50 + step, EOS_TOKEN_ID if step == 0 else 998, 70 + step, 999]
         next_ids = torch.tensor(draws, dtype=torch.int64, device=device)
         for row in range(count):
             pool_row = int(decode_inputs[0, row].item())
@@ -716,11 +874,11 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
             EOS_TOKEN_ID,
         )
     assert burst_tokens.view(count, burst_steps).tolist() == [
-        [50, 51, 52],
-        [EOS_TOKEN_ID, -1, -1],
-        [70, 71, -1],
+        list(range(50, 50 + burst_steps)),
+        [EOS_TOKEN_ID] + [-1] * (burst_steps - 1),
+        [70, 71] + [-1] * (burst_steps - 2),
     ]
-    assert last_tokens[:count].tolist() == [52, EOS_TOKEN_ID, 71]
+    assert last_tokens[:count].tolist() == [49 + burst_steps, EOS_TOKEN_ID, 71]
     assert row_finished.tolist() == [1, 0, 0, 1, 0, 0]
 
 
@@ -808,6 +966,7 @@ def test_warm_burst_decode_and_prefix_attention_avoid_runtime_triton_recompiles(
                 decode_inputs,
                 max_batch_size,
                 scratch_row,
+                EOS_TOKEN_ID,
             )
             advance_burst_decode(
                 decode_inputs,
@@ -971,3 +1130,54 @@ def test_embed_decode_and_splitk_decode_kernels_match_reference() -> None:
     assert (h1 - ref_h1).abs().max().item() <= 1e-2
     assert (act - ref_act).abs().max().item() <= 2e-2
     assert (h2 - ref_h2).abs().max().item() <= 1e-2
+
+
+@pytest.mark.parametrize(
+    ("membership", "limits", "limited"),
+    [
+        ("0::/pod/server\n", {"pod/server/cpu.max": "max 100000"}, None),
+        (
+            "0::/pod/server\n",
+            {"pod/server/cpu.max": "max 100000", "pod/cpu.max": "800000 100000"},
+            "pod/cpu.max",
+        ),
+        ("0::/\n", {"cpu.max": "400000 100000"}, "cpu.max"),
+        (
+            "4:cpu,cpuacct:/docker/server\n0::/\n",
+            {"cpu,cpuacct/docker/server/cpu.cfs_quota_us": "-1"},
+            None,
+        ),
+        (
+            "4:cpu,cpuacct:/docker/server\n",
+            {"cpu,cpuacct/docker/server/cpu.cfs_quota_us": "200000"},
+            "cpu,cpuacct/docker/server/cpu.cfs_quota_us",
+        ),
+    ],
+)
+def test_cpu_quota_file_finds_a_quota_on_the_cgroup_or_an_ancestor(
+    tmp_path: Path, membership: str, limits: dict[str, str], limited: str | None
+) -> None:
+    """Idle spin processes count against a CFS quota, so any limit up the hierarchy must refuse keep_cpus_awake."""
+    for relative_path, limit in limits.items():
+        (tmp_path / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative_path).write_text(limit + "\n")
+    expected = tmp_path / limited if limited is not None else None
+    assert stages.cpu_quota_file(membership, tmp_path) == expected
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="SCHED_IDLE is Linux only"
+)
+def test_idle_spin_process_exits_once_its_stage_process_is_gone() -> None:
+    """A spin process whose stage process has gone must stop rather than keep its CPU busy."""
+    spinner = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            stages.IDLE_SPIN_PROGRAM,
+            str(min(os.sched_getaffinity(0))),
+            str(os.getppid()),
+        ]
+    )
+    assert spinner.wait(timeout=30) == 0

@@ -69,7 +69,7 @@ final class SystemTap: @unchecked Sendable {
         desc.isMono = plan.mono
         desc.isExclusive = plan.exclusive
         desc.muteBehavior = plan.muted ? .muted : .unmuted
-        desc.deviceUID = out.uid
+        if systemTapNamesOutput(macOS: ProcessInfo.processInfo.operatingSystemVersion.majorVersion) { desc.deviceUID = out.uid }
         var tap = AudioObjectID(kAudioObjectUnknown), agg = AudioObjectID(kAudioObjectUnknown)
         let f: AVAudioFormat
         do {

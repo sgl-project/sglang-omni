@@ -22,7 +22,6 @@
  ],
  "devices": {
   "Apple M5": {
-   "metrics": {},
    "clips": {
     "en_short": {
      "sha256": "8c0b4fc76f0e7a66deff62a70c0e6f8000a6a059cabef43afe9a4a33483ba4ac",
@@ -39,7 +38,6 @@
    }
   },
   "Apple M4 Pro": {
-   "metrics": {},
    "clips": {
     "en_short": {
      "sha256": "634c11fb480daa0fd2186b1755ad8d7f69754ace65d24d48b47c6cdc1c3352f1",

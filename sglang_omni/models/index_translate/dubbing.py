@@ -17,7 +17,10 @@ from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, Forw
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.index_translate import IndexRequestError
+from sglang_omni.models.index_translate import (
+    MAX_DUBBING_SPEECH_TOKENS,
+    IndexRequestError,
+)
 from sglang_omni.models.index_translate.config import (
     TranslationOptions,
     resolve_index_package,
@@ -224,7 +227,9 @@ class DubbingProcessor(TranslationProcessor):
                     "top_p": 0.8,
                     # Echo uses CosyVoice3's ten-token RAS redraw alone.
                     "repetition_penalty": 1.0,
-                    "max_new_tokens": min(20 * len(embeddings), 1500),
+                    "max_new_tokens": min(
+                        20 * len(embeddings), MAX_DUBBING_SPEECH_TOKENS
+                    ),
                 },
             )
             return StagePayload(

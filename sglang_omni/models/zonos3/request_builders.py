@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 import torch
 from sglang.srt.managers.schedule_batch import Req
@@ -50,31 +51,59 @@ class Zonos3GenerationInput:
     seed: int | None
 
 
+class TopTextLogprob(TypedDict):
+    """One of the likeliest text ids at a generated text token."""
+
+    token: str
+    token_id: int
+    logprob: float
+
+
+class TextTokenLogprob(TopTextLogprob):
+    """A generated text token's log-probability and its likeliest alternatives, in the OpenAI chat logprobs shape plus ids."""
+
+    top_logprobs: list[TopTextLogprob]
+
+
 @dataclass(frozen=True, kw_only=True)
 class Zonos3GenerationResult:
-    """Undelayed codes [codebooks, frames] ready for the codec decoder."""
+    """Undelayed codes [codebooks, frames] ready for the codec decoder, and the generated text of a chat-layout request."""
 
     codes: torch.Tensor
     prompt_row_count: int
     finish_reason: str | None
+    text: str | None = None
+    text_token_ids: tuple[int, ...] = ()
+    text_logprobs: list[TextTokenLogprob] | None = None
 
 
 def result_metadata(
     result: Zonos3GenerationResult,
-) -> dict[str, str | int | dict[str, int]]:
-    """Response fields besides the audio: sample rate, usage and finish reason."""
-    frame_count = result.codes.shape[1]
-    response: dict[str, str | int | dict[str, int]] = {
+) -> dict[str, str | int | dict[str, int] | list[TextTokenLogprob]]:
+    """Response fields besides the audio: sample rate, usage, finish reason, any generated text and its requested log-probabilities."""
+    completion_token_count = result.codes.shape[1] + len(result.text_token_ids)
+    response: dict[str, str | int | dict[str, int] | list[TextTokenLogprob]] = {
         "modality": "audio",
         "sample_rate": SAMPLE_RATE_HZ,
         "usage": {
             "prompt_tokens": result.prompt_row_count,
-            "completion_tokens": frame_count,
-            "total_tokens": result.prompt_row_count + frame_count,
+            "completion_tokens": completion_token_count,
+            "total_tokens": result.prompt_row_count + completion_token_count,
         },
     }
     if result.finish_reason is not None:
         response["finish_reason"] = result.finish_reason
+    else:
+        pass
+    if result.text is None:
+        pass
+    elif result.codes.shape[1] == 0:
+        response["modality"] = "text"
+        response["text"] = result.text
+    else:
+        response["text"] = result.text
+    if result.text_logprobs is not None:
+        response["text_logprobs"] = result.text_logprobs
     else:
         pass
     return response

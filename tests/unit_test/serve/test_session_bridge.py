@@ -27,6 +27,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     RESUME_OUTPUT,
     SESSION_CONTROL,
     SPEECH_STARTED,
@@ -54,6 +55,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     SpeechStarted,
     SpeechStopped,
@@ -456,15 +458,77 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     await h.open()
     h.client.control(TURN_STARTED, turn=3)
     h.client.emit(TEXT, TEXT_DELTA, {"text": "One, two."}, turn=3)
-    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0)
+    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0, aligned=True)
     h.client.control(REPLY_PROGRESS, turn=2, text_end=9, audio_ms=900.0)
     h.client.control(TURN_DONE, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=9, audio_ms=1000.0)
     await settle()
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
-        ResponseProgress("resp_0", "item_0", 4, 500.0)
+        ResponseProgress("resp_0", "item_0", 4, 500.0, aligned=True)
     ]
     await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_screen_maps_to_the_open_response_of_its_turn():
+    h = Harness()
+    await h.open()
+    h.client.control(TURN_STARTED, turn=3)
+    h.client.control(REPLY_SCREEN, turn=3, text="Written details.")
+    h.client.control(REPLY_SCREEN, turn=2, text="Another turn.")
+    await settle()
+    assert [event for event in h.published if isinstance(event, ResponseScreen)] == [
+        ResponseScreen("resp_0", "item_0", "Written details.")
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_terminal_sent", [False, True])
+async def test_screen_and_word_timing_can_follow_completed_audio(
+    is_terminal_sent: bool,
+) -> None:
+    """The last word's timestamp and the screen card were lost if the audio finished first."""
+    client = FakeSessionClient()
+    bridge = SessionBridge(client, PORTS)
+    runtime = SessionRuntime(
+        "m", capabilities_of(PORTS), lambda: bridge, RuntimeLimits()
+    )
+    runtime.start()
+    try:
+        await runtime.update({"output_modalities": ["audio"]}, "open")
+        client.control(TURN_STARTED, turn=3)
+        client.emit(TEXT, TEXT_DELTA, {"text": "One."}, turn=3)
+        client.emit(AUDIO, PCM_F32, bytes(4), turn=3)
+        client.control(TURN_DONE, turn=3)
+        await bridge.process(unit(0))
+        buffer = runtime.output_buffer
+        if is_terminal_sent:
+            while (envelope := buffer.dequeue()) is not None:
+                buffer.before_send(envelope)
+                buffer.sent(envelope)
+        else:
+            pass
+        client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0, aligned=True)
+        client.control(REPLY_SCREEN, turn=3, text="Details")
+        client.control(TURN_STARTED, turn=4)
+        client.control(REPLY_SCREEN, turn=3, text="Stale")
+        client.control(TURN_INTERRUPTED, turn=4)
+        client.control(REPLY_PROGRESS, turn=4, text_end=1, audio_ms=10.0, aligned=True)
+        client.control(TURN_STARTED, turn=5)
+        client.control(TURN_DONE, turn=5, speech_error="timeout")
+        client.control(REPLY_SCREEN, turn=5, text="Failed")
+        await bridge.process(unit(1))
+        assert [
+            envelope.event
+            for envelope, _ in buffer.queued_envelopes
+            if isinstance(envelope.event, (ResponseProgress, ResponseScreen))
+        ] == [
+            ResponseProgress("resp_0", "item_0", 4, 500.0, aligned=True),
+            ResponseScreen("resp_0", "item_0", "Details"),
+        ]
+    finally:
+        await runtime.close("client_closed")
 
 
 @pytest.mark.asyncio
@@ -683,6 +747,33 @@ async def test_a_rejected_configure_is_sent_again_when_the_update_is_retried():
     await h.bridge.update(updated)
     assert [chunk.payload for chunk in h.client.appended] == [
         {"type": CONFIGURE, "instructions": "Be verbose."}
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_settings_the_nodes_would_refuse_are_answered_and_not_sent_on():
+    """A CONFIGURE a node refuses ends its Session, so the endpoint refuses it first and the call goes on."""
+
+    def check(settings):
+        if "fallbacks" in settings.get("nodes", {}).get("policy", {}):
+            raise ValueError("node 'policy' has no option 'fallbacks'")
+        else:
+            pass
+
+    h = Harness(replace(PORTS, settings_check=check))
+    await h.open()
+    typo = {**CONFIG, "sglang": {"nodes": {"policy": {"fallbacks": 1.5}}}}
+    with pytest.raises(ProtocolError) as refused:
+        await h.bridge.update(typo)
+    assert (refused.value.code, refused.value.param) == ("invalid_value", "session")
+    assert "fallbacks" in str(refused.value)
+    assert h.client.appended == []
+    # The next update is compared with the settings the Session still has.
+    good = {**CONFIG, "sglang": {"nodes": {"policy": {"fallback_s": 1.5}}}}
+    await h.bridge.update(good)
+    assert [chunk.payload for chunk in h.client.appended] == [
+        {"type": CONFIGURE, "nodes": {"policy": {"fallback_s": 1.5}}}
     ]
     await h.bridge.close()
 

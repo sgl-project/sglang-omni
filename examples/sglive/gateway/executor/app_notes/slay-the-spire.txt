@@ -1,0 +1,1 @@
+Do not look after each card: plan the whole turn in one reply. Play cards by the number key above them, highest number first, so the lower numbers stay where they are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you can afford, key e ends the turn; then wait.

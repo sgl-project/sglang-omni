@@ -1,8 +1,7 @@
 package main
 
 // The pages of the sidebar: Home (home_page.go), History
-// (history_page.go), Transcribe, Translate and Rewrite
-// (feature_page.go), App enhancement (appenhance_page.go), Dictionary
+// (history_page.go), Dictionary
 // (dictionary_page.go) and Logs (shell_logs.go). Permissions and the
 // model resources are sections of the settings dialog.
 
@@ -15,13 +14,20 @@ import (
 
 // pages builds the page the router shows.
 func (a *app) pages(c *uiContext) {
+	defer func() { pageScrolls.at = nil }()
 	a.router.View(c, func(r *uiRoute) {
+		pageScrolls.path, pageScrolls.at = r.Path(), a.scrolls
 		for _, p := range pages {
 			if r.Match(p.path) {
 				r.Title(pageTitle(p.path))
 				a.page(c, p)
 				return
 			}
+		}
+		if r.Match(meetingPath("{id}")) {
+			r.Title(a.pageName(r.Path()))
+			a.page(c, navPage{path: "/meetings"})
+			return
 		}
 		if r.Match(llmDebugPath) {
 			r.Title(i18n.T("Language model debug"))
@@ -37,23 +43,33 @@ func (a *app) pages(c *uiContext) {
 // pageShown runs when the router goes to path: pages that read something
 // when they show start it here.
 func (a *app) pageShown(path string) {
-	if path != "/meetings" {
+	a.pageAt = path
+	if section(path) != "/meetings" {
 		a.stopMeetingAudioWatch(a.mv.detail)
+	}
+	if path != tasksPath {
+		a.tasksLeft() // tasks_firstrun.go
+	}
+	if id := meetingOf(path); id != "" && (a.mv.detail == nil || a.mv.detail.id != id) {
+		a.showMeetingDetail(id)
 	}
 	switch path {
 	case "/home":
 		a.loadHome() // home_controller.go
 	case "/history":
 		a.historyShown() // history_page.go
-	case "/app-enhancement":
-		a.aeShown() // appenhance_page.go
 	case "/dictionary":
 		a.dictShown() // dictionary_page.go
 	case "/snippets":
 		a.loadSnippets() // snippets_controller.go
 	case "/notes":
 		a.loadNotes() // notes_page.go
+	case tasksPath:
+		a.tasksShown() // tasks_runtime.go
+	case sglivePath:
+		a.leaveHiddenPage() // sglive_page_controller.go
 	case "/meetings":
+		a.dropMeetingDetail()
 		a.loadMeetings() // meetings_page.go
 	}
 }
@@ -71,15 +87,6 @@ func (a *app) page(c *uiContext, p navPage) {
 	case "/logs":
 		logsPage(c, a.logsModel(), a, a.logsLocal())
 		return
-	case "/transcribe":
-		a.transcribePage(c) // feature_page.go
-		return
-	case "/translate":
-		a.translatePage(c) // feature_page.go
-		return
-	case "/rewrite":
-		a.rewritePage(c) // feature_page.go
-		return
 	case "/history":
 		a.prepareHistoryPage()
 		model := a.historyPageModel(time.Now())
@@ -90,11 +97,6 @@ func (a *app) page(c *uiContext, p navPage) {
 			settingsModel := a.historySettingsModel()
 			historySettingsDialog(c, &settingsModel, a, &a.histSetUI)
 		}
-		return
-	case "/app-enhancement":
-		model := a.appEnhancementModel()
-		appEnhancementPage(c, &model, a, &a.aeUI, a.pageWidth(c), a)
-		a.flushIcons()
 		return
 	case "/dictionary":
 		a.prepareDictionaryPage()
@@ -108,63 +110,25 @@ func (a *app) page(c *uiContext, p navPage) {
 	case "/meetings":
 		a.prepareMeetingsPage()
 		model := a.meetingsPageModel(time.Now())
-		meetingsPage(c, &model, a, &a.mvUI, a.pageWidth(c))
-		a.meetingSettingsDialog(c)
+		meetingsPage(c, &model, a, &a.mvUI)
 		meetingDeleteDialog(c, &a.mvUI, a)
+		meetingContextSheet(c, &model, a, &a.mvUI.context)
 		return
 	case "/notes":
 		a.prepareNotesPage()
 		model := a.notesPageModel(time.Now())
 		notesPage(c, &model, a, &a.nvUI)
 		return
-	}
-	pageHeader(c, pageTitle(p.path), nil)
-	emptyState(c, p.icon, pageTitle(p.path), "", nil)
-}
-
-func (a *app) featureShortcuts(c *uiContext, feature string) {
-	state := a.featureShortcutsModel(feature)
-	featureShortcuts(c, feature, &state, a, a.fui(feature))
-}
-
-func (a *app) featurePage(c *uiContext, feature string) {
-	state, tryActions := a.featurePageModel(feature)
-	featurePage(c, &state, featurePackDownloads{a}, a.fui(feature), tryActions)
-}
-
-func (a *app) transcribePage(c *uiContext) { a.featurePage(c, hotkey.Transcribe) }
-func (a *app) translatePage(c *uiContext)  { a.featurePage(c, hotkey.Translate) }
-func (a *app) rewritePage(c *uiContext)    { a.featurePage(c, hotkey.Rewrite) }
-
-func (a *app) tryCard(c *uiContext, options tryOpts) {
-	state, actions := a.tryCardState(options)
-	tryCard(c, &state, actions)
-}
-
-func (a *app) recordFeatureKeys(row *keyRow, event uiInputEvent, save func(string)) {
-	keys, ok := pressedKeys(event)
-	row.unknown = !ok
-	row.refused = false
-	if ok && !refuseKeys(row, keys) {
-		row.text, row.edited = keys, false
-		save(keys)
-	}
-}
-
-func (a *app) meetingSettingsDialog(c *uiContext) {
-	if !a.mvUI.setOpen {
+	case sglivePath:
+		model := a.sglivePageModel()
+		sglivePage(c, &model, a)
+		return
+	case tasksPath:
+		model := a.tasksPageModel(time.Now())
+		model.KeyNotice = a.keyNotice(hotkey.Task)
+		tasksPage(c, &model, a, &a.tasksUI)
 		return
 	}
-	dialogFrame(c, "mt-set", &a.mvUI.setOpen, i18n.T("Meeting settings"), "", 560, func() {
-		state := a.meetingSettingsModel()
-		meetingCaptureSettings(c, state, a, a.meetingUI)
-		a.featureShortcuts(c, hotkey.Meeting)
-		meetingASRSettings(c, state, a)
-		meetingLLMSettings(c, state, a)
-		meetingLiveSpeakerSettings(c, state, a)
-		meetingCorrectionStyleSettings(c, state, a, a.meetingUI)
-		meetingConsent(c)
-	}, func() {
-		dialogDoneButton(c, "mt-set-done", &a.mvUI.setOpen)
-	})
+	topBar(c, pageTitle(p.path), "", nil)
+	emptyState(c, p.icon, pageTitle(p.path), "", nil)
 }

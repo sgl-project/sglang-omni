@@ -23,7 +23,7 @@ type logsLocalUI struct {
 
 // logsPage is the Logs page.
 func logsPage(c *ui.Context, state *logsViewState, actions logsActions, local *logsLocalUI) {
-	pageHeader(c, i18n.T("Logs"), nil)
+	topBar(c, i18n.T("Logs"), "", nil)
 	logsView(c, state, actions, local, false)
 }
 
@@ -64,7 +64,7 @@ func logsView(c *ui.Context, state *logsViewState, actions logsActions, local *l
 		if n := local.sel.Count(); n > 0 {
 			// While lines are selected: how many, Copy and Deselect.
 			ui.Text(c, i18n.N(n, "%d line selected", "%d lines selected", n)).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.AccentInk).SingleLine().Shrink(0)
-			if quietButton(c.Key("logs-copy-selected"), icons.Copy, i18n.T("Copy")).Tooltip(i18n.N(n, "Copy %d selected line", "Copy %d selected lines", n)).Clicked() {
+			if quietButton(c.Key("logs-copy-selected"), icons.Copy, i18n.T("Copy")).Clicked() {
 				actions.copyLogLines(local.sel.selectedSeqs(lines))
 			}
 			if quietButton(c.Key("logs-deselect"), icons.Close, i18n.T("Deselect")).Clicked() {
@@ -93,13 +93,13 @@ func logsView(c *ui.Context, state *logsViewState, actions logsActions, local *l
 		ui.Column(c).Grow(1).Center().Gap(px(t, sp2)).Children(func() {
 			q := strings.TrimSpace(state.Query)
 			if q == "" {
-				ui.Text(c, i18n.T("No log lines yet.")).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T("No log lines yet.")).TextColor(k.Text2)
 				return
 			}
 			if r := []rune(q); len(r) > 40 {
 				q = string(r[:40]) + "…"
 			}
-			ui.Text(c, i18n.T("Nothing matches “%s”", q)).TextColor(t.TextMuted).TextAlign(ui.Center)
+			ui.Text(c, i18n.T("Nothing matches “%s”", q)).TextColor(k.Text2).TextAlign(ui.Center)
 			if ghostButton(c.Key("logs-clear-filter"), i18n.T("Clear filter")).Clicked() {
 				*local.query = ""
 			}
@@ -144,11 +144,11 @@ func logRows(c *ui.Context, lines []logLineViewState, v logView, q string, hits 
 			hovered := !pressing && row.Hovered()
 			switch selected := s.IsSelected(e.Seq); {
 			case selected && hovered:
-				row.Background(k.SelectedHover)
+				row.Background(k.Accent.Alpha(.26))
 			case selected:
-				row.Background(k.Selected)
+				row.Background(k.AccentSoft)
 			case hovered:
-				row.Background(k.Hover)
+				row.Background(k.RowHover)
 			}
 			if b := row.Bounds(); b.H > 0 { // in the window, until the list's box is known
 				s.spans = append(s.spans, logSpan{seq: e.Seq, top: b.Y, bottom: b.Y + b.H})
@@ -159,7 +159,7 @@ func logRows(c *ui.Context, lines []logLineViewState, v logView, q string, hits 
 				at = curAt
 			}
 			row.Children(func() {
-				ui.Text(c, e.Time).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Text3).Shrink(0)
+				ui.Text(c, e.Time).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Ink(.34)).Shrink(0)
 				markedText(c, e.Source, q, curIn(at, 0)).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Text2).Width(px(t, 80)).Shrink(0).SingleLine().Ellipsis("…")
 				// Not Selectable: the pointer chooses lines, not characters.
 				markedText(c, e.Message, q, curIn(at, len(findFolded(e.Source, q)))).Font("monospace").FontSize(px(t, 11)).TextColor(color).Grow(1).MinWidth(0)

@@ -19,43 +19,27 @@
         "keys": "⌘2"
       },
       {
-        "id": "go/transcribe",
-        "group": "前往",
-        "title": "转录",
-        "keys": "⌘3"
-      },
-      {
-        "id": "go/translate",
-        "group": "前往",
-        "title": "翻译",
-        "keys": "⌘4"
-      },
-      {
-        "id": "go/rewrite",
-        "group": "前往",
-        "title": "改写",
-        "keys": "⌘5"
-      },
-      {
         "id": "go/notes",
         "group": "前往",
-        "title": "笔记"
+        "title": "笔记",
+        "keys": "⌘3"
       },
       {
         "id": "go/meetings",
         "group": "前往",
-        "title": "会议"
+        "title": "会议",
+        "keys": "⌘4"
       },
       {
-        "id": "go/app-enhancement",
+        "id": "go/tasks",
         "group": "前往",
-        "title": "应用增强",
-        "keys": "⌘6"
+        "title": "任务"
       },
       {
         "id": "go/dictionary",
         "group": "前往",
-        "title": "词典"
+        "title": "词典",
+        "keys": "⌘5"
       },
       {
         "id": "go/snippets",
@@ -74,29 +58,14 @@
         "keys": "⌘,"
       },
       {
+        "id": "go/models",
+        "group": "设置",
+        "title": "模型"
+      },
+      {
         "id": "go/settings/general",
         "group": "设置",
         "title": "通用"
-      },
-      {
-        "id": "go/models",
-        "group": "设置",
-        "title": "语音识别模型"
-      },
-      {
-        "id": "go/language-models",
-        "group": "设置",
-        "title": "语言模型"
-      },
-      {
-        "id": "go/settings/permissions",
-        "group": "设置",
-        "title": "权限"
-      },
-      {
-        "id": "go/settings/audio",
-        "group": "设置",
-        "title": "音频"
       },
       {
         "id": "go/settings/shortcuts",
@@ -104,9 +73,19 @@
         "title": "快捷键"
       },
       {
+        "id": "go/settings/languages",
+        "group": "设置",
+        "title": "语言"
+      },
+      {
         "id": "go/settings/appearance",
         "group": "设置",
         "title": "外观"
+      },
+      {
+        "id": "go/settings/audio",
+        "group": "设置",
+        "title": "麦克风与声音"
       },
       {
         "id": "go/settings/privacy",
@@ -116,12 +95,12 @@
       {
         "id": "go/settings/storage",
         "group": "设置",
-        "title": "存储"
+        "title": "历史与存储"
       },
       {
-        "id": "go/settings/experimental",
+        "id": "go/settings/permissions",
         "group": "设置",
-        "title": "实验功能"
+        "title": "权限"
       },
       {
         "id": "go/settings/about",
@@ -129,16 +108,55 @@
         "title": "诊断与关于"
       },
       {
+        "id": "go/language-models",
+        "group": "设置",
+        "title": "AI 服务"
+      },
+      {
+        "id": "go/settings/transcribe",
+        "group": "设置",
+        "title": "转录"
+      },
+      {
+        "id": "go/settings/translate",
+        "group": "设置",
+        "title": "翻译"
+      },
+      {
+        "id": "go/settings/rewrite",
+        "group": "设置",
+        "title": "提问"
+      },
+      {
+        "id": "go/settings/meetings",
+        "group": "设置",
+        "title": "会议"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "设置",
+        "title": "任务"
+      },
+      {
+        "id": "go/settings/how-it-works",
+        "group": "设置",
+        "title": "工作原理"
+      },
+      {
+        "id": "go/settings/app-enhancement",
+        "group": "设置",
+        "title": "应用规则"
+      },
+      {
+        "id": "go/settings/experiments",
+        "group": "设置",
+        "title": "实验"
+      },
+      {
         "id": "palette",
         "group": "显示",
         "title": "命令面板",
         "keys": "⌘K"
-      },
-      {
-        "id": "logs-panel",
-        "group": "显示",
-        "title": "显示或隐藏日志面板",
-        "keys": "⇧⌘L"
       },
       {
         "id": "shortcuts",
@@ -157,16 +175,6 @@
         "title": "检查更新…"
       },
       {
-        "id": "llm-debug",
-        "group": "显示",
-        "title": "语言模型调试"
-      },
-      {
-        "id": "setup-guide",
-        "group": "显示",
-        "title": "打开设置引导"
-      },
-      {
         "id": "theme/dark",
         "group": "外观",
         "title": "主题：深色"
@@ -179,7 +187,7 @@
       {
         "id": "theme/transparent",
         "group": "外观",
-        "title": "主题：透明"
+        "title": "主题：半透明"
       },
       {
         "id": "lang/en",

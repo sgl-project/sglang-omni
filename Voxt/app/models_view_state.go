@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dictation"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -21,7 +21,6 @@ type modelActionViewState struct {
 	ModelKind          string          `json:"model_kind,omitempty"`
 	Label              string          `json:"label"`
 	AccessibilityLabel string          `json:"accessibility_label"`
-	Tooltip            string          `json:"tooltip,omitempty"`
 	Disabled           bool            `json:"disabled,omitempty"`
 }
 
@@ -57,6 +56,8 @@ type modelRowViewState struct {
 	Default    bool                    `json:"default"`
 	Installed  bool                    `json:"installed"`
 	SizeText   string                  `json:"size_text"`
+	StatusText string                  `json:"status_text,omitempty"`
+	Used       string                  `json:"used,omitempty"`
 	FamilyText string                  `json:"family_text,omitempty"`
 	Languages  string                  `json:"languages,omitempty"`
 	Actions    []modelActionViewState  `json:"actions"`
@@ -107,24 +108,9 @@ type modelsDeleteViewState struct {
 	Shared *modelSharedDeleteViewState `json:"shared,omitempty"`
 }
 
-type modelsNetworkFamilyViewState struct {
-	Key         string `json:"key"`
-	Kind        string `json:"kind"`
-	Text        string `json:"text"`
-	ActionLabel string `json:"action_label,omitempty"`
-	Follow      bool   `json:"follow,omitempty"`
-}
-
 type modelsNetworkViewState struct {
-	Open          bool                         `json:"open"`
-	ProxyMode     int                          `json:"proxy_mode"`
-	ProxyError    string                       `json:"proxy_error,omitempty"`
-	Source        int                          `json:"source"`
-	SourceURL     string                       `json:"source_url,omitempty"`
-	SourceLabels  []string                     `json:"source_labels"`
-	SourceCaption string                       `json:"source_caption"`
-	ProxyFamily   modelsNetworkFamilyViewState `json:"proxy_family"`
-	SourceFamily  modelsNetworkFamilyViewState `json:"source_family"`
+	Open       bool   `json:"open"`
+	ProxyError string `json:"proxy_error,omitempty"`
 }
 
 type modelsViewState struct {
@@ -146,23 +132,19 @@ type modelsViewState struct {
 }
 
 type modelsViewStateInput struct {
-	Catalog        []models.Model
-	Status         map[string]models.Status
-	Memory         map[string]int64
-	Settings       settings.Settings
-	InstalledASR   []local.Model
-	InstalledLLM   []local.Model
-	ModelAsk       string
-	ModelAskFree   int64
-	ModelShared    *sharedDelete
-	ModelDeciding  string
-	NetworkOpen    bool
-	NetworkForm    networkForm
-	FamilyOthers   bool
-	FamilyReadOnly bool
-	AdvancedOpen   bool
-	HiddenOpen     bool
-	Assignment     *modelAssignmentStateInput
+	Catalog       []models.Model
+	Status        map[string]models.Status
+	Memory        map[string]int64
+	Settings      settings.Settings
+	InstalledASR  []local.Model
+	InstalledLLM  []local.Model
+	ModelAsk      string
+	ModelAskFree  int64
+	ModelShared   *sharedDelete
+	ModelDeciding string
+	NetworkOpen   bool
+	NetworkForm   networkForm
+	Assignment    *modelAssignmentStateInput
 	// SpeechContextUnused: Transcribe, Translate and Rewrite all use a
 	// local speech model that takes no context.
 	SpeechContextUnused bool
@@ -170,14 +152,15 @@ type modelsViewStateInput struct {
 	// can run. Downloads and Apply to are not offered, and the page says
 	// so (models_controller.go's probe).
 	NoRuntime bool
+	// NeuralEngine: this copy can run the Neural Engine models.
+	NeuralEngine bool
 }
 
 func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInput) modelsViewState {
 	state := modelsViewState{
 		ASR: buildModelCards(translator, input, models.ASR), LLM: buildModelCards(translator, input, models.LLM),
-		Hidden: buildHiddenModelCards(translator, input), HiddenOpen: input.HiddenOpen,
 		Advanced: buildModelsAdvancedViewState(translator, input), Delete: buildModelsDeleteViewState(translator, input),
-		Network: buildModelsNetworkViewState(translator, input), SpeechContext: input.Settings.Dictionary.SpeechContext,
+		Network: modelsNetworkViewState{Open: input.NetworkOpen, ProxyError: input.NetworkForm.proxyErr}, SpeechContext: input.Settings.Dictionary.SpeechContext,
 		SpeechContextUnused: input.SpeechContextUnused,
 	}
 	if input.NoRuntime {
@@ -185,7 +168,7 @@ func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInpu
 			"This version of Voxt cannot run speech models on this Mac: it has no local runtime. Use an online speech service below.",
 			"This version of Voxt cannot run speech models on this PC: it has no local runtime. Use an online speech service below.")
 	}
-	state.Dictation = buildDictationCard(translator, input, false)
+	state.Dictation = buildDictationCard(translator, input)
 	if input.Assignment != nil {
 		assignment := buildModelAssignmentViewState(translator, *input.Assignment)
 		state.Assignment = &assignment
@@ -203,7 +186,7 @@ func buildModelCards(translator *i18n.Translator, input modelsViewStateInput, ki
 	if kind != models.ASR {
 		var cards []modelCardViewState
 		for _, model := range input.Catalog {
-			if model.Kind == kind && modelShown(model, input.Status[model.ID]) && !modelHiddenFor(translator, input, model.ID) {
+			if model.Kind == kind && modelShown(model, input.Status[model.ID]) {
 				cards = append(cards, buildSingleModelCard(translator, input, model))
 			}
 		}
@@ -212,7 +195,7 @@ func buildModelCards(translator *i18n.Translator, input modelsViewStateInput, ki
 	var families []string
 	byFamily := map[string][]models.Model{}
 	for _, model := range input.Catalog {
-		if model.Kind != kind || !modelShown(model, input.Status[model.ID]) || modelHiddenFor(translator, input, model.ID) {
+		if model.Kind != kind || !modelShown(model, input.Status[model.ID]) || model.NeuralEngine() && !input.NeuralEngine {
 			continue
 		}
 		if byFamily[model.Family] == nil {
@@ -245,56 +228,21 @@ func buildSingleModelCard(translator *i18n.Translator, input modelsViewStateInpu
 	return modelCardViewState{Key: "model-" + model.ID, Rows: []modelRowViewState{row}}
 }
 
-func buildHiddenModelCards(translator *i18n.Translator, input modelsViewStateInput) []modelCardViewState {
-	var cards []modelCardViewState
-	for _, model := range input.Catalog {
-		if model.Kind == models.ASR && modelShown(model, input.Status[model.ID]) && modelHiddenFor(translator, input, model.ID) {
-			cards = append(cards, buildSingleModelCard(translator, input, model))
-		}
-	}
-	if card := buildDictationCard(translator, input, true); card != nil {
-		cards = append(cards, *card)
-	}
-	return cards
-}
-
-func modelHiddenFor(translator *i18n.Translator, input modelsViewStateInput, id string) bool {
-	return slices.Contains(input.Settings.Models.Hidden, id) && modelsUsedBy(translator, input.Settings, input.InstalledASR, input.InstalledLLM, local.ASR, id) == ""
-}
-
 func dictationListed(input modelsViewStateInput) bool {
 	return slices.ContainsFunc(input.InstalledASR, func(model local.Model) bool { return model.ID == dictation.ModelID })
 }
 
-func buildDictationCard(translator *i18n.Translator, input modelsViewStateInput, hidden bool) *modelCardViewState {
-	if !dictationListed(input) || modelHiddenFor(translator, input, dictation.ModelID) != hidden {
+func buildDictationCard(translator *i18n.Translator, input modelsViewStateInput) *modelCardViewState {
+	if !dictationListed(input) {
 		return nil
 	}
-	usedBy := modelsUsedBy(translator, input.Settings, input.InstalledASR, input.InstalledLLM, local.ASR, dictation.ModelID)
 	row := modelRowViewState{
 		ID: dictation.ModelID, Kind: string(local.ASR), Name: uitext.ModelNameFor(translator, dictation.ModelID),
-		SizeText: translator.T("Built-in"), Languages: uitext.ModelLanguagesFor(translator, dictation.ModelID),
+		SizeText: i18n.PlatformFor(translator, "Built into macOS", "Built into Windows"), StatusText: translator.T("Ready"),
+		Used: modelsUsedBy(translator, input.Settings, input.InstalledASR, input.InstalledLLM, local.ASR, dictation.ModelID), Languages: uitext.ModelLanguagesFor(translator, dictation.ModelID),
 	}
-	row.Actions = buildHideAction(translator, input, dictation.ModelID, usedBy)
-	row.Actions = append(row.Actions, buildAssignAction(translator, models.Model{Kind: models.ASR, ID: dictation.ModelID})...)
+	row.Actions = buildAssignAction(translator, models.Model{Kind: models.ASR, ID: dictation.ModelID})
 	return &modelCardViewState{Key: "model-" + dictation.ModelID, Rows: []modelRowViewState{row}}
-}
-
-func buildHideAction(translator *i18n.Translator, input modelsViewStateInput, id, usedBy string) []modelActionViewState {
-	if usedBy != "" {
-		return nil
-	}
-	name := uitext.ModelNameFor(translator, id)
-	if slices.Contains(input.Settings.Models.Hidden, id) {
-		return []modelActionViewState{{
-			Kind: modelActionShow, ModelID: id, Label: translator.T("Show"), AccessibilityLabel: translator.T("Show %s", name),
-			Tooltip: translator.T("Show it in the features' menus again"),
-		}}
-	}
-	return []modelActionViewState{{
-		Kind: modelActionHide, ModelID: id, Label: translator.T("Hide"), AccessibilityLabel: translator.T("Hide %s", name),
-		Tooltip: translator.T("Hide it from the features' menus"),
-	}}
 }
 
 // buildAssignAction offers Apply to on a model that is installed: the
@@ -303,7 +251,6 @@ func buildAssignAction(translator *i18n.Translator, model models.Model) []modelA
 	return []modelActionViewState{{
 		Kind: modelActionAssign, ModelID: model.ID, ModelKind: string(model.Kind), Label: translator.T("Apply to"),
 		AccessibilityLabel: translator.T("Apply %s to features", uitext.ModelNameFor(translator, model.ID)),
-		Tooltip:            translator.T("Choose the features that use this model"),
 	}}
 }
 
@@ -318,11 +265,22 @@ func buildModelRowViewState(translator *i18n.Translator, input modelsViewStateIn
 		ID: model.ID, Kind: string(model.Kind), Name: uitext.ModelNameFor(translator, model.ID),
 		Default: model.Default && !model.Retired, Installed: status.Installed, SizeText: sizeText, FamilyText: familyText,
 	}
-	if model.Kind == models.ASR {
-		row.Actions = buildHideAction(translator, input, model.ID, usedBy)
+	switch {
+	case status.Downloading:
+		row.StatusText = translator.T("Downloading…")
+	case status.Installed:
+		row.StatusText, row.Used = translator.T("Installed"), usedBy
+	case !status.OnDisk:
+		row.StatusText = translator.T("Not downloaded")
 	}
-	row.Actions = append(row.Actions, buildModelActions(translator, input, model, status)...)
-	if status.Installed && !model.Retired && !input.NoRuntime {
+	row.Actions = buildModelActions(translator, input, model, status)
+	if model.NeuralEngine() {
+		// For meetings only, so there are no features to choose.
+		row.FamilyText = aneModelAbout(translator, model)
+		if m := input.Settings.Features.Meeting; status.Installed && m.PowerSaving && aneModelID(m) == model.ID {
+			row.Used = translator.T("Used by %s", uitext.FeatureTitleFor(translator, hotkey.Meeting))
+		}
+	} else if status.Installed && !model.Retired && !input.NoRuntime {
 		row.Actions = append(row.Actions, buildAssignAction(translator, model)...)
 	}
 	row.Progress = buildModelProgress(translator, model, status)
@@ -390,18 +348,12 @@ func buildModelActions(translator *i18n.Translator, input modelsViewStateInput, 
 
 func buildModelDraftViewState(translator *i18n.Translator, input modelsViewStateInput, parent models.Model, status models.Status) *modelDraftViewState {
 	draft, _ := models.Lookup(parent.Draft)
-	on, set := input.Settings.Models.Faster[parent.ID]
-	if !set {
-		on = settings.FasterDefault(status.Installed, parent.DraftOptIn)
-	}
 	state := &modelDraftViewState{
-		ModelID: draft.ID, ParentID: parent.ID, Installed: status.Installed, NeedsDownload: on && !status.Installed && !status.Downloading,
-		SizeText: modelSizeTextFor(translator, draft, status), On: on, SwitchLabel: translator.T("Faster transcription for %s", uitext.ModelNameFor(translator, parent.ID)),
-		Help: translator.T("Uses speculative decoding: a small draft model (%s) proposes several words at a time, and the speech model checks them. It needs the draft downloaded.", uitext.HumanBytes(draft.Size())),
+		ModelID: draft.ID, ParentID: parent.ID, Installed: status.Installed,
+		SizeText: modelSizeTextFor(translator, draft, status),
+		Help:     translator.T("Uses speculative decoding: a small draft model (%s) proposes several words at a time, and the speech model checks them. It needs the draft downloaded.", uitext.HumanBytes(draft.Size())),
 	}
-	if on || status.Installed || status.OnDisk || status.Downloading || status.Done > 0 {
-		state.Actions = buildModelActions(translator, input, draft, status)
-	}
+	state.Actions = buildModelActions(translator, input, draft, status)
 	state.Progress = buildModelProgress(translator, draft, status)
 	if status.Err != nil && !status.Downloading {
 		message, detail := uitext.DownloadErrorTextFor(translator, status.Err)
@@ -418,7 +370,7 @@ func buildModelsAdvancedViewState(translator *i18n.Translator, input modelsViewS
 	}
 	value := input.Settings.Models.KeepLoaded
 	return modelsAdvancedViewState{
-		Open: input.AdvancedOpen, Locale: translator.Locale(), Value: value,
+		Locale: translator.Locale(), Value: value,
 		Selection: keepLabelFor(translator, value), Options: options,
 	}
 }
@@ -448,52 +400,10 @@ func buildModelsDeleteViewState(translator *i18n.Translator, input modelsViewSta
 	return state
 }
 
-func buildModelsNetworkViewState(translator *i18n.Translator, input modelsViewStateInput) modelsNetworkViewState {
-	state := modelsNetworkViewState{Open: input.NetworkOpen}
-	updateModelsNetworkFormViewState(translator, &state, input.NetworkForm)
-	state.ProxyFamily = buildModelsNetworkFamilyViewState(translator, input, actnow.KeyProxy, translator.T("Other apps that share this model library use a different proxy."))
-	state.SourceFamily = buildModelsNetworkFamilyViewState(translator, input, actnow.KeyHFEndpoints, translator.T("Other apps that share this model library use a different download source."))
-	return state
-}
-
-func updateModelsNetworkFormViewState(translator *i18n.Translator, state *modelsNetworkViewState, form networkForm) {
-	state.ProxyMode, state.ProxyError = form.proxyMode, form.proxyErr
-	state.Source, state.SourceURL = form.source, form.sourceURL
-	state.SourceLabels = []string{translator.T("Automatic"), translator.T("Hugging Face only"), translator.T("hf-mirror.com only")}
-	if form.sourceURL != "" {
-		state.SourceLabels = append(state.SourceLabels, translator.T("Other"))
-	}
-	state.SourceCaption = ""
-	if form.source >= len(networkSources) {
-		state.SourceCaption = translator.T("Custom servers: %s", form.sourceURL)
-	}
-}
-
-func buildModelsNetworkFamilyViewState(translator *i18n.Translator, input modelsViewStateInput, key, conflictText string) modelsNetworkFamilyViewState {
-	state := modelsNetworkFamilyViewState{Key: key}
-	follows := input.Settings.Family.Follows(key)
-	if slices.Contains(input.Settings.Family.Conflicts, key) && !follows {
-		state.Kind, state.Text, state.ActionLabel, state.Follow = "conflict", conflictText, translator.T("Use theirs"), true
-		return state
-	}
-	if !input.FamilyOthers && !(follows && input.FamilyReadOnly) {
-		return state
-	}
-	switch {
-	case follows && input.FamilyReadOnly:
-		state.Kind, state.Text = "readonly", translator.T("Another app updated the shared format. Update Voxt to change these settings.")
-	case follows:
-		state.Kind, state.Text, state.ActionLabel = "follows", translator.T("Applies to all apps that use this model library"), translator.T("Use a different setting for this app")
-	default:
-		state.Kind, state.Text, state.ActionLabel, state.Follow = "own", translator.T("Only Voxt uses this setting."), translator.T("Use the same setting as the other apps that share this model library"), true
-	}
-	return state
-}
-
 func modelsViewCacheKey(input modelsViewStateInput, locale string) string {
 	var key strings.Builder
-	fmt.Fprintf(&key, "%s|%#v|%#v|%#v|%#v|%#v|", locale, input.Settings, input.InstalledASR, input.InstalledLLM, input.NetworkForm.proxyMode, input.NetworkForm.source)
-	fmt.Fprintf(&key, "%s|%s|%t|%t|%t|%t|%s|%d|%#v|%s|", input.NetworkForm.sourceURL, input.NetworkForm.proxyErr, input.NetworkOpen, input.FamilyOthers, input.FamilyReadOnly, input.AdvancedOpen, input.ModelAsk, input.ModelAskFree, input.ModelShared, input.ModelDeciding)
+	fmt.Fprintf(&key, "%s|%#v|%#v|%#v|", locale, input.Settings, input.InstalledASR, input.InstalledLLM)
+	fmt.Fprintf(&key, "%s|%t|%s|%d|%#v|%s|", input.NetworkForm.proxyErr, input.NetworkOpen, input.ModelAsk, input.ModelAskFree, input.ModelShared, input.ModelDeciding)
 	for _, model := range input.Catalog {
 		status := input.Status[model.ID]
 		fmt.Fprintf(&key, "%s:%t:%t:%t:%d:%d:%s:%s:%v:%t:%s:%s:%s;", model.ID, status.Installed, status.OnDisk, status.Downloading, status.Done, status.Total, status.WaitingFor, status.Elsewhere, status.Err, status.Mine, strings.Join(status.Users, ","), status.DeletedBy, status.Revision)
@@ -506,7 +416,7 @@ func modelsViewCacheKey(input modelsViewStateInput, locale string) string {
 	for _, id := range ids {
 		fmt.Fprintf(&key, "%s:%d;", id, input.Memory[id])
 	}
-	fmt.Fprintf(&key, "|%t|%t", input.HiddenOpen, input.Settings.Dictionary.SpeechContext != "")
+	fmt.Fprintf(&key, "|%t", input.Settings.Dictionary.SpeechContext != "")
 	if assignment := input.Assignment; assignment != nil {
 		fmt.Fprintf(&key, "|%s|%s|%t|%v", assignment.Kind, assignment.ID, assignment.Remote, assignment.Selected)
 	}

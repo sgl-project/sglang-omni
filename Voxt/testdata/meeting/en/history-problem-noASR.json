@@ -7,21 +7,20 @@
     "kind": "transcribe",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "1 entry",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
     "rows": [
       {
         "id": "history-problem-noASR",
-        "title": "No speech model is installed.",
+        "title": "Nothing came through",
         "failed_title": true,
-        "meta": "5 minutes ago · Notes · 0:08",
+        "meta": "Transcribe in Notes, 5 min ago",
         "selected": true,
         "copy_text": "weekly plan\nI'll send the new agenda tonight",
         "raw_copy_text": "",
@@ -33,23 +32,24 @@
           "label": "Retry",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": ""
-        },
-        "marks": [
-          {
-            "label": "Failed",
-            "tooltip": "No recording was kept, so it cannot be retried",
-            "tone": "danger"
-          }
-        ]
+          "stage_text": ""
+        }
       }
     ],
     "detail": {
       "id": "history-problem-noASR",
-      "error_text": "Failed: No speech model is installed.",
-      "error_detail": "No speech model is installed.",
-      "error_warning": false,
+      "meta": "Transcribe in Notes, 5 min ago",
+      "failed": "Nothing came through",
+      "reason": "No speech model is installed.",
+      "text_blocks": [
+        {
+          "key": "hist-said",
+          "title": "You said",
+          "copy_label": "Copy recognised text",
+          "text": "weekly plan\nI'll send the new agenda tonight"
+        }
+      ],
+      "copy_text": "weekly plan\nI'll send the new agenda tonight",
       "can_reveal": false,
       "retry": {
         "available": false,
@@ -58,84 +58,37 @@
         "label": "Retry",
         "disabled": false,
         "stage": "",
-        "stage_text": "",
-        "tooltip": ""
+        "stage_text": ""
       },
-      "recording_kept_text": "",
-      "text_blocks": [
-        {
-          "key": "hist-raw",
-          "title": "Recognised text",
-          "copy_label": "Copy recognised text",
-          "text": "weekly plan\nI'll send the new agenda tonight"
-        }
-      ],
       "transcript": true,
-      "sections": [
+      "facts": [
         {
-          "title": "Details",
-          "facts": [
-            {
-              "label": "Time",
-              "value": "Jan 2 14:59",
-              "empty": false
-            },
-            {
-              "label": "App",
-              "value": "Notes",
-              "empty": false
-            },
-            {
-              "label": "Delivery",
-              "value": "Inserted",
-              "empty": false
-            },
-            {
-              "label": "Speech recognition",
-              "value": "—",
-              "empty": true
-            },
-            {
-              "label": "Sound optimisation",
-              "value": "Hum filtered, volume +1.5 dB",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "—",
-              "empty": true
-            },
-            {
-              "label": "App rule",
-              "value": "Fixture rule (app)",
-              "empty": false
-            }
-          ]
+          "label": "Time",
+          "value": "Jan 2 14:59"
         },
         {
-          "title": "Timing",
-          "facts": [
-            {
-              "label": "Recording",
-              "value": "7.5 s, 2.5 s sent",
-              "empty": false
-            },
-            {
-              "label": "Recognition",
-              "value": "850 ms",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "1.2 s",
-              "empty": false
-            },
-            {
-              "label": "Total",
-              "value": "2.4 s",
-              "empty": false
-            }
-          ]
+          "label": "App rule",
+          "value": "Fixture rule (app)"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered, volume +1.5 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Polishing",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
         }
       ]
     }

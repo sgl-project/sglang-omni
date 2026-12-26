@@ -54,6 +54,20 @@ type Theme struct {
 	// FontSize is the size of text, Font its family ("" is the system's).
 	FontSize float32
 	Font     string
+
+	// Field and FieldBorder are the face and the outline of text inputs,
+	// a hairline; zero uses Surface and Border.
+	Field, FieldBorder Color
+
+	// Panel is the face of tooltips, popovers and drop-downs, PanelBorder
+	// its hairline and PanelShadow its shadow; Highlight is the fill of a
+	// drop-down's highlighted option, whose text keeps its color. Zero uses
+	// Background, Border and Accent.
+	Panel, PanelBorder, PanelShadow, Highlight Color
+
+	// ButtonEdge is the light along a button's top edge and ButtonShadow
+	// the shadow under it, in place of its border; zero keeps the border.
+	ButtonEdge, ButtonShadow Color
 }
 
 // Space returns n units of the theme's Spacing, to size elements of your
@@ -77,6 +91,14 @@ func (t *Theme) inverse() (fill, text Color) {
 		text = t.Background
 	}
 	return fill, text
+}
+
+// field gives e, a text input's box, its face: v and h are its padding.
+func (t *Theme) field(e *node, v, h float32) *node {
+	if t.Field == Transparent {
+		return e.Padding(v, h).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
+	}
+	return e.Padding(v+0.5, h+0.5).Radius(t.Radius).Background(t.Field).Border(0.5, t.FieldBorder)
 }
 
 func (t *Theme) scrollbarWidth() float32 {

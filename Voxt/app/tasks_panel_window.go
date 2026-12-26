@@ -1,0 +1,277 @@
+package main
+
+// Show the floating card without activating Voxt. On the desktop an
+// ordinary window takes the keyboard on click. Like the Rewrite card,
+// use a panel only over another application's full-screen Space.
+
+import (
+	"cmp"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+)
+
+const (
+	panelCardW    = 462
+	panelCardH    = 380
+	panelDraftH   = 196
+	panelCapsuleH = 36
+	panelCapsuleW = 300 // at most
+)
+
+type taskPanelWindow struct {
+	w, spare              *mygo.Window
+	card, spareFullscreen bool
+	shown, key            bool
+	fullscreenPanel       bool
+	frame, area           mygo.Rectangle
+	resize                cardResize
+	drag                  *taskPanelDrag
+	capsuleW, capsuleH    int
+	style                 mygo.VibrancyStyle
+}
+
+func (a *app) panelVisible() bool {
+	return (a.panel.open || a.prefs.Features.TaskCapsule) && a.panelAvailable()
+}
+
+// Hiding a folded card must not change which conversation receives speech.
+func (a *app) panelAvailable() bool {
+	has := a.panel.draft || len(a.panelTasks()) > 0
+	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
+	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
+}
+
+func taskPanelWindowOptions(content mygo.Content, fullscreen bool) mygo.WindowOptions {
+	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
+	options.Panel = fullscreen
+	options.Vibrancy = mygo.VibrancyHUD
+	return options
+}
+
+func (a *app) newTaskPanelWindow(fullscreen bool) {
+	pw := &a.panel.win
+	var w *mygo.Window
+	content := taskPanelContent(func() (taskPanelViewState, bool) {
+		if w == nil || pw.w != w || pw.card != a.panel.open {
+			return taskPanelViewState{}, false
+		}
+		return a.taskPanelModel(time.Now()), true
+	}, a, &a.tasksUI, a.taskPanelLook)
+	options := taskPanelWindowOptions(content, fullscreen)
+	// The capsule accepts clicks and drags without taking the editor's keyboard.
+	options.NonActivating = !pw.card
+	w = mygo.NewWindow(options)
+	pw.w, pw.fullscreenPanel = w, fullscreen
+	w.SetVisibleOnAllWorkspaces(true)
+	w.OnMove(func() {
+		a.post(func() {
+			if pw.w == w {
+				a.panelMoved()
+			}
+		})
+	})
+	// AppKit may have switched windows again before the callback runs.
+	// Read the current key window instead of replaying stale focus events.
+	changed := func() {
+		a.post(func() {
+			if pw.w != w || !pw.shown {
+				return
+			}
+			pw.key = w.IsFocused()
+			a.panelFocused(pw.key)
+		})
+	}
+	w.OnFocus(changed)
+	w.OnBlur(changed)
+}
+
+// syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
+func (a *app) syncTaskPanel() {
+	a.pruneTaskResults()
+	pw := &a.panel.win
+	available := a.panelAvailable()
+	if available {
+		a.syncCapsule()
+	}
+	visible := available && (a.panel.open || a.prefs.Features.TaskCapsule)
+	if !visible || pw.drag != nil && pw.drag.open != a.panel.open {
+		pw.drag = nil
+	}
+	if !visible {
+		a.panel.hover = false
+		if pw.w != nil && pw.shown {
+			pw.w.Hide()
+		}
+		if pw.fullscreenPanel || pw.spareFullscreen {
+			a.closeTaskPanel()
+		}
+		pw.shown, pw.key = false, false
+		if a.panel.keyed && !a.panel.draft {
+			a.panel.keyed = false
+		}
+		return
+	}
+	if !a.overlayNative() {
+		return // tests: the state is enough
+	}
+	if !pw.shown {
+		pw.area = a.overlayArea()
+	}
+	// Resizing a visible capsule can stretch its last frame over the card.
+	// Prepare the other surface at its own size before retiring this one.
+	var previous *mygo.Window
+	if pw.w != nil && pw.card != a.panel.open {
+		previous = pw.w
+		pw.w, pw.spare = pw.spare, pw.w
+		pw.fullscreenPanel, pw.spareFullscreen = pw.spareFullscreen, pw.fullscreenPanel
+		pw.shown, pw.key = false, false
+	}
+	pw.card = a.panel.open
+	fresh := pw.w == nil || previous != nil
+	if pw.w == nil {
+		a.newTaskPanelWindow(false)
+	}
+	frame := a.panelFrame()
+	radius := float32(faceRadius(a.prefs.Overlay, ovAnswer, frame.Height))
+	if !a.panel.open {
+		radius = panelCapsuleH / 2
+	}
+	if style := floatingVibrancyStyle(radius, a.prefs.Overlay.Dark); fresh || style != pw.style {
+		pw.style = style
+		pw.w.SetVibrancyStyle(style)
+	}
+	// SetContentBounds can draw synchronously with the new corner radius.
+	if fresh || frame != pw.frame {
+		pw.frame = frame
+		pw.w.SetContentBounds(frame)
+	}
+	pw.w.Invalidate()
+	if !pw.shown {
+		showFloating(pw.w, pw.frame.X, pw.frame.Y)
+		if !pw.fullscreenPanel && !pw.w.IsOnActiveSpace() {
+			pw.w.Destroy()
+			a.newTaskPanelWindow(true)
+			pw.w.SetVibrancyStyle(pw.style)
+			pw.w.SetContentBounds(frame)
+			showFloating(pw.w, frame.X, frame.Y)
+		}
+		pw.shown = true
+		if previous != nil {
+			previous.Hide()
+		}
+	}
+	switch {
+	case a.panel.keyed && !pw.key:
+		pw.w.Focus()
+		pw.key = true
+	case !a.panel.keyed && pw.key:
+		// Explicit release after folding or answering. A native blur
+		// already released the keyboard and needs no hide/show cycle.
+		pw.w.Hide()
+		pw.w.ShowInactive()
+		pw.key = false
+	}
+}
+
+func (a *app) taskPanelLook() taskPanelLook {
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
+		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
+}
+
+func (a *app) panelFace() (int, int) {
+	pw := &a.panel.win
+	switch {
+	case a.panel.open:
+		card := taskCardWindow{a}
+		frame := a.prefs.Features.CardFrames[card.sizeKey()]
+		if pw.resize.edges != 0 {
+			frame = pw.resize.frame
+		} else {
+			h := panelCardH
+			if a.panel.current == "" {
+				h = panelDraftH
+			}
+			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
+		}
+		minW, minH := card.minFace()
+		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+	case pw.capsuleW > 0:
+		return pw.capsuleW, pw.capsuleH
+	default:
+		return 160, panelCapsuleH
+	}
+}
+
+// panelFrame is where the window goes: at the voice panel's place.
+func (a *app) panelFrame() mygo.Rectangle {
+	pw := &a.panel.win
+	w, h := a.panelFace()
+	frame := a.voiceFrame(pw.area, w, h)
+	if pw.resize.edges != 0 && a.panel.open {
+		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
+	}
+	return frame
+}
+
+func (a *app) measureTaskCapsule(w, h float32) {
+	pw := &a.panel.win
+	fw, fh := int(w+0.5), int(h+0.5)
+	if a.panel.open || fw <= 0 || fh <= 0 || fw == pw.capsuleW && fh == pw.capsuleH {
+		return
+	}
+	pw.capsuleW, pw.capsuleH = fw, fh
+	a.post(a.syncTaskPanel)
+}
+
+// panelMoved keeps where the user dragged the panel, which the answer
+// card takes too: one place for Voxt's cards.
+func (a *app) panelMoved() {
+	pw := &a.panel.win
+	if pw.w == nil || !pw.shown || pw.resize.edges != 0 {
+		return
+	}
+	bounds := pw.w.ContentBounds()
+	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
+		return // its own move
+	}
+	from := pw.area
+	pw.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
+	a.holdVoice(bounds, from, pw.area) // watchVoiceDrag lets go of it
+	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
+}
+
+// panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
+// card with an answer, as for the answer card (wall 146).
+func (a *app) panelLetterKeys() bool {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
+		return false
+	}
+	item := a.task(a.panel.current)
+	return item != nil && taskGives(item.snap)
+}
+
+// panelLetter is r or c on the panel's card.
+func (a *app) panelLetter(action string) {
+	switch action {
+	case hotkey.CardInsert:
+		a.insertTaskAnswer(a.panel.current)
+	case hotkey.CardCopy:
+		a.copyTaskAnswer(a.panel.current)
+	}
+}
+
+func (a *app) closeTaskPanel() {
+	if a.panel.win.spare != nil {
+		a.panel.win.spare.Destroy()
+		a.panel.win.spare = nil
+	}
+	a.panel.win.fullscreenPanel, a.panel.win.spareFullscreen = false, false
+	if a.panel.win.w != nil {
+		a.panel.win.w.Destroy()
+		a.panel.win.w, a.panel.win.shown, a.panel.win.key = nil, false, false
+	}
+}

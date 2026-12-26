@@ -525,6 +525,35 @@ func TestTranslateInto(t *testing.T) {
 	}
 }
 
+// TestTranslateIntoOthers: with Automatic, every other language of the user
+// goes into the main one, and the main one into the target.
+func TestTranslateIntoOthers(t *testing.T) {
+	for _, tc := range []struct {
+		target, main, others, text, want string
+	}{
+		{"en", "zh", "en ja", "明日の会議は三時に変更になりました。", "zh-Hans"},
+		{"en", "zh", "en ja", "The meeting moved to three.", "zh-Hans"},
+		{"en", "zh", "en ja", "会议改到明天下午三点。", "en"},
+		{"en", "zh", "en ja", "我用 Voxt 写 code", "en"},
+		{"en", "zh", "en ja", "早上好", "en"},
+		{"en", "zh", "en ja", "그럼 내일 봐요", "en"}, // not one of the user's
+		{"ja", "zh", "ja en", "会议改到明天下午三点。", "ja"},
+		{"ja", "zh", "ja en", "See you tomorrow", "zh-Hans"},
+		{"en", "zh", "en ko", "그럼 내일 봐요", "zh-Hans"},
+		{"en", "zh", "en ko", "会议改到明天下午三点。", "en"},
+		{"en", "ja", "en zh", "会议改到明天下午三点。", "ja"},
+		{"en", "ja", "en zh", "会議室予約", "en"}, // Japanese or Chinese: the main one
+		{"en", "ja", "en zh", "明日の会議は三時です", "en"},
+		{"zh-Hans", "en", "zh fr", "Bonjour, je suis en retard ce matin.", "en"},
+		{"zh-Hans", "en", "zh fr", "Good morning, where is the meeting?", "zh-Hans"},
+		{"en", "zh", "", "明日の会議は三時です", "en"},
+	} {
+		if got := TranslateInto(tc.target, tc.main, tc.text, strings.Fields(tc.others)...); got != tc.want {
+			t.Errorf("TranslateInto(%q, %q, %q, %s) = %q, want %q", tc.target, tc.main, tc.text, tc.others, got, tc.want)
+		}
+	}
+}
+
 func TestTemplateSet(t *testing.T) {
 	for code, want := range map[string]string{"zh": Chinese, "zh-Hans": Chinese, "yue": Chinese, "cmn": Chinese, "en": English, "ja": English, "": English, "xx": English} {
 		if got := TemplateSet(code); got != want {

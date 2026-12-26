@@ -17,7 +17,11 @@ from dataclasses import dataclass
 
 import torch
 
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageOutputCache,
+    stage_cache_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +143,11 @@ _NORMALIZER = None
 
 # note (Yue Yin): normalize_text is a pure function of (text, language), so an
 # LRU on the shared StageOutputCache spares the NeMo FST pipeline on repeated
-# prompts (batched evals, retries). Cap mirrors the speaker-encoder cache (256);
-# StageOutputCache is not internally locked, so keep the module lock.
-_NORMALIZE_CACHE = StageOutputCache(max_size=256, cache_device="cpu")
+# prompts (batched evals, retries). Cap mirrors the speaker-encoder cache (256).
+with stage_cache_scope(PROCESS_STAGE_CACHES):
+    _NORMALIZE_CACHE = StageOutputCache(
+        max_size=256, cache_device="cpu", name="normalized_text"
+    )
 _NORMALIZE_CACHE_LOCK = threading.Lock()
 
 

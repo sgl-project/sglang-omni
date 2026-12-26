@@ -31,6 +31,7 @@ class IstftHead(nn.Module):
         self.outs = nn.ModuleList(
             nn.Linear(ISTFT_HEAD_WIDTH, fft_size + 2) for fft_size in ISTFT_FFT_SIZES
         )
+        # note (zhaochenyang20): The shared single-output convolution clamps the mixed signal before resampling, which changes the waveform.
         self.mixer = nn.Conv1d(
             len(ISTFT_FFT_SIZES),
             1,

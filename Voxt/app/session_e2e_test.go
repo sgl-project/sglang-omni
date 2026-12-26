@@ -230,7 +230,7 @@ func TestSessionEndToEnd(t *testing.T) {
 	if end.State != session.Done || end.Result != "Hello, VoxtNew." || end.Raw != "hello aura link" || !end.Inserted || end.Target.Name != "Slack" {
 		t.Fatalf("end %+v", end)
 	}
-	if got := fmt.Sprint(modes); got != "[recording working hidden]" { // nothing after the insert
+	if got := fmt.Sprint(modes); got != "[recording working hidden]" {
 		t.Errorf("overlay modes %s", got)
 	}
 	a.pump("the second paste", func() bool { return len(a.pasted()) == 2 })
@@ -491,7 +491,7 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			frames(tt)
 			drain(a)
 			frames(tt)
-			if len(a.hist.list) != 0 || !has(tt, "No transcriptions yet") {
+			if len(a.hist.list) != 0 || !has(tt, "No history yet") {
 				t.Fatalf("initial history: %+v, texts %q", a.hist.list, firstTexts(tt))
 			}
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
@@ -500,8 +500,8 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			if len(a.hist.list) != 1 || a.hist.list[0].Status != store.StatusCancelled {
 				t.Fatalf("open History did not refresh after cancel: %+v", a.hist.list)
 			}
-			if !has(tt, "No text") || !has(tt, "Retry") || !has(tt, "1 entry") {
-				t.Errorf("open History missing No text/Retry/1 entry: %q", firstTexts(tt))
+			if !has(tt, "Nothing came through") || !strings.HasSuffix(rowMeta(t, a.app, a.hist.list[0].ID), " · Can retry") {
+				t.Errorf("open History does not say the entry can be retried: %q", firstTexts(tt))
 			}
 			if !a.hm.stale {
 				t.Error("Home was not marked stale after cancel")
@@ -699,13 +699,13 @@ func TestSessionSystemDictation(t *testing.T) {
 	t.Run("nothing heard", func(t *testing.T) {
 		a := newSessionApp(t, "speech,speech-empty,"+keys(t), func(s *settings.Settings) { s.Features.Transcribe.Enhance = false }, nil)
 		a.pump("the end", func() bool { return a.sess.State.Ended() })
-		if end := a.sess; end.State != session.Done || end.Result != "" || end.Inserted || end.Problem == nil || end.Problem.Code != session.ProblemNoSpeech {
+		if end := a.sess; end.State != session.Done || end.Result != "" || end.Inserted || end.Problem == nil || end.Problem.Code != session.ProblemNoWords {
 			t.Fatalf("end %+v", end)
 		}
 		if p := a.pasted(); len(p) != 0 {
 			t.Errorf("pasted %+v", p)
 		}
-		if a.notice == nil || !a.notice.warn || a.ov.mode != ovNotice || a.notice.text != "Nothing was heard." {
+		if a.notice == nil || !a.notice.quiet || a.ov.mode != ovNotice || a.notice.text != "Nothing came through" {
 			t.Errorf("notice %+v, overlay %s", a.notice, a.ov.mode)
 		}
 		// The recording stays, for Retry.
@@ -722,31 +722,36 @@ func TestSessionSystemDictation(t *testing.T) {
 	})
 }
 
-// TestSessionStopHotkeyKeepsStartMode: starting with one feature's shortcut
-// and stopping with another's runs the first feature only.
-func TestSessionStopHotkeyKeepsStartMode(t *testing.T) {
+// TestSessionOtherHotkeySwitchesMode: started with Transcribe's shortcut,
+// a tap of Translate's while it records switches the session to Translate
+// (#5577), and Transcribe's next tap ends it,
+// it does not switch back: the words go in translated, and the history
+// keeps a translation.
+func TestSessionOtherHotkeySwitchesMode(t *testing.T) {
 	chat := &fakeChat{text: "早上好，团队。"}
 	set, keys, _ := fileSetup(t, "hello aura link", chat)
 	ev := script(t,
-		hotkeyLine(0, "translate/0", proto.PhaseTrigger),
-		hotkeyLine(400, "transcribe/0", proto.PhaseTrigger),
+		hotkeyLine(0, "transcribe/0", proto.PhaseTrigger),
+		hotkeyLine(400, "translate/0", proto.PhaseTrigger),
+		hotkeyLine(800, "transcribe/0", proto.PhaseTrigger),
 	)
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Translate.Target = "zh-Hans"
+		s.Features.Transcribe.Enhance = false
 	}, keys)
-	var kind store.Kind
+	var kinds []store.Kind
 	a.pump("the end", func() bool {
-		if a.sess.State.Live() {
-			kind = a.sess.Kind
+		if a.sess.State.Live() && (len(kinds) == 0 || kinds[len(kinds)-1] != a.sess.Kind) {
+			kinds = append(kinds, a.sess.Kind)
 		}
 		return a.sess.State.Ended()
 	})
-	if kind != store.KindTranslate {
-		t.Fatalf("recording kind %q", kind)
+	if len(kinds) != 2 || kinds[0] != store.KindTranscribe || kinds[1] != store.KindTranslate {
+		t.Fatalf("recording kinds %q", kinds)
 	}
 	end := a.sess
-	if end.Kind != store.KindTranslate || end.State != session.Done || end.Result != "早上好，团队。" {
+	if end.Kind != store.KindTranslate || end.StartKind != store.KindTranscribe || end.State != session.Done || end.Result != "早上好，团队。" {
 		t.Fatalf("end %+v", end)
 	}
 	if es := a.history(); len(es) != 1 || es[0].Kind != store.KindTranslate {

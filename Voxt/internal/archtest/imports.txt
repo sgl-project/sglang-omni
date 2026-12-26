@@ -17,6 +17,8 @@ asr/ane asr
 asr/doubao asr
 asr/gemini asr
 asr/mimo asr
+asr/muse asr
+asr/muse lang
 asr/openai asr
 asr/openai core
 compose lang
@@ -33,6 +35,8 @@ dsp vad
 fileasr asr
 fileasr historyapi
 fileasr meeting
+harness appbundle
+harness foldersnap
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -45,6 +49,7 @@ llm/llmtest llm
 local asr
 local llm
 local vad
+local omni
 meeting asr
 meeting compose
 meeting core
@@ -80,6 +85,7 @@ session settings
 session snippet
 session store
 session vad
+sglive helper/proto
 snippet lang
 store/sqlitestore core
 store/sqlitestore store
@@ -111,6 +117,7 @@ providers asr/aliyun
 providers asr/doubao
 providers asr/gemini
 providers asr/mimo
+providers asr/muse
 providers asr/openai
 providers codexauth
 providers core
