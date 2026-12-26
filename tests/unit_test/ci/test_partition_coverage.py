@@ -1231,6 +1231,104 @@ def test_partition_coverage_rejects_reports_that_all_name_no_commit(
     assert "The unpartitioned reference collection left no report." in output
 
 
+@pytest.mark.parametrize(
+    ("copies", "expected_errors"),
+    [
+        (
+            [build_manifest("shard", ["u.py::c"], 1, exit_status=1)],
+            [
+                "Shard 1 left different reports for attempt 1.1, so its latest report is ambiguous."
+            ],
+        ),
+        (
+            [build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c", "u.py::d"])],
+            [
+                "The unpartitioned reference collection left different reports for attempt 1.1, so its latest report is ambiguous."
+            ],
+        ),
+        (
+            [
+                REFERENCE_MANIFEST,
+                build_manifest("shard", ["u.py::c"], 1),
+                build_manifest("shard", ["u.py::c"], 1),
+            ],
+            [],
+        ),
+    ],
+    ids=["conflicting-shard-reports", "conflicting-references", "identical-copies"],
+)
+def test_partition_coverage_rejects_different_reports_of_one_attempt(
+    copies: list[partition_coverage.CoverageManifest], expected_errors: list[str]
+) -> None:
+    """The latest report is the one with the highest attempt, so two different reports of that attempt leave nothing to choose between."""
+    manifests = [
+        REFERENCE_MANIFEST,
+        build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+        build_manifest("shard", ["u.py::c"], 1),
+        *copies,
+    ]
+
+    assert partition_coverage.verify_coverage(manifests, 2).errors == expected_errors
+
+
+@pytest.mark.parametrize(
+    ("extra_records", "expected_errors"),
+    [
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=1, run_attempt=1, pytest_attempts=1, exit_status=1
+                )
+            ],
+            [
+                "Shard 1 left different job records for workflow attempt 1, so its last pytest attempt is ambiguous."
+            ],
+        ),
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=2, run_attempt=1, pytest_attempts=1, exit_status=0
+                ),
+                partition_coverage.JobRecord(
+                    partition_id=-1, run_attempt=1, pytest_attempts=1, exit_status=0
+                ),
+            ],
+            [
+                "A job record names partition 2, outside 0 to 1.",
+                "A job record names partition -1, outside 0 to 1.",
+            ],
+        ),
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=1, run_attempt=1, pytest_attempts=1, exit_status=0
+                )
+            ],
+            [],
+        ),
+    ],
+    ids=["conflicting-job-records", "partition-out-of-range", "identical-copy"],
+)
+def test_partition_coverage_rejects_job_records_that_name_no_single_shard_attempt(
+    extra_records: list[partition_coverage.JobRecord], expected_errors: list[str]
+) -> None:
+    shards = [
+        build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+        build_manifest("shard", ["u.py::c"], 1),
+    ]
+    job_records = [
+        partition_coverage.JobRecord(
+            partition_id=partition_id, run_attempt=1, pytest_attempts=1, exit_status=0
+        )
+        for partition_id in range(2)
+    ]
+
+    assert (
+        partition_coverage.verify_job_records(shards, [*job_records, *extra_records], 2)
+        == expected_errors
+    )
+
+
 def test_partition_coverage_fails_a_shard_whose_last_test_ends_pytest_with_exit_0(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1395,3 +1493,141 @@ def test_partition_coverage_accounts_for_every_run_on_a_passing_shard() -> None:
     """Any extra, missing or foreign run, or a started test without an outcome, fails and is named."""
     for seed in range(500):
         check_run_accounting(seed)
+
+
+def write_integrity_case(seed: int, manifest_root: Path) -> tuple[int, str | None]:
+    """Write the artifacts of a random run with retries and partial re-runs, apply one random change, and return the partition count and the error the change must cause."""
+    generator = random.Random(seed)
+    partition_count = generator.randint(1, 4)
+    collected = [f"t{index}.py::case" for index in range(generator.randint(1, 8))]
+    selections: list[list[str]] = [[] for _ in range(partition_count)]
+    for node_id in collected:
+        selections[generator.randrange(partition_count)].append(node_id)
+    reports: dict[str, partition_coverage.CoverageManifest] = {}
+    job_records: dict[str, partition_coverage.JobRecord] = {}
+    for run_attempt in range(1, generator.randint(1, 2) + 1):
+        reports[f"cpu-coverage-collect-attempt-{run_attempt}/attempt-1.json"] = (
+            build_manifest("reference", collected, run_attempt=run_attempt)
+        )
+    for partition_id, picked in enumerate(selections):
+        run_attempts = generator.randint(1, 2)
+        for run_attempt in range(1, run_attempts + 1):
+            pytest_attempts = generator.randint(1, 3)
+            directory = f"cpu-coverage-{partition_id}-attempt-{run_attempt}"
+            for pytest_attempt in range(1, pytest_attempts + 1):
+                is_final = (run_attempt, pytest_attempt) == (
+                    run_attempts,
+                    pytest_attempts,
+                )
+                reports[f"{directory}/attempt-{pytest_attempt}.json"] = build_manifest(
+                    "shard",
+                    picked,
+                    partition_id,
+                    pytest_attempt=pytest_attempt,
+                    exit_status=0 if is_final else 1,
+                    run_attempt=run_attempt,
+                )
+            job_records[f"{directory}/job.attempts"] = partition_coverage.JobRecord(
+                partition_id=partition_id,
+                run_attempt=run_attempt,
+                pytest_attempts=pytest_attempts,
+                exit_status=0 if run_attempt == run_attempts else 1,
+            )
+    change = generator.choice(
+        [
+            "none",
+            "identical-report",
+            "identical-job-record",
+            "unsupported-outcome",
+            "no-commit",
+            "conflicting-report",
+            "conflicting-job-record",
+            "out-of-range-job-record",
+        ]
+    )
+    report_path = generator.choice(sorted(reports))
+    report = reports[report_path]
+    record_path = generator.choice(sorted(job_records))
+    record = job_records[record_path]
+    expected_error = None
+    if change == "identical-report":
+        reports[f"copy/{report_path}"] = dict(report)
+    elif change == "identical-job-record":
+        job_records[f"copy/{record_path}"] = dict(record)
+    elif change == "unsupported-outcome":
+        report_path = generator.choice(
+            sorted(
+                path
+                for path, manifest in reports.items()
+                if manifest["outcome_by_node_id"]
+            )
+        )
+        node_id = generator.choice(sorted(reports[report_path]["outcome_by_node_id"]))
+        reports[report_path]["outcome_by_node_id"][node_id] = generator.choice(
+            ["unknown", "", "PASSED", None, 1]
+        )
+        expected_error = f"{manifest_root / report_path}: coverage manifest records an outcome other than passed, failed, error, skipped, xfailed, xpassed for 1 test(s): {node_id}."
+    elif change == "no-commit":
+        report["commit"] = generator.choice(["", None])
+        expected_error = (
+            f"{manifest_root / report_path}: coverage manifest names no commit."
+        )
+    elif change == "conflicting-report":
+        reports[f"copy/{report_path}"] = {
+            **report,
+            "exit_status": 2,
+            "outcome_by_node_id": {},
+        }
+        owner = (
+            "The unpartitioned reference collection"
+            if report["role"] == "reference"
+            else f"Shard {report['partition_id']}"
+        )
+        expected_error = f"{owner} left different reports for attempt {report['run_attempt']}.{report['pytest_attempt']}, so its latest report is ambiguous."
+    elif change == "conflicting-job-record":
+        job_records[f"copy/{record_path}"] = {
+            **record,
+            "pytest_attempts": record["pytest_attempts"] + 1,
+        }
+        expected_error = f"Shard {record['partition_id']} left different job records for workflow attempt {record['run_attempt']}, so its last pytest attempt is ambiguous."
+    elif change == "out-of-range-job-record":
+        foreign_partition_id = generator.choice(
+            [-1, partition_count, partition_count + 7]
+        )
+        job_records["foreign/job.attempts"] = {
+            **record,
+            "partition_id": foreign_partition_id,
+        }
+        expected_error = f"A job record names partition {foreign_partition_id}, outside 0 to {partition_count - 1}."
+    else:
+        pass
+    for relative_path, content in [*reports.items(), *job_records.items()]:
+        (manifest_root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (manifest_root / relative_path).write_text(
+            json.dumps(content), encoding="utf-8"
+        )
+    return partition_count, expected_error
+
+
+def test_partition_coverage_fails_exactly_the_reports_it_cannot_trust(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Retries, partial re-runs and identical copies pass; an unsupported outcome, a missing commit, two different reports or job records of one attempt, or a job record of no shard fails and is named."""
+    for seed in range(300):
+        partition_count, expected_error = write_integrity_case(
+            seed, tmp_path / str(seed)
+        )
+
+        returncode = partition_coverage.main(
+            ["--partitions", str(partition_count), str(tmp_path / str(seed))]
+        )
+
+        errors = [
+            line.removeprefix("::error title=CPU partition coverage::")
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("::error ")
+        ]
+        if expected_error is None:
+            assert (returncode, errors) == (0, []), (seed, errors)
+        else:
+            assert returncode == 1 and expected_error in errors, (seed, errors)

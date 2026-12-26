@@ -139,8 +139,25 @@ def verify_coverage(
     report = CoverageReport()
     references = [candidate for candidate in loaded if candidate["role"] == "reference"]
     shards_by_partition_id: dict[int, list[CoverageManifest]] = {}
+    first_report_by_attempt: dict[
+        tuple[ManifestRole, int | None, int, int], CoverageManifest
+    ] = {}
+    conflicting_attempts: list[tuple[ManifestRole, int | None, int, int]] = []
     for candidate in loaded:
         partition_id = candidate["partition_id"]
+        attempt = (
+            candidate["role"],
+            partition_id,
+            candidate["run_attempt"],
+            candidate["pytest_attempt"],
+        )
+        # note (onedaydayy): an identical copy of a report is the same report, but two different reports of one attempt leave no single latest report to check.
+        if first_report_by_attempt.setdefault(attempt, candidate) == candidate:
+            pass
+        elif attempt not in conflicting_attempts:
+            conflicting_attempts.append(attempt)
+        else:
+            pass
         if candidate["role"] != "shard":
             pass
         elif partition_id is None or not 0 <= partition_id < partition_count:
@@ -149,6 +166,15 @@ def verify_coverage(
             )
         else:
             shards_by_partition_id.setdefault(partition_id, []).append(candidate)
+    for role, partition_id, run_attempt, pytest_attempt in conflicting_attempts:
+        report.errors.append(
+            (
+                "The unpartitioned reference collection"
+                if role == "reference"
+                else f"Shard {partition_id}"
+            )
+            + f" left different reports for attempt {run_attempt}.{pytest_attempt}, so its latest report is ambiguous."
+        )
     if not references:
         report.errors.append("The unpartitioned reference collection left no report.")
         return report
@@ -314,8 +340,26 @@ def verify_job_records(
     job_records: Sequence[JobRecord],
     partition_count: int,
 ) -> list[str]:
-    """Check that each shard's latest report comes from the last pytest attempt its job ran."""
+    """Check that each shard's latest report comes from the last pytest attempt its job ran, as one job record per workflow attempt names it."""
     errors: list[str] = []
+    first_record_by_attempt: dict[tuple[int, int], JobRecord] = {}
+    conflicting_attempts: list[tuple[int, int]] = []
+    for record in job_records:
+        attempt = (record["partition_id"], record["run_attempt"])
+        if not 0 <= record["partition_id"] < partition_count:
+            errors.append(
+                f"A job record names partition {record['partition_id']}, outside 0 to {partition_count - 1}."
+            )
+        elif first_record_by_attempt.setdefault(attempt, record) == record:
+            pass
+        elif attempt not in conflicting_attempts:
+            conflicting_attempts.append(attempt)
+        else:
+            pass
+    for partition_id, run_attempt in conflicting_attempts:
+        errors.append(
+            f"Shard {partition_id} left different job records for workflow attempt {run_attempt}, so its last pytest attempt is ambiguous."
+        )
     for partition_id in range(partition_count):
         records = [
             record for record in job_records if record["partition_id"] == partition_id
