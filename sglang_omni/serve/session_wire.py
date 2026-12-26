@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable, Coroutine
 
 import msgpack
 import msgspec
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from starlette.websockets import WebSocketState
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client.client import Client
@@ -32,6 +34,10 @@ def unpack(frame: bytes) -> dict[str, object]:
         return message
 
 
+def is_disconnect(frame: asyncio.Task[bytes]) -> bool:
+    return frame.done() and isinstance(frame.exception(), WebSocketDisconnect)
+
+
 class SessionWire:
     """One WebSocket serving one Session through the Client session API, with the deployment's limits."""
 
@@ -43,13 +49,18 @@ class SessionWire:
         self.limits = limits
         self.session_identity: SessionIdentity | None = None
         self.send_lock = asyncio.Lock()
+        # note (Yanchuan): the frames that were read while a control waited, in order; the last one may still be on its way.
+        self.early_frames: deque[asyncio.Task[bytes]] = deque()
 
     async def send(self, message: dict[str, object]) -> None:
         async with self.send_lock:
             await self.websocket.send_bytes(pack(message))
 
     async def receive(self) -> dict[str, object]:
-        return unpack(await self.websocket.receive_bytes())
+        if self.early_frames:
+            return unpack(await self.early_frames.popleft())
+        else:
+            return unpack(await self.websocket.receive_bytes())
 
     async def run(self) -> None:
         try:
@@ -58,8 +69,12 @@ class SessionWire:
         except WebSocketDisconnect:
             pass
         except Exception as exc:
-            await self.send({"op": "error", "message": str(exc)})
-            await self.websocket.close(code=INTERNAL_ERROR_CLOSE_CODE)
+            if self.websocket.client_state == WebSocketState.DISCONNECTED:
+                # note (Yanchuan): reading ahead can learn that the client left before its frames are done with, and then nobody is there to hear of an error.
+                pass
+            else:
+                await self.send({"op": "error", "message": str(exc)})
+                await self.websocket.close(code=INTERNAL_ERROR_CLOSE_CODE)
         finally:
             await asyncio.shield(self.close_session())
 
@@ -96,9 +111,10 @@ class SessionWire:
             else:
                 raise RuntimeError("session output stream closed")
         finally:
-            output_task.cancel()
-            receive_task.cancel()
-            await asyncio.gather(output_task, receive_task, return_exceptions=True)
+            tasks = (output_task, receive_task, *self.early_frames)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def receive_operations(self) -> None:
         assert self.session_identity is not None
@@ -114,19 +130,21 @@ class SessionWire:
                 )
             elif operation == "control":
                 event = TimedChunk.from_dict(message.get("chunk"))
-                await self.report(
-                    self.client.control_session(
-                        self.session_identity,
-                        event,
-                        stages=msgspec.convert(
-                            message.get("stages"), type=list[str] | None
+                await self.read_ahead_during(
+                    self.report(
+                        self.client.control_session(
+                            self.session_identity,
+                            event,
+                            stages=msgspec.convert(
+                                message.get("stages"), type=list[str] | None
+                            ),
+                            should_preempt=msgspec.convert(
+                                message.get("should_preempt", False), type=bool
+                            ),
                         ),
-                        should_preempt=msgspec.convert(
-                            message.get("should_preempt", False), type=bool
-                        ),
-                    ),
-                    event.seq,
-                    "controlled",
+                        event.seq,
+                        "controlled",
+                    )
                 )
             elif operation == "close":
                 return
@@ -134,6 +152,45 @@ class SessionWire:
                 raise ValueError("the session is already open")
             else:
                 raise ValueError(f"unknown session operation {operation!r}")
+
+    async def read_ahead_during(self, control: Coroutine[None, None, None]) -> None:
+        """Run a control, which waits for the input before it, and end it when the client leaves, which only reading can tell. Every other frame keeps its turn, and no more are read than the session itself would hold."""
+        control_task = asyncio.create_task(control)
+        try:
+            while not control_task.done():
+                if self.early_frames and (
+                    not self.early_frames[-1].done()
+                    or is_disconnect(self.early_frames[-1])
+                ):
+                    # note (Yanchuan): the client can also have left since the last control, while a frame behind that was answered. Nothing comes after a disconnect.
+                    pass
+                else:
+                    held_bytes = sum(
+                        len(frame.result())
+                        for frame in self.early_frames
+                        if frame.exception() is None
+                    )
+                    if (
+                        len(self.early_frames) >= self.limits.max_pending_chunks
+                        or held_bytes >= self.limits.max_pending_bytes
+                    ):
+                        break
+                    else:
+                        self.early_frames.append(
+                            asyncio.create_task(self.websocket.receive_bytes())
+                        )
+                latest_frame = self.early_frames[-1]
+                await asyncio.wait(
+                    {control_task, latest_frame}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if is_disconnect(latest_frame):
+                    latest_frame.result()
+                else:
+                    pass
+            await control_task
+        finally:
+            control_task.cancel()
+            await asyncio.gather(control_task, return_exceptions=True)
 
     async def report(
         self, operation: Coroutine[None, None, object], seq: int, done: str
