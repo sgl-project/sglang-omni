@@ -50,6 +50,7 @@ from gateway.executor.actions import (
 from gateway.executor.browser import check_hold_time
 from gateway.executor.checks import Unanswered
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
+from gateway.executor.targets import CHINESE_ROLES
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -104,19 +105,9 @@ TARGET_ROLE_MAP = {
     "textarea": {"text", "field"},
     "menu": {"menu"},
     "tab": {"tab", "tabs"},
-    "按钮": {"button", "link", "menu", "tab", "item"},
-    "链接": {"link"},
-    "复选框": {"checkbox"},
-    "单选框": {"radio"},
-    "下拉框": {"dropdown"},
-    "输入框": {"field", "text"},
-    "文本框": {"text", "field"},
-    "菜单": {"menu"},
-    "标签页": {"tab", "tabs"},
 }
-CHINESE_ROLE_SUFFIX = re.compile(
-    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
-)
+TARGET_ROLE_MAP |= {word: TARGET_ROLE_MAP[role] for word, role in CHINESE_ROLES.items()}
+CHINESE_ROLE_SUFFIX = re.compile(rf"({'|'.join(CHINESE_ROLES)})(?=\W*$)")
 ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
 CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 # These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
