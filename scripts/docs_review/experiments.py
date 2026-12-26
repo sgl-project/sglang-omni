@@ -790,19 +790,41 @@ def compare_arms(
     else:
         pass
     for name in ("baseline", "candidate"):
-        if stale_decisions[name]:
-            notes.append(
-                f"{len(stale_decisions[name])} stale decisions in the {name} arm name "
-                "a label the case no longer scores; their findings count as false "
-                "positives until a person decides them again: "
-                + "; ".join(
-                    f"{e['sample_id']} {e['finding_id']}: {e['decision']} "
-                    f"({e['stale_reason']})"
-                    for e in stale_decisions[name]
-                )
+        # A finding the view does not score, such as the audit's in model_only, counts in none of its figures.
+        left_out = [
+            e
+            for e in stale_decisions[name]
+            if not counts_in_view(
+                scored[name].get(str(e["sample_id"])), str(e["finding_id"])
             )
-        else:
-            pass
+        ]
+        counted = [e for e in stale_decisions[name] if e not in left_out]
+        for entries, effect in (
+            (
+                counted,
+                "; their findings count as false positives until a person decides "
+                "them again: ",
+            ),
+            (
+                left_out,
+                f", on findings the {view} view does not score, so they count in "
+                "none of its figures; a person decides them again for the views "
+                "that score them: ",
+            ),
+        ):
+            if entries:
+                notes.append(
+                    f"{len(entries)} stale decisions in the {name} arm name a label "
+                    "the case no longer scores"
+                    + effect
+                    + "; ".join(
+                        f"{e['sample_id']} {e['finding_id']}: {e['decision']} "
+                        f"({e['stale_reason']})"
+                        for e in entries
+                    )
+                )
+            else:
+                pass
     baseline_leakage, baseline_records = leakage_problems(
         baseline_manifest, cases, baseline_run
     )
@@ -864,6 +886,15 @@ def compare_arms(
         notes=notes,
         memory_leakage_check=memory_check,
     )
+
+
+def counts_in_view(row: dict[str, object] | None, finding_id: str) -> bool:
+    """Whether a finding of a case row counts in the figures of its view: the view scored the case and the finding is neither out of scope nor pending."""
+    if row is None or "false_positive_ids" not in row:
+        return False
+    else:
+        left_out = (row.get("out_of_scope"), row.get("pending_scope"))
+        return not any(isinstance(ids, list) and finding_id in ids for ids in left_out)
 
 
 def render_comparison(comparison: AblationComparison) -> str:

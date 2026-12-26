@@ -31,6 +31,7 @@ from scripts.docs_review.matching import (
     ReplacedDecision,
     finding_key,
 )
+from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import ReplayCase, dataset_fingerprint, dataset_version
 from scripts.docs_review.sources import SourceRecords, recover_run_sources
 from scripts.docs_review.views import DuplicateGroup
@@ -38,8 +39,10 @@ from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_views import (
     HEAD,
     PORT_CLAIM,
+    PORT_NOTE,
     THRESHOLDS,
     audit_pe,
+    finding,
     make_case,
     make_report,
     model,
@@ -823,6 +826,131 @@ def test_the_comparison_lists_the_stale_decisions_of_each_arm(tmp_path: Path) ->
     )
     assert note in comparison.notes
     assert note in render_comparison(comparison)
+
+
+def test_an_ablation_names_apart_a_stale_decision_its_view_does_not_score(
+    tmp_path: Path,
+) -> None:
+    """A model_only comparison said a stale decision on the audit's finding kept that finding a false positive, though model_only leaves the audit's findings out and counts it in no figure."""
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, {"a"}, {})
+    decisions = {("a", HEAD): {finding_key(audit_pe()): "gone"}}
+
+    comparison = compare_arms(
+        cases,
+        run,
+        run,
+        manifest(run, cases, "base"),
+        manifest(run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+        decisions=decisions,
+    )
+
+    entry = {
+        "sample_id": "a",
+        "head_commit_sha": HEAD,
+        "finding_id": finding_key(audit_pe()),
+        "decision": "gone",
+        "stale_reason": "label gone is not in the case",
+    }
+    # Listed as rescore lists it, and noted apart from those that count.
+    assert comparison.stale_match_decisions == {
+        "baseline": [entry],
+        "candidate": [entry],
+    }
+    assert comparison.baseline.false_positive_count == 0
+    note = (
+        "1 stale decisions in the candidate arm name a label the case no longer "
+        "scores, on findings the model_only view does not score, so they count in "
+        "none of its figures; a person decides them again for the views that score "
+        f"them: a {finding_key(audit_pe())}: gone (label gone is not in the case)"
+    )
+    assert note in comparison.notes
+    assert not [n for n in comparison.notes if "count as false positives" in n]
+
+
+def with_audit_finding(run: Path, extra: Finding) -> Path:
+    """The run with extra placed right after the audit's leading finding of every report, as the audit would report it."""
+    for path in run.glob("*/report.json"):
+        report = Report.model_validate_json(path.read_text(encoding="utf-8"))
+        findings = [report.findings[0], extra, *report.findings[1:]]
+        path.write_text(
+            report.model_copy(update={"findings": findings}).model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+    return run
+
+
+@pytest.mark.parametrize(
+    "audit_side",
+    [
+        "another audit finding on the label",
+        "a decision on it",
+        "no label for it",
+        "a confirmed group of it and a model finding",
+    ],
+)
+def test_the_model_only_ablation_never_depends_on_the_audit(
+    tmp_path: Path, audit_side: str
+) -> None:
+    """With the model's findings held fixed, another audit finding on a label's line, a decision on it and a confirmed group of it with a model finding change no figure and no case delta of a model_only comparison."""
+    cases = [make_case(name) for name in ("a", "b", "c")]
+
+    def compared(root: Path, changed: bool) -> AblationComparison:
+        base = arm_run(root / "base", cases, {"a"}, {"b": 1})
+        cand = arm_run(root / "cand", cases, {"a", "b"}, {})
+        on_port = finding("PERFORMANCE_EVIDENCE", 5, PORT_NOTE, relation="introduced")
+        decisions = None
+        groups = None
+        if changed:
+            for run in (base, cand):
+                with_audit_finding(run, on_port)
+            if audit_side == "a decision on it":
+                decisions = {
+                    (c.sample_id, HEAD): {finding_key(on_port): "port"} for c in cases
+                }
+            elif audit_side == "no label for it":
+                decisions = {
+                    (c.sample_id, HEAD): {finding_key(on_port): "none"} for c in cases
+                }
+            elif audit_side == "a confirmed group of it and a model finding":
+                caught = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+                groups = [
+                    DuplicateGroup(
+                        group_id=f"g-{c.sample_id}",
+                        sample_id=c.sample_id,
+                        head_commit_sha=HEAD,
+                        finding_ids=[finding_key(on_port), finding_key(caught)],
+                        status="confirmed",
+                        decided_by="maintainer",
+                    )
+                    for c in cases
+                ]
+            else:
+                pass
+        else:
+            pass
+        return compare_arms(
+            cases,
+            base,
+            cand,
+            manifest(base, cases, "base"),
+            manifest(cand, cases, "cand"),
+            "held_out",
+            THRESHOLDS,
+            decisions=decisions,
+            duplicate_groups=groups,
+        )
+
+    plain = compared(tmp_path / "plain", False)
+    changed = compared(tmp_path / "changed", True)
+
+    for role in ("baseline", "candidate"):
+        before, after = getattr(plain, role), getattr(changed, role)
+        assert after.model_dump(exclude={"arm"}) == before.model_dump(exclude={"arm"})
+    assert changed.case_deltas == plain.case_deltas
+    assert changed.cases_with_more_caught == plain.cases_with_more_caught == 1
 
 
 def test_paired_lines_runs_cannot_disagree_about_rule_matching(tmp_path):
