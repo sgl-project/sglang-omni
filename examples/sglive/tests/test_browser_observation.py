@@ -1210,3 +1210,33 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
             assert all(value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:])
 
     asyncio.run(run())
+
+
+def test_the_screenshot_after_a_scroll_shows_the_page_there():
+    async def run():
+        rows = "".join(
+            f'<div style="height:50px;background:rgb({40 + row % 10 * 20},{40 + row // 10 * 10},90)"></div>'
+            for row in range(200)
+        )
+        async with browser_page(f'<body style="margin:0">{rows}') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            for dy in (300, 560, 500, -2000, 650, 1200, -600, -2000):
+                await runner.execute({"action": "scroll", "dy": dy})
+                shot = await runner.screenshot()
+                await asyncio.sleep(0.3)
+                assert shot == await runner.screenshot(), f"scroll {dy}"
+
+    asyncio.run(run())
+
+
+def test_a_scroll_on_a_page_that_hangs_still_succeeds():
+    async def run():
+        async with browser_page("<p>page") as page:
+            runner = runner_for(page)
+            await page.evaluate("window.requestAnimationFrame = () => 0")
+            started = time.perf_counter()
+            await runner.execute({"action": "scroll", "dy": 300})
+            assert time.perf_counter() - started < 3
+
+    asyncio.run(run())
