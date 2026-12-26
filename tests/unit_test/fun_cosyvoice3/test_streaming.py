@@ -1197,6 +1197,15 @@ def test_the_frame_limit_counts_the_frames_a_flow_step_solves(
             monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
             assert len(scheduler.limit_step(ranked)) == max(count, 1)
 
+    # A full batch has no spare row for the new prompt, so its second stream solves it too.
+    scheduler.max_batch_size = len(ranked)
+    for limit, count in (
+        (frame_count, len(ranked) - 1),
+        (frame_count + 100, len(ranked)),
+    ):
+        monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
+        assert len(scheduler.limit_step(ranked)) == count
+
 
 def test_a_wide_row_shares_one_step_with_short_rows_at_their_own_lengths() -> None:
     flow, scheduler = make_scheduler()
