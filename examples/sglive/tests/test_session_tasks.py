@@ -685,6 +685,10 @@ def test_browser_keys_for_back_forward_and_reload(
         # The browser asks before it sends a form again, and before it leaves a page that asks to stay.
         ("F5", "ordered", False, True, "ordered once"),
         ("F5", "ordered", True, True, "ordered twice"),
+        ("F5", "ordered, then no content", False, True, "ordered once"),
+        ("F5", "ordered, then cancelled", False, True, "ordered once"),
+        ("F5", "ordered, then redirected", False, False, "empty again"),
+        ("F5", "ordered, then cache miss", False, True, "chrome-error"),
         ("Alt+ArrowLeft", "ordered", False, False, "form"),
         ("F5", "typed", False, True, "typed"),
         ("Alt+ArrowLeft", "typed", False, True, "typed"),
@@ -706,6 +710,7 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
     """F5 placed an order a second time, and dropped the text of a page that asks before it is left."""
     script_shortcut(monkeypatch, fast, shortcut)
     orders: list[str] = []
+    finish_response = threading.Event()
     note = (
         "<title>note</title><textarea></textarea><script>addEventListener("
         "'beforeunload',e=>{if(document.querySelector('textarea').value)e.preventDefault()})</script>"
@@ -723,11 +728,19 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
         def show(self, body: str) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
+            if state == "ordered, then cache miss":
+                self.send_header("Cache-Control", "no-store")
+            else:
+                pass
             self.end_headers()
             self.wfile.write(body.encode())
 
         def do_GET(self) -> None:
             self.show(pages[self.path])
+            if self.path == "/note" and state == "ordered, then redirected":
+                finish_response.wait()
+            else:
+                pass
 
         def do_POST(self) -> None:
             orders.append(self.path)
@@ -743,15 +756,46 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
                 await page.wait_for_load_state()
             else:
                 pass
-            if state != "ordered":
+            if state == "ordered, then cache miss":
+                await page.goto(address + "/note")
+                async with page.expect_event("framenavigated"):
+                    with pytest.raises(PlaywrightError, match="ERR_CACHE_MISS"):
+                        await page.go_back()
+            elif state == "ordered, then redirected":
+                await page.route(
+                    "**/next",
+                    lambda route: route.fulfill(
+                        status=303, headers={"Location": "/note"}
+                    ),
+                )
+                try:
+                    await page.goto(address + "/next", wait_until="commit")
+                    executor = gateway.make_executor(True, gateway.broadcast)
+                    assert not await executor.leaving_loses(shortcut)
+                finally:
+                    finish_response.set()
+                await page.wait_for_load_state()
+            elif state in ("ordered, then no content", "ordered, then cancelled"):
+                if state.endswith("cancelled"):
+                    await page.route("**/next", lambda route: route.abort("aborted"))
+                else:
+                    await page.route("**/next", lambda route: route.fulfill(status=204))
+                with pytest.raises(PlaywrightError, match="ERR_ABORTED"):
+                    await page.goto(address + "/next")
+            elif state != "ordered":
                 await page.goto(address + "/note")
                 await page.fill("textarea", "typed" if state == "typed" else "")
                 await page.evaluate("document.activeElement.blur()")
+            else:
+                pass
             await page.evaluate("window.kept = true")
             await ask(gateway, f"Press {shortcut}")
             assert bool(client.of("confirm_request")) == asked
             shown = await page.title()
-            if shown == "ordered":
+            if state == "ordered, then cache miss":
+                assert len(orders) == 1
+                shown = page.url.partition(":")[0]
+            elif shown == "ordered":
                 shown += {1: " once", 2: " twice"}[len(orders)]
             elif shown == "note":
                 shown = await page.input_value("textarea") or "empty"
