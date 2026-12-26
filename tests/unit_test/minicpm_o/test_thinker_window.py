@@ -494,6 +494,37 @@ def test_cut_token_ids_follow_the_sglang_streaming_session() -> None:
     assert len(second.origin_input_ids) - 2 == 23 - 5
 
 
+def test_cut_token_ids_handles_many_fragmented_ranges_while_preserving_aliases() -> (
+    None
+):
+    session = Session(0, "session", streaming=True)
+    initial_length = 200
+    first = session.create_req(tokenized("a", list(range(initial_length))), None, 1000)
+    first.output_ids = [999]
+    first.full_untruncated_fill_ids = array("q", [*range(initial_length), 999])
+    session.finish_req(first)
+    origin_array = first.origin_input_ids
+    fragmented_ranges = tuple((position, position + 2) for position in range(4, 180, 4))
+    cut = HistoryCut(fragmented_ranges)
+
+    cut_token_ids(session, cut)
+
+    dropped_positions = {
+        position for start, end in fragmented_ranges for position in range(start, end)
+    }
+    expected_ids = [
+        position
+        for position in range(initial_length)
+        if position not in dropped_positions
+    ]
+    assert first.origin_input_ids is origin_array, (
+        "cut_token_ids must mutate the existing array in place so aliases stay intact"
+    )
+    assert list(first.origin_input_ids) == expected_ids
+    assert list(first.full_untruncated_fill_ids) == [*expected_ids, 999]
+    assert session.committed_origin_len == len(expected_ids)
+
+
 def make_kv_cache(dtype: torch.dtype, device: str, **options) -> MHATokenToKVPool:
     return MHATokenToKVPool(
         size=256,

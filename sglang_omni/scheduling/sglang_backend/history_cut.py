@@ -189,9 +189,15 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
             last_request.full_untruncated_fill_ids,
         )
     }
+    # note (0xtoward): Rebuilding once avoids O(tokens * ranges) shifts on fragmented cuts.
     for token_ids in token_id_arrays.values():
-        for start, end in reversed(cut.ranges):
-            del token_ids[start:end]
+        rebuilt = token_ids[:0]
+        cursor = 0
+        for start, end in cut.ranges:
+            rebuilt.extend(token_ids[cursor:start])
+            cursor = end
+        rebuilt.extend(token_ids[cursor:])
+        token_ids[:] = rebuilt
     native_session.committed_origin_len -= cut.length
     native_session.committed_unpadded_len -= cut.length
     native_session.committed_fill_len -= cut.length
@@ -219,13 +225,13 @@ def cut_retained_kv(
     )
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
-    kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
-    kept_positions = torch.cat(
-        [
-            torch.arange(end, kept_end, device=row.device)
-            for (_, end), kept_end in zip(cut.ranges, kept_ends)
-        ]
-    )
+    # note (0xtoward): One mask build avoids launching one arange kernel per dropped range.
+    kept_mask = torch.ones(kv.kv_committed_len - first_start, dtype=torch.bool)
+    for start, end in cut.ranges:
+        kept_mask[start - first_start : end - first_start] = False
+    kept_positions = (
+        torch.nonzero(kept_mask, as_tuple=False).squeeze(-1) + first_start
+    ).to(row.device)
     distances = kept_positions - torch.arange(
         first_start, kept_length, device=row.device
     )
