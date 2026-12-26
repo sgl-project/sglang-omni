@@ -305,3 +305,19 @@ def test_cpu_engines_take_no_gpu_share(
     engines = [config.stage_named(name).engine for name in ("thinker", "talker")]
 
     assert [engine.mem_fraction_static for engine in engines] == [None, None]
+
+
+@pytest.mark.parametrize(
+    "config_class",
+    [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
+)
+def test_cpu_stages_run_in_their_own_process(
+    config_class: (
+        type[NemotronVoiceChatPipelineConfig]
+        | type[NemotronVoiceChatDuplexPipelineConfig]
+    ),
+) -> None:
+    config = config_class(model_path="unused")
+    processes = {config.stage_named(name).process for name in duplex_config.STAGES}
+
+    assert len(processes) == len(duplex_config.STAGES)

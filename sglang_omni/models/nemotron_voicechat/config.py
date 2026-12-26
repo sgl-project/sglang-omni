@@ -47,7 +47,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
         ),
         StageConfig(
             name="perception",
-            process="pipeline",
+            process="perception" if current_platform.is_cpu() else "pipeline",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_perception_executor",
             factory=FactoryArgs(dtype=MODEL_DTYPE),
             gpu=0,
@@ -90,7 +90,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
         ),
         Code2WavStageConfig(
             name="code2wav",
-            process="talker",
+            process="codec" if current_platform.is_cpu() else "talker",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_code2wav_executor",
             factory=Code2WavFactoryArgs(
                 dtype=MODEL_DTYPE, max_batch_size=CODE2WAV_MAX_BATCH_SIZE
