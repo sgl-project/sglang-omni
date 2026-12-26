@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit a5a54f98a013. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_cpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_cpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>2 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-cpu">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit ef413f09d80c. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_cpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_cpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>2 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-cpu">
 <span id="b-installation--intel-cpu"></span><h1 data-eq="1">Installation — Intel CPU</h1>
 <p data-eq="2">Install SGLang-Omni for CPU-only inference on Intel Xeon. For NVIDIA GPUs,
 use the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">CUDA installation</span></a>.</p>
@@ -177,21 +177,51 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p data-eq="37">The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+</section>
+<section id="b-audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">
+<h3 data-eq="38">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</h3>
+<p data-eq="39">Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The <code class="docutils literal notranslate"><span class="pre">audar-tts</span></code> extra exists only in the CUDA <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, so <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[audar-tts]'</span></code> can replace your CPU torch build. Install the same pins into the CPU environment instead:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>llama-cpp-python<span class="o">==</span><span class="m">0</span>.3.34<span class="w"> </span><span class="nv">neucodec</span><span class="o">==</span><span class="m">0</span>.0.6<span class="w"> </span><span class="nv">torchao</span><span class="o">==</span><span class="m">0</span>.13.0
+</pre></div>
+</div>
+<p data-eq="41">PyPI ships <code class="docutils literal notranslate"><span class="pre">llama-cpp-python</span></code> as source only, so the install builds llama.cpp with a C++17 compiler and CMake. Without <code class="docutils literal notranslate"><span class="pre">CMAKE_ARGS</span></code> the build has only the CPU backend and is tuned to the build host’s CPU, so build it on the machine that serves. <code class="docutils literal notranslate"><span class="pre">neuphonic/neucodec</span></code> is gated on Hugging Face: accept its terms and export <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> before the first start. The first start also downloads <code class="docutils literal notranslate"><span class="pre">facebook/w2v-bert-2.0</span></code> and the 1.07 GB GGUF; pass <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> with a local directory that holds the GGUF to skip that download.</p>
+<p data-eq="42">Run inside the CPU environment installed above:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="43"><span></span><span class="nv">OMP_THREAD_LIMIT</span><span class="o">=</span><span class="m">16</span><span class="w"> </span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/audar_tts_turbo.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--allowed-local-media-path<span class="w"> </span>/path/to/references<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="44"><code class="docutils literal notranslate"><span class="pre">OMP_THREAD_LIMIT</span></code> caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, and <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> does not limit llama.cpp. The cap reaches llama.cpp only when its build found OpenMP, which the default GCC build does: <code class="docutils literal notranslate"><span class="pre">llama_cpp.llama_print_system_info()</span></code> then reports <code class="docutils literal notranslate"><span class="pre">OPENMP</span> <span class="pre">=</span> <span class="pre">1</span></code>. Without OpenMP llama.cpp runs its own thread pool at those default counts. On a two-socket Xeon 6980P with 512 logical CPUs, a warm request for a 4.6 s English clip took about 210 s without the cap and about 7 s with 16 threads; 32 threads gave the same latency on twice the cores, and 8 threads took about 10 s.</p>
+<p data-eq="45">Send one 5-15 second reference clip and its transcript:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="46"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "model": "audarai/Audar-TTS-V1-Turbo",</span>
+<span class="s1">    "input": "مرحبا، أهلا وسهلا بكم.",</span>
+<span class="s1">    "ref_audio": "file:///path/to/references/voice.wav",</span>
+<span class="s1">    "ref_text": "النص المطابق للمقطع المرجعي.",</span>
+<span class="s1">    "response_format": "wav"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>audar.wav
+</pre></div>
+</div>
+<p data-eq="47">The response is 24 kHz mono audio. A request with <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> is accepted, but the audio arrives in one piece after generation finishes.</p>
 <p><a id="b-numa"></a></p>
 </section>
 </section>
 <section id="b-numa-placement">
-<h2 data-eq="38">NUMA placement</h2>
-<p data-eq="39">Each stage worker process is bound to one NUMA node. By default the launcher
+<h2 data-eq="48">NUMA placement</h2>
+<p data-eq="49">Each stage worker process is bound to one NUMA node. By default the launcher
 picks the least-used node for each process, and every tensor-parallel rank gets
 its own node. Tensor-parallel groups choose their nodes first, then the KV
 workers (the processes with an SGLang engine), before the other stages, so start
 order does not decide who shares. A warning is logged when two KV workers end
 up on the same node, since they then split its cores.</p>
-<p data-eq="40">CPU and memory restrictions are independent. With <code class="docutils literal notranslate"><span class="pre">--cpuset-cpus=0-3,40-43</span> <span class="pre">--cpuset-mems=0</span></code>, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.</p>
-<p data-eq="41"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> pins stages to nodes, using the node ids <code class="docutils literal notranslate"><span class="pre">lscpu</span></code>
+<p data-eq="50">CPU and memory restrictions are independent. With <code class="docutils literal notranslate"><span class="pre">--cpuset-cpus=0-3,40-43</span> <span class="pre">--cpuset-mems=0</span></code>, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.</p>
+<p data-eq="51"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> pins stages to nodes, using the node ids <code class="docutils literal notranslate"><span class="pre">lscpu</span></code>
 reports:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="42"><span></span><span class="c1"># one node per stage</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="52"><span></span><span class="c1"># one node per stage</span>
 <span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0,talker=2"</span><span class="w"> </span><span class="se">\</span>
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>&lt;model&gt;<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 
@@ -199,36 +229,36 @@ reports:</p>
 <span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0+1,talker=2"</span>
 </pre></div>
 </div>
-<p data-eq="43">Nodes named in the map are reserved, so other workers avoid them while free
+<p data-eq="53">Nodes named in the map are reserved, so other workers avoid them while free
 nodes remain, including nodes named in the <code class="docutils literal notranslate"><span class="pre">env</span></code> of any stage. Only the node a
 stage actually resolves to is reserved, so a <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> node that the
 stage’s own map entry overrides stays free. A replica such as
 <code class="docutils literal notranslate"><span class="pre">talker&#64;r0</span></code> uses its own map entry if it has one, otherwise the entry of its
 stage <code class="docutils literal notranslate"><span class="pre">talker</span></code>. A stage must list either one node or <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> nodes, and an
 unknown node id is rejected at startup.</p>
-<p data-eq="44">A <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag on the command line also names NUMA nodes on CPU, so
+<p data-eq="54">A <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag on the command line also names NUMA nodes on CPU, so
 <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span> <span class="pre">2</span> <span class="pre">--thinker.gpu</span> <span class="pre">&quot;[0,</span> <span class="pre">1]&quot;</span> <span class="pre">--talker_ar.gpu</span> <span class="pre">2</span></code> binds the thinker
 ranks to nodes 0 and 1 and the talker to node 2. A stage that
 <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> names, in the environment or a stage <code class="docutils literal notranslate"><span class="pre">env</span></code>, keeps the
 map’s entry. Preset and YAML <code class="docutils literal notranslate"><span class="pre">gpu</span></code> values are not read this way, so the
 automatic placement still applies to them. The CLI node ids do not change the GPU topology of stages sharing a process.</p>
-<p data-eq="45">Worker processes that hold a KV cache and land on the same node split its cores
+<p data-eq="55">Worker processes that hold a KV cache and land on the same node split its cores
 between them, so their engines never pin the same cores. Each such engine runs
 one OMP thread per core of its share rather than the host-wide equal share of
 all workers. Under a container CPU quota, such an engine is also capped to the
 quota divided by the number of KV workers, so light workers do not shrink it.
 Other workers on the node keep the whole node.</p>
-<p data-eq="46">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself overrides the placement for that
+<p data-eq="56">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself overrides the placement for that
 worker, which still shares the allowed memory nodes with the other KV workers.
 The OMP thread count of each worker is capped to the size of its bound CPU set,
 restricted to the CPUs the launcher may use, and to its share of the container
 CPU quota. A bind list that spans several nodes is applied whole, so
 its thread count is the length of the list rather than the OMP cap.</p>
-<p data-eq="47">For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
+<p data-eq="57">For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
 </section>
 <section id="b-kv-cache-memory">
-<h2 data-eq="48">KV cache memory</h2>
-<p data-eq="49">Unless you set its <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>, each AR stage (for example the thinker and the
+<h2 data-eq="58">KV cache memory</h2>
+<p data-eq="59">Unless you set its <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>, each AR stage (for example the thinker and the
 talker) sizes its KV cache from the allowed NUMA memory nodes: their total memory ×
 the stage’s static fraction × the process’s share, minus what the process already
 holds there. The share is 1 / the number of KV workers; a worker without an
@@ -250,7 +280,7 @@ Tensor-parallel ranks use the smallest budget among them. A stage
 container and tensor-parallel caps still apply. Against the limit it is a share of the
 limit, as on a GPU, also capped by the limit’s current headroom divided among the KV
 workers. A stage <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> takes priority over all of this.</p>
-<p data-eq="50">Setting <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> yourself, with <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code>, a
+<p data-eq="60">Setting <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> yourself, with <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code>, a
 <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.engine.mem_fraction_static</span></code> flag, a YAML config or an example launcher’s
 <code class="docutils literal notranslate"><span class="pre">--*-mem-fraction-static</span></code> flag, keeps SGLang’s own
 sizing (free memory minus the non-static reserve) for those stages instead of
@@ -393,21 +423,51 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p data-eq="37">The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+</section>
+<section id="h-audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">
+<h3 data-eq="38">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</h3>
+<p data-eq="39">Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The <code class="docutils literal notranslate"><span class="pre">audar-tts</span></code> extra exists only in the CUDA <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, so <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[audar-tts]'</span></code> can replace your CPU torch build. Install the same pins into the CPU environment instead:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>llama-cpp-python<span class="o">==</span><span class="m">0</span>.3.34<span class="w"> </span><span class="nv">neucodec</span><span class="o">==</span><span class="m">0</span>.0.6<span class="w"> </span><span class="nv">torchao</span><span class="o">==</span><span class="m">0</span>.13.0
+</pre></div>
+</div>
+<p data-eq="41">PyPI ships <code class="docutils literal notranslate"><span class="pre">llama-cpp-python</span></code> as source only, so the install builds llama.cpp with a C++17 compiler and CMake. Without <code class="docutils literal notranslate"><span class="pre">CMAKE_ARGS</span></code> the build has only the CPU backend and is tuned to the build host’s CPU, so build it on the machine that serves. <code class="docutils literal notranslate"><span class="pre">neuphonic/neucodec</span></code> is gated on Hugging Face: accept its terms and export <code class="docutils literal notranslate"><span class="pre">HF_TOKEN</span></code> before the first start. The first start also downloads <code class="docutils literal notranslate"><span class="pre">facebook/w2v-bert-2.0</span></code> and the 1.07 GB GGUF; pass <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> with a local directory that holds the GGUF to skip that download.</p>
+<p data-eq="42">Run inside the CPU environment installed above:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="43"><span></span><span class="nv">OMP_THREAD_LIMIT</span><span class="o">=</span><span class="m">16</span><span class="w"> </span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/audar_tts_turbo.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--allowed-local-media-path<span class="w"> </span>/path/to/references<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="44"><code class="docutils literal notranslate"><span class="pre">OMP_THREAD_LIMIT</span></code> caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, and <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> does not limit llama.cpp. The cap reaches llama.cpp only when its build found OpenMP, which the default GCC build does: <code class="docutils literal notranslate"><span class="pre">llama_cpp.llama_print_system_info()</span></code> then reports <code class="docutils literal notranslate"><span class="pre">OPENMP</span> <span class="pre">=</span> <span class="pre">1</span></code>. Without OpenMP llama.cpp runs its own thread pool at those default counts. On a two-socket Xeon 6980P with 512 logical CPUs, a warm request for a 4.6 s English clip took about 210 s without the cap and about 7 s with 16 threads; 32 threads gave the same latency on twice the cores, and 8 threads took about 10 s.</p>
+<p data-eq="45">Send one 5-15 second reference clip and its transcript:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="46"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "model": "audarai/Audar-TTS-V1-Turbo",</span>
+<span class="s1">    "input": "مرحبا، أهلا وسهلا بكم.",</span>
+<span class="s1">    "ref_audio": "file:///path/to/references/voice.wav",</span>
+<span class="s1">    "ref_text": "النص المطابق للمقطع المرجعي.",</span>
+<span class="s1">    "response_format": "wav"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>audar.wav
+</pre></div>
+</div>
+<p data-eq="47">The response is 24 kHz mono audio. A request with <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> is accepted, but the audio arrives in one piece after generation finishes.</p>
 <p><a id="h-numa"></a></p>
 </section>
 </section>
 <section id="h-numa-placement">
-<h2 data-eq="38">NUMA placement</h2>
-<p data-eq="39">Each stage worker process is bound to one NUMA node. By default the launcher
+<h2 data-eq="48">NUMA placement</h2>
+<p data-eq="49">Each stage worker process is bound to one NUMA node. By default the launcher
 picks the least-used node for each process, and every tensor-parallel rank gets
 its own node. Tensor-parallel groups choose their nodes first, then the KV
 workers (the processes with an SGLang engine), before the other stages, so start
 order does not decide who shares. A warning is logged when two KV workers end
 up on the same node, since they then split its cores.</p>
-<p data-eq="40">CPU and memory restrictions are independent. With <code class="docutils literal notranslate"><span class="pre">--cpuset-cpus=0-3,40-43</span> <span class="pre">--cpuset-mems=0</span></code>, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.</p>
-<p data-eq="41"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> pins stages to nodes, using the node ids <code class="docutils literal notranslate"><span class="pre">lscpu</span></code>
+<p data-eq="50">CPU and memory restrictions are independent. With <code class="docutils literal notranslate"><span class="pre">--cpuset-cpus=0-3,40-43</span> <span class="pre">--cpuset-mems=0</span></code>, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.</p>
+<p data-eq="51"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> pins stages to nodes, using the node ids <code class="docutils literal notranslate"><span class="pre">lscpu</span></code>
 reports:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="42"><span></span><span class="c1"># one node per stage</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="52"><span></span><span class="c1"># one node per stage</span>
 <span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0,talker=2"</span><span class="w"> </span><span class="se">\</span>
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>&lt;model&gt;<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 
@@ -415,36 +475,36 @@ reports:</p>
 <span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0+1,talker=2"</span>
 </pre></div>
 </div>
-<p data-eq="43">Nodes named in the map are reserved, so other workers avoid them while free
+<p data-eq="53">Nodes named in the map are reserved, so other workers avoid them while free
 nodes remain, including nodes named in the <code class="docutils literal notranslate"><span class="pre">env</span></code> of any stage. Only the node a
 stage actually resolves to is reserved, so a <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> node that the
 stage’s own map entry overrides stays free. A replica such as
 <code class="docutils literal notranslate"><span class="pre">talker&#64;r0</span></code> uses its own map entry if it has one, otherwise the entry of its
 stage <code class="docutils literal notranslate"><span class="pre">talker</span></code>. A stage must list either one node or <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> nodes, and an
 unknown node id is rejected at startup.</p>
-<p data-eq="44">A <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag on the command line also names NUMA nodes on CPU, so
+<p data-eq="54">A <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag on the command line also names NUMA nodes on CPU, so
 <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span> <span class="pre">2</span> <span class="pre">--thinker.gpu</span> <span class="pre">&quot;[0,</span> <span class="pre">1]&quot;</span> <span class="pre">--talker_ar.gpu</span> <span class="pre">2</span></code> binds the thinker
 ranks to nodes 0 and 1 and the talker to node 2. A stage that
 <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> names, in the environment or a stage <code class="docutils literal notranslate"><span class="pre">env</span></code>, keeps the
 map’s entry. Preset and YAML <code class="docutils literal notranslate"><span class="pre">gpu</span></code> values are not read this way, so the
 automatic placement still applies to them. The CLI node ids do not change the GPU topology of stages sharing a process.</p>
-<p data-eq="45">Worker processes that hold a KV cache and land on the same node split its cores
+<p data-eq="55">Worker processes that hold a KV cache and land on the same node split its cores
 between them, so their engines never pin the same cores. Each such engine runs
 one OMP thread per core of its share rather than the host-wide equal share of
 all workers. Under a container CPU quota, such an engine is also capped to the
 quota divided by the number of KV workers, so light workers do not shrink it.
 Other workers on the node keep the whole node.</p>
-<p data-eq="46">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself overrides the placement for that
+<p data-eq="56">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself overrides the placement for that
 worker, which still shares the allowed memory nodes with the other KV workers.
 The OMP thread count of each worker is capped to the size of its bound CPU set,
 restricted to the CPUs the launcher may use, and to its share of the container
 CPU quota. A bind list that spans several nodes is applied whole, so
 its thread count is the length of the list rather than the OMP cap.</p>
-<p data-eq="47">For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
+<p data-eq="57">For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
 </section>
 <section id="h-kv-cache-memory">
-<h2 data-eq="48">KV cache memory</h2>
-<p data-eq="49">Unless you set its <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>, each AR stage (for example the thinker and the
+<h2 data-eq="58">KV cache memory</h2>
+<p data-eq="59">Unless you set its <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>, each AR stage (for example the thinker and the
 talker) sizes its KV cache from the allowed NUMA memory nodes: their total memory ×
 the stage’s static fraction × the process’s share, minus what the process already
 holds there. The share is 1 / the number of KV workers; a worker without an
@@ -466,7 +526,7 @@ Tensor-parallel ranks use the smallest budget among them. A stage
 container and tensor-parallel caps still apply. Against the limit it is a share of the
 limit, as on a GPU, also capped by the limit’s current headroom divided among the KV
 workers. A stage <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> takes priority over all of this.</p>
-<p data-eq="50">Setting <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> yourself, with <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code>, a
+<p data-eq="60">Setting <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> yourself, with <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code>, a
 <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.engine.mem_fraction_static</span></code> flag, a YAML config or an example launcher’s
 <code class="docutils literal notranslate"><span class="pre">--*-mem-fraction-static</span></code> flag, keeps SGLang’s own
 sizing (free memory minus the non-static reserve) for those stages instead of
