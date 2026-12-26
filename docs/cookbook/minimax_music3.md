@@ -88,6 +88,19 @@ The AR stage runs in bf16 on SGLang's `intel_amx` attention backend. The acousti
 
 The KV pool is capped at one 10,240-token context per CFG row, 327,680 tokens or 45 GiB at the default 16 requests. Lower `--minimax_music3_ar.engine.max_running_requests`, or set `--minimax_music3_ar.engine.max_total_tokens` or `--minimax_music3_ar.engine.kv_cache_bytes`, to use less.
 
+Measured on a Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, using the launch above on one socket of a host shared with other jobs:
+
+| Request | Audio | Latency | RTF |
+| --- | ---: | ---: | ---: |
+| 25 frames | 1 s | 9.6 s | 9.6 |
+| 50 frames | 2 s | 14.5 s | 7.3 |
+| 250 frames | 10 s | 61.5 s | 6.2 |
+| 750 frames | 30 s | 181.9 s | 6.1 |
+
+The server is ready in about 40 s and peaks at 65 GiB resident memory in the AR process and 19 GiB in the acoustic process. Two and four simultaneous 50-frame requests finish in 21.5 s and 35.0 s, against 13.6 s for one.
+
+Accuracy was checked by replaying two served songs (254 frames) through the Transformers FP32 Qwen3 backbone: every sampled `c0` was in the reference's top 50 and the top choice agreed on at least 99% of frames. Audio served with the AMX DIT differs from the FP32 DIT by 0.4% relative RMS. No listening test or music-quality benchmark was run on CPU.
+
 Limits on CPU:
 
 - It is slower than real time, so use it for offline generation.
