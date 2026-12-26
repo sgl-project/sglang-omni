@@ -85,6 +85,21 @@ def test_begin_without_context_returns_none_and_no_inflight():
     assert "a" not in q.snapshot().inflight
 
 
+def test_old_context_cannot_take_replacement_handoff() -> None:
+    """A reload between publish and pop must leave the new processor's handoff intact."""
+    handoffs = PreparedRequestQueue[list[str], str]()
+    original_context: list[str] = []
+    replacement_context: list[str] = []
+    handoffs.set_context(original_context)
+    handoffs.begin("request")
+    assert handoffs.publish("request", "old", context=original_context)
+    handoffs.set_context(replacement_context)
+    handoffs.begin("request")
+    assert handoffs.publish("request", "new", context=replacement_context)
+    assert handoffs.pop("request", context=original_context) is None
+    assert handoffs.pop("request", context=replacement_context) == "new"
+
+
 def test_publish_after_reset_drops():
     q = active_queue()
     q.begin("a")

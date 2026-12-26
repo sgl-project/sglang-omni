@@ -32,6 +32,8 @@ class PreparedRequestQueue(Generic[CtxT, PrepT]):
 
     State is private; drive it through the transition methods and read it via
     snapshot(), so callers cannot mutate the sets or take the lock to skip the API.
+    Preprocessing workers pass the context returned by begin when completing
+    work so that a replacement context can safely reuse request IDs.
     """
 
     def __init__(self) -> None:
@@ -78,17 +80,28 @@ class PreparedRequestQueue(Generic[CtxT, PrepT]):
                 pass
             return context
 
-    def fail_inflight(self, request_id: str) -> None:
+    def fail_inflight(self, request_id: str, *, context: CtxT | None = None) -> None:
         """Roll back an in-flight request whose preprocessing raised."""
         with self.lock:
+            if context is not None and context is not self.context:
+                return
+            else:
+                pass
             self.inflight.discard(request_id)
             self.aborted.discard(request_id)
 
-    def publish(self, request_id: str, prepared: PrepT) -> bool:
+    def publish(
+        self, request_id: str, prepared: PrepT, *, context: CtxT | None = None
+    ) -> bool:
         # note (Yue Yin): fail closed -- store only while the id is still in flight,
         # so a publish after a context reset or without begin() cannot leave a stale
         # handoff. Returns False when dropped.
         with self.lock:
+            # note (shichangs): a reloaded processor may already be preparing the same request ID.
+            if context is not None and context is not self.context:
+                return False
+            else:
+                pass
             inflight = request_id in self.inflight
             self.inflight.discard(request_id)
             aborted = request_id in self.aborted
@@ -113,7 +126,10 @@ class PreparedRequestQueue(Generic[CtxT, PrepT]):
             else:
                 pass
 
-    def pop(self, request_id: str) -> PrepT | None:
+    def pop(self, request_id: str, *, context: CtxT | None = None) -> PrepT | None:
         """Remove and return a published handoff, or None if absent."""
         with self.lock:
-            return self.prepared.pop(request_id, None)
+            if context is not None and context is not self.context:
+                return None
+            else:
+                return self.prepared.pop(request_id, None)

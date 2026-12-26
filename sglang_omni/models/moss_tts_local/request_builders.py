@@ -350,11 +350,11 @@ def preprocess_moss_tts_local_payload(payload: StagePayload) -> StagePayload:
             reference_encoder=context.reference_encoder,
         )
     except BaseException:
-        _QUEUE.fail_inflight(rid)
+        _QUEUE.fail_inflight(rid, context=context)
         raise
-    published = _QUEUE.publish(rid, prepared)
+    published = _QUEUE.publish(rid, prepared, context=context)
     data = prepared.state.to_dict()
-    prepared = _QUEUE.pop(rid) if published else None
+    prepared = _QUEUE.pop(rid, context=context) if published else None
     if prepared is not None:
         # note (Zhang Yiyang): A dict exposes prepared tensors to the stage relay.
         data[_MOSS_TTS_LOCAL_PREPARED_MARKER] = vars(prepared)
