@@ -75,6 +75,12 @@ func (a *app) meetingMTDReady() bool {
 	return true
 }
 
+// Only an enabled final pass that labels speakers sends the prompt to MOSS.
+func (a *app) meetingDiarizerGates() bool {
+	m := a.prefs.Features.Meeting
+	return !m.NoFinalPass && meetingModeFrom(meeting.Mode(m.Mode)).Diarize() && a.meetingMTDReady()
+}
+
 func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 	if !a.meetingMTDReady() {
 		return nil, nil

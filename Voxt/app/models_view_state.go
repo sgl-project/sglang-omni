@@ -145,8 +145,8 @@ type modelsViewStateInput struct {
 	NetworkOpen   bool
 	NetworkForm   networkForm
 	Assignment    *modelAssignmentStateInput
-	// SpeechContextUnused: Transcribe, Translate and Rewrite all use a
-	// local speech model that takes no context.
+	// SpeechContextUnused: no active speech model, including Meetings,
+	// takes the speech context.
 	SpeechContextUnused bool
 	// NoRuntime: this copy has no omni runtime, so no local speech model
 	// can run. Downloads and Apply to are not offered, and the page says
