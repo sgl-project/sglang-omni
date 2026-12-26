@@ -238,6 +238,9 @@ class GenerateChunk:
     no_speech_prob: float | None = None
     language_probability: float | None = None
 
+    # A stream message can carry both a text delta and a finish reason.
+    is_stream_delta: bool = field(default=False, init=False, repr=False, compare=False)
+
     @property
     def reported_finish_reason(self) -> str:
         if self.model_finish_reason is None:
