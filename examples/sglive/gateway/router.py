@@ -97,8 +97,9 @@ ROUTE_LIMIT_S = 60
 
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
-    "Only change the default system output volume or its mute state. "
-    "Use context for follow-ups. Use look for app, tab or microphone controls, settings, or other work.",
+    "Change the default output volume or mute state only for the whole computer. "
+    "Use look when the target is an app, website, tab, microphone, or system settings. "
+    "For follow-ups, use the audio target established in the conversation.",
     {
         "operation": {
             "type": "string",
