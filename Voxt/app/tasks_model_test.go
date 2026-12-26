@@ -26,7 +26,7 @@ func TestTaskModelSelection(t *testing.T) {
 	}
 	a.tasksUI.draft = "read the document"
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/settings/general")
+	a.navigate(tasksSettingsPath)
 	frames(tt)
 	if err := tt.ClickControl("Model for tasks"); err != nil {
 		t.Fatal(err)

@@ -200,6 +200,8 @@ class Env:
     before_action: Callable[[dict], Awaitable[None]] | None = None
     # What an offline, deterministic page must not do.
     problems: list[str] = field(default_factory=list)
+    # Only the office forms keep an ordered history of accepted submissions.
+    identical_resubmits: int | None = None
 
     def __post_init__(self) -> None:
         self.page = self.pages[0]

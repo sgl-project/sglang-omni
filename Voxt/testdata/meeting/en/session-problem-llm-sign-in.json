@@ -36,7 +36,7 @@
       "can_think": false
     },
     "notice": {
-      "text": "The language model failed: Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech.",
+      "text": "The language model failed: Your ChatGPT sign-in has expired. Sign in again in Settings › Models.",
       "action": "signin",
       "action_label": "Sign in",
       "tone": "error"
@@ -44,10 +44,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     }

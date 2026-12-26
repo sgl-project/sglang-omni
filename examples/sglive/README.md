@@ -90,6 +90,24 @@ Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, w
 
 For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
 
+## Sophon-Realtime v2 as the voice and the brain
+
+[Sophon-Realtime v2](https://github.com/adventists-ai/sophon-realtime) is a full-duplex speech model that thinks while it speaks. It plugs in through `--front-hooks` (`gateway/sophon.py`); point `--front-ws` at its `/v1/realtime` endpoint and pick `SOPHON_MODE` (Sophon's own options are environment variables):
+
+* `front`: the ASR, router and executor stay as they are; Sophon is the voice and is told what the executor did (in its instructions, never spoken), so what it says matches what was done.
+* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request. An approval given in a pause counts only if the user says nothing more before the utterance ends ("confirm … no, wait" does not submit), and a stop drops what the voice was saying.
+
+```bash
+SOPHON_MODE=brain python -m gateway --port 8900 \
+  --front-hooks gateway.sophon:SophonFront --front-ws ws://<sophon-host>/v1/realtime \
+  --executor-base-url http://<sophon-host>/v1 --executor-model sophon-v2-executor
+```
+
+* The executor can be any vision model; Sophon's own thinker serves it as `sophon-v2-executor` on the same server. `SOPHON_API_KEY` is sent to `--front-ws` if set, and `SOPHON_VOICE` picks a built-in voice.
+* When a task ends, `SOPHON_ANNOUNCE` decides what is said: `smart` (default) says the executor's answer when at least `SOPHON_REPEAT_THRESHOLD` (0.5) of its words are new, not in the request or what Sophon already said, and otherwise "Done."; `quiet` says nothing for such a repeat; `all` always says the answer. Unfinished, refused and failed tasks are always announced.
+* The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
+* Tests without model services: `python -m pytest tests/test_sophon.py`.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.

@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.sign_in",
       "text": "Failed",
-      "long_text": "Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech.",
-      "tooltip": "Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech.\n\nredacted fixture detail",
-      "long_tooltip": "Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech.\n\nredacted fixture detail"
+      "long_text": "Your ChatGPT sign-in has expired. Sign in again in Settings › Models.",
+      "tooltip": "Your ChatGPT sign-in has expired. Sign in again in Settings › Models.\n\nredacted fixture detail",
+      "long_tooltip": "Your ChatGPT sign-in has expired. Sign in again in Settings › Models.\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

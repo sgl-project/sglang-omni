@@ -259,8 +259,10 @@ type Snapshot struct {
 	// Inserted: the result was pasted; Card: it shows in the answer card
 	// (Delivery says why it was not inserted). While the model writes,
 	// Card says the answer streams into the card.
+	// Pasting: Delivering found a place that takes text.
 	Inserted bool
 	Card     bool
+	Pasting  bool
 	Delivery deliver.Reason
 	// Replace: the card's result goes over the text selected in an
 	// editable field when the session started (its Insert says Replace);

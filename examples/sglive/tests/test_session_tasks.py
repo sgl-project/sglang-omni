@@ -31,6 +31,7 @@ from gateway.session import options, phrases, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
 BOTH = pytest.mark.parametrize("is_wrong", [False, True], ids=["right", "wrong"])
@@ -835,6 +836,174 @@ def test_the_model_is_told_that_the_browser_went_back_forward_or_reloaded(
             # The note is for that key only, not for what follows it.
             (scrolled,) = [line for line in told[2].splitlines() if "scroll 10" in line]
             assert "(the " not in scrolled
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("part", ["left", "middle"])
+@pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [
+        ("date", "2026-03-05", "2026-03-05"),
+        ("date", "03/05/2026", "2026-03-05"),
+        ("time", "2:30 PM", "14:30"),
+        ("time", "14:30", "14:30"),
+        ("datetime-local", "2026-03-05 14:30", "2026-03-05T14:30"),
+        ("month", "2026-03", "2026-03"),
+        ("text", "2026-03-05", "2026-03-05"),
+    ],
+)
+def test_browser_types_into_date_and_time_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+    kind: str,
+    text: str,
+    value: str,
+) -> None:
+    """The keys went to the parts of the field in the order shown: 2026-03-05 became the year 60305 and 2:30 PM became 23:00, and after a click in the middle nothing was set."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"type {text}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        content = f"<input type={kind} style='font-size:20px'><script>seen=[];oninput=onchange=e=>seen.push(e.type)</script>"
+        async with session(content) as (gateway, _, page):
+            box = await page.locator("input").bounding_box()
+            across = 12 if part == "left" else box["width"] / 2
+            await page.mouse.click(box["x"] + across, box["y"] + box["height"] / 2)
+            await ask(gateway, f"Type {text}")
+            assert await page.input_value("input") == value
+            assert "input" in await page.evaluate("seen")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["picker open", "picker closed"])
+@pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [("date", "03/05/2026", "2026-03-05"), ("time", "2:30 PM", "14:30")],
+)
+def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
+    closed: bool, kind: str, text: str, value: str
+) -> None:
+    """The click on the icon at the right opens the picker, which is closed again so that it does not cover what is below."""
+
+    async def silent(event: dict) -> None:
+        pass
+
+    async def run() -> None:
+        content = f"<input type={kind} style='font-size:20px'>"
+        async with session(content) as (_, _, page):
+            box = await page.locator("input").bounding_box()
+            icon = box["x"] + box["width"] - 12, box["y"] + box["height"] / 2
+            await page.mouse.click(*icon)
+            if closed:
+                await page.keyboard.press("Escape")
+            else:
+                pass
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "type", "text": text})
+            assert await page.input_value("input") == value
+            is_open = "e=>CSS.supports('selector(:open)')&&e.matches(':open')"
+            assert not await page.locator("input").evaluate(is_open)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "order", "value"),
+    [
+        ("date", "2026-3-5", "month day", "2026-03-05"),
+        ("date", "2026/03/05", "month day", "2026-03-05"),
+        ("date", "2026年3月5日", "month day", "2026-03-05"),
+        ("date", "3/5/2026", "month day", "2026-03-05"),
+        # The browser of a user in Europe shows the day first.
+        ("date", "5.3.2026", "day month", "2026-03-05"),
+        ("date", "05/03/2026", "day month", "2026-03-05"),
+        ("date", "March 5, 2026", "month day", None),
+        ("date", "2026-02-30", "month day", None),
+        ("date", "13/05/2026", "month day", None),
+        ("date", "3/5/26", "month day", None),
+        ("time", "9:05", "month day", "09:05"),
+        ("time", "09:05:30", "month day", "09:05:30"),
+        ("time", "12:00 am", "month day", "00:00"),
+        ("time", "12:30 p.m.", "month day", "12:30"),
+        ("time", "7:15pm", "month day", "19:15"),
+        ("time", "14：30", "month day", "14:30"),
+        ("time", "25:00", "month day", None),
+        ("time", "14:30 PM", "month day", None),
+        ("time", "half past two", "month day", None),
+        ("datetime-local", "2026-03-05T14:30", "month day", "2026-03-05T14:30"),
+        ("datetime-local", "03/05/2026 2:30 PM", "month day", "2026-03-05T14:30"),
+        ("datetime-local", "2026-03-05", "month day", None),
+        ("month", "2026/3", "month day", "2026-03"),
+        ("month", "2026-13", "month day", None),
+        ("month", "March 2026", "month day", None),
+        ("month", "0000-02", "month day", None),
+        ("week", "2026-W10", "month day", "2026-W10"),
+        ("week", "2026-W53", "month day", "2026-W53"),
+        ("week", "2025-W53", "month day", None),
+        ("week", "2026-W00", "month day", None),
+        ("week", "0000-W10", "month day", None),
+        ("week", "week 10", "month day", None),
+    ],
+)
+def test_text_is_read_as_the_value_of_a_date_or_time_field(
+    kind: str, text: str, order: str, value: str | None
+) -> None:
+    assert executor_browser.time_field_value(kind, text, order.split()) == value
+
+
+def test_browser_says_how_to_write_a_date_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return "type March 5, 2026" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session("<input type=date>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Type March 5, 2026")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert action["message"] == "this is a date field; type it as 2026-03-05"
+            assert await page.input_value("input") == ""
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "chosen", "text"),
+    [
+        ("week", "2026-W01", "2025-W53"),
+        ("week", "2026-W01", "2026-W00"),
+        ("month", "2026-01", "0000-02"),
+        ("date", "2026-01-01", "2026-02-30"),
+    ],
+)
+def test_browser_keeps_the_chosen_date_when_the_typed_one_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, kind: str, chosen: str, text: str
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return f"type {text}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(f"<input type={kind} value={chosen}>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("input")
+            await ask(gateway, f"Type {text}")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert await page.input_value("input") == chosen
 
     asyncio.run(run())
 
@@ -1724,3 +1893,124 @@ def test_a_desktop_session_is_logged_only_with_dump_dir(
     log = tmp_path / "session.jsonl"
     assert log.exists() == dump
     assert not dump or "白天模式" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("tag", ["body", "canvas", "date", "time"])
+def test_browser_dictation_keeps_non_text_keyboard_targets(tag: str) -> None:
+    async def run() -> None:
+        content = {
+            "body": "",
+            "canvas": '<canvas tabindex="0"></canvas>',
+            "date": '<input type="date">',
+            "time": '<input type="time">',
+        }[tag]
+        async with session(
+            content + "<script>window.keys=[];onkeydown=e=>keys.push(e.key)</script>"
+        ) as (gateway, client, page):
+            if tag != "body":
+                await page.locator("canvas" if tag == "canvas" else "input").focus()
+            await ask(gateway, "Start dictation. 123")
+            assert await page.evaluate("keys") == ["1", "2", "3"]
+            assert client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_stops_while_waiting_for_focus() -> None:
+    async def run() -> None:
+        content = "<input id=field><script>window.keys=0;onkeydown=()=>keys++</script>"
+        async with session(content) as (gateway, client, page):
+            gateway.start_text("Start dictation. Hello world", 0)
+            for _ in range(100):
+                if client.of("action_started"):
+                    break
+                await asyncio.sleep(0.01)
+            assert client.of("action_started")
+            await gateway.stop("user")
+            await page.locator("#field").focus()
+            assert await page.locator("#field").input_value() == ""
+            assert await page.evaluate("keys") == 0
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
+    async def run() -> None:
+        async with session('<iframe srcdoc="<textarea></textarea>"></iframe>') as (
+            gateway,
+            client,
+            page,
+        ):
+            field = page.frame_locator("iframe").locator("textarea")
+            await field.focus()
+            await ask(gateway, "Start dictation. Hello world")
+            assert await field.input_value() == "Hello world"
+            assert client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        content = "<script>window.keys=[];onkeydown=e=>keys.push(e.key)</script>"
+        async with session(content) as (gateway, client, page):
+            read_pressed = Executor.read_pressed
+            checks = 0
+
+            async def resume_speech(self: Executor, script: str, *point: float) -> list:
+                nonlocal checks
+                result = await read_pressed(self, script, *point)
+                checks += 1
+                if checks == 1:
+                    gateway.hold()
+                return result
+
+            monkeypatch.setattr(Executor, "read_pressed", resume_speech)
+            await ask(gateway, "Start dictation. Hello")
+            gateway.release()
+            await ask(gateway, ", world. Stop dictation.")
+            assert await page.evaluate("keys.join('')") == "Hello, world."
+            assert len(client.of("done")) == 2
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_waits_for_delayed_focus() -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.evaluate(
+                "() => setTimeout(() => document.querySelector('input').focus(), 120)"
+            )
+            await ask(gateway, "Start dictation. Hello world")
+            assert await page.locator("input").input_value() == "Hello world"
+            assert client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_retries_focus_after_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            read_pressed = Executor.read_pressed
+            await page.locator("input").focus()
+            checks = 0
+
+            async def navigate(self: Executor, script: str, *point: float) -> list:
+                nonlocal checks
+                checks += 1
+                if checks == 1:
+                    raise PlaywrightError("Execution context was destroyed")
+                return await read_pressed(self, script, *point)
+
+            monkeypatch.setattr(Executor, "read_pressed", navigate)
+            await ask(gateway, "Start dictation. Hello")
+            assert checks == 2
+            assert await page.locator("input").input_value() == "Hello"
+            assert client.of("done")
+
+    asyncio.run(run())

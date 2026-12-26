@@ -1,6 +1,6 @@
 package main
 
-// The parts of Lab that are still experiments: Ask's sessions.
+// What is still an experiment: Ask's sessions.
 
 import (
 	"github.com/egoist/mygo/ui"

@@ -51,8 +51,8 @@ func TestPreviewDraggedWhileItGrows(t *testing.T) {
 	if centre, want := grown.X+grown.Width/2, server.X+server.Width/2; centre < want-1 || centre > want+1 {
 		t.Errorf("grown with its centre at %d, want %d where it was dragged; started at %+v", centre, want, start)
 	}
-	if grown.Y != server.Y {
-		t.Errorf("grown with its top at %d, want %d where it was dragged; started at %+v", grown.Y, server.Y, start)
+	if bottom, want := grown.Y+grown.Height, server.Y+server.Height; bottom != want {
+		t.Errorf("grown with its bottom at %d, want %d where it was dragged; started at %+v", bottom, want, start)
 	}
 
 	server = grown

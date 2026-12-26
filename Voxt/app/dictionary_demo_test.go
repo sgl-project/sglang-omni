@@ -72,7 +72,7 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 				t.Fatal("scan dialog stayed open")
 			}
 		}},
-		{name: "notes tab", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Personal dictionary…", menu: true}}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "notes tab", fixture: "en/dictionary-normal", steps: historySteps("Personal dictionary"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.dictionaryUI.tab != dictNotesTab {
 				t.Fatal("personal dictionary tab did not open")
 			}

@@ -3,8 +3,6 @@ package main
 type featureActions interface {
 	keyActions
 	navigate(path string)
-	// openLabLayer shows a layer of feature's instructions in Lab.
-	openLabLayer(feature, layer string)
 	setDictionaryASRHints(on bool)
 	setSessionsOn(on bool)
 	// The models beside the pickers (feature_models.go).
@@ -16,6 +14,7 @@ type featureActions interface {
 	openFeatureLanguageModels()
 	selectFeatureModel(feature, kind, id string)
 	setFeatureEnhance(on bool)
+	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
 	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)

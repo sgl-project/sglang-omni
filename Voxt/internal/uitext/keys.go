@@ -176,7 +176,7 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemSystem:
 		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
 	case hotkey.ProblemBareKey:
-		return translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")
+		return i18n.PlatformFor(translator, "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.", "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.")
 	}
 	return ""
 }

@@ -1,10 +1,11 @@
 package main
 
-// Lab's test: the user's own text through a feature's instructions as they
+// The instructions' test: the user's own text through a feature's instructions as they
 // are saved, less the layers the test leaves out. The debug page
 // (llm_debug.go) also changes the instructions.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -23,7 +24,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-// labTestFor is feature's test, started over with the sample text when Lab
+// labTestFor is feature's test, started over with the sample text when Settings
 // shows another one.
 func (a *app) labTestFor(feature string) *llmDebugState {
 	if a.lab.test == nil || a.lab.testFeature != feature {
@@ -113,7 +114,20 @@ func (a *app) runLabTest(feature string) {
 		a.runLabMeetingTest(feature, u, setup)
 		return
 	}
-	a.sendLLMDebug(u, a.labTestInput(feature, u), setup)
+	a.sendLLMDebug(u, a.labTestInput(feature, u), setup, labTestAnswer)
+}
+
+// labTestAnswer is a model's answer as a session would insert it: without the
+// <output> tags the request asks for, say.
+func labTestAnswer(in compose.Input, out compose.Output, answer string) string {
+	inputs, quoted := []string{in.Text + "\n" + in.Typed + "\n" + in.Instruction}, cmp.Or(in.Text, in.Instruction)
+	switch in.Task {
+	case compose.Transcribe:
+		return compose.CleanOutput(answer, in.Text, out.Custom())
+	case compose.Rewrite:
+		return compose.CleanRewrite(answer, inputs, false, quoted)
+	}
+	return compose.CleanWithInputs(answer, inputs, quoted)
 }
 
 // labTestInput is the request a session in the test's app would send,
@@ -136,11 +150,8 @@ func (a *app) labTestInput(feature string, u *llmDebugState) compose.Input {
 	if u.skipped[layerCleanup] {
 		in.Cleanup = false
 	}
-	if u.skipped[layerNotes] {
-		in.Dictionary = ""
-	}
 	if u.skipped[layerWords] {
-		in.Glossary = nil
+		in.Dictionary, in.Glossary = "", nil
 	}
 	return in
 }
@@ -152,14 +163,8 @@ func (a *app) runLabMeetingTest(feature string, u *llmDebugState, setup settings
 		rules = builtin // both need some
 	}
 	tc := a.meetingTranscriptContext(context.Background())
-	if u.skipped[layerAbout] {
-		tc.Speech = ""
-	}
-	if u.skipped[layerNotes] {
-		tc.Notes = ""
-	}
 	if u.skipped[layerWords] {
-		tc.Terms = nil
+		tc.Notes, tc.Terms = "", nil
 	}
 	text, language, tuning := strings.TrimSpace(u.input), uitext.LangLabel(a.prefs.General.MainLanguage), a.prefs.Tuning.Meeting
 	u.running, u.res = true, nil
@@ -222,10 +227,13 @@ type labTestStateInput struct {
 	Layers          labLayersInput
 }
 
-// labTestViewState is a feature's instructions in Lab, and their test.
+// labTestViewState is a feature's instructions, and their test.
 type labTestViewState struct {
 	Layers []labLayerViewState `json:"layers"`
-	Models []string            `json:"models,omitempty"` // none: no AI service is set up
+	// Off: nothing is sent. OnlyInApps: it is, in the apps whose rule says so.
+	Off        bool     `json:"off,omitempty"`
+	OnlyInApps bool     `json:"only_in_apps,omitempty"`
+	Models     []string `json:"models,omitempty"` // none: no AI service is set up
 	// Apps are where the test is: any other app, then each app rule by name.
 	Apps       []string `json:"apps,omitempty"`
 	InputLabel string   `json:"input_label"`
@@ -239,11 +247,12 @@ type labTestViewState struct {
 func buildLabTestViewState(translator *i18n.Translator, input labTestStateInput) *labTestViewState {
 	state := &labTestViewState{
 		Layers: buildLabLayers(translator, input.Layers),
-		Models: input.Models, Apps: input.Presets, InputLabel: translator.T("What you said"),
+		Models: input.Models, Apps: input.Presets, InputLabel: translator.T("The user’s words"),
 		// Without what was said there is nothing to send.
 		CanRun:  len(input.Models) > 0 && !input.Test.running && strings.TrimSpace(input.Test.input) != "" && !input.Test.skipped[layerSaid],
 		Running: input.Test.running,
 	}
+	state.Off, state.OnlyInApps = labPolishOff(input.Layers.Settings, input.Layers.Groups, input.Feature)
 	if labMeetingTest(input.Feature) {
 		state.InputLabel = translator.T("The transcript")
 	}
