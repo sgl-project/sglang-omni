@@ -6,9 +6,11 @@ Most docs live under `docs/` as Markdown cookbooks and guides. Start there if yo
 
 ### Install Dependency
 
+Run the commands below from the repository root. The system packages shown here are for Debian/Ubuntu.
+
 ```bash
 apt-get update && apt-get install -y pandoc parallel retry
-pip install -r requirements.txt
+pip install -r docs/requirements.txt
 ```
 
 ### Update Documentation
@@ -20,11 +22,13 @@ Edit the Markdown (or RST) under `docs/`.
 - Preview locally:
 
 ```bash
-bash serve.sh
+bash docs/serve.sh
 
 # custom port
-PORT=8080 make serve
+PORT=8080 bash docs/serve.sh
 ```
+
+The launcher switches to its own `docs/` directory, so it also works from another working directory when invoked with the path to `serve.sh`. It stops if cleaning fails.
 
 - Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under `_diff/`. A PR qualifies when it carries `documentation` (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator, when it carries an authorized `approved-to-run-ci` label, or when a maintainer runs `/preview-docs`. A PR that leaves `docs/` unchanged builds no preview. The preview is refreshed on every push and removed when the PR closes or stops qualifying.
 
