@@ -949,6 +949,90 @@ def test_text_followed_by_a_command_goes_to_the_agent(
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("写上明天见，按 F5", None),
+        ("输入 hello，按 Insert", None),
+        ("输入 hello，然后按 Enter", None),
+        ("输入 hello 然后按 Tab", None),
+        ("打字 hello，接着再按一下 Escape", None),
+        ("写上测试，并按 Delete", None),
+        ("输入测试，按Enter发送", None),
+        ("写上明天见，帮我按 F5。", None),
+        ("输入 hello，请帮我按 F5", None),
+        ("输入 hello，请再按 F5", None),
+        ("输入 hello，帮我再按 F5", None),
+        ("输入 hello，再 按 F5", None),
+        ("写上 hello，按住 1.5 秒", None),
+        ("输入 hello，按 F5.2", None),
+        ("写上明天见？按 F5", None),
+        ("写上明天见！按 Insert", None),
+        ("输入 hello，按 F5；", None),
+        ("输入 hello，按 F5，", None),
+        ("输入 hello\n按 Insert", None),
+        ("输入 hello， \n按 F5", None),
+        ("输入 hello\n  \n按 F5", None),
+        ("输入 hello. 按 F5", None),
+        ("输入你好.按 F5", None),
+        ("写上 3.14，按 F5", None),
+        ("写上按照计划执行", {"action": "type_text", "text": "按照计划执行"}),
+        ("输入按时完成任务", {"action": "type_text", "text": "按时完成任务"}),
+        (
+            "写上大家辛苦了，按时下班。",
+            {"action": "type_text", "text": "大家辛苦了，按时下班。"},
+        ),
+        (
+            "输入今天开会，按照计划执行。",
+            {"action": "type_text", "text": "今天开会，按照计划执行。"},
+        ),
+        (
+            "输入设置.按钮颜色",
+            {"action": "type_text", "text": "设置.按钮颜色"},
+        ),
+        ("写上保存文件是按 F5", {"action": "type_text", "text": "保存文件是按 F5"}),
+        (
+            "输入点击 OK 按钮继续",
+            {"action": "type_text", "text": "点击 OK 按钮继续"},
+        ),
+        (
+            "写上今天 按时完成任务",
+            {"action": "type_text", "text": "今天 按时完成任务"},
+        ),
+        (
+            "写上先按 F5，然后休息",
+            {"action": "type_text", "text": "先按 F5，然后休息"},
+        ),
+        (
+            "输入 hello，按 F5\n明天见",
+            {"action": "type_text", "text": "hello，按 F5\n明天见"},
+        ),
+        (
+            "输入 hello，按 F5！明天见",
+            {"action": "type_text", "text": "hello，按 F5！明天见"},
+        ),
+        (
+            "输入 hello，按 F5. 明天见",
+            {"action": "type_text", "text": "hello，按 F5. 明天见"},
+        ),
+        (
+            "输入你好，按 F5.明天见",
+            {"action": "type_text", "text": "你好，按 F5.明天见"},
+        ),
+        (
+            "写上 v1.2 按 F5",
+            {"action": "type_text", "text": "v1.2 按 F5"},
+        ),
+    ],
+)
+def test_dictation_with_trailing_press_clause_goes_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, text: str, expected: dict[str, str] | None
+) -> None:
+    """Trailing clauses starting with 按 bypass the desktop dictation shortcut so the model decides."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    assert router.instant(text) == expected
+
+
+@pytest.mark.parametrize(
     ("invalid_index", "use_xml"),
     [
         pytest.param("invalid", False, id="malformed"),
