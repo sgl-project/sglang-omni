@@ -53,7 +53,7 @@ struct ProvidersHubView: View {
     }
 
     private var filteredConfiguredAccounts: [ProviderAccount] {
-        model.configuredProviderAccounts.filter { account in
+        model.providerStore.accounts.filter { account in
             guard !trimmedQuery.isEmpty else { return true }
             let name = model.accountDisplayName(account).lowercased()
             let entry = model.catalogEntry(for: account)
@@ -1600,6 +1600,18 @@ struct ProviderAccountDetailView: View {
         return updated != account || keyChanged || customModelChanged
     }
 
+    static func resolvedTestSpeechEndpoint(
+        speechEndpoint: String,
+        llmBaseURL: String,
+        isCustom: Bool
+    ) -> String? {
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSpeech.isEmpty { return cleanSpeech }
+        guard isCustom else { return nil }
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanBase.isEmpty ? nil : cleanBase
+    }
+
     private func testConnection() async {
         guard let account = liveAccount else { return }
         testing = true
@@ -1650,7 +1662,11 @@ struct ProviderAccountDetailView: View {
             do {
                 let outcome = try await model.testSpeechProviderWithModelFallback(
                     preset: canonical,
-                    endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
+                    endpoint: Self.resolvedTestSpeechEndpoint(
+                        speechEndpoint: cleanSpeechURL,
+                        llmBaseURL: cleanLLMURL,
+                        isCustom: isCustom
+                    ),
                     model: testModel.isEmpty ? nil : testModel,
                     key: key.isEmpty ? nil : key,
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,

@@ -1196,3 +1196,7 @@
 "Paste ClickUp list link or ID" = "ClickUp-Listenlink oder ID einfügen";
 "Paste monday.com board link or ID" = "monday.com-Board-Link oder ID einfügen";
 "Paste HubSpot record link or type:id" = "HubSpot-Link oder type:id einfügen";
+"Not configured" = "Nicht konfiguriert";
+"In-keyboard" = "In Tastatur";
+"Streaming" = "Streaming";
+"Re-clean" = "Neu bereinigen";

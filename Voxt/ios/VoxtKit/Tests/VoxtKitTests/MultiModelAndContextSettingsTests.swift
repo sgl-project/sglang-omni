@@ -213,12 +213,12 @@ private final class InMemoryCloudKVForV3: CloudKeyValueBacking, @unchecked Senda
         #expect(speechProvider.key == "sk-slot-2")
         #expect(speechProvider.model == "qwen3-asr-1.7b")
 
-        // Removing the active custom-2 slot cleanly falls back to another saved profile
+        // Removing the active custom-2 slot clears active selection instead of silently switching providers
         #expect(settings.removeSavedSpeechService(id: "custom-2") == true)
         #expect(settings.savedSpeechServices.map(\.id) == ["custom", "custom-3"])
-        #expect(settings.activeSpeechServiceID == "custom")
-        #expect(settings.speech.preset == "custom")
-        #expect(settings.speech.model == "whisper-large-v3")
+        #expect(settings.activeSpeechServiceID == "")
+        #expect(settings.speech.preset == "")
+        #expect(settings.speech.model == "")
 
         // Next custom slot reuses the first free slot ("custom-2") matching Mac NextCustom
         let s4 = settings.addCustomSpeechService(
@@ -253,10 +253,11 @@ private final class InMemoryCloudKVForV3: CloudKeyValueBacking, @unchecked Senda
         #expect(settings.selectLanguageModel(id: "custom")?.label == "vLLM")
         #expect(settings.languageModel.model == "Qwen/Qwen3-32B")
 
+        // Removing the active custom language slot clears active selection instead of silently switching providers
         #expect(settings.removeSavedLanguageModel(id: "custom") == true)
-        #expect(settings.activeLanguageModelID == "custom-2")
-        #expect(settings.languageModel.preset == "custom-2")
-        #expect(settings.languageModel.model == "Qwen/Qwen3-8B")
+        #expect(settings.activeLanguageModelID == "")
+        #expect(settings.languageModel.preset == "")
+        #expect(settings.languageModel.model == "")
     }
 
     // MARK: - 4. SpeechContext vs Notes Isolation

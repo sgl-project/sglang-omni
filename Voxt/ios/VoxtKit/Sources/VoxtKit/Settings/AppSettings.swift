@@ -249,6 +249,12 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         self.unknownFields = unknownFields
     }
 
+    public var effectiveSpeechEndpoint: String {
+        let sp = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sp.isEmpty { return sp }
+        return providerID == "custom" ? llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, providerID, label, llmBaseURL, speechEndpoint, appID, email, accountUID
         case supportsSpeech, supportsLanguage, capabilities, credentialRef
@@ -955,8 +961,8 @@ public extension AppSettings {
         return profile
     }
 
-    /// Removes a saved speech profile by `id`. If it was active, falls back to another saved profile
-    /// (or default `"openai"` when none remain).
+    /// Removes a saved speech profile by `id`. If it was active, clears active selection
+    /// so callers explicitly prompt the user to choose a replacement (no silent fallback).
     @discardableResult
     mutating func removeSavedSpeechService(id: String) -> Bool {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -966,15 +972,11 @@ public extension AppSettings {
         let wasActive = (activeSpeechServiceID == normalizedID || speech.preset == normalizedID)
         savedSpeechServices.remove(at: idx)
         if wasActive {
-            if let fallback = savedSpeechServices.first {
-                applyActiveSpeechProfile(fallback)
-            } else {
-                activeSpeechServiceID = "openai"
-                speech.preset = "openai"
-                speech.endpoint = ""
-                speech.model = ""
-                speech.appID = ""
-            }
+            activeSpeechServiceID = ""
+            speech.preset = ""
+            speech.endpoint = ""
+            speech.model = ""
+            speech.appID = ""
         }
         return true
     }
@@ -1066,8 +1068,8 @@ public extension AppSettings {
         return profile
     }
 
-    /// Removes a saved language model profile by `id`. If it was active, falls back to another saved profile
-    /// (or default `"openai"` when none remain).
+    /// Removes a saved language model profile by `id`. If it was active, clears active selection
+    /// so callers explicitly prompt the user to choose a replacement (no silent fallback).
     @discardableResult
     mutating func removeSavedLanguageModel(id: String) -> Bool {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1077,12 +1079,8 @@ public extension AppSettings {
         let wasActive = (activeLanguageModelID == normalizedID || languageModel.preset == normalizedID)
         savedLanguageModels.remove(at: idx)
         if wasActive {
-            if let fallback = savedLanguageModels.first {
-                applyActiveLanguageModelProfile(fallback)
-            } else {
-                activeLanguageModelID = "openai"
-                languageModel = LanguageModel(preset: "openai")
-            }
+            activeLanguageModelID = ""
+            languageModel = LanguageModel(preset: "")
         }
         return true
     }

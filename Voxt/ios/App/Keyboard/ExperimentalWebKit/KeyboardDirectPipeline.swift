@@ -275,6 +275,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 llmMs: nil,
                 speechProvider: Self.speechProviderLabel(for: ctx.config),
                 llmProvider: "",
+                speechModel: (ctx.config.asrPlan?.model.isEmpty == false ? ctx.config.asrPlan?.model : (ctx.config.speechModel.isEmpty ? nil : ctx.config.speechModel)),
+                llmModel: nil,
                 memoryMode: "remote",
                 batteryBeforePct: ctx.startBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -670,6 +672,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     llmMs: reportedLlmMs,
                     speechProvider: Self.speechProviderLabel(for: config),
                     llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
+                    speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                    llmModel: (llmRan && !res.model.isEmpty && res.model != "none") ? res.model : nil,
                     memoryMode: "remote",
                     batteryBeforePct: batBefore.percent,
                     batteryAfterPct: endBat.percent,
@@ -989,6 +993,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 llmMs: reportedLlmMs,
                 speechProvider: Self.speechProviderLabel(for: config),
                 llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
+                speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                llmModel: (llmRan && !resolvedModel.isEmpty && resolvedModel != "none") ? resolvedModel : nil,
                 memoryMode: "remote",
                 batteryBeforePct: startBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -1092,6 +1098,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     totalMs: totalStopMs,
                     speechProvider: Self.speechProviderLabel(for: config),
                     llmProvider: Self.llmProviderLabel(for: config, feature: feature),
+                    speechModel: (config.asrPlan?.model.isEmpty == false ? config.asrPlan?.model : (config.speechModel.isEmpty ? nil : config.speechModel)),
+                    llmModel: nil,
                     errorCategory: "asr",
                     memoryMode: "remote",
                     batteryBeforePct: startBatteryPct,
@@ -2390,7 +2398,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             guard !extracted.isEmpty else { return (speech, "empty_output", model) }
             return (extracted, "ok", model)
         } catch {
-            return (speech, "err:\(error.localizedDescription.prefix(60))", model)
+            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model)
         }
     }
 

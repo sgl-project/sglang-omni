@@ -592,7 +592,7 @@ struct ActiveSpeechPickerSheet: View {
                 if query.isEmpty {
                     let quickRefs = quickAccessRefs
                     if !quickRefs.isEmpty {
-                        let speechAccountsByID = Dictionary(uniqueKeysWithValues: model.configuredSpeechAccounts.map { ($0.id, $0) })
+                        let speechAccountsByID = Dictionary(uniqueKeysWithValues: model.providerStore.speechAccounts.map { ($0.id, $0) })
                         Section {
                             ForEach(quickRefs, id: \.self) { ref in
                                 quickAccessRow(ref, accountsByID: speechAccountsByID)
@@ -711,7 +711,7 @@ struct ActiveSpeechPickerSheet: View {
                 }
 
                 // Configured remote speech accounts (collapsible when >3 accounts)
-                let accounts = model.configuredSpeechAccounts
+                let accounts = model.providerStore.speechAccounts
                 ForEach(accounts) { account in
                     if let slotID = model.speechSlotID(for: account) {
                         let enabled = model.enabledSpeechModels(for: account)
@@ -839,7 +839,7 @@ struct ActiveSpeechPickerSheet: View {
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 }
                                 Spacer()
-                                Text(model.speechLongOverrideLabel)
+                                Text(model.providerStore.speechLongOverrideLabel)
                                     .voxtText(.callout)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                                     .lineLimit(1)
@@ -956,7 +956,7 @@ struct ActiveSpeechPickerSheet: View {
     }
 
     private var quickAccessRefs: [String] {
-        model.validRecentSpeechModelRefs(limit: 4)
+        model.providerStore.validRecentSpeechRefs
     }
 
     @ViewBuilder
@@ -1169,11 +1169,14 @@ struct ActiveLanguagePickerSheet: View {
                         if !model.settings.transcribe.cleanup {
                             return L("Off (raw transcript)")
                         }
+                        if !model.providerStore.isActiveLanguageConfigured {
+                            return L("Not configured")
+                        }
                         let m = activeModelID
-                        if let acct = model.configuredLanguageAccounts.first(where: { model.llmSlotID(for: $0) == activeSlotID }) {
+                        if let acct = model.providerStore.languageAccounts.first(where: { model.llmSlotID(for: $0) == activeSlotID }) {
                             return m.isEmpty ? model.accountDisplayName(acct) : "\(m) (\(model.accountDisplayName(acct)))"
                         }
-                        return m.isEmpty ? activeSlotID : m
+                        return m.isEmpty ? L("Not configured") : m
                     }()
                     let defaultIsSmall08B = model.settings.speech.hasLocalCleanupActive && model.settings.speech.localCleanupModel == .qwen35_08B
                     Section {
@@ -1295,7 +1298,7 @@ struct ActiveLanguagePickerSheet: View {
                     }
                 }
 
-                let accounts = model.configuredLanguageAccounts
+                let accounts = model.providerStore.languageAccounts
                 if query.isEmpty {
                     let quickRefs = quickAccessRefs
                     if !quickRefs.isEmpty {
@@ -1458,7 +1461,7 @@ struct ActiveLanguagePickerSheet: View {
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 }
                                 Spacer()
-                                Text(model.summaryLLMOverrideLabel)
+                                Text(model.providerStore.summaryLLMOverrideLabel)
                                     .voxtText(.callout)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                                     .lineLimit(1)
@@ -1507,7 +1510,7 @@ struct ActiveLanguagePickerSheet: View {
             .onAppear {
                 guard !initializedCollapse else { return }
                 initializedCollapse = true
-                let accounts = model.configuredLanguageAccounts
+                let accounts = model.providerStore.languageAccounts
                 if accounts.count > 3 {
                     let selectedRemoteAccountID: String? = {
                         if case .remote(let acctID, _) = selectedSelection { return acctID }
@@ -1555,7 +1558,7 @@ struct ActiveLanguagePickerSheet: View {
     }
 
     private var quickAccessRefs: [String] {
-        model.validRecentLanguageModelRefs(limit: 4)
+        model.providerStore.validRecentLanguageRefs
     }
 
     private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {

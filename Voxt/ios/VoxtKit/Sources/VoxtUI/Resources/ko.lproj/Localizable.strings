@@ -1196,3 +1196,7 @@
 "Paste ClickUp list link or ID" = "ClickUp 목록 링크 또는 ID 붙여 넣기";
 "Paste monday.com board link or ID" = "monday.com 보드 링크 또는 ID 붙여 넣기";
 "Paste HubSpot record link or type:id" = "HubSpot 레코드 링크 또는 type:id 붙여 넣기";
+"Not configured" = "미설정";
+"In-keyboard" = "키보드 내";
+"Streaming" = "스트리밍";
+"Re-clean" = "다시 정리";
