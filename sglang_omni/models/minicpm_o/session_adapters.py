@@ -60,9 +60,17 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.proto.tools import ToolResponse, tool_response_chunk, tool_responses_of
+from sglang_omni.scheduling.history_policies import (
+    HistoryUnit,
+    KeyDiff,
+    OldestFirst,
+    UnitDropPolicy,
+    load_drop_policy,
+)
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    RetainedKeys,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
@@ -146,6 +154,10 @@ class ThinkerAdapter(ARSessionAdapter):
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.vocab_size: int = vocab_size
         self.window: MiniCPMODuplexWindow = window
+        self.drop_policy: UnitDropPolicy = load_drop_policy(window.drop_policy)
+        self.tracks_unit_activity: bool = not isinstance(
+            self.drop_policy, (OldestFirst, KeyDiff)
+        )
         self.rotary_embedding: RotaryEmbedding = rotary_embedding
         self.random_seed: int = random_seed
         self.is_draft_enabled: bool = is_draft_enabled
@@ -164,6 +176,12 @@ class ThinkerAdapter(ARSessionAdapter):
                 }
             ),
             speech_detector=StatelessVAD(),
+            activity_detector=(
+                StatelessVAD()
+                if self.window.sliding_window_mode == "basic"
+                and self.tracks_unit_activity
+                else None
+            ),
             noise_seed=(
                 int.from_bytes(
                     sha256(
@@ -284,6 +302,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.unit_starts = [
                 start for start in state.unit_starts if start < kept_token_count
             ]
+            state.unit_active_flags = state.unit_active_flags[: len(state.unit_starts)]
         else:
             pass
         return ARSessionPreparation(kept_token_count=kept_token_count)
@@ -336,6 +355,26 @@ class ThinkerAdapter(ARSessionAdapter):
             )
         else:
             hears_user = False
+        if state.activity_detector is not None:
+            pcm_bytes = (
+                chunk.payload["pcm"]
+                if isinstance(chunk.payload, dict)
+                else chunk.payload
+            )
+            has_images = isinstance(chunk.payload, dict) and bool(
+                chunk.payload.get("images")
+            )
+            activity_threshold = state.activity_detector.config.threshold
+            # note (0xtoward): Score every unit so Silero VAD keeps continuous RNN state even when hears_user or images already mark the unit active.
+            has_voice = any(
+                frame.probability >= activity_threshold
+                for frame in state.activity_detector.score(
+                    pcm_bytes, round(chunk.t_start_ms * SAMPLE_RATE / 1000)
+                )
+            )
+            has_user_activity = has_voice or has_images or hears_user
+        else:
+            has_user_activity = hears_user
         state.is_listen_held = state.is_listen_held and not hears_user
         state.drain_units_left = 0 if hears_user else max(state.drain_units_left - 1, 0)
         prefix = (
@@ -403,6 +442,7 @@ class ThinkerAdapter(ARSessionAdapter):
             is_listen_forced=is_listen_forced,
             is_interrupted=is_interrupted,
             hears_user=hears_user,
+            has_user_activity=has_user_activity or bool(backend_token_ids),
             unit_index=chunk.seq,
             noise_unit_index=noise_unit_index,
             # note (cuzmi): A cut re-feeds a unit from these ids, so the result it read stays read.
@@ -495,10 +535,11 @@ class ThinkerAdapter(ARSessionAdapter):
         request_data: DuplexUnitRequestData,
         history_length: int,
         history_capacity: int,
+        retained_keys: RetainedKeys,
     ) -> HistoryCut | None:
-        """The checkpoint's StreamDecoder.enforce_window: past the high watermark, the oldest units go until the low one.
+        """The checkpoint's StreamDecoder.enforce_window: past the high watermark, units go in the drop policy's order until the low one.
 
-        It also cuts early when the next unit would not fit in the context.
+        It also cuts early when the next unit would not fit in the context. The newest protect_tokens go last, oldest first.
         """
         window = self.window
         # note (bianyutong): The draft uses only the space left after the real input and its full output budget, so it never forces a cut.
@@ -515,8 +556,39 @@ class ThinkerAdapter(ARSessionAdapter):
             cut = None
         else:
             state = self.states[session_identity]
+            unit_count = max(0, len(state.unit_starts) - 1)
+            units = [
+                HistoryUnit(
+                    start=state.unit_starts[index],
+                    end=state.unit_starts[index + 1],
+                    is_active=(
+                        state.unit_active_flags[index]
+                        if index < len(state.unit_active_flags)
+                        else True
+                    ),
+                )
+                for index in range(unit_count)
+            ]
+            policy_order = (
+                self.drop_policy.drop_order(units, retained_keys) if units else []
+            )
+            assert sorted(policy_order) == list(range(len(units))), (
+                f"drop policy order {policy_order} is not every unit once"
+            )
+            protected_start = next_unit_start - window.protect_tokens
             cut = state.drop_units(
-                range(len(state.unit_starts)),
+                [
+                    *(
+                        index
+                        for index in policy_order
+                        if units[index].start < protected_start
+                    ),
+                    *(
+                        index
+                        for index, unit in enumerate(units)
+                        if unit.start >= protected_start
+                    ),
+                ],
                 next_unit_start,
                 min(window.basic_window_low_tokens, fitting_start),
             )
@@ -566,6 +638,14 @@ class ThinkerAdapter(ARSessionAdapter):
         state = self.states[session_identity]
         state.is_prefix_pending = False
         state.unit_starts.append(data.session_history_length + data.unit_token_index)
+        state.unit_active_flags.append(
+            bool(
+                data.has_user_activity
+                or data.hears_user
+                or data.generated_unit_ids
+                or data.is_interrupted
+            )
+        )
         if data.is_interrupted:
             # note (ruoyu): Without the ended turn, the next sampled listen is rewritten into speech and the stopped reply resumes.
             state.is_turn_ended = True

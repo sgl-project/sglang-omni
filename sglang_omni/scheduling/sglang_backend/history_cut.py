@@ -8,11 +8,13 @@ ARSessionBridge checks that SGLang put exactly the expected history ahead of the
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
 import torch
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
@@ -53,6 +55,14 @@ class LayerKVCache(Protocol):
 
     def get_value_buffer(self, layer_id: int) -> torch.Tensor:
         pass
+
+
+def attention_kv_cache(kv_cache: LayerKVCache | HybridLinearKVPool) -> LayerKVCache:
+    """Select the full-attention pool without moving the session's recurrent state."""
+    if isinstance(kv_cache, HybridLinearKVPool):
+        return kv_cache.full_kv_pool
+    else:
+        return kv_cache
 
 
 class KeyPositionShifter(Protocol):
@@ -114,9 +124,9 @@ class HistoryCut:
             if cut_start <= start and end <= cut_end:
                 return True
             else:
-                assert (
-                    end <= cut_start or cut_end <= start
-                ), f"[{start}, {end}) crosses the history cut {self.ranges}"
+                assert end <= cut_start or cut_end <= start, (
+                    f"[{start}, {end}) crosses the history cut {self.ranges}"
+                )
         return False
 
 
@@ -129,6 +139,37 @@ def retained_history_length(native_session: Session) -> int:
         return native_session.committed_origin_len + len(
             last_request.output_ids[: last_request.sampling_params.max_new_tokens]
         )
+
+
+def read_retained_keys(
+    rows: SessionRows,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
+    kv: RetainedKV,
+    start: int,
+    end: int,
+    layer_stride: int,
+    shift_key_positions: KeyPositionShifter,
+) -> Iterator[torch.Tensor]:
+    """Float32 keys of session positions [start, end) rotated back to position zero, one [tokens, kv heads, head dim] tensor per layer_stride-th full-attention layer."""
+    attention_cache = attention_kv_cache(kv_cache)
+    slot_indices = rows.req_to_token_pool.req_to_token[kv.req_pool_idx, start:end].to(
+        torch.int64
+    )
+    position_indices = torch.arange(start, end, device=slot_indices.device)
+    for layer_id in range(
+        attention_cache.start_layer,
+        attention_cache.start_layer + attention_cache.layer_num,
+        layer_stride,
+    ):
+        key_buffer = attention_cache.get_key_buffer(layer_id)
+        # note (0xtoward): index_select has no float8 kernel, so FP8 rows are read as bytes.
+        key_rows = (
+            key_buffer.view(torch.uint8)
+            if key_buffer.dtype.itemsize == 1
+            else key_buffer
+        )
+        keys = key_rows.index_select(0, slot_indices).view(key_buffer.dtype)
+        yield shift_key_positions(keys.to(torch.float32), position_indices)
 
 
 def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
@@ -148,9 +189,15 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
             last_request.full_untruncated_fill_ids,
         )
     }
+    # note (0xtoward): Rebuilding once avoids O(tokens * ranges) shifts on fragmented cuts.
     for token_ids in token_id_arrays.values():
-        for start, end in reversed(cut.ranges):
-            del token_ids[start:end]
+        rebuilt = token_ids[:0]
+        cursor = 0
+        for start, end in cut.ranges:
+            rebuilt.extend(token_ids[cursor:start])
+            cursor = end
+        rebuilt.extend(token_ids[cursor:])
+        token_ids[:] = rebuilt
     native_session.committed_origin_len -= cut.length
     native_session.committed_unpadded_len -= cut.length
     native_session.committed_fill_len -= cut.length
@@ -158,7 +205,7 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
 
 def cut_retained_kv(
     rows: SessionRows,
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     kv: RetainedKV,
     cut: HistoryCut,
     shift_key_positions: KeyPositionShifter,
@@ -170,21 +217,21 @@ def cut_retained_kv(
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
     """
     first_start = cut.ranges[0][0]
-    assert (
-        first_start >= kv.cache_protected_len
-    ), f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
-    assert (
-        cut.ranges[-1][1] <= kv.kv_committed_len
-    ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
+    assert first_start >= kv.cache_protected_len, (
+        f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
+    )
+    assert cut.ranges[-1][1] <= kv.kv_committed_len, (
+        f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
+    )
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
-    kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
-    kept_positions = torch.cat(
-        [
-            torch.arange(end, kept_end, device=row.device)
-            for (_, end), kept_end in zip(cut.ranges, kept_ends)
-        ]
-    )
+    # note (0xtoward): One mask build avoids launching one arange kernel per dropped range.
+    kept_mask = torch.ones(kv.kv_committed_len - first_start, dtype=torch.bool)
+    for start, end in cut.ranges:
+        kept_mask[start - first_start : end - first_start] = False
+    kept_positions = (
+        torch.nonzero(kept_mask, as_tuple=False).squeeze(-1) + first_start
+    ).to(row.device)
     distances = kept_positions - torch.arange(
         first_start, kept_length, device=row.device
     )
@@ -207,20 +254,22 @@ def cut_retained_kv(
 
 
 def move_retained_kv(
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     source_slots: torch.Tensor,
     target_slots: torch.Tensor,
     distances: torch.Tensor,
     shift_key_positions: KeyPositionShifter,
 ) -> None:
     """Move one model's retained keys and values without releasing shared slots."""
+    attention_cache = attention_kv_cache(kv_cache)
     for layer_id in range(
-        kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num
+        attention_cache.start_layer,
+        attention_cache.start_layer + attention_cache.layer_num,
     ):
-        key_buffer = kv_cache.get_key_buffer(layer_id)
-        value_buffer = kv_cache.get_value_buffer(layer_id)
+        key_buffer = attention_cache.get_key_buffer(layer_id)
+        value_buffer = attention_cache.get_value_buffer(layer_id)
         assert (
-            key_buffer.shape[0] == kv_cache.size + kv_cache.page_size
+            key_buffer.shape[0] == attention_cache.size + attention_cache.page_size
         ), "history cut needs one KV row per token slot"
         # note (0xtoward): An FP8 cache is uint8 storage behind float8 views, and index_copy_ has no float8 kernel, so its rows move as bytes.
         key_rows, value_rows = (

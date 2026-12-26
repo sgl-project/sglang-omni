@@ -40,6 +40,8 @@ class MiniCPMOThinkerSessionState:
     is_listen_held: bool = False
     # note (luojiaxuan): One detector per session, since silero carries its recurrent state from one frame to the next.
     speech_detector: StatelessVAD
+    # note (0xtoward): Kept separate from speech_detector so activity-aware drop policies never perturb barge-in drain state.
+    activity_detector: StatelessVAD | None = None
     drain_units_left: int = 0
     force_listen_counter: int = 0
     # note (bianyutong): Only a session whose drafts are verified needs the draft and the verify to share draws; None takes one unseeded draw per batch.
@@ -56,6 +58,7 @@ class MiniCPMOThinkerSessionState:
     refill_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     # note (0xtoward): Session position of each retained finished unit's <unit>; the first ends the system prompt and reference audio, which always stay.
     unit_starts: list[int] = field(default_factory=list)
+    unit_active_flags: list[bool] = field(default_factory=list)
     # note (cuzmi): A delegate span can close units after it opens, so its task ids collect here; None outside a span.
     delegate_task_ids: list[int] | None = None
     # A delegate opened inside an open delegate leaves the span without a task.
@@ -96,6 +99,11 @@ class MiniCPMOThinkerSessionState:
                 for index, unit_start in enumerate(self.unit_starts)
                 if index not in dropped
             ]
+            self.unit_active_flags = [
+                is_active
+                for index, is_active in enumerate(self.unit_active_flags)
+                if index not in dropped
+            ]
             self.reply_units = [
                 unit
                 for unit in self.reply_units
@@ -125,6 +133,7 @@ class DuplexUnitRequestData(SGLangARRequestData):
     is_listen_forced: bool = False
     is_interrupted: bool = False
     hears_user: bool = False
+    has_user_activity: bool = False
     unit_index: int = 0
     # note (bianyutong): The session's count of audio units up to this one, which seeds its sampler noise; unit_index follows the chunk sequence.
     noise_unit_index: int = 0
