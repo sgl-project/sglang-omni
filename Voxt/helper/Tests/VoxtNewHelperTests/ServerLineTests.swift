@@ -20,6 +20,23 @@ final class ServerLineTests: XCTestCase {
         }
     }
 
+    func testReaderDrainsTemporaryObjectsBeforeTheNextLine() {
+        let (server, _) = makeServer()
+        weak var pending: NSObject?
+        var notified = false
+        server.note = { _ in
+            let object = NSObject()
+            pending = object
+            _ = Unmanaged.passRetained(object).autorelease()
+            notified = true
+        }
+        autoreleasepool {
+            server.receive(#"{"id":"1","result":{"ok":true}}"#)
+            XCTAssertTrue(notified)
+            XCTAssertNil(pending)
+        }
+    }
+
     /// A line can hold what the user types, also when it is cut or no request.
     func testABadLineIsToldByItsSize() throws {
         let (server, lines) = makeServer()
