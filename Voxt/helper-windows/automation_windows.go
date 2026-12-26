@@ -25,6 +25,7 @@ const (
 	elementCurrentName            = 23
 	elementCurrentAutomationID    = 24
 	elementCurrentIsPassword      = 35
+	elementCurrentNativeWindow    = 36
 	elementCurrentFramework       = 40
 	patternValue                  = 10002
 	patternText                   = 10014

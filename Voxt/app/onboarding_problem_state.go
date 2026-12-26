@@ -44,6 +44,8 @@ func onboardingSessionProblemNotice(translator *i18n.Translator, problem *sessio
 		notice.text, notice.action = problem.Err.Error(), actionModels
 	case session.ProblemMicrophone:
 		notice.text, notice.more, notice.action = translator.T("Voxt does not have microphone access."), errText(problem.Err), actionPermissions
+	case session.ProblemMicBusy:
+		notice.text, notice.more = translator.T("The microphone is busy. Try again in a moment."), errText(problem.Err)
 	case session.ProblemDevice:
 		notice.text, notice.more = translator.T("No sound came from any microphone."), errText(problem.Err)
 	case session.ProblemHelper:
@@ -135,7 +137,7 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 		case asr.KindCancelled:
 			return translator.T("Cancelled."), more
 		case asr.KindConfig:
-			return translator.T("The speech model is not set up correctly. Check it in Settings › AI and speech."), more
+			return translator.T("The speech model is not set up correctly. Check it in Settings › Models."), more
 		}
 		return translator.T("The speech model answered something Voxt does not understand."), more
 	}
@@ -143,19 +145,19 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 	if errors.As(err, &languageError) {
 		switch languageError.Code {
 		case llm.CodeSignIn:
-			return translator.T("Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech."), more
+			return translator.T("Your ChatGPT sign-in has expired. Sign in again in Settings › Models."), more
 		case llm.CodeUsageLimit:
 			return translator.T("You have reached your ChatGPT plan's usage limit for now."), more
 		case llm.CodeNotEligible:
 			return translator.T("ChatGPT refused this account. Its plan, workspace or region cannot use Codex."), more
 		case llm.CodeNoKey:
-			return translator.T("No API key is saved for the remote model. Add one in Settings › AI and speech."), more
+			return translator.T("No API key is saved for the remote model. Add one in Settings › Models."), more
 		case llm.CodeAuth:
 			return translator.T("The remote service refused the API key."), more
 		case llm.CodeModelNotFound:
 			return translator.T("The remote service does not have this model."), more
 		case llm.CodeAddress:
-			return translator.T("Nothing answers at the remote model's address. Check the address in Settings › AI and speech."), more
+			return translator.T("Nothing answers at the remote model's address. Check the address in Settings › Models."), more
 		case llm.CodeConfig:
 			return translator.T("The remote model's address is not allowed. Use http:// or https:// without a user name or password."), more
 		case llm.CodeTimeout:

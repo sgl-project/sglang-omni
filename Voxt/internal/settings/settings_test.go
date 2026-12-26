@@ -501,12 +501,10 @@ func TestBetaUpdates(t *testing.T) {
 	}
 }
 
-// TestMuteOutput: recordings mute the output unless the user turned it
-// off; older documents (none, or the P1 placeholder's false that was
-// never written) read as on, and a choice either way stays.
+// Mute is opt-in for new and existing installations. Preserve explicit choices.
 func TestMuteOutput(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4}`))
-	if err != nil || s.Audio.MuteOutput != nil || !s.Audio.MuteOn() || !Defaults().Audio.MuteOn() {
+	if err != nil || s.Audio.MuteOutput != nil || s.Audio.MuteOn() || Defaults().Audio.MuteOn() {
 		t.Fatalf("older document: %+v %v", s.Audio, err)
 	}
 	if data, _ := json.Marshal(Defaults()); strings.Contains(string(data), "muteOutput") {

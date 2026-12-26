@@ -102,7 +102,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	for _, s := range []string{
 		"No language model is set up. Set one up to translate.",
 		"Set up a language model",
-		"Set one up in Settings › AI and speech",
+		"Set one up in Settings › Models",
 		"Skip this step",
 	} {
 		if !has(tt, s) {
@@ -114,7 +114,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	}
 	readyModels(a)
 	frames(tt)
-	if has(tt, "set one up in Settings › AI and speech") {
+	if has(tt, "set one up in Settings › Models") {
 		t.Errorf("guide still shown with LLM: %q", tt.Texts())
 	}
 	if n := a.obTry(""); n != nil {
@@ -156,7 +156,7 @@ func TestOnboardingSteps(t *testing.T) {
 	if a.ob.step != obModels || !has(tt, "Models") || !has(tt, "Download and continue ("+a.obDownloadLeft()+")") || !has(tt, "Set up a language model") {
 		t.Fatalf("models: step %d %q", a.ob.step, tt.Texts())
 	}
-	if !has(tt, "In Settings › AI and speech, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
+	if !has(tt, "In Settings › Models, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
 		t.Fatalf("models: language model API guidance missing from %q", tt.Texts())
 	}
 	click(t, tt, "Skip this step")

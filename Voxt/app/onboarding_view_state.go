@@ -307,9 +307,9 @@ func onboardingNoticeActionLabel(translator *i18n.Translator, action string) str
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionLanguage:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:
@@ -348,7 +348,7 @@ func buildOnboardingViewState(translator *i18n.Translator, input onboardingViewS
 		state.Subtitle = translator.T("Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings › Permissions.")
 	case obModels:
 		state.Title = translator.T("Models")
-		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › AI and speech.", "Voxt recognises speech with a model on this PC and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › AI and speech.")
+		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › Models.", "Voxt recognises speech with a model on this PC and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › Models.")
 	case obTranscribe:
 		state.Title = translator.T("Try Transcribe")
 		state.Subtitle = translator.T("Transcribe writes down what you say. Press the shortcut (or Start), read the sentence below, then press it again to stop.")

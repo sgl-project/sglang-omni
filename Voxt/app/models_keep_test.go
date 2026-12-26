@@ -38,7 +38,7 @@ func TestKeepIdle(t *testing.T) {
 	}
 }
 
-// TestKeepLoadedRow: AI and speech's select shows the choice and saves
+// TestKeepLoadedRow: Models's select shows the choice and saves
 // another; a choice made elsewhere shows too.
 func TestKeepLoadedRow(t *testing.T) {
 	a, _, tt := newTestApp(t)

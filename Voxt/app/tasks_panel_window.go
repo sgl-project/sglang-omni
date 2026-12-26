@@ -5,6 +5,7 @@ package main
 // use a panel only over another application's full-screen Space.
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -191,21 +192,22 @@ func (a *app) panelFace() (int, int) {
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
-		} else if frame.W == 0 || frame.H == 0 {
-			frame.W, frame.H = panelCardW, panelCardH
+		} else {
+			w, h := panelCardW, panelCardH
 			if a.panel.current == "" {
-				frame.H = panelDraftH
+				h = panelDraftH
 			}
 			if sessions {
 				rewrite := a.prefs.Features.CardSize(string(store.KindRewrite))
-				frame.W, frame.H = layout.CardSizes[rewrite].Width(pw.area, a.prefs.Overlay.Margin), boxFaceH
+				w, h = layout.CardSizes[rewrite].Width(pw.area, a.prefs.Overlay.Margin), boxFaceH
 			}
+			frame.W, frame.H = cmp.Or(frame.W, w), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
 		if sessions {
-			minW, minH = max(minW, layout.AnswerW), max(minH, boxResizeMinH) // the Rewrite card's least
+			minW, minH = max(minW, layout.AnswerW), max(minH, boxFaceMinH) // the Rewrite card's least
 		}
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -254,7 +256,7 @@ func (a *app) panelMoved() {
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)

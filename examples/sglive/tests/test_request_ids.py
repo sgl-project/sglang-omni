@@ -83,7 +83,14 @@ class Session:
         self.answer = "Friday"
 
     async def route(
-        self, http, url, model, words: str, *context, allow_progress: bool = False
+        self,
+        http,
+        url,
+        model,
+        words: str,
+        *context,
+        allow_progress: bool = False,
+        allow_stop: bool = False,
     ) -> dict:
         if words in ("route slowly", "work slowly"):
             await self.resume_route.wait()

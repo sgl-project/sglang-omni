@@ -1,6 +1,8 @@
 package main
 
 import (
+	"runtime"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -15,6 +17,26 @@ const (
 	privacyScreenCapture = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 	privacyAudioCapture  = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
 )
+
+// systemSettingsURL is the page of the current OS's settings for a macOS pane.
+func systemSettingsURL(pane string) string { return systemSettingsURLOn(runtime.GOOS, pane) }
+
+func systemSettingsURLOn(goos, pane string) string {
+	if goos != "windows" {
+		return pane
+	}
+	switch pane {
+	case privacyMicrophone:
+		return "ms-settings:privacy-microphone"
+	case privacySpeech:
+		return "ms-settings:privacy-speech"
+	case privacyAudioCapture, soundInputURL:
+		return "ms-settings:sound"
+	case storageSettingsURL:
+		return "ms-settings:storagesense"
+	}
+	return "ms-settings:privacy"
+}
 
 type permissionRowViewState struct {
 	PermissionID string `json:"permission_id"`
@@ -97,6 +119,9 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 // checking: the test runs now, and the row keeps what it said until then.
 func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
 	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
+	if runtime.GOOS == "windows" { // needs no permission
+		found = proto.PermGranted
+	}
 	switch found {
 	case "":
 		row.Status, row.Ask = translator.T("Not asked yet"), true

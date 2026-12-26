@@ -450,7 +450,7 @@ func TestHistoryDetail(t *testing.T) {
 		t.Errorf("clipboard = %q", got)
 	}
 	fallback := keptInFallbackFolder(t, a, histInserted+".wav")
-	chooseHistoryMenu(t, tt, "Show recording in Finder")
+	chooseHistoryMenu(t, tt, i18n.Platform("Show recording in Finder", "Show recording in File Explorer"))
 	if want := fallback; len(revealed) != 1 || revealed[0] != want {
 		t.Errorf("revealed %v, want %s", revealed, want)
 	}
@@ -465,7 +465,7 @@ func TestHistoryDetail(t *testing.T) {
 		t.Errorf("no failure notice: %q", tt.Texts())
 	}
 	clickControl(t, tt, "More about this entry")
-	if slices.Contains(tt.Menu(), "Show recording in Finder") {
+	if slices.Contains(tt.Menu(), i18n.Platform("Show recording in Finder", "Show recording in File Explorer")) {
 		t.Error("Show in Finder without a recording")
 	}
 	tt.CloseMenu()

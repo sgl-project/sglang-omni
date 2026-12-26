@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import string
@@ -90,6 +91,8 @@ MESSAGE_THANKS_RULE = (
     'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
     'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
 )
+# Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
+ROUTE_LIMIT_S = 60
 PROGRESS_RULE = (
     "\nprogress: the user asks only for an update on the task you are doing, in any language. This includes how "
     "far along you are (做到哪一步了, ¿cómo vas?), whether you have finished (are you done yet?) and how much "
@@ -100,6 +103,17 @@ PROGRESS_RULE = (
 PROGRESS_TOOL = tool(
     "progress", "Report progress on your current task without interrupting it", {}
 )
+
+# Exact stop words never get here: is_stop ends the task as soon as they are transcribed.
+STOP_TASK_RULE = (
+    "\nstop: you are doing a task now, and the user tells you to end it right away, in any wording or language, and asks "
+    "for nothing else (算了不用了, 先到这儿吧, 剩下的我自己来, forget it, that's enough, leave it, I'll do it myself). For such "
+    "words this comes before the rule for ignore. It is not stop when the words are for another person, named or not: "
+    "ignore. Nor when they say what to do now, how to go on differently, or when to finish later (算了，改搜 vLLM; not that "
+    "one, the second; 做完这个再停), or when what should end is something on the {target} and not your task (让音乐停下, pause "
+    "the video, cancel the download): look. Thanks, praise and agreement do not end the task."
+)
+STOP_TASK_TOOL = tool("stop", "End the task you are doing now", {})
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -532,6 +546,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_progress: bool = False,
+    allow_stop: bool = False,
 ) -> dict:
     if not is_dictation_mode and (route := instant(text)) is not None:
         return route
@@ -554,6 +569,11 @@ async def route_request(
         if allow_progress:
             prompt += PROGRESS_RULE
             tools = [*tools, PROGRESS_TOOL]
+        else:
+            pass
+        if allow_stop:
+            prompt += STOP_TASK_RULE
+            tools = [*tools, STOP_TASK_TOOL]
         else:
             pass
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
@@ -589,11 +609,17 @@ async def route_request(
             },
         ],
     }
-    response = await http.post(
-        f"{base_url}/chat/completions",
-        json=with_reasoning(body, reasoning),
-        headers=executor_headers(),
-    )
+    try:
+        async with asyncio.timeout(ROUTE_LIMIT_S):
+            response = await http.post(
+                f"{base_url}/chat/completions",
+                json=with_reasoning(body, reasoning),
+                headers=executor_headers(),
+            )
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout(
+            f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
+        ) from exc
     reply = response.raise_for_status().json()
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):

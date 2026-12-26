@@ -1,0 +1,76 @@
+diff --git a/internal/windows/see_through_test.go b/internal/windows/see_through_test.go
+new file mode 100644
+index 0000000..07b4d4e
+--- /dev/null
++++ b/internal/windows/see_through_test.go
+@@ -0,0 +1,26 @@
++package windows
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// TestSeeThrough: only frameless native UI that is transparent shows what is
++// behind it.
++func TestSeeThrough(t *testing.T) {
++	for _, c := range []struct {
++		name string
++		opts platform.WindowOptions
++		want bool
++	}{
++		{"card", platform.WindowOptions{Surface: true, Frameless: true, Transparent: true}, true},
++		{"page", platform.WindowOptions{Frameless: true, Transparent: true}, false},
++		{"title bar", platform.WindowOptions{Surface: true, Transparent: true}, false},
++		{"opaque", platform.WindowOptions{Surface: true, Frameless: true}, false},
++	} {
++		if got := seeThrough(&c.opts); got != c.want {
++			t.Errorf("%s: seeThrough = %v, want %v", c.name, got, c.want)
++		}
++	}
++}
+diff --git a/internal/windows/surface.go b/internal/windows/surface.go
+index dfd8ea5..a8f8687 100644
+--- a/internal/windows/surface.go
++++ b/internal/windows/surface.go
+@@ -209,9 +209,10 @@ func (s *surface) Native() platform.SurfaceNative {
+ func (s *surface) viaComposition() bool { return s.w.noRedirect || s.layer != nil }
+ 
+ // ShowsMaterial reports whether the window shows its material behind the
+-// content: it has one, and no redirection bitmap to cover it.
++// content: it has one, which this Windows can draw, and no redirection
++// bitmap to cover it.
+ func (s *surface) ShowsMaterial() bool {
+-	return s.w.noRedirect && shownMaterial(s.w.vibrancy, s.w.vstyle) != ""
++	return s.w.noRedirect && systemBackdrops() && shownMaterial(s.w.vibrancy, s.w.vstyle) != ""
+ }
+ 
+ func (s *surface) freeComp() {
+diff --git a/internal/windows/window.go b/internal/windows/window.go
+index 2fc4f55..22344f5 100644
+--- a/internal/windows/window.go
++++ b/internal/windows/window.go
+@@ -130,7 +130,7 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
+ 	// style is the window's for life: Windows neither adds it nor removes it
+ 	// later.
+ 	w.noRedirect = o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
+-	if o.Flyout != nil {
++	if o.Flyout != nil || seeThrough(o) {
+ 		// What the content leaves transparent shows what is behind.
+ 		w.noRedirect = b.composition() != nil
+ 	}
+@@ -221,6 +221,13 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
+ 	return w, nil
+ }
+ 
++// seeThrough tells whether the window shows what is behind it wherever its
++// native UI draws nothing. Through a redirection bitmap that would be black,
++// also where Windows has no material to show.
++func seeThrough(o *platform.WindowOptions) bool {
++	return o.Surface && o.Frameless && o.Transparent
++}
++
+ func (w *window) styles() (style, ex uint32) {
+ 	o := w.opts
+ 	style = wsOverlappedWindow | wsClipChildren

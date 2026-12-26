@@ -130,9 +130,9 @@ func insightsDeckPasteHint(c *ui.Context, site string) {
 	t := c.Theme()
 	k := tok(t)
 	c.After(500 * time.Millisecond) // the dots come back
-	text := i18n.T("Picture copied. Press ⌘V in your LinkedIn post to paste it.")
+	text := i18n.T("Picture copied. Press %s in your LinkedIn post to paste it.", i18n.Keys("⌘V"))
 	if site == "x" {
-		text = i18n.T("Picture copied. Press ⌘V in your post on X to paste it.")
+		text = i18n.T("Picture copied. Press %s in your post on X to paste it.", i18n.Keys("⌘V"))
 	}
 	ui.Row(c.Key("paste-hint")).Height(26).Gap(6).AlignItems(ui.Center).Margin(9, 0, 11, 0).Padding(0, 12).Radius(13).
 		Background(k.Hover).Children(func() {

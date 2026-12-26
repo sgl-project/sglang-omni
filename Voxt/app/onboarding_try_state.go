@@ -187,7 +187,7 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 			detail = translator.T("No AI service is set up. Ask needs one.")
 		}
 		state.LanguageGuide = &onboardingNoticeViewState{
-			Text: detail, More: translator.T("Set one up in Settings › AI and speech, then come back and try again. You can also skip this step."),
+			Text: detail, More: translator.T("Set one up in Settings › Models, then come back and try again. You can also skip this step."),
 			Action: actionLanguage, ActionLabel: translator.T("Set up a language model"),
 		}
 	} else if kind != store.KindTranslate && input.SpeechWait != nil {

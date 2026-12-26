@@ -131,6 +131,7 @@ type Snapshot struct {
 
 // StartRequest names a new meeting.
 type StartRequest struct {
+	MicDevices    []string // preferred inputs, retained across pause and reconnect
 	Mode          Mode
 	Lang          string
 	CaptionTarget string // empty keeps ordinary meeting translation manual

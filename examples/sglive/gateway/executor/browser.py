@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager, contextmanager
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
-    FOCUSED_FIELD_JS,
+    CLICKED_CONTROL_JS,
     MARK_JS,
     ON_AREA_JS,
     OWN_NAMES_JS,
@@ -24,7 +24,7 @@ from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
-    FIELD_NOTE,
+    CONTROL_NOTES,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -59,9 +59,20 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
+PAGE_KEYS = {
+    **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
+    **dict.fromkeys(("alt+arrowright", "meta+]", "browserforward"), "go_forward"),
+    **dict.fromkeys(("f5", "meta+r", "control+r", "browserrefresh"), "reload"),
+}
+# Whether the page asks before it is left, as one with unsaved text does.
+LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
+EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))(document.activeElement)"
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+# A page that has changed, waits for no answer and looks the same here as at the last early frame gets no more time. Of 245 clicks on 24 public sites, 73 ended here, and one of them showed something else at 0.4 s.
+ANSWERED_AT_S = 0.25
 
 # The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
 CLICK_KEYS = {
@@ -139,9 +150,49 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
         return "+".join((*held, key))
 
 
-async def press_shortcut(page: Page, shortcut: str) -> None:
-    """Release keys Playwright pressed before it rejected an unknown key."""
+async def page_move(page: Page, shortcut: str) -> str | None:
+    """Which of go_back, go_forward and reload the browser does on shortcut, or None: on the desktop, for any other key, and for Alt with an arrow key in a field, which moves the caret by a word on a Mac."""
+    if DESKTOP:
+        return None
+    else:
+        name = normalize_shortcut(shortcut, desktop=False).lower()
+    move = PAGE_KEYS.get(name.replace("controlormeta", "meta"))
+    if move and "arrow" in name and await page.evaluate(EDITS_TEXT):
+        return None
+    else:
+        return move
+
+
+async def has_page(page: Page, move: str) -> bool:
+    """Whether the history of the tab has a page for go_back or go_forward. Playwright returns nothing both for none and for a step inside a page."""
+    session = await page.context.new_cdp_session(page)
+    try:
+        history = await session.send("Page.getNavigationHistory")
+    finally:
+        await session.detach()
+    entries, index = history["entries"], history["currentIndex"]
+    if move == "go_back":
+        # The empty page a tab starts with is not one the user was on.
+        return index > 0 and entries[index - 1]["url"] != "about:blank"
+    else:
+        return index < len(entries) - 1
+
+
+async def press_shortcut(page: Page, shortcut: str) -> str | None:
+    """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
+    move = await page_move(page, shortcut)
+    if move:
+        if move != "reload" and not await has_page(page, move):
+            # As a failed step the model sees that the page stayed.
+            raise PlaywrightError(
+                f"there is no page to go {move.removeprefix('go_')} to"
+            )
+        else:
+            await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
+            return move
+    else:
+        pass
     try:
         await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -515,7 +566,7 @@ class BrowserActions:
                 self.page.mouse.move(*self.pixel(action))
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await press_shortcut(self.page, action["key"])
+            self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
             shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
             await self.hold(shortcut.split("+"), action["ms"])
@@ -619,7 +670,7 @@ class BrowserActions:
         *,
         observed_wait: bool = False,
     ) -> str:
-        """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        """no_effect's note, with what the click landed on where the screenshot does not tell."""
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
@@ -627,12 +678,14 @@ class BrowserActions:
             return note.split(":")[0] + OPENING_NOTE
         if observed_wait and note == WAITED_NOTE:
             note = ""
-        if (
-            note
-            and clicked_at
-            and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
-        ):
-            note += FIELD_NOTE
+        clicked_control = (
+            await self.page.evaluate(CLICKED_CONTROL_JS, list(clicked_at))
+            if note and clicked_at
+            else None
+        )
+        if clicked_control:
+            control, position = clicked_control
+            note += CONTROL_NOTES[control].format(position)
         elif (
             note
             and DESKTOP
@@ -655,11 +708,11 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
-    ) -> None:
-        """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
-        deadline = time.perf_counter() + SETTLE_S
-        if self.prefill:
-            await asyncio.sleep(PREFILL_AT_S)
+    ) -> bytes | None:
+        """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
+        started = time.perf_counter()
+        for at_s in PREFILL_AT_S if self.prefill else ():
+            await asyncio.sleep(max(0, started + at_s - time.perf_counter()))
             shot = await self.screenshot()
             sample = (
                 previous_shot.next_sample(shot)
@@ -680,4 +733,20 @@ class BrowserActions:
             else:
                 pass
             self.prefill.warm(await self.step_request(task, seen, shot))
-        await asyncio.sleep(max(0, deadline - time.perf_counter()))
+        if self.prefill and previous_shot is not None and SETTLE_S > ANSWERED_AT_S:
+            page, was_loading = self.page, self.tabs.is_loading()
+            await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.perf_counter()))
+            last = await self.screenshot()
+            if (
+                previous_shot.data != last == shot
+                and self.page is page
+                and not was_loading
+                and not self.tabs.is_loading()
+            ):
+                return last
+            else:
+                pass
+        else:
+            pass
+        await asyncio.sleep(max(0, started + SETTLE_S - time.perf_counter()))
+        return None
