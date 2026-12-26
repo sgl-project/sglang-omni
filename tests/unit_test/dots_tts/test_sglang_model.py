@@ -92,6 +92,7 @@ class TransformerOnlyBackbone(nn.Module):
         self.received_proxy_tensors: PPProxyTensors | None = None
         self.hidden = hidden
         self.received_embeddings: torch.Tensor | None = None
+        self.received_grad_enabled: bool | None = None
 
     def model(
         self,
@@ -103,6 +104,7 @@ class TransformerOnlyBackbone(nn.Module):
     ) -> torch.Tensor:
         self.received_proxy_tensors = pp_proxy_tensors
         self.received_embeddings = input_embeds
+        self.received_grad_enabled = torch.is_grad_enabled()
         return input_embeds if self.hidden is None else self.hidden
 
 
@@ -164,7 +166,8 @@ def test_forward_decode_skips_lm_head_and_returns_per_request_rows() -> None:
     assert output.next_token_logits.shape == (3, 1)
 
 
-def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
+@pytest.mark.parametrize("grad_enabled", [False, True])
+def test_graph_feedback_buffer_routes_decode_input_embeds(grad_enabled) -> None:
     model = forward_model(None)
     model.qwen2.config = SimpleNamespace(hidden_size=4)
     model.qwen2.weight = nn.Parameter(torch.zeros(1))
@@ -178,8 +181,10 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
         forward_mode=SimpleNamespace(is_decode=lambda: True, is_extend=lambda: False),
         input_embeds=None,
     )
-    output = model.forward(torch.tensor([1, 2]), torch.tensor([0, 0]), decode_batch)
+    with torch.set_grad_enabled(grad_enabled):
+        output = model.forward(torch.tensor([1, 2]), torch.tensor([0, 0]), decode_batch)
     torch.testing.assert_close(output.hidden_states, torch.full((2, 4), 8.0))
+    assert model.qwen2.received_grad_enabled == grad_enabled
     assert model.qwen2.received_embeddings.data_ptr() == buffer.data_ptr()
 
     prefill_embeds = torch.full((1, 4), 2.0)
@@ -188,6 +193,7 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
         input_embeds=prefill_embeds,
         extend_seq_lens=torch.tensor([1]),
     )
-    output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
+    with torch.set_grad_enabled(grad_enabled):
+        output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
     torch.testing.assert_close(output.hidden_states, prefill_embeds)
     assert model.qwen2.received_embeddings is prefill_embeds
