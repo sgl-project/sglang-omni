@@ -7,7 +7,9 @@ import (
 
 // TestWithExported: Windows and Linux get the ExecuTorch programs of their own
 // system and the weights both share, under the ids that settings keep, and the
-// MLX weights only to delete them; Macs keep the MLX weights.
+// MLX weights only to delete them; Macs keep the MLX weights. A draft that a
+// model of MLX weights still uses can be downloaded (RTX 20 cards cannot run the
+// programs).
 func TestWithExported(t *testing.T) {
 	replaced := []string{ASRAccurate, ASRFast, ASRMoss}
 	for _, m := range withExported(macCatalog, "darwin") {
@@ -20,12 +22,17 @@ func TestWithExported(t *testing.T) {
 		for i, m := range got[len(macCatalog):] {
 			before := macCatalog[slices.IndexFunc(macCatalog, func(m Model) bool { return m.ID == replaced[i] })]
 			draft := got[slices.IndexFunc(got, func(m Model) bool { return m.ID == before.Draft })]
-			if m.ID != before.ID+".mlx" || m.Repo != before.Repo || !m.Retired || m.Default || !draft.Retired {
+			if m.ID != before.ID+".mlx" || m.Repo != before.Repo || !m.Retired || m.Default || draft.Retired != (draft.ID != ASRAccurateDraft) {
 				t.Errorf("%s: %+v is not %s retired", system, m, before.ID)
 			}
 		}
 		if len(got) != len(macCatalog)+len(replaced) {
 			t.Errorf("%s: %d models", system, len(got))
+		}
+		for _, m := range got {
+			if i := slices.IndexFunc(got, func(d Model) bool { return d.ID == m.Draft }); !m.Retired && i >= 0 && got[i].Retired {
+				t.Errorf("%s: the draft of %s is retired", system, m.ID)
+			}
 		}
 		revisions := map[string]bool{}
 		for i, m := range got[:len(macCatalog)] {

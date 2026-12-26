@@ -7,8 +7,9 @@ import (
 
 // withExported is catalog for system (runtime.GOOS): on Windows and Linux with
 // exportedModels in place of the MLX weights of the same id. The programs
-// include the draft, so there is none to add. The weights and their drafts are
-// retired, so that a user who has them can delete them.
+// include the draft, so there is none to add. The weights are retired, and so
+// are their drafts that no other model uses, so that a user who has them can
+// delete them.
 func withExported(catalog []Model, system string) []Model {
 	if system != "windows" && system != "linux" {
 		return catalog
@@ -30,6 +31,11 @@ func withExported(catalog []Model, system string) []Model {
 			return nested && folder != system
 		})
 		out = append(out, m)
+	}
+	for _, m := range out {
+		if !m.Retired {
+			delete(drafts, m.Draft)
+		}
 	}
 	for i := range out {
 		out[i].Retired = out[i].Retired || drafts[out[i].ID]
