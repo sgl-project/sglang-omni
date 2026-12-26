@@ -79,6 +79,7 @@ kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
 dwmapi = getattr(ctypes.windll, "dwmapi", None)
 shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
 version = ctypes.windll.version
+gdi32 = ctypes.windll.gdi32
 version.GetFileVersionInfoSizeW.argtypes = [
     wintypes.LPCWSTR,
     ctypes.POINTER(wintypes.DWORD),
@@ -109,6 +110,11 @@ kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
     wintypes.HGLOBAL
 ]
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype, kernel32.GlobalSize.argtypes = ctypes.c_size_t, [
+    wintypes.HGLOBAL
+]
+kernel32.GetLastError.restype, kernel32.GetLastError.argtypes = wintypes.DWORD, []
+kernel32.SetLastError.restype, kernel32.SetLastError.argtypes = None, [wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.CloseHandle.restype = wintypes.BOOL
@@ -134,6 +140,14 @@ user32.RegisterClipboardFormatW.restype = wintypes.UINT
 user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.GetClipboardSequenceNumber.argtypes = []
+user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+gdi32.GetEnhMetaFileBits.restype = wintypes.UINT
+gdi32.GetEnhMetaFileBits.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p]
+gdi32.SetEnhMetaFileBits.restype = wintypes.HANDLE
+gdi32.SetEnhMetaFileBits.argtypes = [wintypes.UINT, ctypes.c_char_p]
+gdi32.DeleteEnhMetaFile.restype = wintypes.BOOL
+gdi32.DeleteEnhMetaFile.argtypes = [wintypes.HANDLE]
 ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumWindows.argtypes = [ENUM_WINDOWS_PROC, wintypes.LPARAM]
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -422,6 +436,18 @@ UNRECORDED_CLIPBOARD_FORMATS = (
     "CanIncludeInClipboardHistory",
     "CanUploadToCloudClipboard",
 )
+ENHANCED_METAFILE = 14
+# Windows draws bitmap and palette again from a device-independent bitmap, and the metafile picture from an enhanced one.
+REDRAWN_FORMATS = (
+    (frozenset({8, 17}), frozenset({2, 9})),
+    (frozenset({ENHANCED_METAFILE}), frozenset({3})),
+)
+# Owner display carries no data: its handle is NULL and only the app that copied it can draw it.
+OWNER_DISPLAY = 0x80
+# Handles, not plain data, unless redrawn; and the GDI-object range, as the docs disagree on whether Windows frees it.
+HANDLE_FORMATS = frozenset({2, 3, 9, 0x82, 0x83, 0x8E, *range(0x200, 0x400)})
+# A bigger clipboard is refused rather than copied out and back in around every text typed.
+CLIPBOARD_COPY_LIMIT_BYTES = 256 * 1024 * 1024
 
 
 class PropertyKey(ctypes.Structure):
@@ -656,42 +682,165 @@ def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
         raise PlaywrightError("could not write to the clipboard")
 
 
-def swap_clipboard(
-    text: str | None,
-    *,
-    exclude_from_history: bool = False,
-    expected_sequence: int | None = None,
-) -> str | None:
-    """Puts text on the clipboard (None empties it) and returns the text that was there."""
+def write_enhanced_metafile(payload: bytes) -> None:
+    handle = gdi32.SetEnhMetaFileBits(len(payload), payload)
+    if not handle:
+        raise PlaywrightError("could not rebuild the copied picture")
+    elif not user32.SetClipboardData(ENHANCED_METAFILE, handle):
+        gdi32.DeleteEnhMetaFile(handle)
+        raise PlaywrightError("could not write to the clipboard")
+    else:
+        pass
+
+
+def write_clipboard_formats(formats: list[tuple[int, bytes]]) -> list[int]:
+    """Writes formats to the emptied clipboard in order and returns those Windows did not take."""
+    refused = []
+    for format_id, payload in formats:
+        try:
+            if format_id == ENHANCED_METAFILE:
+                write_enhanced_metafile(payload)
+            else:
+                write_clipboard_bytes(format_id, payload)
+        except PlaywrightError:
+            refused.append(format_id)
+    return refused
+
+
+def clipboard_refusal(reason: str) -> PlaywrightError:
+    return PlaywrightError(
+        f"Cannot safely preserve the clipboard: {reason}. Nothing was typed and the clipboard was left as it was; tell the user."
+    )
+
+
+def copy_clipboard_formats() -> list[tuple[int, bytes]]:
+    """Copies the formats of the open clipboard in order; raises, changing nothing, when one cannot be kept."""
+    # OLE names the copying app's window here; put back, it would name a window that no longer holds the data.
+    data_object = user32.RegisterClipboardFormatW("DataObject")
+    format_ids = []
+    kernel32.SetLastError(0)
+    format_id = user32.EnumClipboardFormats(0)
+    while format_id:
+        format_ids.append(format_id)
+        format_id = user32.EnumClipboardFormats(format_id)
+    # Zero also ends the list when it could not be read; only the error code, cleared above, tells the two apart.
+    listed = not kernel32.GetLastError()
+    left_out = {OWNER_DISPLAY, data_object}.union(
+        *(made for sources, made in REDRAWN_FORMATS if sources.intersection(format_ids))
+    )
+    copied_ids = [format_id for format_id in format_ids if format_id not in left_out]
+    if not listed:
+        raise clipboard_refusal("Windows could not list what is on it")
+    elif not HANDLE_FORMATS.isdisjoint(copied_ids):
+        raise clipboard_refusal("it holds data that only the app it came from can keep")
+    else:
+        pass
+    formats = []
+    copied_bytes = 0
+    for format_id in copied_ids:
+        # An app that renders a format only on request renders it now, while it still owns the clipboard.
+        handle = user32.GetClipboardData(format_id)
+        if not handle:
+            size = 0
+        elif format_id == ENHANCED_METAFILE:
+            size = gdi32.GetEnhMetaFileBits(handle, 0, None)
+        else:
+            size = kernel32.GlobalSize(handle)
+        copied_bytes += size
+        if not size:
+            payload = None
+        elif copied_bytes > CLIPBOARD_COPY_LIMIT_BYTES:
+            raise clipboard_refusal(
+                f"it holds more than {CLIPBOARD_COPY_LIMIT_BYTES >> 20} MB"
+            )
+        elif format_id == ENHANCED_METAFILE:
+            bits = ctypes.create_string_buffer(size)
+            read = gdi32.GetEnhMetaFileBits(handle, size, bits)
+            payload = bits.raw if read == size else None
+        elif locked := kernel32.GlobalLock(handle):
+            try:
+                payload = ctypes.string_at(locked, size)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        else:
+            payload = None
+        if payload is None:
+            raise clipboard_refusal("the app it came from did not hand over all of it")
+        else:
+            formats.append((format_id, payload))
+    return formats
+
+
+def open_clipboard() -> None:
     for _ in range(20):
         if user32.OpenClipboard(None):
-            break
-        time.sleep(0.01)
-    else:
-        raise PlaywrightError("the clipboard is busy")
+            return
+        else:
+            time.sleep(0.01)
+    raise PlaywrightError("the clipboard is busy")
+
+
+def swap_clipboard(text: str, *, exclude_from_history: bool) -> list[tuple[int, bytes]]:
+    """Puts text on the clipboard and returns the formats it replaced; raises, changing nothing, if one cannot be kept."""
+    pasted = text.encode("utf-16-le") + b"\x00\x00"
+    open_clipboard()
+    try:
+        previous = copy_clipboard_formats()
+        if not user32.EmptyClipboard():
+            raise PlaywrightError("could not clear the clipboard")
+        else:
+            pass
+        try:
+            write_clipboard_bytes(UNICODE_TEXT, pasted)
+            if exclude_from_history:
+                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
+                    if format_id := user32.RegisterClipboardFormatW(format_name):
+                        write_clipboard_bytes(format_id, DWORD_ZERO)
+                    else:
+                        pass
+            else:
+                pass
+        except Exception:
+            # Still open, so no other app has seen the clipboard without what the user had copied.
+            if not user32.EmptyClipboard():
+                raise PlaywrightError(
+                    "Nothing was typed, and what was copied could not be put back: the clipboard could not be emptied"
+                )
+            elif write_clipboard_formats(previous):
+                raise PlaywrightError(
+                    "Nothing was typed, and not everything that was copied could be put back"
+                )
+            else:
+                raise
+        return previous
+    finally:
+        user32.CloseClipboard()
+
+
+def restore_clipboard(
+    formats: list[tuple[int, bytes]], *, expected_sequence: int | None
+) -> None:
+    """Puts back what swap_clipboard replaced, unless the clipboard changed after that sequence number."""
+    try:
+        open_clipboard()
+    except PlaywrightError as error:
+        raise PlaywrightError(
+            f"what was copied could not be put back: {error}"
+        ) from error
     try:
         if (
             expected_sequence is not None
             and user32.GetClipboardSequenceNumber() != expected_sequence
         ):
-            return None
-        previous = None
-        if handle := user32.GetClipboardData(UNICODE_TEXT):
-            locked = kernel32.GlobalLock(handle)
-            if locked:
-                try:
-                    previous = ctypes.wstring_at(locked)
-                finally:
-                    kernel32.GlobalUnlock(handle)
-        if not user32.EmptyClipboard():
-            raise PlaywrightError("could not clear the clipboard")
-        if text is not None:
-            write_clipboard_bytes(UNICODE_TEXT, text.encode("utf-16-le") + b"\x00\x00")
-            if exclude_from_history:
-                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
-                    if format_id := user32.RegisterClipboardFormatW(format_name):
-                        write_clipboard_bytes(format_id, DWORD_ZERO)
-        return previous
+            pass
+        elif not user32.EmptyClipboard():
+            raise PlaywrightError(
+                "what was copied could not be put back: the clipboard could not be emptied"
+            )
+        elif write_clipboard_formats(formats):
+            raise PlaywrightError("not everything that was copied could be put back")
+        else:
+            pass
     finally:
         user32.CloseClipboard()
 
@@ -909,6 +1058,7 @@ class DesktopKeyboard:
         # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
         owned_sequence = user32.GetClipboardSequenceNumber()
         clipboard_changed = False
+        typed = False
         try:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
@@ -923,15 +1073,27 @@ class DesktopKeyboard:
                 raise PlaywrightError("Clipboard changed before paste")
             else:
                 await self.press("control+v")
+                typed = True
         except asyncio.CancelledError:
             # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
             await asyncio.sleep(PASTE_GRACE_S)
             raise
         finally:
-            if not clipboard_changed:
-                swap_clipboard(previous, expected_sequence=owned_sequence or None)
-            else:
+            if clipboard_changed:
                 pass
+            else:
+                try:
+                    restore_clipboard(
+                        previous, expected_sequence=owned_sequence or None
+                    )
+                except PlaywrightError as error:
+                    # Saying the text went in keeps it from being typed a second time.
+                    if typed:
+                        raise PlaywrightError(
+                            f"The text was typed, but {error}"
+                        ) from error
+                    else:
+                        raise
 
     async def type_keys(self, text: str) -> None:
         self.check_guard()
