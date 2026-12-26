@@ -131,8 +131,13 @@ class PageChecks:
             elif move == "reload" and self.page in self.tabs.posted:
                 return True
             else:
-                return await self.page.evaluate(LEAVE_ASKS)
-        except PlaywrightError:
+                async with asyncio.timeout(1):
+                    return any(
+                        await asyncio.gather(
+                            *(frame.evaluate(LEAVE_ASKS) for frame in self.page.frames)
+                        )
+                    )
+        except (PlaywrightError, TimeoutError):
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
 
@@ -370,6 +375,10 @@ class PageChecks:
                 pass
             if any(same_target(done, action) for done in self.irreversible):
                 prompt = {**prompt, "again": True}
+            # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
+            await self.may_act.wait()
+            if self.stopped.is_set():
+                return False
             if not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False

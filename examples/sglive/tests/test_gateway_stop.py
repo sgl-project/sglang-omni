@@ -369,6 +369,48 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         self.page.keyboard.type.assert_not_awaited()
         router.assert_awaited_once()
+        self.assertEqual(router.await_args.args[4], [])
+
+    async def test_reconnect_during_speech_cleanup_starts_with_fresh_memory(
+        self,
+    ) -> None:
+        """A new browser saw the previous visitor's words and then lost its own during TTS cleanup."""
+        gateway = self.gateway
+        gateway.tts = AsyncMock()
+        route = AsyncMock(return_value={"action": "look"})
+
+        async def reconnect(reason: str, **options: bool) -> None:
+            if reason == "disconnect":
+                gateway.start_text("Check the weather", 0.0)
+                await gateway.pending
+            else:
+                pass
+
+        async def answer(task: str) -> str:
+            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+            return "Sunny"
+
+        gateway.tts.cancel.side_effect = reconnect
+        with (
+            patched("session", "DESKTOP", False),
+            patch.object(routing, "route_request", route),
+            patch.object(routing.Executor, "run", side_effect=answer),
+        ):
+            for confirming in (False, True):
+                gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
+                if confirming:
+                    gateway.task = asyncio.create_task(asyncio.Event().wait())
+                    gateway.pending_confirm = asyncio.get_running_loop().create_future()
+                else:
+                    pass
+                await self.send({"type": "hello"})
+                route.assert_awaited_once()
+                self.assertEqual(route.await_args.args[4], [])
+                self.assertEqual(
+                    gateway.memory.lines(),
+                    ['User: "Check the weather"', "  you: done Sunny"],
+                )
+                route.reset_mock()
 
     async def test_latency_summary_preserves_sample_order(self) -> None:
         self.assertIsNone(self.gateway.summary()["route_ms"])

@@ -5,6 +5,7 @@ import base64
 import io
 import time
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -60,6 +61,166 @@ def runner_for(page):
     return runner
 
 
+@pytest.mark.parametrize(
+    "outcome", ["hit", "miss", "timeout", "navigation", "permission", "opening"]
+)
+def test_ordinary_settle_handoff(monkeypatch, outcome):
+    async def run():
+        html = """<style>
+        body{margin:0;background:#141414}
+        button,button:hover,button:active{position:absolute;left:50px;top:350px;width:100px;height:80px;background:#555;color:white}
+        #target{position:absolute;left:800px;top:150px;width:220px;height:180px;background:white;display:none}
+        </style><button onclick="window.clicks=(window.clicks||0)+1;document.querySelector('#target').style.display='block'">Go</button>
+        <div id="target">Ready</div>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captures, probes, frames, observed = [], [], [], []
+            screenshot = page.screenshot
+            capture = browser.WaitCapture.capture
+            settle = runner.observe_settle
+            decision = wait.WaitPace.decision
+            sleep = asyncio.sleep
+            destination = None
+            opening = False
+
+            async def finish_opening(seconds):
+                nonlocal opening
+                if opening:
+                    opening = False
+                    runner.tabs.opening.remove(destination)
+                    runner.tabs.opened.append(destination)
+                    await sleep(0)
+                else:
+                    await sleep(seconds)
+
+            async def physical(**options):
+                jpeg = await screenshot(**options)
+                captures.append(jpeg)
+                return jpeg
+
+            async def probe(self, deadline):
+                if outcome == "timeout":
+                    raise TimeoutError
+                return await capture(self, deadline)
+
+            async def observe(capture, origin, region, probe_at, deadline):
+                nonlocal destination, opening
+                sample = await settle(capture, origin, region, probe_at, deadline)
+                probes.append((sample, capture.started_at))
+                if outcome in ("navigation", "permission"):
+                    assert sample is not None
+                    if outcome == "navigation":
+                        await page.goto(
+                            "data:text/html,<body style='background:blue'>New"
+                        )
+                    else:
+                        runner.may_act.clear()
+                        runner.may_act.set()
+                elif outcome == "opening":
+                    assert sample is not None
+                    destination = await page.context.new_page()
+                    await destination.set_content(
+                        "<body style='background:blue'>Destination"
+                    )
+                    runner.tabs.opening.add(destination)
+                    opening = True
+                else:
+                    pass
+                return sample
+
+            def decide(self, surface, sample, **options):
+                observed.append(options["observed_at"])
+                return decision(self, surface, sample, **options)
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    if outcome == "miss":
+                        await page.locator("#target").evaluate("e=>e.remove()")
+                        await page.locator("button").evaluate(
+                            "e=>e.onclick=()=>window.clicks=(window.clicks||0)+1"
+                        )
+                    yield "click 80 490 Go\n"
+                else:
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", physical)
+            monkeypatch.setattr(browser.WaitCapture, "capture", probe)
+            monkeypatch.setattr(runner, "observe_settle", observe)
+            monkeypatch.setattr(wait.WaitPace, "decision", decide)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            if outcome == "opening":
+                monkeypatch.setattr(asyncio, "sleep", finish_opening)
+            else:
+                pass
+            assert await runner.run("Click Go") == "finished"
+            assert len(probes) == 1
+            sample, started_at = probes[0]
+            if outcome == "hit":
+                assert sample is not None
+                assert frames[1] == sample.data == captures[-1]
+                assert observed[1] == started_at
+                assert len(captures) == 3  # Initial look, dispatch check, probe.
+            elif outcome == "opening":
+                assert sample is not None and frames[1] != sample.data
+                assert runner.page is destination
+                red, _, blue = image_from_request(
+                    "data," + base64.b64encode(frames[1]).decode()
+                ).getpixel((20, 700))
+                assert blue > 220 and red < 30
+                assert observed[1] != started_at
+            elif outcome in ("navigation", "permission"):
+                assert (
+                    sample is not None
+                    and frames[1] != sample.data
+                    or outcome == "permission"
+                )
+                assert len(captures) == 4
+                assert observed[1] != started_at
+            else:
+                assert sample is None
+                assert len(captures) == (4 if outcome == "miss" else 3)
+                assert observed[1] != started_at or outcome == "timeout"
+            assert [metric.action["action"] for metric in runner.metrics] == ["click"]
+            if outcome != "navigation":
+                assert await page.evaluate("window.clicks") == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["miss", "late", "timeout"])
+def test_ordinary_probe_miss_keeps_original_deadline(monkeypatch, outcome):
+    now = 0.3 if outcome == "late" else 0.0
+    probes = []
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    async def capture(deadline):
+        probes.append(now)
+        if outcome == "timeout":
+            await sleep(deadline - now)
+            raise TimeoutError
+        else:
+            await sleep(0.05)
+        return None
+
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(
+        browser, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    )
+    origin = ScreenSample(b"unused")
+    result = asyncio.run(
+        browser.BrowserActions.observe_settle(
+            None, SimpleNamespace(capture=capture), origin, None, 0.25, 0.4
+        )
+    )
+    assert result is None
+    assert probes == [0.3 if outcome == "late" else 0.25]
+    assert now == pytest.approx(0.4)
+
+
 def image_from_request(image):
     return Image.open(io.BytesIO(base64.b64decode(image.split(",", 1)[1]))).convert(
         "RGB"
@@ -78,15 +239,22 @@ def test_click_batch_only_cuts_for_changed_target(monkeypatch, enabled):
         )
         async with browser_page(html) as page:
             runner = runner_for(page)
-            turns, captures = [], []
+            turns, captures, probes = [], [], []
             capture = page.screenshot
+            capture_wait = browser.WaitCapture.capture
 
             async def screenshot(**options):
                 captures.append(True)
                 return await capture(**options)
 
             async def unexpected(*args, **kwargs):
-                pytest.fail("ordinary actions must neither subscribe nor observe WAIT")
+                pytest.fail("ordinary actions must not enter WAIT")
+
+            async def probe(self, deadline):
+                assert await page.evaluate("window.clicks") == [1, 1, 1, 1]
+                sample = await capture_wait(self, deadline)
+                probes.append(sample)
+                return sample
 
             async def deltas(self, client, image, text):
                 turns.append(len(captures))
@@ -98,7 +266,8 @@ def test_click_batch_only_cuts_for_changed_target(monkeypatch, enabled):
                     yield "done finished\n"
 
             monkeypatch.setattr(page, "screenshot", screenshot)
-            monkeypatch.setattr(browser.WaitCapture, "capture", unexpected)
+            monkeypatch.setattr(browser.WaitCapture, "capture", probe)
+            monkeypatch.setattr(wait.WaitPace, "wait", unexpected)
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert (
                 await asyncio.wait_for(runner.run("Add all four items"), 5)
@@ -108,7 +277,9 @@ def test_click_batch_only_cuts_for_changed_target(monkeypatch, enabled):
             assert [metric.action["action"] for metric in runner.metrics] == [
                 "click"
             ] * 4
-            assert turns == [1, 9]
+            assert turns[0] == 1
+            assert len(probes) == int(enabled)
+            assert turns[1] in ((9, 10) if enabled else (9,))
 
     asyncio.run(run())
 
@@ -161,6 +332,8 @@ def test_ambient_navigation_and_delayed_result(monkeypatch, enabled, mixed_reply
             assert len(decisions) == 2 and decisions[0] < 30 and decisions[1] > 220
             if enabled and mixed_reply:
                 assert len(samples) >= 2 and samples[0] < 30 and samples[-1] > 220
+            elif enabled:
+                assert len(samples) == 1 and samples[0] > 220
             else:
                 assert samples == []
 
@@ -351,6 +524,14 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
             strong_wake = scenario == "strong-animation"
             moved_on, place = runner.moved_on, runner.place
             context_checks, context_results = [], []
+            settle_misses = []
+            misses_at_decision = []
+            observe_settle = runner.observe_settle
+
+            async def ordinary_probe(*args):
+                sample = await observe_settle(*args)
+                settle_misses.append(sample is None)
+                return sample
 
             async def screenshot(**options):
                 sample = await real_screenshot(**options)
@@ -415,6 +596,7 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
             async def deltas(self, client, image, text):
                 frames.append(base64.b64decode(image.split(",", 1)[1]))
                 capture_counts.append(len(captured))
+                misses_at_decision.append(sum(settle_misses))
                 if len(frames) == 1:
                     yield "click 156 500 Refresh\nwait\n"
                 elif len(frames) == 2:
@@ -453,6 +635,7 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                     yield "done finished\n"
 
             monkeypatch.setattr(page, "screenshot", screenshot)
+            monkeypatch.setattr(runner, "observe_settle", ordinary_probe)
             monkeypatch.setattr(runner, "emit", emit)
             if structured:
                 monkeypatch.setattr(runner, "place", checked_place)
@@ -477,9 +660,13 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                 assert wait_capture_end == 4  # Anchor and one probe.
             else:
                 assert wait_capture_end >= 4  # Weak wakes may need follow-up probes.
-            expected_counts = [1, wait_capture_end, wait_capture_end + 2]
+            expected_counts = [
+                1,
+                wait_capture_end,
+                wait_capture_end + 2 + misses_at_decision[2],
+            ]
             if stale:
-                expected_counts.append(wait_capture_end + 4)
+                expected_counts.append(wait_capture_end + 4 + misses_at_decision[3])
             assert capture_counts == expected_counts
             assert len(captured) == capture_counts[-1]
             assert classify_wait_change(

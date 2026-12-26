@@ -9,6 +9,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,13 +29,14 @@ from common_tasks.core import (  # noqa: E402
     select_tasks,
 )
 from common_tasks.report import completion_verdict, show_completion  # noqa: E402
-from common_tasks.run import MeteredStream, note_usage  # noqa: E402
+from common_tasks.run import MeteredStream, action_lines, note_usage  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     ROUTE_S,
     STEP_S,
     ModelServer,
     lines_of_oracle,
     serve_solutions,
+    solve_all,
 )
 from playwright.async_api import async_playwright  # noqa: E402
 
@@ -219,6 +221,22 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     )
 
 
+def test_streamed_text_updates_one_action_line() -> None:
+    start = {
+        "type": "action",
+        "action_id": 1,
+        "action": {"action": "type", "text": "a"},
+    }
+    more = {"type": "action_text", "action_id": 1}
+    events = [
+        (0, start),
+        (1, more | {"action": {"action": "type", "text": "ab"}}),
+        (2, more | {"action": {"action": "type", "text": "abc"}}),
+    ]
+    assert action_lines(events) == ["type abc"]
+    assert start["action"]["text"] == "a"
+
+
 def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
     tasks = {task.id: task for task in select_tasks("", "quick")}
     server = serve_solutions(list(tasks.values()))
@@ -356,6 +374,43 @@ def test_held_keys_select_several_files() -> None:
         return seen
 
     assert asyncio.run(selected()) == [[0], [0, 2], [2, 3, 4]]
+
+
+@pytest.mark.parametrize(("first_save", "repeats"), [("correction", 0), ("same", 2)])
+def test_identical_resubmits_are_separate_from_success(
+    tmp_path: Path, first_save: str, repeats: int
+) -> None:
+    key = "office.move_visit"
+    (task,) = select_tasks("", key)
+    early = replace(task, oracle=task.near_misses["a day early"])
+    first, visit = asyncio.run(solve_all([early, task]))
+    if first_save == "correction":
+        actions = first.lines + visit.lines
+    else:
+        actions = [*visit.lines, visit.lines[-1], visit.lines[-1]]
+    server = ModelServer({words(key): [*actions, "done ok"]})
+    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
+    assert row["ok"], finished.stdout
+    assert row["identical_resubmits"] == repeats
+
+
+@pytest.mark.parametrize(
+    ("key", "miss", "repeats"),
+    [
+        ("comms.edit_and_tell", "told him twice", 1),
+        ("comms.edit_and_tell", "told him twice after taking back a greeting", 1),
+        ("comms.edit_and_tell", "posted a correction instead", 0),
+        ("comms.thread_reply", "showed it in the channel too", 0),
+    ],
+)
+def test_chat_repeats_match_the_destination_and_text(
+    tmp_path: Path, key: str, miss: str, repeats: int
+) -> None:
+    (task,) = select_tasks("", key)
+    server = serve_solutions([replace(task, oracle=task.near_misses[miss])])
+    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
+    assert row["state_ok"] is False, finished.stdout
+    assert row["identical_chat_sends"] == repeats
 
 
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:
@@ -627,6 +682,8 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "identical resubmits" not in shown
+    assert "identical chat sends" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
     assert "| shop | 1/1 (100%) | 0/1 (0%) |" in shown
     assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
@@ -638,6 +695,22 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "the files of these tasks changed: mail.archive" in shown
     assert shown.count("Warning") == 1
     assert "| runs missing ending field | 3 | 3 |" in shown
+
+    shown = report(
+        [
+            *rows,
+            row("new", "office.move_visit", True, 500, identical_resubmits=2),
+            row("new", "office.move_visit", True, 500, identical_resubmits=0),
+        ]
+    )
+    assert "| identical resubmits | - | 2 |" in shown
+    assert "| runs checked | 0 | 2 |" in shown
+
+    shown = report(
+        [*rows, row("new", "comms.edit_and_tell", False, 500, identical_chat_sends=1)]
+    )
+    assert "| identical chat sends | - | 1 |" in shown
+    assert "identical resubmits" not in shown
 
     stuck = row("old", "shop.order", False, 100, ending="stuck", answer="done")
     wrong = row("new", "shop.order", False, 100, ending="completed", state_ok=False)
