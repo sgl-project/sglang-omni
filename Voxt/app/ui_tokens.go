@@ -2,7 +2,7 @@ package main
 
 // Design tokens: the prototype's (docs/colours.md). One ink for every
 // text, fill and line, told apart by its opacity only; one green for what
-// is on, chosen or the main action; Lab's purple; and the state colours.
+// is on, chosen or the main action; the instructions' purple; and the state colours.
 // The main window, the overlays and the cards all read them. applyTheme
 // puts them into MyGo's Theme, so that MyGo's widgets follow them; views
 // read the rest with tok(t).
@@ -17,7 +17,7 @@ const (
 
 // Type scale, DIPs at 100 % (px(t, fsBody)).
 const (
-	fsTitle   = 20   // large numbers, not in Lab or Settings
+	fsTitle   = 20   // large numbers, not in Settings
 	fsSection = 15   // page titles (the top bar) and dialog titles, not in a page's content
 	fsBody    = 13   // text
 	fsCaption = 12   // a row's description, secondary lines
@@ -63,7 +63,7 @@ type tokens struct {
 	SubtleLine ui.Color // its outline
 
 	RowHover  ui.Color // a list's row under the pointer
-	NodeHover ui.Color // a Lab step or a layer of instructions under it
+	NodeHover ui.Color // a layer of instructions under it
 	Hover     ui.Color // navigation and ghost buttons under the pointer
 	Fill      ui.Color // chips, key recorders, bubbles
 	Pressed   ui.Color // what is chosen in a sidebar or among tabs; a ghost button pressed
@@ -115,7 +115,7 @@ func makeTokens(dark bool, b brand) *tokens {
 	return k
 }
 
-// cardFace gives e the face of a group's card, a Lab step or a layer of
+// cardFace gives e the face of a group's card, a layer of
 // instructions: white in a fine ring and a shadow; in the dark the ink at
 // fill inside a stroke at line.
 func cardFace(t *ui.Theme, e ui.Element, fill, line float32) ui.Element {
@@ -128,7 +128,7 @@ func cardFace(t *ui.Theme, e ui.Element, fill, line float32) ui.Element {
 }
 
 // The theme's Focus keeps the custom colour when a local theme overrides
-// Accent (Lab's buttons, the sidebar's icons).
+// Accent (the instructions' buttons, the sidebar's icons).
 const focusAlpha = .6
 
 func tok(t *ui.Theme) *tokens {

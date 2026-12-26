@@ -5,6 +5,7 @@ package main
 // use a panel only over another application's full-screen Space.
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -189,14 +190,24 @@ func (a *app) panelFace() (int, int) {
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
-		} else if frame.W == 0 || frame.H == 0 {
-			frame.W, frame.H = panelCardW, panelCardH
+		} else {
+			h := panelCardH
 			if a.panel.current == "" {
-				frame.H = panelDraftH
+				h = panelDraftH
+			} else if item := a.task(a.panel.current); item != nil && len(item.snap.Asks) > 0 {
+				ask := item.snap.Asks[0]
+				if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+					h = 540 // Leave room for the recipient list and message before the fixed send controls.
+				}
 			}
+			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
+			w = a.sessionWidth(pw.area)
+		}
+		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -245,7 +256,7 @@ func (a *app) panelMoved() {
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)

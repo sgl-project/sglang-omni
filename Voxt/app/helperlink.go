@@ -180,7 +180,11 @@ func (a *app) helperNotified(m proto.Message) {
 	case proto.MethodAppActivated:
 		var front proto.App
 		if m.DecodeParams(&front) == nil {
+			protected, finish := a.protectChat(), a.returnFinishes()
 			a.front = front
+			if protected != a.protectChat() || finish != a.returnFinishes() {
+				a.syncHotkeys()
+			}
 			a.frontChanged(front) // appenhance.go
 			a.closeLangMenu()     // overlay_lang.go: the user went elsewhere
 			a.syncTaskPanel()     // tasks_panel.go: none while the Tasks page is in front

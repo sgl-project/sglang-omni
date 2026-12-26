@@ -200,6 +200,8 @@ class Env:
     before_action: Callable[[dict], Awaitable[None]] | None = None
     # What an offline, deterministic page must not do.
     problems: list[str] = field(default_factory=list)
+    identical_resubmits: int | None = None
+    identical_chat_sends: int | None = None
 
     def __post_init__(self) -> None:
         self.page = self.pages[0]

@@ -60,7 +60,7 @@ func modelChecksFor(translator *i18n.Translator, in modelCheckInput, add func(id
 	case err != nil:
 		add("speech", title, "fail", missing)
 	case len(in.asr) == 0:
-		add("speech", title, "warn", translator.T("No model installed. Download one in Settings › AI and speech."))
+		add("speech", title, "warn", translator.T("No model installed. Download one in Settings › Models."))
 	default:
 		add("speech", title, "pass", strings.Join(in.asr, ", "))
 	}

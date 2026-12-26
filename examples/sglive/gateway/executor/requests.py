@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import ipaddress
@@ -153,10 +154,35 @@ def is_own_server(url: str) -> bool:
         return False
 
 
+# Note (Jiaxin Deng): httpx counts any byte as an answer, so a server that sent only keep-alives held a step forever.
+SILENT_LIMIT_S = 60
+
+
+async def chunks_in_time(
+    reply: httpx.Response, heard: list[float]
+) -> AsyncIterator[bytes]:
+    """The bytes of a reply; heard[0] is when its last data was read."""
+    chunks = reply.aiter_bytes()
+    while True:
+        try:
+            async with asyncio.timeout_at(heard[0] + SILENT_LIMIT_S):
+                chunk = await anext(chunks, None)
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout(
+                f"The model sent no data for {SILENT_LIMIT_S} s"
+            ) from exc
+        if chunk is None:
+            return
+        else:
+            yield chunk
+
+
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
     pending = bytearray()
-    async for chunk in reply.aiter_bytes():
+    clock = asyncio.get_running_loop().time
+    heard = [clock()]
+    async for chunk in chunks_in_time(reply, heard):
         # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
@@ -164,7 +190,13 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                 line = pending.rstrip(b"\r\n")
                 pending.clear()
                 if line:
-                    yield line.decode(errors="replace")
+                    text = line.decode(errors="replace")
+                    yield text
+                    # After the yield: the time in which an action was performed is not the model's.
+                    if sse_payload(text):
+                        heard[0] = clock()
+                    else:
+                        pass
                 else:
                     pass
             else:

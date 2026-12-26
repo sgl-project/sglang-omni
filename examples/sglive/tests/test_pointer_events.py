@@ -150,6 +150,7 @@ def test_actual_pointer_and_accessibility_click(
 
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     page.check = Mock()
     page.monitor = Mock(generation=target.generation)
     event = object()

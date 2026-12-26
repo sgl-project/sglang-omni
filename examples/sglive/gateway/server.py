@@ -259,6 +259,12 @@ async def index() -> Response:
     return FileResponse(ROOT / "client" / "index.html")
 
 
+@app.get("/metrics/speculation")
+async def speculation_metrics() -> dict:
+    """Session counters. Cancelled streams need not have final usage."""
+    return dict(gateway.speculation)
+
+
 @app.get("/metrics")
 async def metrics() -> dict:
     return gateway.summary()
@@ -339,8 +345,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
-        if FRONT_WS and gateway.front_task is None:
-            gateway.front_task = asyncio.create_task(gateway.front_loop())
+        gateway.start_front()
         while True:
             message = await socket.receive()
             if (
@@ -376,10 +381,14 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    await gateway.open_conversation(
-                        valid_request_id(event.get("conversation"))
-                    )
-                    gateway.start_text(event["text"], received, event.get("id"))
+                    if await gateway.open_conversation(
+                        valid_request_id(event.get("conversation")), client=socket
+                    ):
+                        gateway.start_text(event["text"], received, event.get("id"))
+                    elif request := valid_request_id(event.get("id")):
+                        await gateway.broadcast({"type": "ended", "request": request})
+                    else:
+                        pass
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)
@@ -436,6 +445,12 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.task_progress = None
         else:
             pass
+        closing_front = None
+        if not DESKTOP and not gateway.clients:
+            closing_front = gateway.front_task
+            gateway.cancel_front()
+        else:
+            pass
         if DESKTOP:
             await gateway.stop("disconnect")
             gateway.forget_conversations()
@@ -451,18 +466,24 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
+            gateway.preroll.clear()
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
                 gateway.pending
                 and (gateway.pending_text is None or gateway.checking_stop)
                 and not gateway.speech
             )
-            if (
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.forget_conversations()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
+            needs_stop = (
                 gateway.dictating
                 or gateway.pending_question is not None
                 or (gateway.pending_confirm and not gateway.pending_confirm.done())
                 or (unresolved_speech and gateway.task and not gateway.task.done())
-            ):
+            )
+            if needs_stop:
                 await gateway.stop("disconnect")
             elif gateway.speech or unresolved_speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
@@ -480,17 +501,18 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.release()
             else:
                 pass
-            if gateway.tts is not None:
+            if not needs_stop and gateway.tts is not None:
                 await gateway.tts.cancel(
                     "disconnect", emit_stop=False, record_interruption=False
                 )
             else:
                 pass
-            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.forget_conversations()
-            # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
         if sender is not None:
             await sender.stop()
+        else:
+            pass
+        if closing_front is not None and gateway.front_task is closing_front:
+            await gateway.close_front()
+            gateway.start_front()
         else:
             pass

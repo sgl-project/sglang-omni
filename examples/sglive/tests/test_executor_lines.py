@@ -4,6 +4,7 @@ import asyncio
 import html
 import io
 import json
+import logging
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -63,6 +64,8 @@ def run_script(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    # Some tests change the page at every look, and a draft looks once more.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -154,8 +157,10 @@ def test_reply_without_an_action_is_asked_again(
 
 
 def test_second_reply_in_a_row_without_an_action_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
+
     async def check(page, runner, answer, texts) -> None:
         assert answer is None
         assert len(texts) == 2
@@ -169,6 +174,11 @@ def test_second_reply_in_a_row_without_an_action_fails(
             "answer": "The model wrote no command for this request.",
         }
     ]
+    log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    first = log.index(f"No command in local reply (first try): reply={NO_ACTION!r}")
+    retry = log.index(f"No command in local reply (retry): reply={NO_ACTION!r}")
+    did = log.index("  did: (no command)")
+    assert first < retry < did
 
 
 def test_an_action_resets_the_count_and_asking_again_costs_no_step(
@@ -553,8 +563,215 @@ def test_type_replaces_and_append_adds_at_the_end(
 
 
 @pytest.mark.parametrize(
+    "field,command",
+    [
+        ("<input maxlength=3 value=Old>", 'type_json "A😀B"'),
+        ("<input maxlength=2 value=Old>", 'type_json "A\\r\\nB"'),
+        ("<input maxlength=4 value=Old>", 'append_json "😀"'),
+        ("<input maxlength=3 value=Old>", 'append_json "\\ud83d"'),
+        ("<textarea maxlength=4>Old</textarea>", "append AB"),
+        ("<input maxlength=0 value=Old>", "type A"),
+        (
+            "<input maxlength=4 value=Old><input maxlength=2><input maxlength=2>",
+            "type 20260201",
+        ),
+    ],
+)
+def test_maxlength_stops_typing_before_selection_and_the_next_key(
+    monkeypatch: pytest.MonkeyPatch, field: str, command: str
+) -> None:
+    content = (
+        field
+        + """<input><script>
+    document.querySelector('input,textarea').focus();
+    window.keys = [];
+    document.onkeydown = event => keys.push(event.key);
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("input,textarea").first.input_value() == "Old"
+        assert await page.evaluate("keys") == []
+        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
+        assert "key Tab" not in texts[1] and "Old" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "command,fields,expected",
+    [
+        (
+            "type 01022026",
+            ["maxlength=2", "maxlength=2 type=tel", "maxlength=4"],
+            ["01", "02", "2026"],
+        ),
+        (
+            'append_json "20260201"',
+            ["maxlength=4", "maxlength=2", "maxlength=2"],
+            ["2026", "02", "01"],
+        ),
+        (
+            "append 0123456789",
+            ["maxlength=3 type=tel", "maxlength=3", "maxlength=4"],
+            ["012", "345", "6789"],
+        ),
+        ('type_json "AZ34BCD9"', ["maxlength=4", "maxlength=4"], ["AZ34", "BCD9"]),
+        ('type_json "A😀BC"', ["maxlength=3", "maxlength=2"], ["A😀", "BC"]),
+        ("type 123", ["maxlength=1 value=9", ""], ["1", "23"]),
+        (
+            "append 12",
+            ["maxlength=1 type=password", "maxlength=1 type=password"],
+            ["1", "2"],
+        ),
+    ],
+)
+def test_maxlength_follows_the_page_across_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    fields: list[str],
+    expected: list[str],
+) -> None:
+    """The first field's limit blocked a full date, phone number or serial key."""
+    boxes = "-".join(f"<label><input {field}></label>" for field in fields)
+    content = f"""{boxes}<button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    fields.forEach((field, index) => field.addEventListener(field.type === 'tel' ? 'keyup' : 'input', () => {{
+        if (field.value.length === field.maxLength) fields[index + 1]?.focus();
+    }}));
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == expected
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "advance", ["setTimeout(go, 0)", "requestAnimationFrame(go)", "setTimeout(go, 30)"]
+)
+def test_maxlength_waits_for_the_page_to_advance(
+    monkeypatch: pytest.MonkeyPatch, advance: str
+) -> None:
+    """Typing stopped after the day when a date form moved focus on a later turn."""
+    content = f"""<input maxlength=2>/<input maxlength=2>/<input maxlength=4>
+    <button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    for (const field of [fields[0], fields[1]]) field.oninput = () => {{
+        if (field.value.length !== field.maxLength) return;
+        const go = () => field.nextElementSibling.focus();
+        {advance};
+    }};
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["12", "03", "2026"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, ["type 12032026\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "first,second,move,expected,progress",
+    [
+        (1, "", "", ["1", ""], "1 of 5"),
+        (2, "", "next.focus()", ["12", "34"], "4 of 5"),
+        (2, "value=Keep", "next.focus()", ["12", "Keep"], "2 of 5"),
+        (2, "type=password", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "readonly", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "", "this.blur()", ["12", ""], "2 of 5"),
+        (3, "", "next.focus()", ["12", ""], "2 of 5"),
+        (2, "form=other", "next.focus()", ["12", ""], "2 of 5"),
+    ],
+)
+def test_maxlength_stops_at_a_partial_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    first: int,
+    second: str,
+    move: str,
+    expected: list[str],
+    progress: str,
+) -> None:
+    """A truncated code was reported as complete and the next key still ran."""
+    content = f"""<input id=start maxlength={first}><input id=next maxlength=2 {second}>
+    <form id=other></form><script>
+    start.focus();
+    start.oninput = function() {{
+        if (this.value.length === 2) {{ {move} }}
+    }};
+    </script>"""
+    events = []
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == expected
+        assert "FAILED:" in texts[1] and progress in texts[1]
+        assert "key Tab" not in texts[1] and "Keep" not in texts[1]
+        actions = [event for event in events if event["type"] == "action"]
+        assert [event["status"] for event in actions] == ["failed"]
+        assert progress in actions[0]["message"]
+
+    run_script(
+        monkeypatch, ["type 12345\nkey Tab\n", "done"], check, content, events=events
+    )
+
+
+@pytest.mark.parametrize("command", ["type abcd", 'append_json "abcd"'])
+def test_maxlength_leaves_one_character_boxes_to_the_page(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Checking a code against one box blocked forms that capitalize and advance it."""
+    fields = "<input maxlength=1>" * 4
+    content = f"""<fieldset>{fields}</fieldset><button>Next</button>
+    <script>
+    for (const field of document.querySelectorAll('input')) field.oninput = () => {{
+        field.value = field.value.toUpperCase();
+        field.nextElementSibling?.focus();
+    }};
+    document.querySelector('input').focus();
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        assert values == ["A", "B", "C", "D"]
+        assert await page.evaluate("document.activeElement.matches('button')")
+        assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
     ("field", "command", "expected"),
     [
+        ("<input maxlength=4 value=A>", 'append_json "😀B"', "A😀B"),
+        ("<input maxlength=4 value=A>", 'append_json "B\\r\\nC\\n"', "AB C"),
+        ("<textarea maxlength=4>A</textarea>", 'append_json "B\\r\\nC"', "AB\nC"),
+        ("<input type=number maxlength=2 value=1>", "append 23", "123"),
         ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
         ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
         ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
@@ -581,6 +798,32 @@ def test_append_uses_the_logical_end_of_the_field(
         assert await page.evaluate("window.edited") == expected
 
     run_script(monkeypatch, [command, "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "root", ["document.body", 'document.body.attachShadow({mode:"open"})']
+)
+def test_append_follows_the_last_paragraph_in_a_rich_text_editor(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """ArrowRight put the new text before the first right-to-left paragraph."""
+    content = f"""<body><script>
+    const note = document.createElement("div");
+    note.contentEditable = "true";
+    note.dir = "rtl";
+    note.innerHTML = "<p>שלום</p><p><b>مرحبا</b></p>";
+    {root}.append(note);
+    note.focus();
+    note.oninput = () => window.edited = note.textContent;
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("p").all_text_contents() == ["שלום", "مرحبا!"]
+        assert await page.evaluate("window.edited") == "שלוםمرحبا!"
+
+    run_script(monkeypatch, ["append !", "done"], check, content)
 
 
 def test_role_words_name_a_kind() -> None:
@@ -812,6 +1055,37 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
 
     click = "click 156 25 Search box\n"
     run_script(monkeypatch, [click, click, "done"], check, form)
+
+
+CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
+<input style="top:240px" type=range min=10 max=50 value=30>
+<div style="top:320px" role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9></div>
+<div style="top:400px" role=slider tabindex=0 aria-valuenow="7&#10;done"></div>
+<button style="top:480px">Save</button>"""
+
+
+@pytest.mark.parametrize(
+    "y,note",
+    [
+        (325, "that is a slider, now at 30 (10 to 50)"),
+        (425, "that is a slider, now at 7 (0 to 9)"),
+        (525, "that is a slider, now at NaN (0 to 100)"),
+        (625, "NO EFFECT: the screen did not change"),
+    ],
+    ids=["slider", "drawn slider", "words", "button"],
+)
+def test_a_click_on_a_slider_says_where_it_stands(
+    monkeypatch: pytest.MonkeyPatch, y: int, note: str
+) -> None:
+    """The model was told that a slider is a text field, which it should submit."""
+
+    async def check(page, runner, answer, texts) -> None:
+        action, feedback = texts[2].splitlines()[-1].split("   ")
+        assert action == f"click 156 {y}" and feedback.startswith("NO EFFECT: ")
+        assert feedback.split("; ")[-1].endswith(note)
+
+    click = f"click 156 {y}\n"
+    run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
 
 
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
@@ -2224,6 +2498,37 @@ def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
     )
 
 
+@pytest.mark.parametrize("wanted", [6, 16])
+def test_scrolling_until_the_page_changes_is_not_stuck(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    """Three scrolls without effect ended a task that waited for a guest to knock."""
+    html = """<h1 id=guest></h1>
+    <script>setTimeout(() => guest.textContent = "Grace is waiting", 2000)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Grace is here"
+        assert any("NO EFFECT" in text for text in texts)
+        assert await page.locator("#guest").inner_text() == "Grace is waiting"
+
+    replies = ["scroll 1"] * wanted + ["done Grace is here"]
+    run_script(monkeypatch, replies, check, html, reply_s=2.5 / wanted)
+
+
+def test_scrolling_on_a_page_that_stays_the_same_is_stuck_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert 3 < len(runner.metrics) < 30
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Stuck: 'scroll 1' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr("gateway.executor.executor.SCROLL_WAIT_S", 1.5)
+    replies = ["scroll 1"] * 30
+    run_script(monkeypatch, replies, check, "<p>Hi", reply_s=0.25, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -2338,7 +2643,7 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Submitting a search could show the old input to the model again."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
@@ -2362,7 +2667,7 @@ def test_key_enter_ends_the_step_and_settles_like_enter(
     monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """The lines after Enter were planned on a screenshot the key press may have replaced."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
@@ -3537,3 +3842,317 @@ def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detectio
     assert len(prompts) == 3
     assert f"{command} col1 col2   NO EFFECT" in prompts[1]
     assert events[-1]["type"] == "done" and events[-1]["status"] == "stuck"
+
+
+@pytest.mark.parametrize(
+    "replies, stop_during_first, expected_logs",
+    [
+        (
+            [
+                'I will open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>click #2<|close|>tools<|sep|>',
+                "click #2\n",
+            ],
+            False,
+            [
+                (
+                    "(first try)",
+                    'I will open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>click #2<|close|>tools<|sep|>',
+                )
+            ],
+        ),
+        (
+            ["<think>need to open email</think>", "Still thinking without a command."],
+            False,
+            [
+                ("(first try)", "<think>need to open email</think>"),
+                ("(retry)", "Still thinking without a command."),
+            ],
+        ),
+        (
+            ["", "done ok\n"],
+            False,
+            [("(first try)", "reply=''")],
+        ),
+        (
+            ["click #2\n"],
+            False,
+            [],
+        ),
+        (
+            ["I will open it."],
+            True,
+            [],
+        ),
+    ],
+)
+def test_no_command_logs_raw_reply_on_first_try_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    replies: list[str],
+    stop_during_first: bool,
+    expected_logs: list[tuple[str, str]],
+) -> None:
+    """When a reply yields no command, log the raw reply including think blocks and tool markup, but stay silent on normal replies or user stop."""
+    reply_index = 0
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor(
+            "", "moonshotai/kimi-k3", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, prompt_text: str
+        ) -> AsyncIterator[str]:
+            nonlocal reply_index
+            reply = replies[reply_index]
+            reply_index += 1
+            if stop_during_first:
+                actor.stopped.set()
+            else:
+                pass
+            for offset in range(0, len(reply), 9):
+                yield reply[offset : offset + 9]
+
+        monkeypatch.setattr(actor, "deltas", deltas)
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == len(expected_logs)
+    for message, (attempt_tag, expected_snippet) in zip(warnings, expected_logs):
+        assert "moonshotai/kimi-k3" in message
+        assert attempt_tag in message
+        assert expected_snippet in message
+
+
+def test_no_command_logs_sse_reasoning_tool_calls_and_stop_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """SSE replies with empty content still log reasoning_content, reasoning, streamed tool_calls and stop_reason, and clear them between attempts."""
+
+    def sse(chunks: list[dict[str, object]]) -> str:
+        return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + (
+            "data: [DONE]\n\n"
+        )
+
+    responses = [
+        sse(
+            [
+                {"choices": [{"delta": {"reasoning_content": "checking tab "}}]},
+                {
+                    "choices": [
+                        {
+                            "delta": {"reasoning": "then click"},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+            ]
+        ),
+        sse(
+            [
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"name": "click", "arguments": ""},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"arguments": '{"x": 1}'},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 1,
+                                        "function": {
+                                            "name": "type",
+                                            "arguments": '{"text": "hi"}',
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+            ]
+        ),
+    ]
+    call_index = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal call_index
+        body = responses[call_index]
+        call_index += 1
+        return httpx.Response(200, text=body)
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            monkeypatch.setattr(
+                client, "send", HTTP_SEND.__get__(client, httpx.AsyncClient)
+            )
+            actor = Executor(
+                "https://model.invalid/v1",
+                "kimi-k3.1-pro",
+                Tabs([Mock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+            return [
+                item async for item in actor.ask_for_action(client, "t", [], "", b"")
+            ]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        actions = asyncio.run(read())
+
+    assert actions == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 2
+    assert "(first try, stop reason 'length')" in warnings[0]
+    assert "reply=''" in warnings[0]
+    assert "reasoning='checking tab then click'" in warnings[0]
+    assert "(retry, stop reason 'tool_calls')" in warnings[1]
+    assert "reasoning=" not in warnings[1]
+    assert """tool_calls='click{"x": 1}type{"text": "hi"}'""" in warnings[1]
+
+
+def test_no_command_keeps_desktop_reply_out_of_warning_log(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    """Desktop replies can quote private windows and text, so stderr gets metadata only while DUMP_DIR keeps the full reply."""
+    secret_reply = "I see your private email subject: Payroll."
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor("", "kimi-k3", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+        replies = [secret_reply, "click #2\n"]
+        index = 0
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, prompt_text: str
+        ) -> AsyncIterator[str]:
+            nonlocal index
+            actor.stop_reason = "stop"
+            yield replies[index]
+            index += 1
+
+        monkeypatch.setattr(actor, "deltas", deltas)
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    patch_all(monkeypatch, "executor", "DUMP_DIR", None)
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
+    assert secret_reply not in warnings[0]
+
+    caplog.clear()
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
+    assert secret_reply not in warnings[0]
+    dump_text = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    assert (
+        f"  No command in kimi-k3 reply (first try, stop reason 'stop'): reply={secret_reply!r}"
+        in dump_text
+    )
+
+
+def test_no_command_logs_claude_stop_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Claude stream with no text logs its stop_reason (such as refusal) instead of looking like an empty reply."""
+
+    class EmptyClaudeStream:
+        def __init__(self, reason: str) -> None:
+            self.reason = reason
+
+        async def __aenter__(self) -> "EmptyClaudeStream":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        @property
+        async def text_stream(self) -> AsyncIterator[str]:
+            if False:
+                yield ""
+            else:
+                pass
+
+        async def get_final_message(self) -> Mock:
+            return Mock(stop_reason=self.reason)
+
+    reasons = iter(["refusal", "max_tokens"])
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor(
+            "", "claude-sonnet-5-5", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+        actor.claude = Mock()
+        actor.claude.messages.stream = Mock(
+            side_effect=lambda **kwargs: EmptyClaudeStream(next(reasons))
+        )
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        actions = asyncio.run(read())
+
+    assert actions == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
+        "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
+    ]

@@ -1,9 +1,10 @@
 package main
 
-// The instructions a feature's Lab page shows as layers: what the AI service
+// The instructions a feature's section shows as layers: what the AI service
 // is sent, in the order compose and meeting build it.
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
@@ -16,7 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// The meetings' two sets of instructions, as Lab's test names them.
+// The meetings' two sets of instructions, as their test names them.
 const (
 	labCorrection = "meetings.correction"
 	labSummary    = "meetings.summary"
@@ -26,8 +27,6 @@ const (
 const (
 	layerRules   = "rules"
 	layerCleanup = "cleanup"
-	layerAbout   = "about"
-	layerNotes   = "notes"
 	layerApp     = "app"
 	layerWords   = "words"
 	layerSaid    = "said"
@@ -46,6 +45,11 @@ type labLayerViewState struct {
 	Edits string `json:"edits,omitempty"`
 	// Skipped: the test leaves it out.
 	Skipped bool `json:"skipped,omitempty"`
+	// Unsent: it is off or empty, so requests go without it, and Text only
+	// says what it is for.
+	Unsent bool `json:"unsent,omitempty"`
+	// OnlyPersonal: of the two dictionaries only the personal one is sent.
+	OnlyPersonal bool `json:"only_personal,omitempty"`
 }
 
 type labLayersInput struct {
@@ -64,7 +68,7 @@ type labLayersInput struct {
 
 func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLayerViewState {
 	prefs := input.Settings
-	off := translator.T("Off") // a switch only the settings file has
+	off := translator.T("Off")
 	var layers []labLayerViewState
 	add := func(layer labLayerViewState) {
 		layer.Text = strings.TrimSpace(layer.Text)
@@ -91,27 +95,8 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 	}
 	add(rules)
 
-	words := labLayerViewState{ID: layerWords, Title: translator.T("Dictionary"), Text: translator.T("Names and words, spelled the way you want")}
-	var names []string
-	for _, term := range input.Terms {
-		if term.Enabled {
-			names = append(names, term.Term)
-		}
-	}
-	words.Value = translator.N(len(names), "%d word", "%d words", len(names))
-	if len(names) > 0 {
-		words.Text = strings.Join(names, translator.T(", "))
-	}
-	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
-		words.Value = off
-	}
-	notes := labLayerViewState{ID: layerNotes, Title: translator.T("Your instructions"), Value: translator.T("Every feature"), Text: prefs.Dictionary.Notes}
-	if strings.TrimSpace(notes.Text) == "" {
-		notes.Text = translator.T("Sent with every feature’s rules")
-	} else if session.PromptDictionary(prefs) == "" {
-		notes.Value = off
-	}
-	said := labLayerViewState{ID: layerSaid, Title: translator.T("What you said"), Value: translator.T("Each time"), Text: strings.TrimSpace(input.Selected + "\n\n" + input.Said), Fixed: true}
+	words := labDictionaryLayer(translator, prefs, input.Terms)
+	said := labLayerViewState{ID: layerSaid, Title: translator.T("The user’s words"), Value: translator.T("Each time"), Text: strings.TrimSpace(input.Selected + "\n\n" + input.Said), Fixed: true}
 
 	switch input.Feature {
 	case labSummary:
@@ -119,13 +104,7 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		add(said)
 		return layers
 	case labCorrection:
-		about := labLayerViewState{ID: layerAbout, Title: translator.T("About the speech"), Value: translator.T("Every feature"), Text: prefs.Dictionary.SpeechContext}
-		if strings.TrimSpace(about.Text) == "" {
-			about.Text = translator.T("A few words about topics and names")
-		}
-		add(about)
 		add(words)
-		add(notes)
 		said.Title = translator.T("The transcript")
 		add(said)
 		return layers
@@ -133,27 +112,52 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		cleanup := labLayerViewState{ID: layerCleanup, Title: translator.T("Clean-up rules"), Value: translator.T("Voxt’s"), Locked: true, Fixed: true,
 			Text: compose.CleanupRules(compose.Input{MainLanguage: session.MainLanguage(prefs, translator.Locale()), OtherLanguages: prefs.General.OtherLanguages})}
 		if !prefs.Features.Transcribe.Cleanup {
-			cleanup.Value = off
+			cleanup.Value, cleanup.Unsent = off, true
 		}
 		add(cleanup)
 	}
-	add(notes)
+	add(words)
 	if !prefs.Features.IsHidden(settings.HideAppEnhancement) {
 		add(labAppLayer(translator, input))
 	}
-	add(words)
 	add(said)
 	return layers
 }
 
+// labDictionaryLayer is both dictionaries, the personal one and the words:
+// what of the two is sent.
+func labDictionaryLayer(translator *i18n.Translator, prefs settings.Settings, terms []store.Term) labLayerViewState {
+	layer := labLayerViewState{ID: layerWords, Title: translator.T("Dictionary"), Text: strings.TrimSpace(session.PromptDictionary(prefs))}
+	var names []string
+	for _, term := range terms {
+		if term.Enabled {
+			names = append(names, term.Term)
+		}
+	}
+	sent := len(enabledTerms(prefs, terms)) > 0
+	layer.OnlyPersonal = !sent && layer.Text != ""
+	if sent {
+		layer.Text = strings.TrimSpace(layer.Text + "\n\n" + strings.Join(names, translator.T(", ")))
+	}
+	layer.Value = translator.N(len(names), "%d word", "%d words", len(names))
+	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
+		layer.Value = translator.T("Off")
+	}
+	layer.Value = dictionaryInUse(translator, prefs, layer.Value, sent)
+	if layer.Unsent = layer.Text == ""; layer.Unsent {
+		layer.Text = translator.T("Names and words, spelled the way you want")
+	}
+	return layer
+}
+
 // labAppLayer is the app rule: the one the test is in, or how many there are.
 func labAppLayer(translator *i18n.Translator, input labLayersInput) labLayerViewState {
-	layer := labLayerViewState{ID: layerApp, Title: translator.T("App rule"), Value: translator.T("None yet"), Text: translator.T("Write differently in the apps you choose")}
+	layer := labLayerViewState{ID: layerApp, Title: translator.T("App rule"), Value: translator.T("None yet"), Text: translator.T("Write differently in the apps you choose"), Unsent: true}
 	switch n := len(input.Groups); {
 	case !input.Settings.AppEnhancement.Enabled:
 		layer.Value = translator.T("Off")
 	case input.Group != nil:
-		layer.Value, layer.Text = input.Group.Name, input.Group.Prompt
+		layer.Value, layer.Text, layer.Unsent = input.Group.Name, input.Group.Prompt, false
 	case n > 0:
 		layer.Value = translator.N(n, "%d app", "%d apps", n)
 		layer.Text = translator.T("Only in the apps that have a rule for %s. Choose one under Test to see it", pageTitleFor(translator, "/"+input.Feature))
@@ -182,6 +186,16 @@ func labGroups(prefs settings.Settings, groups []appctx.Group, feature string) [
 		}
 	}
 	return out
+}
+
+// labPolishOff reports whether feature's instructions go nowhere, as AI
+// polish is off, and whether only the apps whose rule turns it on use them.
+func labPolishOff(prefs settings.Settings, groups []appctx.Group, feature string) (off, onlyInApps bool) {
+	if feature != hotkey.Transcribe || prefs.Features.Transcribe.Enhance {
+		return false, false
+	}
+	onlyInApps = slices.ContainsFunc(labGroups(prefs, groups, feature), func(group appctx.Group) bool { return group.TranscribeCleanup == appctx.CleanupOn })
+	return !onlyInApps, onlyInApps
 }
 
 // labMeetingRules are the instructions a meeting's correction or summary

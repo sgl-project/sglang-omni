@@ -373,7 +373,7 @@ func (a *app) copyOnboardingResult(text string) {
 
 func (a *app) onboardingOpenPrivacy(url string) {
 	a.perms.systemAudioOpened = url == privacyAudioCapture
-	openExternal(url)
+	openExternal(systemSettingsURL(url))
 }
 
 func (a *app) completeOnboardingLegacyTodo(kind, id string) {

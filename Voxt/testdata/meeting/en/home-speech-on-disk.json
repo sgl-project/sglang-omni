@@ -884,7 +884,7 @@
         "name": "No speech model yet",
         "state": "Every feature needs one",
         "status": "warning",
-        "action": "Open AI and speech",
+        "action": "Open Models",
         "fix": "speech-models"
       },
       {
