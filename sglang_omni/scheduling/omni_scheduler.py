@@ -1589,18 +1589,21 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def poll_request_timeout_aborts(self) -> tuple[RequestTimeoutAbort, ...]:
         now = time.perf_counter()
-        timeout_aborts: list[RequestTimeoutAbort] = []
+        # note (shichangs): TP defers aborts until broadcast, so companion rows must share one error here.
+        timeout_aborts: dict[str, RequestTimeoutAbort] = {}
         waiting_timeout_s = envs.SGLANG_REQ_WAITING_TIMEOUT.get()
         if waiting_timeout_s > 0:
             waiting_deadline = now - waiting_timeout_s
             for queued_request in self.waiting_queue:
                 entry_time = queued_request.time_stats.wait_queue_entry_time
                 if 0 < entry_time < waiting_deadline:
-                    timeout_aborts.append(
+                    request_id = self.request_id_for_row(queued_request.rid)
+                    timeout_aborts.setdefault(
+                        request_id,
                         RequestTimeoutAbort(
-                            rid=self.request_id_for_row(queued_request.rid),
+                            rid=request_id,
                             abort_message="Request waiting timeout reached.",
-                        )
+                        ),
                     )
                 else:
                     pass
@@ -1617,11 +1620,13 @@ class OmniScheduler(Generic[RequestDataT]):
                         0 < entry_time < running_deadline
                         and not running_request.finished()
                     ):
-                        timeout_aborts.append(
+                        request_id = self.request_id_for_row(running_request.rid)
+                        timeout_aborts.setdefault(
+                            request_id,
                             RequestTimeoutAbort(
-                                rid=self.request_id_for_row(running_request.rid),
+                                rid=request_id,
                                 abort_message="Request running timeout reached.",
-                            )
+                            ),
                         )
                     else:
                         pass
@@ -1629,7 +1634,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
         else:
             pass
-        return tuple(timeout_aborts)
+        return tuple(timeout_aborts.values())
 
     def enqueue(self, msg: IncomingMessage) -> None:
         """Queue a stage message; with early request builds, start a new request's build first."""

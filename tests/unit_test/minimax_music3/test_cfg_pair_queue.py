@@ -216,8 +216,9 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
+@pytest.mark.parametrize("tp_size", [1, 2])
 def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
-    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
+    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch, tp_size: int
 ) -> None:
     """Real enqueue left both timestamps at zero and waiting timeouts skipped them."""
     scheduler.enable_priority_scheduling = True
@@ -256,6 +257,13 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     assert list(scheduler.waiting_queue) == requests
     monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "10")
     monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
+    scheduler.tp_size = tp_size
+    scheduler.tp_group = SimpleNamespace(rank=0, ranks=list(range(tp_size)))
+    scheduler.tp_cpu_group = None
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.broadcast_pyobj",
+        lambda messages, *args, **kwargs: messages,
+    )
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
     )
@@ -266,6 +274,25 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     assert error.request_id == requests[0].rid
     assert "waiting timeout" in str(error.data)
     assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize("scheduler", [16], indirect=True)
+def test_running_timeout_aborts_each_cfg_pair_once(
+    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = paired_requests([128, 128], 10)
+    for row in requests:
+        row.time_stats.forward_entry_time = 100.0
+    scheduler.running_batch = ScheduleBatch(reqs=requests, batch_is_full=False)
+    monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "0")
+    monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "10")
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
+    )
+    assert [abort.rid for abort in scheduler.poll_request_timeout_aborts()] == [
+        requests[0].rid,
+        requests[2].rid,
+    ]
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
