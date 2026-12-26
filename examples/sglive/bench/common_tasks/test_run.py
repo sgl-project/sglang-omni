@@ -39,6 +39,7 @@ from common_tasks.run import (  # noqa: E402
 )
 from common_tasks.session import RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
+    HISTORY_LINES,
     ROUTE_S,
     STEP_S,
     ModelServer,
@@ -255,6 +256,24 @@ def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
         *("--env", "MAX_STEPS=60"),
     )
     check_rows(tasks, server, rows, finished.stdout)
+
+
+def test_held_tab_switches_are_retried(tmp_path: Path) -> None:
+    """A reminder pushed a key out of the history, so the stub could repeat earlier keys or skip the receipt tab."""
+    key = "research.receipt_to_claim"
+    keys = ["key Tab", "key Shift+Tab"] * (HISTORY_LINES // 2)
+    actions = [*keys, "key Tab", *lines_of_oracle(key)]
+    server = ModelServer({words(key): [*actions, "done ok"]})
+    (row,), finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        "--tasks",
+        key,
+        EXECUTOR_NOTES="1",
+        MAX_STEPS="40",
+    )
+    assert row["ok"], finished.stdout
+    assert row["actions"] == actions
 
 
 def check_rows(

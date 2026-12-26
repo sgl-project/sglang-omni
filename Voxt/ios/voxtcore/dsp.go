@@ -4,58 +4,36 @@ import (
 	"encoding/base64"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
-// AudioCleanRequest runs the shared Go audio front-end (dsp.ProcessFile:
-// high-pass filter, speech-leveling gain, and peak limiter) over 16 kHz mono
-// little-endian PCM16 audio.
+// AudioCleanRequest runs the shared Go noise-floor-adaptive audio front-end
+// (95 Hz 4th-order high-pass + quiet/whisper soft AGC + peak limiter) over
+// 16 kHz mono little-endian PCM16 audio.
 type AudioCleanRequest struct {
-	PCMBase64  string      `json:"pcmBase64"`
-	SampleRate int         `json:"sampleRate,omitempty"`
-	Params     *dsp.Params `json:"params,omitempty"`
-}
-
-// AudioCleanReport mirrors dsp.Report with JSON tags for the Swift bridge.
-type AudioCleanReport struct {
-	HighPass bool    `json:"highPass"`
-	Level    bool    `json:"level"`
-	FloorDB  float64 `json:"floorDB"`
-	SpeechDB float64 `json:"speechDB"`
-	PeakDB   float64 `json:"peakDB"`
-	GainDB   float64 `json:"gainDB"`
-	Limited  int     `json:"limited"`
-	Clipped  int     `json:"clipped"`
+	PCMBase64  string              `json:"pcmBase64"`
+	SampleRate int                 `json:"sampleRate,omitempty"`
+	Params     *dsp.AdaptiveParams `json:"params,omitempty"`
 }
 
 // AudioCleanResult returns the cleaned PCM16 bytes and acoustic metrics.
 type AudioCleanResult struct {
-	PCMBase64 string           `json:"pcmBase64"`
-	Report    AudioCleanReport `json:"report"`
+	PCMBase64 string             `json:"pcmBase64"`
+	Report    dsp.AdaptiveReport `json:"report"`
 }
 
-// CleanAudio applies the shared Voxt/internal/dsp.ProcessFile front-end.
+// CleanAudio applies the shared Voxt/internal/dsp adaptive front-end.
 func CleanAudio(req AudioCleanRequest) (AudioCleanResult, error) {
 	pcm, err := base64.StdEncoding.DecodeString(req.PCMBase64)
 	if err != nil {
 		return AudioCleanResult{}, &Error{Code: CodeParams, Message: err.Error()}
 	}
-	var params dsp.Params
+	var params dsp.AdaptiveParams
 	if req.Params != nil {
 		params = *req.Params
 	}
-	res := dsp.ProcessFile(pcm, req.SampleRate, params, vad.Params{})
+	cleaned, rep := dsp.ProcessAdaptiveFile(pcm, req.SampleRate, params)
 	return AudioCleanResult{
-		PCMBase64: base64.StdEncoding.EncodeToString(res.PCM),
-		Report: AudioCleanReport{
-			HighPass: res.Report.HighPass,
-			Level:    res.Report.Level,
-			FloorDB:  res.Report.FloorDB,
-			SpeechDB: res.Report.SpeechDB,
-			PeakDB:   res.Report.PeakDB,
-			GainDB:   res.Report.GainDB,
-			Limited:  res.Report.Limited,
-			Clipped:  res.Report.Clipped,
-		},
+		PCMBase64: base64.StdEncoding.EncodeToString(cleaned),
+		Report:    rep,
 	}, nil
 }

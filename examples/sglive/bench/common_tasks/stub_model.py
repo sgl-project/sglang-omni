@@ -39,12 +39,17 @@ class ModelServer(ThreadingHTTPServer):
     def next_lines(self, words: str, history: list[str]) -> str:
         """What is left of the reply that the history has reached. It raises if the history is not one of these words."""
         # The gateway adds its notes after three spaces, and does not name an action it skipped.
-        done = [line.split("   ")[0] for line in history]
-        done = [
-            line
-            for line in done
-            if line not in ("none", "wait") and not line.startswith("SKIPPED")
-        ]
+        done = []
+        held = None
+        for entry in history:
+            line, _, feedback = entry.partition("   ")
+            if line in ("none", "wait") or line.startswith("SKIPPED"):
+                continue
+            elif feedback.startswith("HELD ONCE:"):
+                held = line
+            else:
+                done.append(line)
+                held = None
         lines = [
             (line, number)
             for number, reply in enumerate(self.replies[words])
@@ -52,9 +57,15 @@ class ModelServer(ThreadingHTTPServer):
         ]
         for place in range(len(done), len(lines)):
             before = [line for line, _ in lines[place - len(done) : place]]
-            if before == done and (place == len(done) or len(history) == HISTORY_LINES):
-                if not history[-1].startswith("SKIPPED"):
+            if (
+                before == done
+                and (place == len(done) or len(history) == HISTORY_LINES)
+                and (held is None or lines[place][0] == held)
+            ):
+                if held is None and not history[-1].startswith("SKIPPED"):
                     time.sleep(self.pauses.get((words, place), 0))
+                else:
+                    pass
                 _, now = lines[place]
                 return "\n".join(
                     line for line, number in lines[place:] if number == now

@@ -8,7 +8,8 @@ final class TranscriptCache {
     private(set) var cuts: [Int] = []
     private(set) var cache: [String: QwenASR.Result] = [:]
     private var byStart: [Int: [Int]] = [:]
-    init(asr: @escaping () throws -> QwenASR) { self.asr = asr }
+    private let prompt: String?
+    init(asr: @escaping () throws -> QwenASR, prompt: String? = nil) { (self.asr, self.prompt) = (asr, prompt) }
     static func key(_ p: ArraySlice<Float>) -> String { "\(p.startIndex)-\(p.endIndex)" }
 
     func pieces(_ x: [Float], _ n: Int) -> [ArraySlice<Float>] {
@@ -31,7 +32,7 @@ final class TranscriptCache {
                 let asr = try self.asr()
                 asr.earlyDraft = byStart[p.startIndex] ?? []
                 defer { asr.earlyDraft = [] }
-                do { cache[k] = try asr.transcribe(Array(p), cancelled: stop) } catch is LlamaClean.Cancelled { return nil }
+                do { cache[k] = try asr.transcribe(Array(p), prompt: prompt, cancelled: stop) } catch is LlamaClean.Cancelled { return nil }
                 byStart[p.startIndex] = cache[k]!.ids
                 for old in cache.keys where old != k && old.hasPrefix("\(p.startIndex)-") { cache[old] = nil }
             }

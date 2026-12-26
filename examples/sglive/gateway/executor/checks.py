@@ -596,11 +596,13 @@ class PageChecks:
         again,
         acted,
         *,
+        check_controls: bool = False,
         check_context: bool = False,
         dispatch_screenshots: list[bytes] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
+        check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
@@ -638,14 +640,14 @@ class PageChecks:
                         list(zip([aim, *points[1:]], points)),
                         again,
                         acted,
-                        check_context=strong and not spatial and (not changed or again),
+                        check_context=(check_controls or strong)
+                        and not spatial
+                        and (not changed or again),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 target_moved = place is False or (changed and not (again and place))
-                moved = target_moved or (
-                    check_context and strong and (spatial or context_changed)
-                )
+                moved = target_moved or spatial or context_changed
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)

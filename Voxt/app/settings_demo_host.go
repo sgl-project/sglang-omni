@@ -143,7 +143,6 @@ func (host *meetingDemoHost) openShortcutPermissions() { host.record("openShortc
 func (host *meetingDemoHost) setTaskModel(id string) { host.record("setTaskModel %s", id) }
 
 func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
-func (host *meetingDemoHost) setTaskAsk(on bool)         { host.record("setTaskAsk %t", on) }
 func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
@@ -158,6 +157,15 @@ func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGL
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
 }
+func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
+func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
+func (host *meetingDemoHost) setTaskExtension(on bool)           { host.record("setTaskExtension %t", on) }
+func (host *meetingDemoHost) setTaskRememberMail(on bool)        { host.record("setTaskRememberMail %t", on) }
+func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
+func (host *meetingDemoHost) setTaskPermission(mode string) {
+	host.record("setTaskPermission %s", mode)
+}
+func (host *meetingDemoHost) revokeTaskPermissions() { host.record("revokeTaskPermissions") }
 
 func (host *meetingDemoHost) setSessionsOn(on bool)  { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setKeepHistory(on bool) { host.record("setKeepHistory %t", on) }

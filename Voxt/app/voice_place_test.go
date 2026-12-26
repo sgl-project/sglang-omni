@@ -41,7 +41,7 @@ func TestVoicePanelHasOnePlace(t *testing.T) {
 		a.answer = answerCard{}
 		a.overlaySync()
 		a.box.area = ovTestArea
-		check("Ask", a.boxFrame())
+		check("Rewrite", a.boxFrame())
 	}
 	t.Run("dragged", func(t *testing.T) {
 		a, _, _ := newTestAppIn(t, dir)

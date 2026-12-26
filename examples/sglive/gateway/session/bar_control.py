@@ -83,7 +83,17 @@ class BarControl:
         if composing:
             if self.executor:
                 self.executor.may_act.clear()
+            else:
+                pass
+            if self.pending_executor:
+                self.pending_executor.may_act.clear()
+            else:
+                pass
         else:
+            if self.pending_executor:
+                self.pending_executor.may_act.set()
+            else:
+                pass
             self.bar_progress = None
             self.release()
 
@@ -124,16 +134,26 @@ class BarControl:
             return
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
-        if (
+        if self.input_stop and not self.input_stop.done():
+            # A busy loop can run several hook callbacks (a touchpad scroll sends many) before the queued stop begins; it covers them all.
+            self.input_stop_reason = "key" if is_escape else self.input_stop_reason
+        elif (
             is_escape
             or self.pending
             or self.speech
             or self.dictating
             or (self.task and not self.task.done())
         ):
-            asyncio.create_task(
-                self.stop("key" if is_escape else "user input", time.perf_counter())
+            self.input_stop_reason = "key" if is_escape else "user input"
+            self.input_stop = asyncio.create_task(
+                self.stop_for_input(time.perf_counter())
             )
+        else:
+            pass
+
+    async def stop_for_input(self, since: float) -> None:
+        self.input_stop = None
+        await self.stop(self.input_stop_reason, since)
 
     async def handle_bar_command(self, command: str) -> None:
         if (
