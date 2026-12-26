@@ -31,9 +31,11 @@ from gateway.executor.screen import (
     REPEATED_BATCHES,
     STOPPED_NOTE,
     WAITED_NOTE,
+    NormalizedRegion,
     ScreenSample,
     looks_same,
     no_effect,
+    ordinary_settle_ready,
     sequence_feedback,
 )
 from playwright.async_api import Error as PlaywrightError
@@ -388,6 +390,35 @@ class WaitCapture:
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
+    async def observe_settle(
+        self,
+        capture: WaitCapture,
+        origin: ScreenSample,
+        region: NormalizedRegion | None,
+        probe_at: float,
+        deadline: float,
+    ) -> ScreenSample | None:
+        await asyncio.sleep(max(0, probe_at - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            try:
+                async with asyncio.timeout(remaining):
+                    sample = await capture.capture(deadline)
+            except TimeoutError:
+                sample = None
+            if (
+                sample is not None
+                and ordinary_settle_ready(origin, sample, region)
+                and time.monotonic() < deadline
+            ):
+                return sample
+            else:
+                pass
+        else:
+            pass
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+        return None
+
     async def stop_loading(self) -> bool:
         """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
         page = self.page
@@ -436,6 +467,8 @@ class BrowserActions:
             except PlaywrightError:
                 if self.page.is_closed():
                     self.tabs.follow()
+                elif self.page in self.tabs.crashed:
+                    await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
         if await self.stop_loading():
@@ -590,7 +623,11 @@ class BrowserActions:
                 else:
                     positioned = await self.answered(
                         field.evaluate(
-                            "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
+                            "e=>{if(e.isContentEditable){"
+                            "const selection=e.getRootNode().getSelection?.();"
+                            "if(!selection||selection.isCollapsed)return false;"
+                            "selection.collapseToEnd();return true;}"
+                            "if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
                             "e.setSelectionRange(e.value.length,e.value.length);return true}"
                         )
                     )

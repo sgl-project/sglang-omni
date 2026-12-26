@@ -370,6 +370,10 @@ class PageChecks:
                 pass
             if any(same_target(done, action) for done in self.irreversible):
                 prompt = {**prompt, "again": True}
+            # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
+            await self.may_act.wait()
+            if self.stopped.is_set():
+                return False
             if not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
