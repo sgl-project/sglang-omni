@@ -59,6 +59,13 @@ struct RetainedText {
   std::vector<int> rest_ids;
 };
 
+// Generated ids of a decode and why it stopped.
+struct DecodedOutput {
+  std::vector<int> token_ids;
+  omni_common::FinishReason finish_reason = omni_common::FinishReason::kLength;
+  bool stopped_on_token_loop = false;
+};
+
 class Qwen3ASRText {
 public:
   explicit Qwen3ASRText(const std::filesystem::path &model_directory);
@@ -80,15 +87,17 @@ public:
   // The token budget: the request's, else one that grows with the audio.
   static int MaxNewTokens(size_t sample_count,
                           const TranscriptionOptions &options);
-  bool IsStopToken(int token_id, const TranscriptionOptions &options) const;
-  // The result for a finished output; a stop on a token loop keeps one copy
+  // Appends the token to the output; true once the output is complete.
+  bool Commit(DecodedOutput &output, int token_id,
+              const TranscriptionOptions &options, int max_new_tokens) const;
+  // The result for a complete output; a stop on a token loop keeps one copy
   // of the looping unit.
   omni_common::TranscriptionResult FinishedResult(
-      const std::vector<int> &output_ids, const TranscriptionOptions &options,
-      omni_common::FinishReason finish_reason, bool stopped_on_token_loop,
+      const DecodedOutput &output, const TranscriptionOptions &options,
       const omni_common::DraftStatistics &draft_statistics = {}) const;
 
 private:
+  bool IsStopToken(int token_id, const TranscriptionOptions &options) const;
   std::pair<std::string, std::optional<std::string>>
   SplitOutput(const std::vector<int> &output_ids,
               const TranscriptionOptions &options) const;

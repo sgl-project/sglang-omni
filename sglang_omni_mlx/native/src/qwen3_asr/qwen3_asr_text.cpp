@@ -16,6 +16,7 @@ namespace qwen3_asr {
 using omni_common::CollapseTokenLoop;
 using omni_common::DraftStatistics;
 using omni_common::FinishReason;
+using omni_common::IsTokenLoop;
 using omni_common::TranscriptionResult;
 
 namespace {
@@ -184,21 +185,38 @@ bool Qwen3ASRText::IsStopToken(int token_id,
          (options.stop_at_end_of_text && token_id == end_of_text_id_);
 }
 
-TranscriptionResult Qwen3ASRText::FinishedResult(
-    const std::vector<int> &output_ids, const TranscriptionOptions &options,
-    FinishReason finish_reason, bool stopped_on_token_loop,
-    const DraftStatistics &draft_statistics) const {
+bool Qwen3ASRText::Commit(DecodedOutput &output, int token_id,
+                          const TranscriptionOptions &options,
+                          int max_new_tokens) const {
+  output.token_ids.push_back(token_id);
+  if (IsStopToken(token_id, options)) {
+    output.finish_reason = FinishReason::kStop;
+    return true;
+  } else if (options.stop_on_token_loop && IsTokenLoop(output.token_ids)) {
+    output.finish_reason = FinishReason::kStop;
+    output.stopped_on_token_loop = true;
+    return true;
+  } else {
+    return static_cast<int>(output.token_ids.size()) >= max_new_tokens;
+  }
+}
+
+TranscriptionResult
+Qwen3ASRText::FinishedResult(const DecodedOutput &output,
+                             const TranscriptionOptions &options,
+                             const DraftStatistics &draft_statistics) const {
+  const std::vector<int> &output_ids = output.token_ids;
   const bool ended_on_stop =
       !output_ids.empty() && IsStopToken(output_ids.back(), options);
   // Note (Minyi Tang): the repeats are the model feeding on its own output,
   // not speech, so the transcript keeps one copy of the looping unit.
   auto [text, language] = SplitOutput(
-      stopped_on_token_loop ? CollapseTokenLoop(output_ids) : output_ids,
+      output.stopped_on_token_loop ? CollapseTokenLoop(output_ids) : output_ids,
       options);
   return {options.prefix_text + text,
           language,
           static_cast<int>(output_ids.size()) - (ended_on_stop ? 1 : 0),
-          finish_reason,
+          output.finish_reason,
           {},
           draft_statistics};
 }

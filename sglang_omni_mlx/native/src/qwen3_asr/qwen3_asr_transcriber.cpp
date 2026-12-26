@@ -9,15 +9,12 @@
 #include "common/audio.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
-#include "common/text.h"
 #include "common/transcription.h"
 
 namespace qwen3_asr {
 
 using omni_common::DraftStatistics;
-using omni_common::FinishReason;
 using omni_common::GenerationCancelled;
-using omni_common::IsTokenLoop;
 using omni_common::KVCache;
 using omni_common::TranscriptionResult;
 
@@ -383,25 +380,9 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   std::vector<int> guessed_ids = options.guessed_token_ids;
   guessed_ids.resize(
       std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
-  const auto is_stop = [&](int token_id) {
-    return text_.IsStopToken(token_id, options);
-  };
-  std::vector<int> output_ids;
-  FinishReason finish_reason = FinishReason::kLength;
-  bool stopped_on_token_loop = false;
-  // Adds a token to the output; true once the output is complete.
+  DecodedOutput output;
   const auto commit = [&](int token_id) {
-    output_ids.push_back(token_id);
-    if (is_stop(token_id)) {
-      finish_reason = FinishReason::kStop;
-      return true;
-    } else if (options.stop_on_token_loop && IsTokenLoop(output_ids)) {
-      finish_reason = FinishReason::kStop;
-      stopped_on_token_loop = true;
-      return true;
-    } else {
-      return static_cast<int>(output_ids.size()) >= max_new_tokens;
-    }
+    return text_.Commit(output, token_id, options, max_new_tokens);
   };
   DraftStatistics draft_statistics;
   int reused_audio_token_count = 0;
@@ -489,8 +470,7 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   } else {
   }
   TranscriptionResult result =
-      text_.FinishedResult(output_ids, options, finish_reason,
-                           stopped_on_token_loop, draft_statistics);
+      text_.FinishedResult(output, options, draft_statistics);
   result.reused_audio_token_count = reused_audio_token_count;
   result.reused_prompt_token_count = reused_prompt_token_count;
   result.verified_guess_token_count = verified_guess_token_count;
@@ -504,7 +484,7 @@ struct Qwen3ASRTranscriber::BatchRow {
   omni_common::PrefilledSequence sequence;
   // The draft's context over the prompt; empty without the draft.
   std::vector<KVCache> draft_caches;
-  std::vector<int> output_ids;
+  DecodedOutput output;
   // Set once the row is done.
   BatchOutcome outcome;
 };
@@ -560,22 +540,13 @@ Qwen3ASRTranscriber::PrefillRows(const std::vector<BatchRequest> &requests,
 bool Qwen3ASRTranscriber::AcceptToken(BatchRow &row, int token_id,
                                       const TranscriptionOptions &options,
                                       BatchOutcome &outcome) const {
-  row.output_ids.push_back(token_id);
-  if (text_.IsStopToken(token_id, options)) {
-    outcome.result = text_.FinishedResult(row.output_ids, options,
-                                          FinishReason::kStop, false);
-    return true;
-  } else if (options.stop_on_token_loop && IsTokenLoop(row.output_ids)) {
-    outcome.result = text_.FinishedResult(row.output_ids, options,
-                                          FinishReason::kStop, true);
-    return true;
-  } else if (static_cast<int>(row.output_ids.size()) >= row.max_new_tokens) {
-    outcome.result = text_.FinishedResult(row.output_ids, options,
-                                          FinishReason::kLength, false);
-    return true;
+  const bool is_done =
+      text_.Commit(row.output, token_id, options, row.max_new_tokens);
+  if (is_done) {
+    outcome.result = text_.FinishedResult(row.output, options);
   } else {
-    return false;
   }
+  return is_done;
 }
 
 void Qwen3ASRTranscriber::DecodeRows(const std::vector<BatchRequest> &requests,
