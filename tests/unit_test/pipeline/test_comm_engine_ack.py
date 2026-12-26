@@ -287,6 +287,75 @@ async def send_stream_for_ack_test(
     return DataRef.from_dict(control_plane.sent_to_stage[-1][2].data_ref)
 
 
+@pytest.mark.parametrize("is_stream", [False, True])
+def test_cancelled_sender_keeps_published_transfer_until_ack(is_stream: bool) -> None:
+    """Cancelling a caller after publication failed the transfer before the receiver could acknowledge it."""
+
+    async def run() -> None:
+        published = asyncio.Event()
+        resume = asyncio.Event()
+
+        class PausedPublisher(RecordingStageControlPlane):
+            async def send_to_stage(
+                self, target: str, endpoint: str, message: DataReadyMessage
+            ) -> None:
+                await super().send_to_stage(target, endpoint, message)
+                published.set()
+                await resume.wait()
+
+        relay = AckedRelay()
+        control_plane = PausedPublisher()
+        engine = CommEngine(
+            CommRouter(
+                stage_name="producer",
+                gpu_id=None,
+                same_process_targets=set(),
+                gpu_stage_names=set(),
+                injected_relay=relay,
+            ),
+            task_done_callback=consume_task_exception,
+        )
+        if is_stream:
+            send = send_stream_for_ack_test(
+                engine,
+                relay,
+                control_plane,
+                request_id="request",
+                metadata={"embedding": torch.ones(1)},
+            )
+        else:
+            send = engine.send_payload(
+                relay=relay,
+                control_plane=control_plane,
+                request_id="request",
+                payload=make_stage_payload(
+                    data={"value": torch.ones(2)}, request_id="request"
+                ),
+                transport=TransportKind.SHM,
+                from_stage="producer",
+                to_stage="consumer",
+                target_endpoint="inproc://consumer",
+            )
+        caller = asyncio.create_task(send)
+        await asyncio.wait_for(published.wait(), timeout=1)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        resume.set()
+        await engine.send_queues["consumer"].join()
+        reference = DataRef.from_dict(control_plane.sent_to_stage[0][2].data_ref)
+        engine.ack_transfer(
+            stream_ack(request_id="request", object_id=reference.object_id)
+        )
+        await wait_until(lambda: all(operation.waited for operation in relay.ops))
+        assert all(
+            operation.acked and operation.failed is None for operation in relay.ops
+        )
+        await engine.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("ack_success", [True, False])
 def test_comm_engine_releases_sender_op_after_data_ack(ack_success: bool) -> None:
     async def run() -> None:

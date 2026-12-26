@@ -1060,7 +1060,11 @@ class CommEngine:
                 control_send_ms=round(control_ms, 6),
                 elapsed_ms=round(_comm_elapsed_ms(send_start), 6),
             )
-            job.ready.set_result(data_ref)
+            # note (shichangs): A cancelled caller no longer needs the reference, but the receiver still owns the transfer until ACK.
+            if not job.ready.done():
+                job.ready.set_result(data_ref)
+            else:
+                pass
         except Exception as exc:
             if object_id is not None:
                 self.fail_pending(object_id, exc)
@@ -1124,7 +1128,10 @@ class CommEngine:
                 control_send_ms=round(control_ms, 6),
                 elapsed_ms=round(_comm_elapsed_ms(send_start), 6),
             )
-            job.ready.set_result(data_ref)
+            if not job.ready.done():
+                job.ready.set_result(data_ref)
+            else:
+                pass
         except Exception as exc:
             if object_id is not None:
                 self.fail_pending(object_id, exc)
