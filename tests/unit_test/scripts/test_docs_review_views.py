@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.docs_review import matching as matching_module
 from scripts.docs_review import sources as source_module
 from scripts.docs_review.adjudicate import Judgement
 from scripts.docs_review.audit_labels import AuditLabel, AuditLabelSet
@@ -1152,15 +1154,55 @@ AUDIT_SHAPED_FINDINGS = {
         9,
         "The guide says port 8000 while the server listens on port 8080.",
     ),
+    # On the flag and the flag-new lines, worded like flag-new less strongly than its note.
+    "spanning flag and flag-new": model(
+        "DOCS_MATCH_CODE", 12, "Readers pass an option the tool lacks."
+    ).model_copy(update={"line_end": 30}),
 }
+# The audit's findings that rescore asks about, or whose verdict it lists, and whose answer can take a label from a model finding.
+CHAINED_AUDIT_FINDINGS = {
+    # On the port and the flag lines, worded like both.
+    "audit on port and flag": finding(
+        "PERFORMANCE_EVIDENCE",
+        5,
+        f"{PORT_NOTE} Also {FLAG_NOTE}",
+        relation="introduced",
+    ).model_copy(update={"line_end": 12}),
+    # Worded as the note of flag-new, on its line; decided as flag-old, the label flag-new replaced.
+    "audit decided as a retired label": finding(
+        "PERFORMANCE_EVIDENCE", 30, FLAG_NEW.note, relation="introduced"
+    ),
+    # On no label's line, with a saved verdict on a deleted label.
+    "audit with a stale verdict": finding(
+        "PERFORMANCE_EVIDENCE",
+        41,
+        "The release notes skip the migration step.",
+        relation="introduced",
+    ),
+}
+
+
+@pytest.fixture
+def remembered_wording(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The words of a text depend on the text alone, so the exhaustive walks reuse them instead of reading every claim and note again."""
+    monkeypatch.setattr(
+        matching_module,
+        "content_words",
+        functools.lru_cache(maxsize=None)(matching_module.content_words),
+    )
 
 
 def test_views_count_what_still_waits_for_a_person_on_each_case(
     tmp_path: Path,
 ) -> None:
-    """views took the credited counts after a confirmed group merged an undecided member away, gave a stale decision no credit for the label that replaced its own, and said nothing of the merged-away member, of a saved verdict on a label the case no longer scores, or of a finding the rule credits that rescore asks about because the audit's finding took its label there, so the gate read fewer matches to decide and less credit than deciding them could give."""
+    """views took the credited counts after a confirmed group merged an undecided member away, gave a stale decision no credit for the label that replaced its own, and said nothing of the merged-away member, of a saved verdict on a label the case no longer scores, of a finding the rule credits that rescore asks about because the audit's finding took its label there, or of a question rescore asks about the audit's finding or a stale verdict it lists on one, so the gate read fewer matches to decide and less credit than deciding them could give, and took as settled what an answer could still change."""
     labels = [port_label(), FLAG_LABEL, FLAG_NEW]
-    findings = {**PENDING_FINDINGS, **AUDIT_FINDINGS, **AUDIT_SHAPED_FINDINGS}
+    findings = {
+        **PENDING_FINDINGS,
+        **AUDIT_FINDINGS,
+        **AUDIT_SHAPED_FINDINGS,
+        **CHAINED_AUDIT_FINDINGS,
+    }
     reports = {
         "undecided": ["caught", "on the flag line"],
         "merged": ["caught", "on the flag line"],
@@ -1170,6 +1212,11 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
         "decided verdict": ["false positive"],
         "verdict on an undecided match": ["on the flag line"],
         "rule match rescore asks about": ["audit on port", "spanning port and flag"],
+        "audit finding rescore asks about": ["audit on the flag line", "caught"],
+        "stale verdict on the audit's finding": [
+            "audit with a stale verdict",
+            "caught",
+        ],
         "nothing pending": ["caught"],
     }
     cases = [make_case(name, labels=labels) for name in reports]
@@ -1192,6 +1239,12 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
             row["judgements"] = {PENDING_IDS["false positive"]: verdict}
         elif row["sample_id"] == "verdict on an undecided match":
             row["judgements"] = {PENDING_IDS["on the flag line"]: verdict}
+        elif row["sample_id"] == "stale verdict on the audit's finding":
+            row["judgements"] = {
+                finding_key(
+                    CHAINED_AUDIT_FINDINGS["audit with a stale verdict"]
+                ): verdict
+            }
         else:
             pass
     (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -1241,6 +1294,12 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
         "verdict on an undecided match": (nothing | {"undecided": 1}, (1, 0)),
         # The rule credits it to port here; scored with the audit's finding, it is undecided.
         "rule match rescore asks about": (nothing | {"legacy_undecided": 1}, (1, 0)),
+        # rescore asks about the audit's finding, and an answer there can take a label from a model finding.
+        "audit finding rescore asks about": (nothing | {"audit_undecided": 1}, (1, 0)),
+        "stale verdict on the audit's finding": (
+            nothing | {"audit_stale_judgement": 1},
+            (1, 0),
+        ),
         "nothing pending": (None, (1, 0)),
     }
     assert model_only["merged"]["undecided_ids"] == []
@@ -1260,6 +1319,14 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
             finding_key(
                 AUDIT_SHAPED_FINDINGS["spanning port and flag"]
             ): "legacy_undecided"
+        },
+        "audit finding rescore asks about": {
+            finding_key(AUDIT_FINDINGS["audit on the flag line"]): "audit_undecided"
+        },
+        "stale verdict on the audit's finding": {
+            finding_key(
+                CHAINED_AUDIT_FINDINGS["audit with a stale verdict"]
+            ): "audit_stale_judgement"
         },
         "nothing pending": None,
     }
@@ -1304,6 +1371,20 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
             ["flag", "port"],
             "",
         ),
+        (
+            "audit finding rescore asks about",
+            "audit_undecided",
+            "lines_only",
+            ["flag"],
+            "",
+        ),
+        (
+            "stale verdict on the audit's finding",
+            "audit_stale_judgement",
+            "stale_judgement",
+            [],
+            "label anchor is not in the case",
+        ),
     ]
     assert "model_only_questions" not in views.model_dump()
     # Only model_only, the gate's view, records it.
@@ -1316,10 +1397,11 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
     assert held_out.pending_adjudication == dict.fromkeys(nothing, 1) | {"undecided": 2}
     assert figure(views.figures, "legacy", "held_out").pending_adjudication == {}
     assert (
-        "7 findings of model_only still wait for a person (2 undecided matches, 1 "
+        "9 findings of model_only still wait for a person (2 undecided matches, 1 "
         "undecided matches a confirmed group merged away, 1 stale decisions, 1 "
         "decisions on a retired label, 1 stale verdicts, 1 matches the rule credits "
-        "that rescore asks about)"
+        "that rescore asks about, 1 findings the view leaves out that rescore asks "
+        "about, 1 stale verdicts on findings the view leaves out)"
     ) in render_views(views)
     # A run with nothing pending writes views.json without the record.
     quiet = score_views([cases[-1]], run, THRESHOLDS, EVIDENCE_V2)
@@ -1462,32 +1544,40 @@ def model_only_counts(
 
 
 def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_case(
-    tmp_path: Path,
+    tmp_path: Path, remembered_wording: None
 ) -> None:
-    """rescore asks its questions from the scoring of every finding, the audit's included, while model_only counted as waiting only what its own scoring left undecided, so answering a question rescore asked could move model_only counts the gate had taken as settled, and a finding model_only alone left undecided waited with no question at all.
+    """rescore asks its questions from the scoring of every finding, the audit's included, while model_only counted as waiting only what its own scoring left undecided, so answering a question rescore asked could move model_only counts the gate had taken as settled, and a finding model_only alone left undecided waited with no question at all. A question rescore asked about the audit's finding, and a stale verdict it listed on one, did not wait either, so answering it could take a label from a model finding the gate had taken as settled.
 
-    Exhaustive over up to three model findings of a case, either audit finding or both, a decision on a retired and on a deleted label, saved verdicts on labels the case no longer has, and every confirmed group of two or more model findings: model_only asks every question rescore asks about a model finding; every other question rescore asks, and every stale verdict it lists, leaves the model_only counts as they are whatever the answer; a finding the rule credits that rescore asks about has an answer that moves them; and one round of answers to the questions about undecided matches catches between the strict and the credited count and leaves the false positives at the credited count or above, and at the strict count or below when no group merged a member away.
+    Exhaustive over up to three model findings of a case, up to two audit findings, a decision on a retired and on a deleted label, saved verdicts on labels the case no longer has, and every confirmed group of two or more model findings: model_only asks every question rescore asks, about any finding, as rescore asks it, and waits on every stale verdict rescore lists; an answer about a finding model_only leaves out leaves the model_only counts as they are; a finding the rule credits that rescore asks about has an answer that moves them; and one round of answers to the questions about undecided matches catches between the strict and the credited count and leaves the false positives at the credited count or above, and at the strict count or below when no group merged a member away.
     """
     case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
     scope = {
         name: PENDING_FINDINGS[name]
         for name in ("caught", "on the flag line", "stale", "false positive")
     } | AUDIT_SHAPED_FINDINGS
-    ids = {name: finding_key(f) for name, f in (scope | AUDIT_FINDINGS).items()}
-    decided = {ids["stale"]: "flag-old", ids["false positive"]: "anchor"}
+    audit_findings = AUDIT_FINDINGS | CHAINED_AUDIT_FINDINGS
+    ids = {name: finding_key(f) for name, f in (scope | audit_findings).items()}
+    decided = {
+        ids["stale"]: "flag-old",
+        ids["false positive"]: "anchor",
+        ids["audit decided as a retired label"]: "flag-old",
+    }
     judgements = {
         ids["port words elsewhere"]: Judgement(
             verdict="same_defect", defect_id="flag-old", reason="the same flag"
         ),
-        ids["audit on the flag line"]: Judgement(
-            verdict="same_defect", defect_id="anchor", reason="the same anchor"
-        ),
+        **{
+            ids[name]: Judgement(
+                verdict="same_defect", defect_id="anchor", reason="the same anchor"
+            )
+            for name in ("audit on the flag line", "audit with a stale verdict")
+        },
     }
     labels = ["none", *(label.defect_id for label in case.labeled_defects)]
     audit_subsets = [
         audit
         for size in range(3)
-        for audit in itertools.combinations(AUDIT_FINDINGS, size)
+        for audit in itertools.combinations(audit_findings, size)
     ]
     seen: set[str] = set()
     for index, (audit, present) in enumerate(
@@ -1502,7 +1592,7 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
     ):
         report = make_report(
             [
-                *(AUDIT_FINDINGS[name] for name in audit),
+                *(audit_findings[name] for name in audit),
                 *(scope[name] for name in present),
             ]
         )
@@ -1535,47 +1625,44 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
 
             assert sum(scored.pending.values()) == len(waiting), state
             assert waiting or counts[2:] == counts[:2], state
+            asked_ids = {question.finding_id for question in asked}
+            assert [
+                MatchQuestion.model_validate(dict(question))
+                for question in scored.waiting
+                if question.finding_id in asked_ids
+            ] == asked, state
             assert {
-                question.finding_id
-                for question in asked
-                if question.finding_id in {ids[name] for name in present}
+                str(entry["finding_id"])
+                for entry in listed
+                if entry["reason_code"] == "target_invalid"
             } <= set(waiting), state
-            others = [
-                *(
-                    (
-                        question.finding_id,
-                        ["none", *(l.defect_id for l in question.labels)],
-                    )
-                    for question in asked
-                    if question.finding_id not in waiting
-                ),
-                *(
-                    (str(entry["finding_id"]), labels)
-                    for entry in listed
-                    if entry["reason_code"] == "target_invalid"
-                    and str(entry["finding_id"]) not in waiting
-                ),
-            ]
-            for finding_id, answers in others:
-                for answer in answers:
-                    after, _ = model_only_counts(
-                        case, report, decided | {finding_id: answer}, groups, judgements
-                    )
-                    assert after == counts, (state, finding_id, answer)
-            for question in (
-                q for q in scored.waiting if q.pending_kind == "legacy_undecided"
-            ):
-                moved = {
-                    model_only_counts(
-                        case,
-                        report,
-                        decided | {question.finding_id: answer},
-                        groups,
-                        judgements,
-                    )[0]
-                    for answer in ["none", *(l.defect_id for l in question.labels)]
-                }
-                assert moved != {counts}, (state, question.finding_id)
+            for question in scored.waiting:
+                is_left_out = question.pending_kind in (
+                    "audit_undecided",
+                    "audit_stale_judgement",
+                )
+                if question.pending_kind != "legacy_undecided" and not is_left_out:
+                    continue
+                else:
+                    moved = {
+                        model_only_counts(
+                            case,
+                            report,
+                            decided | {question.finding_id: answer},
+                            groups,
+                            judgements,
+                        )[0]
+                        for answer in (
+                            labels
+                            if is_left_out
+                            else ["none", *(l.defect_id for l in question.labels)]
+                        )
+                    }
+                if is_left_out:
+                    # It decides a finding model_only does not score, so it can only make one of the view's findings wait.
+                    assert moved == {counts}, (state, question.finding_id)
+                else:
+                    assert moved != {counts}, (state, question.finding_id)
             bounded = [
                 question
                 for question in scored.waiting
@@ -1596,6 +1683,125 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
                 assert scored.merged or after[1] <= counts[1], (state, answers)
     # The domain reaches every kind of wait.
     assert seen == set(PENDING_KINDS)
+
+
+def test_no_answer_moves_a_case_with_nothing_waiting_on_every_small_case(
+    remembered_wording: None,
+) -> None:
+    """A question rescore asked about the audit's finding, or a saved verdict it listed as stale on one, never waited in model_only, so answering it could take a label from a model finding and leave that finding undecided, and answering that in turn reversed a verdict the gate had given with nothing waiting.
+
+    Exhaustive over three findings of a case at most, up to two of the model's and up to two of the audit's, every confirmed group of the model's, and every sequence of up to three answers, each to a finding a file asks about (model_only_undecided.json, undecided.json of rescore, or a verdict rescore lists as stale) and naming no label, any label of the case, the retired flag-old or a label the case does not have: at every state reached, every finding rescore asks about or lists waits in model_only. A case with nothing waiting therefore leaves no question in any file, so no answer is left that could move its counts or make anything wait; a decision on a finding nobody asks about is a person overriding the rule, as ever.
+    """
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
+    model_findings = {
+        name: PENDING_FINDINGS[name] for name in ("caught", "on the flag line", "stale")
+    } | AUDIT_SHAPED_FINDINGS
+    audit_findings = AUDIT_FINDINGS | CHAINED_AUDIT_FINDINGS
+    ids = {
+        name: finding_key(f) for name, f in (model_findings | audit_findings).items()
+    }
+    decided = {
+        ids["stale"]: "flag-old",
+        ids["audit decided as a retired label"]: "flag-old",
+    }
+    judgements = {
+        ids["port words elsewhere"]: Judgement(
+            verdict="same_defect", defect_id="flag-old", reason="the same flag"
+        ),
+        **{
+            ids[name]: Judgement(
+                verdict="same_defect", defect_id="anchor", reason="the same anchor"
+            )
+            for name in ("audit on the flag line", "audit with a stale verdict")
+        },
+    }
+    answers = [
+        "none",
+        *(label.defect_id for label in case.labeled_defects),
+        "flag-old",
+        "anchor",
+    ]
+    states = [
+        (audit, present)
+        for audit_size in range(3)
+        for audit in itertools.combinations(audit_findings, audit_size)
+        for size in (1, 2)
+        if audit_size + size <= 3
+        for present in itertools.combinations(model_findings, size)
+    ]
+    seen: set[str] = set()
+    settled_after: set[int] = set()
+    for audit, present in states:
+        report = make_report(
+            [
+                *(audit_findings[name] for name in audit),
+                *(model_findings[name] for name in present),
+            ]
+        )
+        groupings: list[list[DuplicateGroup]] = [[]]
+        if len(present) == 2:
+            groupings.append(
+                [
+                    DuplicateGroup(
+                        group_id="g",
+                        sample_id="s",
+                        head_commit_sha=HEAD,
+                        finding_ids=[ids[name] for name in present],
+                        status="confirmed",
+                        decided_by="maintainer",
+                    )
+                ]
+            )
+        else:
+            pass
+        for groups in groupings:
+            # Breadth first: the decision sets reached by each number of answers.
+            reached: list[dict[str, str]] = [decided]
+            visited: set[frozenset[tuple[str, str]]] = set()
+            for answer_count in range(4):
+                following: list[dict[str, str]] = []
+                for decisions in reached:
+                    if frozenset(decisions.items()) in visited:
+                        continue
+                    else:
+                        visited.add(frozenset(decisions.items()))
+                    state = (audit, present, len(groups), decisions)
+                    _, scored = model_only_counts(
+                        case, report, decisions, groups, judgements
+                    )
+                    every_finding = score_report(
+                        case, report, EVIDENCE_V2, False, decisions
+                    )
+                    asked = {
+                        record.finding_id
+                        for record in every_finding.match_records
+                        if record.ambiguity is not None
+                    }
+                    listed = {
+                        str(entry["finding_id"])
+                        for entry in replace(
+                            every_finding, judgements=judgements
+                        ).stale_judgements()
+                        if entry["reason_code"] == "target_invalid"
+                    }
+                    waiting = {question.finding_id for question in scored.waiting}
+                    seen.update(question.pending_kind for question in scored.waiting)
+
+                    assert asked | listed <= waiting, state
+                    if not waiting:
+                        settled_after.add(answer_count)
+                    elif answer_count < 3:
+                        following.extend(
+                            decisions | {finding_id: answer}
+                            for finding_id in sorted(waiting)
+                            for answer in answers
+                        )
+                    else:
+                        pass
+                reached = following
+    assert seen == set(PENDING_KINDS)
+    # Some cases have nothing waiting before any answer, others only after one, two or three.
+    assert settled_after == {0, 1, 2, 3}
 
 
 @pytest.mark.parametrize(

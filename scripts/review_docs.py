@@ -275,9 +275,10 @@ def run_command(argv: list[str] | None) -> int:
         action="append",
         default=[],
         help="A filled-in model_only_undecided.json, which views writes beside "
-        "views.json while a finding waits for a person in model_only, or an "
-        "undecided.json; repeat for more. Give another --output-directory than "
-        "the one holding the file.",
+        "views.json while a finding waits for a person in model_only, and which "
+        "holds every question rescore asks on those cases, or an undecided.json; "
+        "repeat for more. Give another --output-directory than the one holding "
+        "the file.",
     )
     views_parser.add_argument("--precision-minimum", type=float, default=0.5)
     views_parser.add_argument("--recall-minimum", type=float, default=0.5)

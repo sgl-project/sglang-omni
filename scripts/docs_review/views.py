@@ -28,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting, and it holds every question rescore asks on the case and every verdict rescore lists as stale there. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -115,7 +115,7 @@ INCOMPLETE_REVIEW = "incomplete review"
 # A complete case model_only leaves out: a finding it cannot attribute could be
 # the model's, so neither its labels nor its findings can be scored fairly.
 UNKNOWN_SOURCE = "unknown source"
-# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), a judge verdict on a label the case no longer scores that no person has decided over, and a finding the rule credits here that the scoring of every finding leaves undecided, so that rescore asks about it. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
+# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), a judge verdict on a label the case no longer scores that no person has decided over, a finding the rule credits here that the scoring of every finding leaves undecided, so that rescore asks about it, and, for a finding this view leaves out (the audit's, or the model's under a process rule), any question rescore asks about it and any such verdict on it. An answer to any of them can decide a finding here or take a label from one, so nothing rescore asks on the case is left out. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
 PendingKind = Literal[
     "undecided",
     "merged_undecided",
@@ -123,6 +123,8 @@ PendingKind = Literal[
     "retired_label",
     "stale_judgement",
     "legacy_undecided",
+    "audit_undecided",
+    "audit_stale_judgement",
 ]
 PENDING_KINDS: tuple[PendingKind, ...] = (
     "undecided",
@@ -131,6 +133,8 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
     "retired_label",
     "stale_judgement",
     "legacy_undecided",
+    "audit_undecided",
+    "audit_stale_judgement",
 )
 # Written beside views.json while anything waits: one question per waiting finding of model_only, as undecided.json asks them.
 MODEL_ONLY_QUESTIONS = "model_only_undecided.json"
@@ -517,19 +521,39 @@ def pending_adjudication(
     judgements: dict[str, Judgement],
     every_finding: CaseResult,
 ) -> list[PendingQuestion]:
-    """A question for each of the view's findings on this case that still waits for a person, each finding once and in report order; empty when nothing does.
+    """A question for each finding of this case that still waits for a person in this view, each finding once and in report order; empty when nothing does.
 
-    result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts. every_finding scores every finding of the report, the audit's included, as rescore does: a finding it leaves undecided is asked in rescore's undecided.json, and an answer there decides the finding in this view too.
+    result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts. every_finding scores every finding of the report, the audit's included, as rescore does: every question it asks in undecided.json and every verdict it lists as target_invalid waits here too, whichever finding it is about. An answer to one decides a finding of this view, or decides another finding in the scoring of every finding and so can take a label from one of this view, which rescore then asks about.
     """
     retired = case.retired_label_ids
-    finding_by_id = {finding_key(finding): finding for finding in findings}
-    unmerged_records = {record.finding_id: record for record in unmerged.match_records}
+    in_view = {finding_key(finding) for finding in findings}
+    finding_by_id = {
+        finding_key(finding): finding for finding in every_finding.report.findings
+    }
     waiting: dict[str, PendingQuestion] = {}
 
     def wait(record: MatchRecord, kind: PendingKind, question: MatchQuestion) -> None:
         waiting[record.finding_id] = PendingQuestion(
             **dict(question), pending_kind=kind
         )
+
+    def wait_on_stale_verdicts(scored: CaseResult, kind: PendingKind) -> None:
+        records = {record.finding_id: record for record in scored.match_records}
+        for entry in replace(scored, judgements=judgements).stale_judgements():
+            finding_id = str(entry["finding_id"])
+            if entry["reason_code"] == TARGET_INVALID and finding_id not in waiting:
+                # A person answers it like a match: the labels that replaced the verdict's own are in view.
+                question = match_question(
+                    case,
+                    finding_by_id[finding_id],
+                    records[finding_id],
+                    "stale_judgement",
+                    retired_label_id=str(entry["defect_id"] or ""),
+                    stale_reason=str(entry["stale_reason"]),
+                )
+                wait(records[finding_id], kind, question)
+            else:
+                pass
 
     for record in result.match_records:
         if record.outcome != "undecided":
@@ -550,36 +574,23 @@ def pending_adjudication(
             )
         else:
             pass
-    for entry in replace(unmerged, judgements=judgements).stale_judgements():
-        finding_id = str(entry["finding_id"])
-        if entry["reason_code"] == TARGET_INVALID and finding_id not in waiting:
-            record = unmerged_records[finding_id]
-            # A person answers it like a match: the labels that replaced the verdict's own are in view.
-            question = match_question(
-                case,
-                finding_by_id[finding_id],
-                record,
-                "stale_judgement",
-                retired_label_id=str(entry["defect_id"] or ""),
-                stale_reason=str(entry["stale_reason"]),
-            )
-            wait(record, "stale_judgement", question)
-        else:
-            pass
+    wait_on_stale_verdicts(unmerged, "stale_judgement")
     for record in every_finding.match_records:
-        if (
-            record.ambiguity is not None
-            and record.finding_id in finding_by_id
-            and record.finding_id not in waiting
-        ):
-            # The rule credits it here, the audit's finding having taken its label there, so a person may answer it either way.
+        if record.ambiguity is not None and record.finding_id not in waiting:
+            # rescore asks about it: a finding the rule credits here while the audit's finding took its label there, or one this view leaves out.
             wait(
                 record,
-                "legacy_undecided",
+                (
+                    "legacy_undecided"
+                    if record.finding_id in in_view
+                    else "audit_undecided"
+                ),
                 question_about(case, finding_by_id, record),
             )
         else:
             pass
+    # One of the view's own findings with such a verdict there already waits, so what is left is one the view leaves out.
+    wait_on_stale_verdicts(every_finding, "audit_stale_judgement")
     return [waiting[key] for key in dict.fromkeys(finding_by_id) if key in waiting]
 
 
@@ -1501,6 +1512,8 @@ def render_views(result: ViewsResult) -> str:
             "retired_label": "decisions on a retired label",
             "stale_judgement": "stale verdicts",
             "legacy_undecided": "matches the rule credits that rescore asks about",
+            "audit_undecided": "findings the view leaves out that rescore asks about",
+            "audit_stale_judgement": "stale verdicts on findings the view leaves out",
         }
         lines.append(
             f"{sum(pending.values())} findings of model_only still wait for a person ("

@@ -3391,3 +3391,236 @@ def test_a_question_rescore_asks_about_a_model_finding_waits_in_model_only(
     )
     assert (decided["verdict"], decided["reasons"]) == answered
     assert decided["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+
+
+# On the port and the flag lines, worded like both: rescore asks which one it reports.
+AUDIT_ON_PORT_AND_FLAG = review_finding(
+    "PERFORMANCE_EVIDENCE",
+    5,
+    f"{PORT_LABEL.note} Also {FLAG_LABEL.note}",
+    relation="introduced",
+).model_copy(update={"line_end": 12})
+
+
+def rescore_asks(
+    root: Path, name: str, output_name: str, *extra: str
+) -> list[dict[str, object]]:
+    """The questions rescore writes in undecided.json for one saved run, scored with evidence-v2."""
+    output = root / output_name
+    assert (
+        main(
+            [
+                "rescore",
+                "--cases",
+                str(root / "replay_cases"),
+                "--run",
+                str(root / name),
+                "--scoring",
+                "evidence-v2",
+                *extra,
+                "--output-directory",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    return json.loads((output / "undecided.json").read_text(encoding="utf-8"))
+
+
+def without_kind(questions: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The questions views wrote, as undecided.json would have them."""
+    return [
+        {key: value for key, value in question.items() if key != "pending_kind"}
+        for question in questions
+    ]
+
+
+@pytest.mark.parametrize(
+    ("spanning_runs", "waiting", "settled"),
+    [
+        pytest.param(
+            ("c1",),
+            [(4, 2), (0, 2)],
+            (
+                "needs_human",
+                [
+                    "Recall did not rise by more than the noise.",
+                    "False positives rose by more than the noise.",
+                ],
+            ),
+            id="a pass the answers turn into a failure",
+        ),
+        pytest.param(
+            ("a1", "a2"),
+            [(4, 2), (4, 0)],
+            ("pass", []),
+            id="a failure the answers turn into a pass",
+        ),
+    ],
+)
+def test_a_question_rescore_asks_about_an_audit_finding_waits_in_model_only(
+    tmp_path: Path,
+    spanning_runs: tuple[str, ...],
+    waiting: list[tuple[int, int]],
+    settled: tuple[str, list[str]],
+) -> None:
+    """rescore asked which label the audit's finding on the port and the flag lines reports while model_only counted nothing waiting, so the gate gave a definite verdict; answering port took that label from a model finding the rule credited with it, and answering the question that then left about the model finding reversed the verdict."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            # On the port and the flag lines, worded like port less strongly than the audit's finding.
+            spanning = review_finding(
+                "DOCS_MATCH_CODE",
+                5,
+                f"The launch command shows port 8000 for the server ({name} {i}).",
+            ).model_copy(update={"line_end": 12})
+            if i >= 2:
+                findings[i] = [port]
+            elif name in spanning_runs:
+                findings[i] = [AUDIT_ON_PORT_AND_FLAG, spanning]
+            elif "c1" in spanning_runs:
+                findings[i] = [AUDIT_ON_PORT_AND_FLAG]
+            else:
+                findings[i] = [AUDIT_ON_PORT_AND_FLAG, port]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(*waiting[0])],
+    )
+    # Every run asks, as rescore asks it, which label the audit's finding reports.
+    for name, directory in zip(RUNS, scored):
+        assert without_kind(asked(directory)) == rescore_asks(
+            tmp_path, name, f"{name}-rescored"
+        )
+        assert {q["pending_kind"] for q in asked(directory)} == {"audit_undecided"}
+    audit_answers = answer_all(
+        [q for directory in scored for q in asked(directory)],
+        "port",
+        tmp_path / "audit-answers.json",
+    )
+    first = ("--match-decisions", str(audit_answers))
+    scored = [views_of(tmp_path, name, f"{name}-first", *first) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(*waiting[1])],
+    )
+    # The audit's finding took port, so the model finding the rule credited with it is asked about now.
+    questions = [q for directory in scored for q in asked(directory)]
+    assert {q["pending_kind"] for q in questions} == {"legacy_undecided"}
+    assert without_kind(questions) == [
+        question
+        for name in spanning_runs
+        for question in rescore_asks(tmp_path, name, f"{name}-first-rescored", *first)
+    ]
+    model_answers = answer_all(questions, "none", tmp_path / "model-answers.json")
+    both = (*first, "--match-decisions", str(model_answers))
+    scored = [views_of(tmp_path, name, f"{name}-settled", *both) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == settled
+    assert saved["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+    # With nothing waiting, no file asks anything more, so no answer is left that could move the verdict.
+    assert [asked(directory) for directory in scored] == [[], [], []]
+    for name in RUNS:
+        assert rescore_asks(tmp_path, name, f"{name}-settled-rescored", *both) == []
+        coverage = json.loads(
+            (tmp_path / f"{name}-settled-rescored" / "coverage.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert coverage["stale_judgements"] == []
+
+
+def test_a_stale_decision_on_an_audit_finding_waits_in_model_only(
+    tmp_path: Path,
+) -> None:
+    """rescore asked again about the audit's finding whose decision named a retired label, showing the label that replaced it, while model_only counted nothing waiting, so the gate passed a candidate; answering with that label took it from a model finding the rule credited with it, and answering the question that then left about the model finding made the pass a failure."""
+    flag_new = FLAG_LABEL.model_copy(
+        update={
+            "defect_id": "flag-new",
+            "line_start": 30,
+            "line_end": 30,
+            "note": "Readers are told to pass an option that the program does not offer.",
+            "replaces": ["flag-old"],
+        }
+    )
+    flag_old = flag_new.model_copy(update={"defect_id": "flag-old", "replaces": []})
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL, flag_new])
+    audit = review_finding(
+        "PERFORMANCE_EVIDENCE", 30, flag_new.note, relation="introduced"
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            if i >= 2:
+                findings[i] = [
+                    review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+                ]
+            elif name == "c1":
+                # On the flag and the flag-new lines, worded like flag-new less strongly than the audit's finding.
+                findings[i] = [
+                    audit,
+                    review_finding(
+                        "DOCS_MATCH_CODE",
+                        12,
+                        f"Readers pass an option the tool lacks ({name} {i}).",
+                    ).model_copy(update={"line_end": 30}),
+                ]
+            else:
+                findings[i] = [audit]
+        write_findings_run(tmp_path, name, prompt, findings)
+    earlier = tmp_path / "earlier.json"
+    earlier.write_text(
+        json.dumps([question(i, audit, "flag-old", [flag_old]) for i in range(2)]),
+        encoding="utf-8",
+    )
+    stale = ("--match-decisions", str(earlier))
+
+    scored = [views_of(tmp_path, name, f"{name}-views", *stale) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(4, 2)],
+    )
+    for name, directory in zip(RUNS, scored):
+        assert without_kind(asked(directory)) == rescore_asks(
+            tmp_path, name, f"{name}-rescored", *stale
+        )
+        assert [
+            (
+                q["pending_kind"],
+                q["ambiguity"],
+                q["stale_decision"],
+                [label["defect_id"] for label in q["labels"]],  # type: ignore[union-attr]
+            )
+            for q in asked(directory)
+        ] == [("audit_undecided", "stale_decision", "flag-old", ["flag-new"])] * 2
+    later = answer_all(asked(scored[0]), "flag-new", tmp_path / "later.json")
+    replaced = (*stale, "--match-decisions", str(later))
+    scored = [views_of(tmp_path, name, f"{name}-replaced", *replaced) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(0, 2)],
+    )
+    assert {q["pending_kind"] for q in asked(scored[2])} == {"legacy_undecided"}
+    model_answers = answer_all(asked(scored[2]), "none", tmp_path / "model.json")
+    every = (*replaced, "--match-decisions", str(model_answers))
+    scored = [views_of(tmp_path, name, f"{name}-settled", *every) for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    assert (saved["verdict"], saved["reasons"], saved["pending_adjudication"]) == (
+        "needs_human",
+        [
+            "Recall did not rise by more than the noise.",
+            "False positives rose by more than the noise.",
+        ],
+        {"baseline": 0, "candidate": 0},
+    )
+    assert [asked(directory) for directory in scored] == [[], [], []]
