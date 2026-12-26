@@ -467,12 +467,17 @@ async def client_socket(socket: WebSocket) -> None:
                 and (gateway.pending_text is None or gateway.checking_stop)
                 and not gateway.speech
             )
-            if (
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.forget_conversations()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
+            needs_stop = (
                 gateway.dictating
                 or gateway.pending_question is not None
                 or (gateway.pending_confirm and not gateway.pending_confirm.done())
                 or (unresolved_speech and gateway.task and not gateway.task.done())
-            ):
+            )
+            if needs_stop:
                 await gateway.stop("disconnect")
             elif gateway.speech or unresolved_speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
@@ -490,16 +495,12 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.release()
             else:
                 pass
-            if gateway.tts is not None:
+            if not needs_stop and gateway.tts is not None:
                 await gateway.tts.cancel(
                     "disconnect", emit_stop=False, record_interruption=False
                 )
             else:
                 pass
-            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.forget_conversations()
-            # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
         if sender is not None:
             await sender.stop()
         else:
