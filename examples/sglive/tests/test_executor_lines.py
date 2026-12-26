@@ -571,6 +571,10 @@ def test_type_replaces_and_append_adds_at_the_end(
         ("<input maxlength=3 value=Old>", 'append_json "\\ud83d"'),
         ("<textarea maxlength=4>Old</textarea>", "append AB"),
         ("<input maxlength=0 value=Old>", "type A"),
+        (
+            "<input maxlength=4 value=Old><input maxlength=2><input maxlength=2>",
+            "type 20260201",
+        ),
     ],
 )
 def test_maxlength_stops_typing_before_selection_and_the_next_key(
@@ -592,6 +596,54 @@ def test_maxlength_stops_typing_before_selection_and_the_next_key(
         assert await page.evaluate("keys") == []
         assert "FAILED:" in texts[1] and "maxlength" in texts[1]
         assert "key Tab" not in texts[1] and "Old" not in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "command,first,middle,last,expected",
+    [
+        ("type 01022026", 2, "type=tel", 4, ["01", "02", "2026"]),
+        ('append_json "20260201"', 4, "", 2, ["2026", "02", "01"]),
+        ("type 01022026", 2, "", 2, None),
+        ("type 0102ABCD", 2, "", 4, None),
+        ("append 010220261", 2, "", 4, None),
+        ("type 01022026", 2, "type=password", 4, None),
+        ("type 01022026", 2, "readonly", 4, None),
+    ],
+)
+def test_maxlength_on_segmented_dates(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    first: int,
+    middle: str,
+    last: int,
+    expected: list[str] | None,
+) -> None:
+    """The first date field's limit blocked a page that advances through all three parts."""
+    content = f"""<input maxlength={first}>/<input maxlength=2 {middle}>/<input maxlength={last}>
+    <button>Next</button><script>
+    const fields = document.querySelectorAll('input');
+    fields[0].focus();
+    for (const field of fields) field.oninput = () => {{
+        if (field.value.length === field.maxLength && field.nextElementSibling.matches('input'))
+            field.nextElementSibling.focus();
+    }};
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(field => field.value)"
+        )
+        if expected is None:
+            assert values == ["", "", ""]
+            assert "FAILED:" in texts[1] and "key Tab" not in texts[1]
+        else:
+            assert values == expected
+            assert await page.evaluate("document.activeElement.matches('button')")
+            assert "key Tab" in texts[1] and "FAILED:" not in texts[1]
 
     run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
 
