@@ -218,7 +218,7 @@ import Testing
 #if canImport(CoreAI)
 extension LocalEnginesTests {
     /// The loader's own path reports the share: the packages load, then the missing tokenizer ends this load.
-    @Test func loadingThe4BReportsItsShare() {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func loadingThe4BReportsItsShare() {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         CoreAIDecoderTests.loading.lock()
         defer { CoreAIDecoderTests.loading.unlock() }
