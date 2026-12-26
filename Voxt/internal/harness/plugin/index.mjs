@@ -245,13 +245,27 @@ export function promptHistory() {
     if (current && current.sessionId !== sessionId) known.clear();
     current = { sessionId, digest: description?.digest, suffixBytes: description?.suffixBytes };
   }
+  // Project once into the model input. Keep the SDK replay transcript intact.
   function project(request) {
-    if (!current?.digest || request.sessionId !== current.sessionId) return compactReads(request);
-    if (request.purpose || !Array.isArray(request.messages)) return request;
     const { messages } = request;
+    if (!request.sessionId || request.purpose || !Array.isArray(messages)) return request;
+    let projected;
+    function replace(index, text) {
+      const original = messages[index];
+      const block = Object.freeze({ ...original.content[0], text });
+      projected ??= messages.slice();
+      projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+    }
+    const start = stripInstructions(request, replace) ??
+      messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+    compactReads(messages, start, replace);
+    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+  }
+  function stripInstructions({ sessionId, messages }, replace) {
+    if (!current?.digest || sessionId !== current.sessionId) return;
     // Steering adds user messages within a running turn. Only the attested
     // host prompt starts a new turn and ages out previous tool results.
-    let projected, start;
+    let start;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
@@ -264,7 +278,7 @@ export function promptHistory() {
       if (createHash('sha256').update(text).digest('hex') !== host.digest) continue;
       const bytes = Buffer.from(text);
       const end = bytes.length - host.suffixBytes;
-      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return request;
+      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return;
       if (start === undefined) {
         start = i;
         current.id = m.id;
@@ -272,22 +286,14 @@ export function promptHistory() {
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
       }
-      const block = Object.freeze({ ...m.content[0], text: bytes.toString('utf8', 0, end) });
-      projected ??= messages.slice();
-      projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
+      replace(i, bytes.toString('utf8', 0, end));
     }
-    const input = projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
-    return compactReads(input, start);
+    return start;
   }
   return { begin, project };
 }
 
-// Project only the final model input. The SDK freezes the request used for
-// replay. Never edit its messages, tools, call IDs or persisted transcript.
-export function compactReads(request, start) {
-  if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
-  const { messages } = request;
-  const current = start ?? messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+function compactReads(messages, current, replace) {
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
@@ -303,9 +309,10 @@ export function compactReads(request, start) {
     calls.delete(message.toolCallId);
     if (!call || message.isError !== false || message.content.length !== 1 ||
         message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
+    const { text } = message.content[0];
+    if (text.length < 512) continue;
     if (call.name === 'bash' && index < current) {
-      const text = message.content[0].text;
-      if (text.length >= 512) reads.push({ index, text, kind: 'command output' });
+      reads.push({ index, text, kind: 'command output' });
       continue;
     }
     const app = call.name === 'voxt_computer';
@@ -316,16 +323,9 @@ export function compactReads(request, start) {
     if ((app || browser) && args?.action !== 'read') continue;
     const target = app ? args.app : browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
-    const text = message.content[0].text;
-    if (text.length >= 512) reads.push({ index, app, browser, target, text });
+    reads.push({ index, app, browser, target, text });
   }
-  let projected, apps = 0, pages = 0, files = 0;
-  function replace(index, replacement) {
-    const original = messages[index];
-    const block = Object.freeze({ ...original.content[0], text: replacement });
-    projected ??= messages.slice();
-    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
-  }
+  let apps = 0, pages = 0, files = 0;
   // Keep recent large text blocks from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results under the turn limit.
   let remaining = 48 * 1024;
@@ -363,7 +363,6 @@ export function compactReads(request, start) {
     if (!replacement || replacement.length >= text.length) continue;
     replace(index, replacement);
   }
-  return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
 }
 
 // A tool can run before the SDK delivers assistant/message to Go. Close

@@ -1,3 +1,4 @@
+import { approval } from './approval.mjs';
 import { compose, loginURL, mailLogin, verifyRead } from './browser-page.mjs';
 import { connectPipe } from './browser-pipe.mjs';
 import { markTask } from './marker.mjs';
@@ -399,38 +400,13 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 exec.signal.addEventListener('abort', close, { once: true });
                 try {
                     check();
-                    const approve = async (reason) => {
-                        check();
-                        let cancel;
-                        const interrupted = new Promise((_, reject) => {
-                            cancel = () => reject(signal.reason);
-                            signal.addEventListener('abort', cancel, { once: true });
-                        });
-                        const request = () => ctx.waterfall(
-                            scopeTarget(exec.agent, exec.agent),
-                            'approval/request',
-                            {
-                                agent: exec.agent,
-                                signal,
-                                toolName: 'voxt_browser',
-                                callId: exec.callId,
-                                reason,
-                            },
-                            () => Promise.resolve('unavailable'),
-                        );
-                        let decision;
+                    const request = approval(ctx, scopeTarget, exec, signal, 'voxt_browser');
+                    const approve = async reason => {
                         try {
-                            decision = await Promise.race([request(), interrupted]);
+                            if (!(await request(reason))) throw Error('Browser action declined. Stop here.');
                         } catch (error) {
                             if (!signal.aborted) turn.stopped = true;
                             throw error;
-                        } finally {
-                            signal.removeEventListener('abort', cancel);
-                        }
-                        check();
-                        if (decision !== 'allowed-once') {
-                            turn.stopped = true;
-                            throw Error('Browser action declined. Stop here.');
                         }
                     };
                     let review;

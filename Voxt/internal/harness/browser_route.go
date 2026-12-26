@@ -29,24 +29,24 @@ var (
 	browserURL     = regexp.MustCompile(`(?i)https?://[^\s，。！？、；]+`)
 )
 
-func requestedBrowser(words string) string {
+// Only an explicit app chooses Safari or Firefox. A direct link can
+// use the extension but does not itself require computer control.
+func browserRequest(words string) (app string, personal, direct bool) {
 	for _, pattern := range []*regexp.Regexp{namedBrowser, browserSuffix} {
 		if match := pattern.FindStringSubmatch(words); match != nil {
-			return strings.ToLower(match[1])
+			app = strings.ToLower(match[1])
+			break
 		}
 	}
-	return ""
+	return app, personalChrome.MatchString(words), webTask.MatchString(words)
 }
 
 // BrowserProblem runs before submitting a draft. This is a capability
 // hint only. Dispatch still checks the bridge and requests approval.
 func BrowserProblem(words string, enabled, extension bool) string {
 	words = strings.TrimSpace(words)
-	app := requestedBrowser(words)
-	personal := personalChrome.MatchString(words)
-	// Only explicit browser requests can block submission. A mailbox
-	// mentioned in a draft or a file name is not a capability requirement.
-	if app == "" && !personal && !(enabled && extension && webTask.MatchString(words)) {
+	app, personal, direct := browserRequest(words)
+	if app == "" && !personal && !(direct && enabled && extension) {
 		return ""
 	}
 	if !enabled {
@@ -63,7 +63,7 @@ func BrowserProblem(words string, enabled, extension bool) string {
 	}
 	// Validate the direct destination, never classify verbs such as
 	// "send" in "do not send". The extension enforces its action schema.
-	if link := browserURL.FindString(words); link != "" || webTask.MatchString(words) {
+	if link := browserURL.FindString(words); link != "" || direct {
 		u, err := url.Parse(link)
 		if err != nil || len(link) > 2048 || strings.Contains(link, `\`) ||
 			u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" ||

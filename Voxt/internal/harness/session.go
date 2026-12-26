@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -94,12 +95,12 @@ func (s *Session) Start() {
 // them ("" for none), as something to know and not to do: the chat so
 // far, the text selected on the screen.
 func (s *Session) Say(words, background string) error {
-	return s.SayWithBackup(words, background, s.cfg.BackupDir)
+	return s.SayWithBackup(words, background, s.cfg.BackupDir, "")
 }
 
 // SayWithBackup reads the backup choice for this request, so changing
 // the setting never closes the conversation or stops its services.
-func (s *Session) SayWithBackup(words, background, backupDir string, resume ...ResumeTools) error {
+func (s *Session) SayWithBackup(words, background, backupDir string, resume ResumeFrom) error {
 	text := words
 	if background != "" {
 		text = background + "\n\n" + words
@@ -127,10 +128,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string, resume ...R
 			s.started.baseline.Store(nil)
 		}
 		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
-		mode := taskToolset(words, s.cfg.Computer)
-		if len(resume) > 0 && s.cfg.Computer && resume[0].mode != "" {
-			mode = resume[0].mode
-		}
+		mode := taskToolset(cmp.Or(string(resume), words), s.cfg.Computer)
 		s.doLocked(func() { s.begin(text, backupDir, mode) })
 	}
 	s.touch()

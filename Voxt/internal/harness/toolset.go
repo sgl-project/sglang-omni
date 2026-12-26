@@ -12,28 +12,23 @@ import (
 // Keep the requested browser fixed, but leave file work to the SDK's
 // regular tools and their existing permission and backup policies.
 func taskToolset(words string, computer bool) string {
-	if computer {
-		words = strings.TrimSpace(words)
-		switch browser := requestedBrowser(words); browser {
-		case "safari", "firefox":
-			return browser
-		case "chrome":
-			return "browser"
-		}
-		if personalChrome.MatchString(words) || webTask.MatchString(words) || mailboxRequest.MatchString(words) {
-			return "browser"
-		}
+	if !computer {
+		return "normal"
+	}
+	words = strings.TrimSpace(words)
+	app, personal, direct := browserRequest(words)
+	if app == "safari" || app == "firefox" {
+		return app
+	}
+	if app != "" || personal || direct || mailboxRequest.MatchString(words) {
+		return "browser"
 	}
 	return "normal"
 }
 
-// ResumeTools carries only a tool restriction. A saved request cannot
-// authorize a URL shortcut or replay the action that was interrupted.
-type ResumeTools struct{ mode string }
-
-func ResumeToolsFor(words string) ResumeTools {
-	return ResumeTools{taskToolset(words, true)}
-}
+// ResumeFrom is the original request used only to select browser tools.
+// It never enters the new prompt or authorizes navigation.
+type ResumeFrom string
 
 func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, error) {
 	suffix := "\n\n" + standing(cfg)

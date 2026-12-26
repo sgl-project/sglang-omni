@@ -108,7 +108,7 @@ func TestFileVersions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(s.cfg.Dir, path), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SayWithBackup("version "+path, "", zips); err != nil {
+		if err := s.SayWithBackup("version "+path, "", zips, ""); err != nil {
 			t.Fatal(err)
 		}
 		n := until(t, s, "version", rested)

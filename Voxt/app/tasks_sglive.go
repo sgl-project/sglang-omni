@@ -169,7 +169,7 @@ func (r *sgliveRun) Snapshot() harness.Snapshot {
 // SayWithBackup sends words as a request, which replaces the running one. The
 // selected text stays here: the gateway sees the screen, and would obey a
 // stop word in it.
-func (r *sgliveRun) SayWithBackup(words, _, _ string, _ ...harness.ResumeTools) error {
+func (r *sgliveRun) SayWithBackup(words, _, _ string, _ harness.ResumeFrom) error {
 	l := r.link
 	l.mu.Lock()
 	defer l.mu.Unlock()

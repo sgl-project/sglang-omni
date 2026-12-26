@@ -5,6 +5,7 @@ package main
 // task, or to one that is there.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -121,7 +122,7 @@ func (a *app) sendTask() {
 		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection), false)
+	a.sayToTask(item, words, taskContext(a.tasks.selection), false, "")
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
@@ -130,7 +131,7 @@ func (a *app) sendTask() {
 // that failed and one at rest since Ask me first was changed get a
 // conversation first, with the key and the settings of now. own: Voxt wrote
 // the words, not the user.
-func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
+func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume harness.ResumeFrom) {
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
@@ -147,16 +148,6 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	run, id := item.run, item.snap.ID
 	computer, remember, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskExtension
 	rests := !item.snap.State.Busy()
-	// A click on Resume has no new words from the user. Check the
-	// original request again, but only send the generated continuation.
-	browserWords := words
-	var resume []harness.ResumeTools
-	if rests && !item.sglive && a.tasks.sendingDraft == "" {
-		if said := item.lastSaid(); len(said) > 0 {
-			browserWords = said[0]
-			resume = []harness.ResumeTools{harness.ResumeToolsFor(browserWords)}
-		}
-	}
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
 	// A turn could finish while the new baseline is being read.
@@ -192,7 +183,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 		var missingFolder bool
 		var browserProblem string
 		if rests && !item.sglive {
-			browserProblem = harness.BrowserProblem(browserWords, computer, extension)
+			browserProblem = harness.BrowserProblem(cmp.Or(string(resume), words), computer, extension)
 		}
 		if bound {
 			st, statErr := os.Stat(item.dir)
@@ -257,7 +248,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 					again = app.PID // the app can have been restarted since the user spoke
 				}
 				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
-				err = item.run.SayWithBackup(words, context, backupDir, resume...)
+				err = item.run.SayWithBackup(words, context, backupDir, resume)
 			}
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
@@ -382,7 +373,11 @@ func (a *app) continueTask(id string) {
 	} else if !taskBegan(item.snap) && len(item.snap.Words) > 0 {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
-	a.sayToTask(item, words, context, left)
+	var resume harness.ResumeFrom
+	if !item.sglive && len(said) > 0 {
+		resume = harness.ResumeFrom(said[0])
+	}
+	a.sayToTask(item, words, context, left, resume)
 }
 
 // lastSaid are the user's words of the last turn that has any: one that
