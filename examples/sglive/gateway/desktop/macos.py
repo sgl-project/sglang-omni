@@ -890,8 +890,12 @@ class DesktopPage:
         ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
-            type_characters(text)
-            return element != approved_focus
+            ax.check_input(element, for_typing=True)
+            if ax.focus(target.pid) != element:
+                raise PlaywrightError("Text focus changed before typing")
+            else:
+                type_characters(text)
+                return element != approved_focus
         else:
             pass
         with ax.Paste(text) as paste:

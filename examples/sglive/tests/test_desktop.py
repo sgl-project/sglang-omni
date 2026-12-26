@@ -6875,6 +6875,68 @@ def test_arithmetic_is_pressed_only_where_there_is_no_text_field(
         assert pasted == [text] and len(typed) == 1
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action_kind,change,expected_error",
+    [
+        ("type", "move", "focus changed"),
+        ("type_text", "lose focus", "focus changed"),
+        ("type_text", "secure input", "Secure input"),
+        ("type", "move during password check", "focus changed"),
+    ],
+)
+def test_arithmetic_stops_if_focus_or_secure_input_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action_kind: Literal["type", "type_text"],
+    change: Literal["move", "lose focus", "secure input", "move during password check"],
+    expected_error: str,
+) -> None:
+    """Digits reached another control in the same window or were sent after secure input started."""
+    page, target, events = quartz_page
+    focus = Mock(return_value=1)
+    paste = MagicMock()
+    selection_read = False
+
+    def read_attribute(element: int, name: str, out: None) -> tuple[int, None]:
+        nonlocal selection_read
+        if name == "AXSelectedTextRange":
+            selection_read = True
+            if change == "move":
+                focus.return_value = 2
+            elif change == "lose focus":
+                focus.return_value = None
+            else:
+                pass
+        elif (
+            name == "AXSubrole"
+            and selection_read
+            and change == "move during password check"
+        ):
+            focus.return_value = 2
+        else:
+            pass
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(
+        ax, "secure_input", lambda: selection_read and change == "secure input"
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read_attribute)
+    monkeypatch.setattr(ax, "Paste", paste)
+    with pytest.raises(PlaywrightError, match=expected_error):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": action_kind, "text": "534263"},
+                expected_text_focus=1,
+            )
+        )
+    assert "key" not in events
+    paste.assert_not_called()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     page, target, log = quartz_page
