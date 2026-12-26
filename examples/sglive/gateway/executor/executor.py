@@ -1116,9 +1116,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_attempted()
                         else:
                             pass
-                        if checked_done is not None and action["action"] != "done":
+                        if checked_done is not None:
                             listed = list_rows(self.last_reply)
-                            if listed:
+                            if action["action"] == "done":
+                                # The model can answer directly, but a negative check rules out its earlier guess.
+                                if missing_rows(listed, answering=True):
+                                    await self.emit(
+                                        {
+                                            "type": "done",
+                                            "status": "stuck",
+                                            "answer": progress_report(listed),
+                                        }
+                                    )
+                                    return None
+                            elif listed:
                                 rows = listed
                                 # Without them the model put one part right and then wrote done for all of them.
                                 missing = "; ".join(
@@ -1465,12 +1476,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            # A check may finish what was not submitted yet, but not send the same message twice.
-                            may_ask = not (rows and self.confirmed)
+                            read_only = bool(
+                                rows and (self.confirmed or self.irreversible)
+                            )
                             if not await self.allowed(
-                                action, fence, focus, entry, may_ask=may_ask
+                                action, fence, focus, entry, read_only=read_only
                             ):
-                                if not may_ask and not self.stopped.is_set():
+                                if read_only and not self.stopped.is_set():
                                     held = action.get("target") or planned
                                     await self.emit(
                                         {

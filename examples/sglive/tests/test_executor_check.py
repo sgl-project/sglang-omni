@@ -16,7 +16,7 @@ DIALOG = BUTTON.format(
 CLICK, SAVE = "click 250 250 Send\n", "click 250 250 Save\n"
 ASKED = "WHAT THE SCREENSHOT SHOWS NOW"
 MISSING = "- send it | Send | no\n" + CLICK
-UNFOUND = "- find it | not here | no\nscroll 100\n"
+UNFOUND = "- find it | not here | no\nwait 100\n"
 UNSAVED = "- save it | Save | no\n" + SAVE
 
 
@@ -130,6 +130,85 @@ def test_a_rejected_done_leads_to_no_second_confirmation(
     run_script(monkeypatch, replies, check, PAGE, events=events)
 
 
+@pytest.mark.parametrize("retry", ["enter", "scroll 400"])
+def test_a_check_cannot_send_again_with_page_input(
+    monkeypatch: pytest.MonkeyPatch, retry: str
+) -> None:
+    events: list[dict] = []
+    page = BUTTON.format(name="Send", after="document.querySelector('input').focus()")
+    page += """<input onkeydown="if (event.key === 'Enter') window.presses++">"""
+    page += """<script>addEventListener("wheel", () => window.presses++)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert runner.confirm.await_count == 1
+        assert answer is None
+        assert events[-1]["status"] == "stuck"
+        assert "Missing: send it." in events[-1]["answer"]
+
+    run_script(
+        monkeypatch,
+        [CLICK, "done Sent.", f"- send it | still in editor | no\n{retry}"],
+        check,
+        page,
+        events=events,
+    )
+
+
+def test_a_check_can_answer_a_question_without_another_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Meet at noon."
+        assert len(texts) == 2
+        assert await page.evaluate("window.presses") is None
+
+    run_script(
+        monkeypatch,
+        ["done The message says meet at noon.", "done Meet at noon."],
+        check,
+        PAGE,
+    )
+
+
+def test_a_check_can_echo_the_headings(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Sent."
+        assert await page.evaluate("window.presses") == 1
+
+    run_script(
+        monkeypatch,
+        [
+            CLICK + "done Sent.",
+            "- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER\n"
+            "- send it | Sent 1 | ANSWER: yes\ndone",
+        ],
+        check,
+        PAGE,
+    )
+
+
+@pytest.mark.parametrize("last", ["done", "done Sent."])
+def test_a_negative_check_does_not_confirm_the_guess(
+    monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert events[-1]["status"] == "stuck"
+        assert "Missing: send it." in events[-1]["answer"]
+        assert "Sent." not in events[-1]["answer"]
+
+    run_script(
+        monkeypatch,
+        ["done Sent.", "- send it | no receipt | no\n" + last],
+        check,
+        PAGE,
+        events=events,
+    )
+
+
 def test_the_dialog_of_the_page_is_left_open_and_the_user_is_told(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -139,7 +218,8 @@ def test_the_dialog_of_the_page_is_left_open_and_the_user_is_told(
         assert await page.evaluate("[window.presses, window.deleted]") == [1, None]
         assert events[-1]["status"] == "stuck"
         assert events[-1]["answer"] == (
-            'Not finished: "Delete it?" was not done, ask again if you want it. '
+            'Not finished: I stopped before "Delete it?" to avoid repeating an action. '
+            "Check the result before trying again. "
             "Done: open the folder. Missing: delete the old one."
         )
 

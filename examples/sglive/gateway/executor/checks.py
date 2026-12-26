@@ -321,9 +321,9 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
-        may_ask: bool = True,
+        read_only: bool = False,
     ) -> bool:
-        """Gate both routed actions and streamed actions, including after a confirmation; without may_ask, what needs one is refused."""
+        """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -365,7 +365,8 @@ class PageChecks:
             MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
         addresses = []
-        if sensitive and not may_ask:
+        # A page can submit again on Enter or even on a wheel event.
+        if read_only and (sensitive or action["action"] != "wait"):
             return False
         elif sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action

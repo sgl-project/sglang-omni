@@ -153,23 +153,33 @@ def list_rows(reply: str) -> list[str]:
     return [
         row.strip()
         for row in reply.splitlines()
-        if row.lstrip().startswith("-") and "|" in row
+        if row.lstrip().startswith("-")
+        and "|" in row
+        and row.rpartition("|")[2].strip().lower() != "answer"
     ]
 
 
-def missing_rows(rows: list[str]) -> list[str]:
-    """The lines of a check that do not end in a clean yes; not given counts only with a done, so before an action it is missing too."""
-    return [
-        row
-        for row in rows
-        if not re.fullmatch(r"\s*yes\b(?!.*\bnot?\b).*", row.rpartition("|")[2].lower())
-    ]
+def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
+    """A fact marked not given counts only when the model answers the user."""
+    missing = []
+    for row in rows:
+        # Qwen can repeat the heading both as a row and in the answer column.
+        verdict = row.rpartition("|")[2].strip().lower().removeprefix("answer:").strip()
+        if answering and verdict == "not given":
+            continue
+        if not re.fullmatch(r"yes\b(?!.*\bnot?\b).*", verdict):
+            missing.append(row)
+    return missing
 
 
-def progress_report(rows: list[str], held: str) -> str:
-    """What the user is told when the request ends before an action that a rejected done may not lead to."""
-    missing = missing_rows(rows)
-    answer = f'Not finished: "{held}" was not done, ask again if you want it.'
+def progress_report(rows: list[str], held: str = "") -> str:
+    """What the user is told when a check cannot finish the request."""
+    missing = missing_rows(rows, answering=not held)
+    answer = (
+        f'Not finished: I stopped before "{held}" to avoid repeating an action. Check the result before trying again.'
+        if held
+        else "Not finished."
+    )
     for label, part in (
         ("Done", [row for row in rows if row not in missing]),
         ("Missing", missing),
