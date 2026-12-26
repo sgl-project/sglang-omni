@@ -11,12 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar.state import MAX_TEXT_CHARACTERS, Bar
+from gateway.bar.state import BOX_HEIGHT, MAX_TEXT_CHARACTERS, Bar, BoxContent
 
 if sys.platform == "darwin":
     import AppKit
+    from gateway.bar import box as bar_box
     from gateway.bar import macos as bar_macos
-    from gateway.bar.box import box_origin
+    from gateway.bar.box import BOX_WIDTH, TaskBox, box_origin
     from gateway.bar.confirmation import ConfirmationContent
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
@@ -754,3 +755,123 @@ def test_the_native_box_scrolls_to_a_reply_and_keeps_the_place_of_the_reader() -
     assert start > 0
     content.layout(rows + reply + "！", 340, 240, "任务", first_character=None)
     assert offset() == start
+
+
+class NativeBox:
+    """The box on real views, in a window that is never shown."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, capsule: tuple[float, ...]
+    ) -> None:
+        AppKit.NSApplication.sharedApplication()
+        self.capsule = capsule
+        self.pointer = AppKit.NSMakePoint(0, 0)
+        self.cursor = Mock()
+        factory = Mock()
+        panel = factory.alloc.return_value
+        self.panel = panel.initWithContentRect_styleMask_backing_defer_.return_value
+        appkit = NativeAppKit(
+            NSEvent=Mock(mouseLocation=lambda: self.pointer),
+            NSCursor=self.cursor,
+            NSTrackingArea=Mock(),
+        )
+        monkeypatch.setattr(bar_box, "AppKit", appkit)
+        monkeypatch.setattr(bar_box, "BoxPanel", factory)
+        white = AppKit.NSColor.whiteColor()
+        glass = Mock(wraps=AppKit.NSView.alloc().initWithFrame_(((0, 0), (1, 1))))
+        view = AppKit.NSView.alloc().initWithFrame_(((0, 0), (1, 1)))
+        button = AppKit.NSButton.alloc().initWithFrame_(((0, 0), (18, 18)))
+        self.content = ConfirmationContent(
+            view, AppKit.NSFont.systemFontOfSize_(13.5), white, white
+        )
+        self.box = TaskBox(0, glass, button, self.content)
+
+    def show(self, text: str, revision: int = 1) -> tuple[float, float, float, float]:
+        content = BoxContent(title="任务", text=text, reply_start=0, needs="")
+        self.box.show(content, revision, True, self.capsule, (0, 0, 1440, 900))
+        origin, size = self.panel.setFrame_display_.call_args.args[0]
+        return *origin, *size
+
+    def mouse(self, kind: int, x: float, y: float) -> bool:
+        self.pointer = AppKit.NSMakePoint(x, y)
+        return self.box.resize(SimpleNamespace(type=lambda: kind))
+
+    def pull(self, *points: tuple[float, float]) -> None:
+        assert self.mouse(AppKit.NSEventTypeLeftMouseDown, *points[0])
+        for point in points[1:]:
+            assert self.mouse(AppKit.NSEventTypeLeftMouseDragged, *point)
+        assert self.mouse(AppKit.NSEventTypeLeftMouseUp, *points[-1])
+
+
+def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    long_text = "很长的回复 " * 600
+    assert box.show(long_text) == (550, 64, BOX_WIDTH, BOX_HEIGHT)
+    # The middle of the text, the edge at the capsule and the cross are no edges.
+    for point in ((720, 200), (720, 65), (875, 290)):
+        assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, *point)
+        assert not box.mouse(AppKit.NSEventTypeLeftMouseDragged, 0, 0)
+    box.pull((552, 200), (502, 220))
+    assert box.show(long_text) == (500, 64, 440, BOX_HEIGHT)
+    assert box.content.action_view.frame().size.width == 440 - 28
+    box.pull((720, 302), (720, 402))
+    assert box.show(long_text) == (500, 64, 440, 340)
+    # A short text leaves no empty space, and the next reply gets the chosen size.
+    assert box.show("好了。", 2)[2:] < (440, 120)
+    assert box.show(long_text, 3) == (500, 64, 440, 340)
+    box.box.hide()
+    assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 502, 200)
+    assert box.show(long_text, 4) == (500, 64, 440, 340)
+
+
+def test_the_cursor_shows_which_edge_of_the_native_box_can_be_dragged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    box.show("很长的回复 " * 600)
+    box.pointer = AppKit.NSMakePoint(552, 200)
+    box.box.show_cursor()
+    box.cursor.resizeLeftRightCursor.return_value.set.assert_called_once()
+    box.pointer = AppKit.NSMakePoint(720, 302)
+    box.box.show_cursor()
+    box.cursor.resizeUpDownCursor.return_value.set.assert_called_once()
+    for _ in range(2):
+        box.pointer = AppKit.NSMakePoint(720, 200)
+        box.box.show_cursor()
+    # Set once only, as the application under the box has a cursor of its own.
+    box.cursor.arrowCursor.return_value.set.assert_called_once()
+
+
+def test_a_native_box_under_its_capsule_stays_there_while_it_is_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There its lower edge is the free one, and a lower box would fit over the capsule again."""
+    box = NativeBox(monkeypatch, (610, 700, 220, 44))
+    text = "很长的回复 " * 600
+    assert box.show(text) == (550, 452, BOX_WIDTH, BOX_HEIGHT)
+    box.pull((720, 453), (720, 353))
+    assert box.show(text) == (550, 352, BOX_WIDTH, 340)
+    box.pull((720, 353), (720, 573))
+    assert box.show(text) == (550, 572, BOX_WIDTH, 120)
+    box.pull((720, 573), (720, -500))
+    # However high the user makes it, it ends at the screen and not on the capsule.
+    assert box.show(text) == (550, 0, BOX_WIDTH, 692)
+
+
+def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    text = "".join(f"🙂第{number}句话在这里说完了。" for number in range(300))
+    box.show(text)
+    box.content.scroll_view.contentView().scrollToPoint_((0, 1200))
+    start = box.content.first_shown_character()
+    assert start > 100
+    assert box.mouse(AppKit.NSEventTypeLeftMouseDown, 552, 200)
+    for left in (500, 420, 330, 420, 500):
+        assert box.mouse(AppKit.NSEventTypeLeftMouseDragged, left, 200)
+        box.show(text)
+        assert box.content.first_shown_character() <= start
+        assert box.content.first_shown_character() > start - 80

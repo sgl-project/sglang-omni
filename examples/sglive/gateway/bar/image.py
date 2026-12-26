@@ -71,17 +71,25 @@ def can_dismiss(view: BarView) -> bool:
 
 
 def control_at(
-    x: float, y: float, height: float, view: BarView | None = None
+    x: float,
+    y: float,
+    height: float,
+    view: BarView | None = None,
+    *,
+    width: float = WIDTH,
+    capsule_left: float = 0,
 ) -> Control | None:
-    """The control at a point of a picture this high, in points from its top left corner."""
+    """The control at a point of a picture of this size, in points from its top left corner."""
     if (
         view is not None
-        and WIDTH - DISMISS_SIZE <= x < WIDTH
+        and width - DISMISS_SIZE <= x < width
         and 0 <= y < DISMISS_SIZE
         and can_dismiss(view)
     ):
         return Control.DISMISS
-    elif not (0 <= x < WIDTH and height - BAR_HEIGHT <= y < height):
+    else:
+        x -= capsule_left
+    if not (0 <= x < WIDTH and height - BAR_HEIGHT <= y < height):
         return None
     elif x >= CLOSE_LEFT:
         return Control.CLOSE
@@ -108,7 +116,11 @@ def controls_status(view: BarView) -> str:
 
 
 def draw_controls(
-    pen: ImageDraw.ImageDraw, view: BarView, top: float, unit: float
+    pen: ImageDraw.ImageDraw,
+    view: BarView,
+    capsule_left: float,
+    top: float,
+    unit: float,
 ) -> None:
     """Draws the two round buttons with a microphone or a stop square, and a cross."""
     middle = top + BAR_HEIGHT / 2
@@ -117,6 +129,7 @@ def draw_controls(
     glyph = TEXT if command is not None else MUTED
 
     def box(left: float, up: float, right: float, down: float) -> tuple[float, ...]:
+        left, right = capsule_left + left, capsule_left + right
         return left * unit, up * unit, right * unit, down * unit
 
     for left in (BUTTON_LEFT, CLOSE_LEFT):
@@ -146,7 +159,7 @@ def draw_controls(
             width=line,
         )
         pen.line(box(center, middle + 5, center, middle + 8), fill=glyph, width=line)
-    cross(pen, CLOSE_LEFT + CIRCLE / 2, middle, unit)
+    cross(pen, capsule_left + CLOSE_LEFT + CIRCLE / 2, middle, unit)
 
 
 def cross(pen: ImageDraw.ImageDraw, x: float, y: float, unit: float) -> None:
@@ -216,6 +229,8 @@ def line_end(line: str, following: str) -> int:
 def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
     """Wrap measured Unicode text, including CJK and words without spaces."""
     lines = []
+    # Note (Jiaxin Deng): measuring at every character took a second for a long reply. None is wider than this.
+    widest = 4 * font.size
     for paragraph in text.split("\n"):
         clusters: list[str] = []
         for character in paragraph:
@@ -228,8 +243,14 @@ def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list
             else:
                 clusters.append(character)
         line = ""
+        room = 0.0
         for cluster in clusters:
-            if line and font.getlength(line + cluster) > width:
+            room -= widest * len(cluster)
+            if room < 0:
+                room = width - font.getlength(line + cluster)
+            else:
+                pass
+            if line and room < 0:
                 boundary = max(line.rfind(" "), line.rfind("\t")) + 1
                 # Chinese has no spaces, so a line of it ends anywhere.
                 if 0 < boundary < len(line) and max(line[boundary:]) < "\u2e80":
@@ -244,6 +265,9 @@ def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list
                 else:
                     lines.append(line)
                     line = ""
+                room = 0.0
+            else:
+                pass
             line += cluster
         lines.append(line)
     return lines
@@ -254,6 +278,7 @@ class BoxLayout:
     """The box in pixels. It shows as many lines as fit, and the user scrolls to the others."""
 
     lines: list[str]
+    width: int
     reply_line: int
     line_height: int
     header_height: int
@@ -267,13 +292,17 @@ class BoxLayout:
 
 
 def box_layout(
-    view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
+    view: BarView,
+    scale: float,
+    fonts: BarFonts,
+    max_height: int | None = None,
+    box_size: tuple[float, float] = (WIDTH, BOX_HEIGHT),
 ) -> BoxLayout | None:
     content = box_content(view)
     if content is None:
         return None
     else:
-        width = (WIDTH - 2 * PADDING) * scale
+        width = (box_size[0] - 2 * PADDING) * scale
         small_height = sum(fonts.small.getmetrics()) + round(6 * scale)
     rows = content.text[: content.reply_start]
     # The rows end with the empty line before the reply.
@@ -284,7 +313,7 @@ def box_layout(
     line_height = sum(fonts.body.getmetrics()) + math.ceil(3 * scale)
     needs_height = small_height if content.needs else 0
     around = 2 * PADDING * scale + small_height + needs_height
-    limit = BOX_HEIGHT * scale
+    limit = box_size[1] * scale
     if max_height is not None:
         limit = min(limit, max_height - (GAP + BAR_HEIGHT) * scale)
     else:
@@ -292,6 +321,7 @@ def box_layout(
     visible_lines = max(1, min(len(lines), int((limit - around) / line_height)))
     return BoxLayout(
         lines=lines,
+        width=round(box_size[0] * scale),
         reply_line=len(row_lines),
         line_height=line_height,
         header_height=small_height,
@@ -315,7 +345,7 @@ def draw_box(
 ) -> None:
     content = box_content(view)
     padding = PADDING * scale
-    width = (WIDTH - 2 * PADDING) * scale
+    width = layout.width - 2 * padding
     pen.text(
         (padding, padding),
         fit(content.title, fonts.small, width - DISMISS_SIZE * scale),
@@ -346,7 +376,7 @@ def draw_box(
     if layout.last_first_line:
         # Where the shown lines are among all of them.
         track = layout.visible_lines * layout.line_height / len(layout.lines)
-        right = WIDTH * scale - 5 * scale
+        right = layout.width - 5 * scale
         pen.rounded_rectangle(
             (
                 right - 3 * scale,
@@ -369,9 +399,15 @@ def draw_base(
     max_height: int | None = None,
     controls: bool = False,
     first_line: int = 0,
+    box: BoxLayout | None = None,
+    capsule_left: float = 0,
 ) -> Image.Image:
     """Everything but the wave, which moves. The picture is see-through around the card and the capsule."""
-    box = box_layout(view, scale, fonts, max_height) if controls else None
+    if box is None and controls:
+        box = box_layout(view, scale, fonts, max_height)
+    else:
+        pass
+    width = box.width / scale if box is not None else WIDTH
     unit = scale * OVERSAMPLING
     tint = PHASE_COLORS[view.phase]
     question = (
@@ -422,13 +458,17 @@ def draw_base(
                 if controls
                 else "Full question and reply: use the browser text box / active mic."
             )
-    bar_top = card_height / scale + GAP
+    # Note (Jiaxin Deng): the middle of a high box is the same row again and again, so it is added after the costly scaling.
+    repeated = max(0, math.floor(card_height - 3 * DISMISS_SIZE * scale))
+    full_height = round((card_height / scale + GAP + BAR_HEIGHT) * scale)
+    drawn_height = (card_height - repeated) / scale
+    bar_top = drawn_height + GAP
     pill_top = bar_top + (BAR_HEIGHT - PILL_HEIGHT) / 2
     large = Image.new(
         "RGBA",
         (
-            round(WIDTH * scale) * OVERSAMPLING,
-            round((bar_top + BAR_HEIGHT) * scale) * OVERSAMPLING,
+            round(width * scale) * OVERSAMPLING,
+            (full_height - repeated) * OVERSAMPLING,
         ),
         CLEAR,
     )
@@ -454,41 +494,50 @@ def draw_base(
         )
 
     if question or view.voice or box is not None:
-        rounded(0, 0, WIDTH, card_height / scale, 16, glass, blend(VOICE_COLOR, 0.72))
+        rounded(0, 0, width, drawn_height, 16, glass, blend(VOICE_COLOR, 0.72))
         if box is not None:
             if can_dismiss(view):
-                cross(pen, WIDTH - DISMISS_SIZE / 2, DISMISS_SIZE / 2, unit)
+                cross(pen, width - DISMISS_SIZE / 2, DISMISS_SIZE / 2, unit)
             else:
                 pass
         elif not question:
             pen.ellipse((14 * unit, 15 * unit, 20 * unit, 21 * unit), fill=VOICE_COLOR)
     rounded(
-        0,
+        capsule_left,
         bar_top,
-        WIDTH,
+        capsule_left + WIDTH,
         bar_top + BAR_HEIGHT,
         BAR_HEIGHT / 2,
         glass,
         blend(tint, 0.72),
     )
     rounded(
-        7,
+        capsule_left + 7,
         pill_top,
-        7 + PILL_WIDTH,
+        capsule_left + 7 + PILL_WIDTH,
         pill_top + PILL_HEIGHT,
         PILL_HEIGHT / 2,
         blend(tint, 0.15),
         blend(tint, 0.72),
     )
     if controls:
-        draw_controls(pen, view, bar_top, unit)
+        draw_controls(pen, view, capsule_left, bar_top, unit)
         status_right = BUTTON_LEFT - 8
     else:
         status_right = WIDTH - 18
     base = scaled_down(large)
+    if repeated:
+        cut = round(1.5 * DISMISS_SIZE * scale)
+        rows = base.crop((0, cut, base.width, cut + 1))
+        short, base = base, Image.new("RGBA", (base.width, full_height))
+        base.paste(short, (0, 0))
+        base.paste(rows.resize((base.width, repeated), Image.NEAREST), (0, cut))
+        base.paste(short.crop((0, cut, base.width, short.height)), (0, cut + repeated))
+    else:
+        pass
     # Text is drawn at its final size: scaled down, it would blur.
     pen = ImageDraw.Draw(base)
-    middle = (bar_top + BAR_HEIGHT / 2) * scale
+    middle = (bar_top + BAR_HEIGHT / 2) * scale + repeated
     if box is not None:
         draw_box(pen, view, box, first_line, scale, fonts)
     elif question:
@@ -523,7 +572,7 @@ def draw_base(
             anchor="lm",
         )
     pen.text(
-        ((CIRCLE + 17) * scale, middle),
+        ((capsule_left + CIRCLE + 17) * scale, middle),
         view.phase.value,
         font=fonts.label,
         fill=tint,
@@ -534,7 +583,7 @@ def draw_base(
         capsule_lines(view, controls_status(view)) if controls else (view.status, "")
     )
     pen.text(
-        (STATUS_LEFT * scale, middle - (9 * scale if step else 0)),
+        ((capsule_left + STATUS_LEFT) * scale, middle - (9 * scale if step else 0)),
         fit(drawable(title), fonts.body, status_width),
         font=fonts.body,
         fill=TEXT,
@@ -542,7 +591,7 @@ def draw_base(
     )
     if step:
         pen.text(
-            (STATUS_LEFT * scale, middle + 10 * scale),
+            ((capsule_left + STATUS_LEFT) * scale, middle + 10 * scale),
             fit(drawable(step), fonts.small, status_width),
             font=fonts.small,
             fill=STEP,
@@ -554,7 +603,11 @@ def draw_base(
 
 
 def draw_wave(
-    base: Image.Image, phase: Phase, seconds: float, scale: float
+    base: Image.Image,
+    phase: Phase,
+    seconds: float,
+    scale: float,
+    capsule_left: float = 0,
 ) -> Image.Image:
     """The base with the circle and its four bars as they stand at this moment."""
     unit = scale * OVERSAMPLING
@@ -584,7 +637,7 @@ def draw_wave(
     frame.alpha_composite(
         scaled_down(large),
         (
-            round(CIRCLE_LEFT * scale),
+            round((capsule_left + CIRCLE_LEFT) * scale),
             round(CIRCLE_TOP * scale)
             + base.height
             - round((BAR_TOP + BAR_HEIGHT) * scale),

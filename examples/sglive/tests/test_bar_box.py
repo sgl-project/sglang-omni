@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from gateway.bar.image import (
@@ -17,11 +18,14 @@ from gateway.bar.image import (
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
+    BOX_MIN_HEIGHT,
     GAP,
     WIDTH,
     Bar,
     BarView,
+    BoxDrag,
     box_content,
+    box_edges,
     capsule_lines,
 )
 from PIL import ImageDraw, ImageFont
@@ -285,3 +289,252 @@ def test_no_line_starts_with_punctuation() -> None:
         assert "".join(lines) == text
         assert not [line for line in lines if line[0] in "，。）”！"], width
         assert all(FONTS.body.getlength(line) <= width for line in lines)
+
+
+@pytest.mark.parametrize(
+    "point, far, edges",
+    [
+        ((2, 100), -1, (-1, 0)),
+        ((338, 100), -1, (1, 0)),
+        ((170, 2), -1, (0, -1)),
+        ((330, 9), -1, (1, -1)),
+        ((170, 238), 1, (0, 1)),
+        ((9, 230), 1, (-1, 1)),
+        # The edge at the capsule stays there, and the text is no edge.
+        ((170, 238), -1, None),
+        ((170, 2), 1, None),
+        ((170, 100), 1, None),
+    ],
+)
+def test_the_sides_and_the_edge_away_from_the_capsule_can_be_dragged(
+    point: tuple[float, float], far: int, edges: tuple[int, int] | None
+) -> None:
+    assert box_edges(point, (340, 240), far) == edges
+
+
+@pytest.mark.parametrize(
+    "size, frame, edges, moved, expected",
+    [
+        ((340, 240), (550, 64, 340, 240), (0, 1), (90, 50), (340, 290)),
+        # Both sides move, and the one in the hand stays under the pointer.
+        ((340, 240), (550, 64, 340, 240), (1, 0), (50, 90), (440, 240)),
+        ((340, 240), (550, 64, 340, 240), (-1, 1), (-50, 50), (440, 290)),
+        ((440, 300), (500, 64, 440, 300), (1, 1), (-900, -900), (340, BOX_MIN_HEIGHT)),
+        ((340, 240), (550, 64, 340, 240), (1, 1), (9000, 9000), (1440, 836)),
+        # A side at the edge of the screen has no way to go, so only the other one moves.
+        ((340, 240), (1100, 64, 340, 240), (-1, 0), (-50, 0), (390, 240)),
+        ((340, 240), (550, 64, 340, 240), (1, 0), (0, 0), (340, 240)),
+        # Pulling at a short text for its width must not make the next long reply lower.
+        ((340, 240), (550, 64, 340, 90), (1, 1), (50, 5), (440, 240)),
+        ((340, 240), (550, 64, 340, 90), (0, 1), (0, 200), (340, 290)),
+    ],
+)
+def test_a_dragged_edge_of_the_box_follows_the_pointer_on_the_screen(
+    size: tuple[float, float],
+    frame: tuple[float, float, float, float],
+    edges: tuple[int, int],
+    moved: tuple[float, float],
+    expected: tuple[float, float],
+) -> None:
+    drag = BoxDrag(
+        size=size,
+        frame=frame,
+        edges=edges,
+        pointer=(700, 200),
+        center=720 if frame[0] < 1000 else 1300,
+        screen=(0, 0, 1440, 900),
+        minimum_width=340,
+    )
+    assert drag.size_at((700 + moved[0], 200 + moved[1])) == expected
+
+
+def test_a_box_at_the_edge_of_the_screen_shrinks_without_a_jump() -> None:
+    drag = BoxDrag(
+        size=(900, 240),
+        frame=(540, 64, 900, 240),
+        edges=(1, 0),
+        pointer=(1438, 200),
+        center=1300,
+        screen=(0, 0, 1440, 900),
+        minimum_width=340,
+    )
+    assert drag.size_at((1428, 200)) == (890, 240)
+
+
+def test_a_wide_box_leaves_the_capsule_as_it_is() -> None:
+    view = long_reply()
+    size = (WIDTH + 200, BOX_HEIGHT + 100)
+    layout = box_layout(view, 1.0, FONTS, box_size=size)
+    normal = box_layout(view, 1.0, FONTS)
+    assert len(layout.lines) < len(normal.lines)
+    assert layout.visible_lines > normal.visible_lines
+    wide = draw_base(view, 1.0, FONTS, controls=True, box=layout, capsule_left=120)
+    assert wide.size == (WIDTH + 200, BOX_HEIGHT + 100 + GAP + BAR_HEIGHT)
+    capsule = wide.crop((120, wide.height - BAR_HEIGHT, 120 + WIDTH, wide.height))
+    alone = draw_base(view, 1.0, FONTS, controls=True)
+    assert capsule.tobytes() == (
+        alone.crop((0, alone.height - BAR_HEIGHT, WIDTH, alone.height)).tobytes()
+    )
+    # Clicks beside the capsule reach the window under it.
+    assert wide.getpixel((60, wide.height - 20))[3] == 0
+    assert wide.getpixel((wide.width - 20, wide.height - 20))[3] == 0
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5])
+def test_a_long_line_is_wrapped_where_its_measured_width_ends(scale: float) -> None:
+    font = FONTS.body.font_variant(size=13.5 * scale)
+    text = "看看 word 这里，WAVE To. iiii——" * 40
+    for width in (90, 333.3, 800):
+        for line, following in zip(
+            lines := wrapped_lines(text, font, width), lines[1:]
+        ):
+            assert font.getlength(line) <= width
+            word = following.split(" ")[0]
+            assert font.getlength(line + word[:20] + "      ") > width
+
+
+def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+
+    def size() -> tuple[int, int]:
+        shown = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj
+        return shown.cx, shown.cy
+
+    def pointer(name: str, x: float, y: float) -> None:
+        left, top = windows.places[-1]
+        windows.handlers[name](
+            SimpleNamespace(x=x - left, y=y - top, x_root=x, y_root=y)
+        )
+
+    def pull(start: tuple[float, float], *steps: tuple[float, float]) -> None:
+        pointer("<ButtonPress-1>", *start)
+        for step in steps:
+            pointer("<B1-Motion>", *step)
+        pointer("<ButtonRelease-1>", *steps[-1])
+
+    def script() -> None:
+        around = GAP + BAR_HEIGHT
+        view = long_reply()
+        windows.show(view)
+        windows.sent()
+        left, top = windows.places[-1]
+        bottom = top + size()[1]
+        middle = top + 100
+        pointer("<Motion>", left + 2, middle)
+        assert windows.root.configure.call_args.kwargs == {"cursor": "size_we"}
+        pointer("<Motion>", left + 300, middle)
+        assert windows.root.configure.call_args.kwargs == {"cursor": ""}
+        pull((left + 2, middle), (left - 40, middle), (left - 98, middle))
+        assert size() == (WIDTH + 200, BOX_HEIGHT + around)
+        # The box grew to both sides of a capsule that did not move.
+        assert windows.places[-1] == (left - 100, top)
+        # The corner over the cross resizes too, and closes nothing.
+        right = left + WIDTH + 100
+        pull((right - 5, top + 5), (right - 5, top - 95))
+        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
+        assert windows.places[-1] == (left - 100, top - 100)
+        assert not windows.field.close.called and windows.sent() == []
+        before = windows.buffers[-1].raw
+        windows.mouse_wheel(-120)
+        assert windows.buffers[-1].raw != before
+        # A short text has no empty space under it, and a later reply gets the chosen size.
+        windows.show(replace(view, assistant_text="好了。", assistant_revision=50))
+        assert size()[0] == WIDTH + 200 and size()[1] < 120 + around
+        windows.show(replace(view, assistant_text="", rows=()))
+        assert size() == (WIDTH, HEIGHT) and windows.places[-1][0] == left
+        windows.show(replace(view, assistant_revision=51))
+        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
+        # The capsule is still clicked where it is drawn.
+        windows.mouse("<ButtonPress-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
+        windows.mouse("<ButtonRelease-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
+        assert windows.sent()[-1]["command"] == "toggle_mic"
+        windows.mouse("<ButtonPress-1>", WIDTH + 200 - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH + 200 - 16, 16)
+        assert size() == (WIDTH, HEIGHT)
+        assert windows.places[-1][1] + HEIGHT == bottom
+
+    windows.run(script)
+
+
+def test_a_wide_windows_box_stays_on_the_screen_beside_its_capsule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The capsule goes to the edge of the screen, and the box over it only as far as it fits."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    drawn: list[float] = []
+    original = windows.module.draw_base
+
+    def draw(*args, **kwargs):
+        drawn.append(kwargs["capsule_left"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(windows.module, "draw_base", draw)
+
+    def script() -> None:
+        windows.show(long_reply())
+        windows.mouse("<ButtonPress-1>", 2, 100)
+        windows.mouse("<B1-Motion>", -98, 100)
+        windows.mouse("<ButtonRelease-1>", 0, 100)
+        assert drawn[-1] == 100
+        left, _ = windows.places[-1]
+        windows.mouse("<ButtonPress-1>", 300, 280)
+        windows.mouse("<B1-Motion>", 5300, 280)
+        windows.mouse("<ButtonRelease-1>", 300, 280)
+        assert windows.places[-1][0] == 1280 - WIDTH - 200 and drawn[-1] == 200
+        windows.mouse("<ButtonPress-1>", 300, 280)
+        windows.mouse("<B1-Motion>", 0, 280)
+        assert left < windows.places[-1][0] + drawn[-1] < 1280 - WIDTH
+
+    windows.run(script)
+
+
+def test_the_reader_keeps_the_place_while_the_windows_box_is_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    text = "".join(f"第{number}句话在这里说完了。" for number in range(300))
+    first: list[str] = []
+    original = windows.module.draw_base
+
+    def draw(view, scale, fonts, **kwargs):
+        first.append(kwargs["box"].lines[kwargs["first_line"]])
+        return original(view, scale, fonts, **kwargs)
+
+    monkeypatch.setattr(windows.module, "draw_base", draw)
+
+    def script() -> None:
+        windows.show(follow(TASK, {"type": "done", "answer": text})[1])
+        windows.mouse_wheel(-1200)
+        start = text.index(first[-1])
+        windows.mouse("<ButtonPress-1>", 2, 100)
+        for _ in range(6):
+            windows.mouse("<B1-Motion>", -20, 100)
+            assert text.index(first[-1]) <= start < text.index(first[-1]) + 120
+        # Pointer input that belongs to the agent ends the drag.
+        size = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cx
+        windows.show(
+            replace(
+                follow(TASK, {"type": "done", "answer": text})[1], interactive=False
+            )
+        )
+        windows.mouse("<B1-Motion>", -50, 100)
+        shown = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cx
+        assert shown == size
+
+    windows.run(script)
+
+
+def test_the_windows_bar_is_hidden_before_it_is_layered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other way round, Windows refused every picture of the bar with error 87."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    windows.run(lambda: None)
+    calls = [name for name, *_ in windows.user.method_calls]
+    assert calls.index("ShowWindow") < calls.index("SetWindowLongW")

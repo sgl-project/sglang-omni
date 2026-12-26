@@ -26,13 +26,16 @@ from gateway.bar.image import (
 )
 from gateway.bar.state import (
     BAR_HEIGHT,
+    BOX_HEIGHT,
     CARD_HEIGHT,
     GAP,
     GLASS,
     TEXT,
     WIDTH,
     BarView,
+    BoxDrag,
     Phase,
+    box_edges,
     button_command,
     start_reading,
 )
@@ -60,6 +63,13 @@ ULW_ALPHA = 2
 AC_SRC_ALPHA = 1
 LABEL_FONTS = ("consolab.ttf", "consola.ttf", "lucon.ttf")
 BODY_FONTS = ("msyh.ttc", "segoeui.ttf", "arial.ttf")
+EDGE_CURSORS = {
+    (-1, 0): "size_we",
+    (1, 0): "size_we",
+    (0, -1): "size_ns",
+    (-1, -1): "size_nw_se",
+    (1, -1): "size_ne_sw",
+}
 
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -174,6 +184,17 @@ def is_hidden_from_capture(window: int) -> bool:
     return affinity.value == WDA_EXCLUDEFROMCAPTURE
 
 
+def line_with(layout: BoxLayout, character: int) -> int:
+    """The line that this character is in, by counting the characters of the lines before it."""
+    for index, line in enumerate(layout.lines):
+        character -= len(line)
+        if character < 0:
+            return index
+        else:
+            pass
+    return layout.last_first_line
+
+
 class TextField:
     """A text field over the status line, in a window of its own, as a picture cannot hold one. It has the keyboard only while it is open."""
 
@@ -263,9 +284,10 @@ def main() -> None:
         ctypes.byref(wintypes.UINT()),
     )
     scale = dots.value / 96
-    width = round(WIDTH * scale)
+    width = capsule_width = round(WIDTH * scale)
     height = round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
-    left = work_area.left + (work_area.right - work_area.left - width) // 2
+    middle = work_area.left + (work_area.right - work_area.left - width) // 2
+    left = capsule_left = middle
     top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
@@ -278,6 +300,11 @@ def main() -> None:
     root.geometry(f"{width}x{height}+{left}+{top}")
     root.update_idletasks()
     window = user32.GetAncestor(root.winfo_id(), GA_ROOT)
+    if has_controls:
+        # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
+        user32.ShowWindow(window, SW_HIDE)
+    else:
+        pass
     user32.SetWindowLongW(
         window, GWL_EXSTYLE, user32.GetWindowLongW(window, GWL_EXSTYLE) | BAR_STYLE
     )
@@ -299,11 +326,14 @@ def main() -> None:
     opacity = BLENDFUNCTION(0, 0, 255, AC_SRC_ALPHA)
 
     def place() -> None:
-        """Puts the bar where the user left it, inside the work area."""
-        nonlocal left, top
-        middle = work_area.left + (work_area.right - work_area.left - width) // 2
+        """Puts the bar where the user left it, inside the work area. A wider box has its middle over the capsule as far as it fits."""
+        nonlocal left, top, capsule_left
         lowest = work_area.bottom - height - round(MARGIN * scale)
-        left = max(work_area.left, min(middle + moved_x, work_area.right - width))
+        capsule_left = max(
+            work_area.left, min(middle + moved_x, work_area.right - capsule_width)
+        )
+        over_capsule = capsule_left - (width - capsule_width) // 2
+        left = max(work_area.left, min(over_capsule, work_area.right - width))
         top = max(work_area.top, min(lowest + moved_y, work_area.bottom - height))
         root.geometry(f"{width}x{height}+{left}+{top}")
 
@@ -360,27 +390,43 @@ def main() -> None:
     max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
+    # Note (Jiaxin Deng): a reader keeps the text they were at while a resize changes its lines.
+    box_size: tuple[float, float] = (WIDTH, BOX_HEIGHT)
+    resizing: BoxDrag | None = None
+    kept_character: int | None = None
+    drawn_capsule = 0.0
 
     def redraw() -> None:
         """Draws the view again. A new reply starts at its first line, and new lines are followed only from the end."""
-        nonlocal base, layout, first_line, shown_revision
+        nonlocal base, layout, first_line, shown_revision, width
+        nonlocal kept_character, drawn_capsule
         view = current
         if view.assistant_revision == closed_revision and view.question_id is None:
             view = replace(view, rows=(), assistant_text="")
         else:
             pass
         was_at_end = layout is None or first_line >= layout.last_first_line
-        layout = box_layout(view, scale, fonts, max_height) if has_controls else None
+        layout = (
+            box_layout(view, scale, fonts, max_height, box_size)
+            if has_controls
+            else None
+        )
         if layout is None:
             first_line = 0
         elif view.assistant_revision != shown_revision:
             first_line = layout.reply_line
+            kept_character = None
+        elif resizing is not None and kept_character is not None:
+            first_line = line_with(layout, kept_character)
         elif was_at_end:
             first_line = layout.last_first_line
         else:
             pass
         shown_revision = view.assistant_revision
         first_line = min(first_line, layout.last_first_line) if layout else 0
+        width = layout.width if layout is not None else capsule_width
+        place()
+        drawn_capsule = (capsule_left - left) / scale
         base = draw_base(
             view,
             scale,
@@ -388,8 +434,13 @@ def main() -> None:
             max_height=max_height,
             controls=has_controls,
             first_line=first_line,
+            box=layout,
+            capsule_left=drawn_capsule,
         )
-        show(draw_wave(base, phase, time.monotonic(), scale))
+        show_wave()
+
+    def show_wave() -> None:
+        show(draw_wave(base, phase, time.monotonic(), scale, drawn_capsule))
 
     def scroll(event: tkinter.Event) -> None:
         nonlocal first_line
@@ -408,13 +459,54 @@ def main() -> None:
         else:
             pass
 
+    def edges_at(event: tkinter.Event) -> tuple[int, int] | None:
+        if layout is None or not current.interactive:
+            return None
+        else:
+            return box_edges(
+                (event.x, event.y), (layout.width, layout.height), -1, scale
+            )
+
+    def hover(event: tkinter.Event) -> None:
+        root.configure(cursor=EDGE_CURSORS.get(edges_at(event), ""))
+
     def press(event: tkinter.Event) -> None:
-        nonlocal pressed_at, drag_from
+        nonlocal pressed_at, drag_from, resizing, kept_character
         pressed_at, drag_from = (event.x_root, event.y_root), None
+        edges = edges_at(event)
+        if edges is not None:
+            kept_character = sum(map(len, layout.lines[:first_line]))
+            resizing = BoxDrag(
+                size=box_size,
+                frame=points(left, top, layout.width, layout.height),
+                edges=edges,
+                pointer=points(*pressed_at),
+                center=(capsule_left + capsule_width / 2) / scale,
+                screen=points(
+                    work_area.left,
+                    work_area.top,
+                    work_area.right - work_area.left,
+                    work_area.bottom - work_area.top,
+                ),
+                minimum_width=WIDTH,
+            )
+        else:
+            pass
+
+    def points(*pixels: float) -> tuple[float, ...]:
+        return tuple(value / scale for value in pixels)
 
     def drag(event: tkinter.Event) -> None:
-        nonlocal moved_x, moved_y, drag_from
+        nonlocal moved_x, moved_y, drag_from, box_size
         if pressed_at is None:
+            return
+        elif resizing is not None:
+            chosen = resizing.size_at(points(event.x_root, event.y_root))
+            if chosen != box_size:
+                box_size = chosen
+                redraw()
+            else:
+                pass
             return
         elif drag_from is None:
             distance = math.dist(pressed_at, (event.x_root, event.y_root))
@@ -426,25 +518,41 @@ def main() -> None:
                 field.close(submit=False)
         else:
             pass
-        start_left, start_top = left, top
+        start_left, start_top = capsule_left, top
         step_x, step_y = event.x_root - drag_from[0], event.y_root - drag_from[1]
         drag_from = event.x_root, event.y_root
         moved_x, moved_y = moved_x + step_x, moved_y + step_y
         place()
         # A step past the edge of the work area is dropped, so the way back starts at once.
-        moved_x += left - start_left - step_x
+        moved_x += capsule_left - start_left - step_x
         moved_y += top - start_top - step_y
-        if base is not None:
-            show(draw_wave(base, phase, time.monotonic(), scale))
-        else:
+        if base is None:
             pass
+        elif (capsule_left - left) / scale != drawn_capsule:
+            # Note (Jiaxin Deng): the box has reached the edge of the screen, and the capsule goes on under it.
+            redraw()
+        else:
+            show_wave()
 
     def release(event: tkinter.Event) -> None:
-        nonlocal pressed_at
-        was_pressed, pressed_at = pressed_at is not None and drag_from is None, None
+        nonlocal pressed_at, resizing
+        was_pressed = pressed_at is not None and drag_from is None and resizing is None
+        pressed_at = resizing = None
         if was_pressed and current is not None and current.interactive:
             view = current if layout is not None else None
-            click(control_at(event.x / scale, event.y / scale, height / scale, view))
+            x, y, picture_height, picture_width = points(
+                event.x, event.y, height, width
+            )
+            click(
+                control_at(
+                    x,
+                    y,
+                    picture_height,
+                    view,
+                    width=picture_width,
+                    capsule_left=drawn_capsule,
+                )
+            )
         else:
             pass
 
@@ -465,7 +573,7 @@ def main() -> None:
         elif control is Control.COMPOSE and not field.is_open:
             field_height = round(FIELD_HEIGHT * scale)
             field_top = top + height - round((BAR_HEIGHT + FIELD_HEIGHT) / 2 * scale)
-            field_left = left + round(STATUS_LEFT * scale)
+            field_left = capsule_left + round(STATUS_LEFT * scale)
             field_width = round((BUTTON_LEFT - 8 - STATUS_LEFT) * scale)
             field.open(
                 None if current.confirming else current.question_id,
@@ -478,10 +586,9 @@ def main() -> None:
         send_message({"type": "bar_process", "id": os.getpid()})
         root.bind("<ButtonPress-1>", press)
         root.bind("<B1-Motion>", drag)
+        root.bind("<Motion>", hover)
         root.bind("<ButtonRelease-1>", release)
         root.bind("<MouseWheel>", scroll)
-        # Nothing is connected yet.
-        user32.ShowWindow(window, SW_HIDE)
     else:
         pass
 
@@ -504,7 +611,7 @@ def main() -> None:
         root.bind(moment, lambda event: hand_back())
 
     def refresh() -> None:
-        nonlocal phase, current, is_shown
+        nonlocal phase, current, is_shown, pressed_at, resizing
         hand_back()
         latest = None
         ack_ids = []
@@ -537,6 +644,10 @@ def main() -> None:
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)
+                if resizing is not None:
+                    pressed_at = resizing = None
+                else:
+                    pass
             else:
                 pass
         else:
@@ -545,7 +656,7 @@ def main() -> None:
         if latest is not None:
             redraw()
         elif base is not None and phase is not Phase.IDLE:
-            show(draw_wave(base, phase, time.monotonic(), scale))
+            show_wave()
         else:
             pass
         root.after(POLL_MILLISECONDS, refresh)

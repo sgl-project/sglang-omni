@@ -55,6 +55,16 @@ class ConfirmationContent:
         self.content: tuple[str, float, float, str, str] | None = None
         self.height_points = 0.0
 
+    def first_shown_character(self) -> int:
+        manager = self.action_view.layoutManager()
+        top = self.scroll_view.contentView().bounds().origin.y
+        glyph = manager.glyphIndexForPoint_inTextContainer_(
+            (0, top + 1), self.action_view.textContainer()
+        )
+        units = 2 * manager.characterIndexForGlyphAtIndex_(glyph)
+        text = str(self.action_view.string()).encode("utf-16-le")
+        return len(text[:units].decode("utf-16-le", "ignore"))
+
     def layout(
         self,
         action: str,

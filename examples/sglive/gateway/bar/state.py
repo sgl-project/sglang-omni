@@ -25,8 +25,10 @@ READY = "Ready"
 VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
-# The box over the capsule scrolls instead of growing past this, and the screen shows through both.
+# The box over the capsule scrolls instead of growing past this height until the user drags its edge, and the screen shows through both.
 BOX_HEIGHT, GLASS_OPACITY = 240, 0.8
+BOX_MIN_HEIGHT = 120
+BOX_EDGE, BOX_CORNER = 6, 12
 PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
 WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
 WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
@@ -113,6 +115,74 @@ def box_content(view: BarView) -> BoxContent | None:
         reply_start=len(rows) if view.assistant_text else 0,
         needs=reply_hint(view) if view.question_id is not None else "",
     )
+
+
+def box_edges(
+    point: tuple[float, float], size: tuple[float, float], far: int, scale: float = 1
+) -> tuple[int, int] | None:
+    """The sides of the box at this point of it, each as -1 or 1 for the way it faces. far is the side away from the capsule, whose own side stays where it is."""
+    x, y = point
+    if not (0 <= x <= size[0] and 0 <= y <= size[1]):
+        return None
+    else:
+        pass
+    from_side = min(x, size[0] - x)
+    from_far = size[1] - y if far > 0 else y
+    is_corner = max(from_side, from_far) < BOX_CORNER * scale
+    across = is_corner or from_side < BOX_EDGE * scale
+    along = is_corner or from_far < BOX_EDGE * scale
+    if across or along:
+        side = 1 if x > size[0] / 2 else -1
+        return side if across else 0, far if along else 0
+    else:
+        return None
+
+
+@dataclass(kw_only=True, frozen=True)
+class BoxDrag:
+    """Edges of the box in the hand of the user, over a capsule with its middle at center. Frames start at their lowest x and y, whichever way y goes."""
+
+    # Note (Jiaxin Deng): the size chosen before, as the frame of a short text is lower than that.
+    size: tuple[float, float]
+    frame: tuple[float, float, float, float]
+    edges: tuple[int, int]
+    pointer: tuple[float, float]
+    center: float
+    screen: tuple[float, float, float, float]
+    minimum_width: float
+
+    def size_at(self, pointer: tuple[float, float]) -> tuple[float, float]:
+        if pointer == self.pointer:
+            return self.size
+        else:
+            width, height = self.size
+        left, start, shown_width, shown_height = self.frame
+        screen_left, screen_start, screen_width, screen_height = self.screen
+        side, far = self.edges
+        if side:
+            limits = screen_left, screen_left + screen_width
+            own, opposite = limits[::side][::-1]
+            edge = left + shown_width if side > 0 else left
+            step = pointer[0] - self.pointer[0]
+            if abs(edge - own) < 1:
+                # Note (Jiaxin Deng): already at the edge of the screen, so only the other side can move.
+                width = shown_width + side * step
+            else:
+                edge = max(limits[0], min(edge + step, limits[1]))
+                width = min(2 * side * (edge - self.center), side * (edge - opposite))
+            width = max(self.minimum_width, min(width, screen_width))
+        else:
+            pass
+        if far:
+            edge = start + shown_height if far > 0 else start
+            moved = edge + pointer[1] - self.pointer[1]
+            moved = max(screen_start, min(moved, screen_start + screen_height))
+            wanted = max(BOX_MIN_HEIGHT, shown_height + far * (moved - edge))
+            # Note (Jiaxin Deng): a short text leaves the box lower than the user allows, which is no wish for less.
+            height = wanted if wanted < shown_height else max(height, wanted)
+        else:
+            pass
+        return width, height
 
 
 def reply_hint(view: BarView) -> str:
