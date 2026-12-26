@@ -862,6 +862,7 @@ def test_rejected_bar_submissions_release_composing_and_executor_gate(
         monitor = SimpleNamespace(composing=False)
         gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])
         gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.track_progress = True
         gateway.task_progress = TaskProgress(desktop=True)
         gateway.start_text = Mock()
         gateway.answer_question = AsyncMock()

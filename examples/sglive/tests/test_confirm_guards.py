@@ -20,7 +20,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
@@ -516,6 +516,29 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
 
     run_on_page(
         f"<div {around}>New message<form><input name=text><input type=submit value={label}></form></div>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
+def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
+    """A reload discarded a draft even though its editor asked before unloading."""
+
+    async def check(page: Page) -> None:
+        editor = page.frame_locator("iframe").locator("textarea")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": "F5"}, None)
+        await editor.fill("draft")
+        assert not await runner.allowed({"action": "key", "key": "F5"}, None)
+
+    run_on_page(
+        frame(
+            "<textarea></textarea><script>onbeforeunload = event => {"
+            "if (document.querySelector('textarea').value) event.preventDefault()"
+            "}</script>",
+            sandbox,
+        ),
         check,
     )
 
@@ -1147,3 +1170,27 @@ def test_windows_desktop_modified_space_on_focused_risky_control_asks_first(
         assert confirm.await_count == 2
 
     asyncio.run(run_windows())
+
+
+def test_no_question_opens_while_the_user_speaks() -> None:
+    """A stop said while the risk was judged became the answer to a question that the user had not seen."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+
+        async def addresses(action: dict) -> list[str]:
+            runner.may_act.clear()
+            return []
+
+        runner.addresses = addresses
+        await page.focus("#send")
+        asking = asyncio.create_task(runner.allowed({"action": "enter"}, None))
+        await asyncio.sleep(0.3)
+        assert not asking.done() and confirm.await_count == 0
+        runner.stopped.set()
+        runner.may_act.set()
+        assert not await asking and confirm.await_count == 0
+
+    run_on_page(MAIL, check)

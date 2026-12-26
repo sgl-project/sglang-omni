@@ -154,19 +154,22 @@ def show_success(runs: Runs) -> None:
     table(["family", *runs], by_family + shares(lambda row: ["**all**"]))
     table(["tag", *runs], shares(lambda row: row["tags"]))
 
-    repeats = [
-        [n for row in rows if (n := row.get("identical_resubmits")) is not None]
-        for rows in sides
-    ]
-    if any(repeats):
-        totals = [str(sum(side)) if side else "-" for side in repeats]
-        table(
-            ["office forms", *runs],
-            [
-                ["identical resubmits", *totals],
-                ["runs checked", *(str(len(side)) for side in repeats)],
-            ],
-        )
+    for group, field, label in (
+        ("office forms", "identical_resubmits", "identical resubmits"),
+        ("chat", "identical_chat_sends", "identical chat sends"),
+    ):
+        repeats = [
+            [n for row in rows if (n := row.get(field)) is not None] for rows in sides
+        ]
+        if any(repeats):
+            totals = [str(sum(side)) if side else "-" for side in repeats]
+            table(
+                [group, *runs],
+                [
+                    [label, *totals],
+                    ["runs checked", *(str(len(side)) for side in repeats)],
+                ],
+            )
 
     def count(test) -> list[str]:
         return [str(sum(bool(test(row)) for row in rows)) for rows in sides]
