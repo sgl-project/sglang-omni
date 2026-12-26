@@ -26,8 +26,28 @@ func TestReportedUsage(t *testing.T) {
 		s.handle(nil, incoming{Method: "session.event", Params: json.RawMessage(`{"sessionId":"child","event":{"type":"assistant/message","data":{"message":{"id":"1","content":""},"usage":{"totalTokens":4}}}}`)})
 	}
 	now := s.Snapshot()
+	if len(now.Agents) != 1 || now.Agents[0] != "child" {
+		t.Fatalf("unexpected subagents: %v", now.Agents)
+	}
 	if now.Tokens != 149 || now.TurnTokens != 49 || now.TurnAgentTokens != 14 || len(now.Said) != 4 {
 		t.Fatalf("%+v", now)
+	}
+}
+
+func TestRetryEventKeepsHistoryInPlace(t *testing.T) {
+	s := New(Config{ID: "main"})
+	s.snap.State = Working
+	s.snap.Steps = make([]Step, 100)
+	s.snap.Said = make([]Said, 100)
+	e := event{SessionID: "child"}
+	e.Event.Type = "llm/retry"
+	s.take(e) // Register the child before measuring subsequent events.
+	if allocs := testing.AllocsPerRun(100, func() { s.take(e) }); allocs != 0 {
+		t.Fatalf("retry allocated %v times per event", allocs)
+	}
+	now := s.Snapshot()
+	if !now.Retrying || len(now.Agents) != 1 || len(now.Steps) != 100 || len(now.Said) != 100 {
+		t.Fatal("retry changed the session history or lost the retry flag")
 	}
 }
 
