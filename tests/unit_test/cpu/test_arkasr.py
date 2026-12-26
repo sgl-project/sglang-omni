@@ -42,6 +42,7 @@ def make_builder() -> ArkasrEngineBuilder:
 def test_cpu_engine_caps_the_kv_pool_at_a_full_context_per_running_request(
     monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
+    """A CPU engine sized its KV pool from free host RAM, over 400 GiB on a 1 TB host, for 64 requests of 1,764 tokens; accelerators keep their overrides untouched."""
     for name in ("cpu", "cuda", "xpu"):
         monkeypatch.setattr(
             engine_builder.current_platform,
@@ -77,6 +78,7 @@ def test_cpu_kv_pool_cap_yields_to_operator_budgets(
     kv_cache_bytes: int | None,
     expected_max_total_tokens: int | None,
 ) -> None:
+    """A CPU engine sized its KV pool from free host RAM, over 400 GiB on a 1 TB host, whatever request cap or context length was set; an operator's token or byte budget still replaces the cap."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: True)
     builder = make_builder()
 

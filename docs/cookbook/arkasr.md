@@ -74,7 +74,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the `intel_amx` attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GB and 456 GB in two launches on a 1 TB host. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the `intel_amx` attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GiB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GiB and 456 GiB in two launches on a 1 TB host. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
 
 This has been validated on two Intel Xeon 6980P (256 physical cores, 512 logical CPUs, AMX BF16/INT8/tile, 1 TB RAM) with Ubuntu 25.04, kernel 6.17, PyTorch 2.14.0+cpu and SGLang 1.0.0, running the model in BF16. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged.
 
