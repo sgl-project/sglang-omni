@@ -39,6 +39,7 @@ from sglang_omni.models.minicpm_o.stages import create_encoder_executor
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.stage_cache import StageOutputCache
+from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.fixtures.pipeline_fakes import make_stage_payload
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -163,6 +164,7 @@ def tiny_audio_encoder(pool_step: int = 2) -> MiniCPMOAudioEncoder:
     encoder.audio_avg_pooler = torch.nn.AvgPool1d(pool_step, stride=pool_step)
     encoder.chunk_num_frame = 50
     encoder.chunk_mask_cache = None
+    encoder.graph_runner = None
     return encoder
 
 
@@ -439,3 +441,102 @@ def test_audio_batch_budget_accounts_for_padding() -> None:
     batch = scheduler.collect_batch(messages[0])
 
     assert [message.request_id for message in batch] == ["long", "short"]
+
+
+def test_encoder_without_device_graphs_stays_eager() -> None:
+    encoder = tiny_audio_encoder()
+    torch.manual_seed(1)
+    mel = torch.randn(2, 80, 700)
+    lens = torch.tensor([700, 333])
+    with torch.no_grad():
+        eager = encoder(audio_features=mel, audio_feature_lens=lens)
+    encoder.enable_cuda_graphs(max_batch_size=4, max_batch_mel_frames=None)
+    assert encoder.graph_runner.captured_buckets == ()
+    with torch.no_grad():
+        result = encoder(audio_features=mel, audio_feature_lens=lens)
+    torch.testing.assert_close(
+        result["audio_embeds"], eager["audio_embeds"], rtol=0, atol=0
+    )
+
+
+def graph_audio_encoder(
+    device: torch.device, max_batch_size: int
+) -> tuple[MiniCPMOAudioEncoder, MiniCPMOAudioEncoder]:
+    """A graph-enabled tiny encoder and an eager copy with the same weights."""
+    encoder = tiny_audio_encoder().to(device)
+    encoder.device = device
+    eager = tiny_audio_encoder().to(device)
+    eager.device = device
+    encoder.enable_cuda_graphs(
+        max_batch_size=max_batch_size, max_batch_mel_frames=max_batch_size * 1500
+    )
+    return encoder, eager
+
+
+@pytest.mark.accelerator
+def test_graph_replay_matches_eager_on_padded_mixed_lengths() -> None:
+    device = require_device_streams()
+    encoder, eager = graph_audio_encoder(device, max_batch_size=4)
+    torch.manual_seed(3)
+    lens = torch.tensor([1234, 1000, 99])
+    mel = torch.randn(3, 80, 1234, device=device)
+    mel[2, :, 99:] = torch.nan
+    counts = torch.tensor([1234, 1001, 100])
+    assert (
+        encoder.graph_runner.run(mel, lens.to(device), counts) is not None
+    ), "no graph replayed for 3 rows of 1234 frames"
+
+    with torch.no_grad():
+        graph_out = encoder(
+            audio_features=mel,
+            audio_feature_lens=lens,
+            original_mel_frame_counts=counts,
+        )
+        reference = eager(
+            audio_features=mel,
+            audio_feature_lens=lens,
+            original_mel_frame_counts=counts,
+        )
+    assert graph_out["audio_embeds"].shape == reference["audio_embeds"].shape
+    torch.testing.assert_close(
+        graph_out["audio_embeds"], reference["audio_embeds"], rtol=1e-4, atol=1e-4
+    )
+
+
+@pytest.mark.accelerator
+def test_graph_replay_matches_eager_without_frame_counts() -> None:
+    device = require_device_streams()
+    encoder, eager = graph_audio_encoder(device, max_batch_size=4)
+    torch.manual_seed(5)
+    # note (Jiaxuan Huang): 1235 frames make conv2's last kept window read one frame past the audio, so a wrong inferred frame count changes the output.
+    lens = torch.tensor([1235])
+    mel = torch.randn(1, 80, 1235, device=device)
+    assert (
+        encoder.graph_runner.run(mel, lens.to(device), None) is not None
+    ), "no graph replayed for 1 row of 1235 frames"
+
+    with torch.no_grad():
+        graph_out = encoder(audio_features=mel, audio_feature_lens=lens)
+        reference = eager(audio_features=mel, audio_feature_lens=lens)
+    assert graph_out["audio_embeds"].shape == reference["audio_embeds"].shape
+    torch.testing.assert_close(
+        graph_out["audio_embeds"], reference["audio_embeds"], rtol=1e-4, atol=1e-4
+    )
+
+
+@pytest.mark.accelerator
+def test_batches_outside_the_frame_budget_or_row_buckets_stay_eager() -> None:
+    device = require_device_streams()
+    encoder, eager = graph_audio_encoder(device, max_batch_size=2)
+    torch.manual_seed(4)
+    over_budget = torch.randn(2, 80, 3000, device=device)
+    too_many_rows = torch.randn(3, 80, 400, device=device)
+    for mel in (over_budget, too_many_rows):
+        lens = torch.full((mel.shape[0],), mel.shape[-1])
+        assert encoder.graph_runner.run(mel, lens.to(device), None) is None
+        with torch.no_grad():
+            result = encoder(audio_features=mel, audio_feature_lens=lens)
+            reference = eager(audio_features=mel, audio_feature_lens=lens)
+        torch.testing.assert_close(
+            result["audio_embeds"], reference["audio_embeds"], rtol=0, atol=0
+        )
