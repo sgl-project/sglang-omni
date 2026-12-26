@@ -78,6 +78,20 @@ sgl-omni serve \
 
 The stage's `gpu` value selects a logical device among the visible NPUs; for example, add `--asr.gpu 1` to select the second visible NPU.
 
+### Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects `intel_amx` attention and falls back to `torch_native` when AMX is unavailable, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded. To force `torch_native`, add `--asr.engine.attention_backend torch_native`.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --port 8000
+```
+
+On builds without the [CPU binding fix](https://github.com/sgl-project/sglang-omni/pull/4733), the audio encoder can time out if it is pinned to one core. If that happens, use `taskset -apc <allowed-cpu-list> <asr-worker-pid>` to widen the running ASR worker’s affinity before retrying. Choose multiple CPUs within your host or container’s allocation. The validation below used a widened CPU affinity mask.
+
+By default the KV pool is capped at `max_running_requests` requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 = 18,432 tokens or about 2 GiB, rather than sized from host RAM. SGLang allocates less on a host without that much free memory, which leaves fewer full-context slots. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with `intel_amx` and with `torch_native` forced; a CPU without AMX and Japanese are not yet validated.
+
 ## Transcribe Audio
 
 ```bash
@@ -171,9 +185,9 @@ SeedTTS clips average 4.7 s. SeedTTS EN at concurrency 1 goes from 32.4 to 43.2 
 
 ## Benchmarking
 
-SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano lives in
-`benchmarks/eval/benchmark_asr_seedtts.py`. Pass the Fun-ASR-Nano model
-path with `--model-path`.
+SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano runs through
+`python -m benchmarks run asr/seedtts-en` (or `asr/seedtts-zh`). Pass the
+Fun-ASR-Nano model name with `--model`.
 
 ```bash
 # Download the test set once:
@@ -183,19 +197,19 @@ python -m benchmarks.dataset.prepare --dataset seedtts
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 
 # Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --concurrencies 1,2,4,8,16,32,64 --repeats 3
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --concurrency 1,2,4,8,16,32,64 --repeats 3
 
 # Quick smoke on a 20-sample subset:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1
 
 # Measure text TTFT and inter-chunk latency through the SSE endpoint:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
 ## Benchmark Results

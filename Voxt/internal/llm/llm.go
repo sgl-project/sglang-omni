@@ -99,6 +99,8 @@ type Request struct {
 	// selection and the instruction), for Generation.ThinkOffUnder; 0:
 	// unknown.
 	InputChars int
+	// warmUp: the request only reads the prompt (Prefill): one output token.
+	warmUp bool
 
 	// Skill tags the call for usage accounting.
 	Skill Skill
@@ -141,6 +143,7 @@ type Response struct {
 	FinishReason string
 	Model        string // as reported by the backend (may differ from the request)
 	Provider     string // backend id
+	Effort       string // reasoning_effort as sent (after the preset's cap and any retry without it), "off" where the preset turns thinking off another way, empty if neither
 	Usage        Usage
 	Latency      time.Duration // of the successful attempt
 	Attempts     int           // 1 + retries (Client)

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Mail (demo)</title>
+<style>
+body { margin: 0; font: 15px system-ui, sans-serif; display: flex; height: 100vh; color: #222; }
+nav { width: 210px; background: #f3f5f8; padding: 18px; box-sizing: border-box; }
+nav b { font-size: 20px; } nav div { padding: 9px 6px; color: #555; }
+main { flex: 1; padding: 22px 30px; }
+label { display: block; margin: 14px 0 4px; color: #666; font-size: 13px; }
+input, textarea { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; border: 1px solid #c8ccd2; border-radius: 6px; }
+textarea { height: 300px; resize: none; }
+button { margin-top: 16px; padding: 10px 26px; font: inherit; background: #1a73e8; color: #fff; border: 0; border-radius: 6px; }
+#result { margin-top: 14px; color: #188038; font-weight: 600; white-space: pre-wrap; }
+small { color: #999; }
+</style></head><body>
+<nav><b>Mail</b> <small>demo, nothing is sent</small><div>Inbox</div><div>Drafts</div><div>Sent</div></nav>
+<main>
+<h2>New message</h2>
+<label for="to">To</label><input id="to" placeholder="Recipient">
+<label for="subject">Subject</label><input id="subject" placeholder="Subject">
+<label for="body">Message</label><textarea id="body" placeholder="Write your message"></textarea>
+<button id="send" type="button">Send</button>
+<div id="result"></div>
+</main>
+<script>
+document.getElementById("send").onclick = () => {
+  document.getElementById("result").textContent = "SENT " + JSON.stringify({ to: to.value, subject: subject.value, body: body.value });
+};
+</script></body></html>

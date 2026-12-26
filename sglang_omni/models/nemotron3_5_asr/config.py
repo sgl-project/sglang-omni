@@ -9,6 +9,10 @@ from typing import ClassVar
 from pydantic import Field
 
 from sglang_omni.config import FactoryArgs, PipelineConfig, StageConfig
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import bounded_intraop_threads
+
+CPU_MAX_INTRAOP_THREADS = 32  # measured on Xeon 6980P: the 512-thread plan share runs one realtime session at RTF 2.1 and 32 threads at 0.55, ahead of 16 and 64
 
 
 class Nemotron3_5ASRFactoryArgs(FactoryArgs):
@@ -53,6 +57,19 @@ class Nemotron3_5ASRPipelineConfig(PipelineConfig):
             terminal=True,
         )
     ]
+
+    def resolved_env_defaults(self) -> dict[str, str]:
+        if current_platform.is_cpu():
+            derived = {
+                "OMP_NUM_THREADS": str(
+                    bounded_intraop_threads(
+                        worker_count=1, max_threads=CPU_MAX_INTRAOP_THREADS
+                    )
+                )
+            }
+        else:
+            derived = {}
+        return {**derived, **self.env_defaults}
 
 
 EntryClass = Nemotron3_5ASRPipelineConfig

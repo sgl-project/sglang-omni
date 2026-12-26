@@ -66,6 +66,7 @@ public enum PermissionName {
     public static let accessibility = "accessibility"
     public static let speechRecognition = "speechRecognition"
     public static let screenRecording = "screenRecording"
+    public static let inputMonitoring = "inputMonitoring"
     public static let systemAudio = "systemAudio"
 }
 
@@ -77,12 +78,18 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// Input Monitoring; nil while not allowed (Go's omitempty).
+    public var inputMonitoring: Bool?
+    /// System Audio Recording as its self-test found it, granted or denied:
+    /// in permissions.request {systemAudio}'s answer only, as no call reads it.
+    public var systemAudio: String?
 
-    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
+    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false, inputMonitoring: Bool = false) {
         self.microphone = microphone
         self.accessibility = accessibility
         self.speechRecognition = speechRecognition
         self.screenRecording = screenRecording ? true : nil
+        self.inputMonitoring = inputMonitoring ? true : nil
     }
 }
 
@@ -121,13 +128,20 @@ public struct CaptureParams: Codable, Sendable {
     public var frameMs: Int?
     public var levelHz: Int?
     public var maxSeconds: Double?
+    /// How long a Bluetooth input that runs at 44.1 kHz or more stays
+    /// running after a stop. With nil or 0, leave no hold on stop. Either
+    /// way, a recording on a held input claims the hold and reads that input
+    /// directly; one on any other input lets the hold go.
+    public var holdSeconds: Double?
 
-    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil) {
+    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil,
+                holdSeconds: Double? = nil) {
         self.devices = devices
         self.sampleRate = sampleRate
         self.frameMs = frameMs
         self.levelHz = levelHz
         self.maxSeconds = maxSeconds
+        self.holdSeconds = holdSeconds
     }
 }
 
@@ -382,9 +396,11 @@ public struct FocusResult: Codable, Sendable {
     public var selection: TextRange?
     public var valueLength: Int
     public var error: String?
+    /// The app in front or that of the element is one of SystemPrompts.
+    public var systemPrompt: Bool?
 
     public init(pid: Int, app: App? = nil, role: String? = nil, subrole: String? = nil, editable: Bool = false, selection: TextRange? = nil,
-                valueLength: Int = 0, error: String? = nil) {
+                valueLength: Int = 0, error: String? = nil, systemPrompt: Bool? = nil) {
         self.pid = pid
         self.app = app
         self.role = role
@@ -393,10 +409,12 @@ public struct FocusResult: Codable, Sendable {
         self.selection = selection
         self.valueLength = valueLength
         self.error = error
+        self.systemPrompt = systemPrompt
     }
 }
 
 public struct SelectionParams: Codable, Sendable {
+    public var bindTaskField: Bool?
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
     /// A caret-only reading waits out a settle for a selection made with
@@ -405,6 +423,8 @@ public struct SelectionParams: Codable, Sendable {
     public var caretPollMs: Int?
     /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
     public var modifierWaitMs: Int?
+    /// The app to read, usually the session's target; nil or 0: the app in front.
+    public var pid: Int?
 }
 
 public enum SelectionVia {
@@ -416,6 +436,7 @@ public enum SelectionVia {
 }
 
 public struct SelectionResult: Codable, Sendable {
+    public var taskField: String?
     public var text: String?
     /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
     public var image: Data?
@@ -443,10 +464,20 @@ public struct PasteParams: Codable, Sendable {
     public var keepClipboard: Bool?
     public var restoreDelayMs: Int?
     public var targetPid: Int?
+    public var targetOnly: Bool?
+    public var taskField: String?
+    /// With targetOnly: paste nothing while macOS asks the user something (SystemPrompts).
+    public var yieldToPrompt: Bool?
     public var press: [KeyPress]?
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).
     public var verifyMs: Int?
+
+    public init(text: String, targetPid: Int? = nil, verifyMs: Int? = nil) {
+        self.text = text
+        self.targetPid = targetPid
+        self.verifyMs = verifyMs
+    }
 }
 
 /// The outcomes of a paste's check (PasteParams.verifyMs).
@@ -460,6 +491,7 @@ public struct PasteResult: Codable, Sendable {
     public var posted: Bool
     public var restored: Bool
     public var clipboardTaken: Bool
+    public var restorePending: Bool?
     public var ms: Double
     public var front: App?
     public var check: String?
@@ -468,10 +500,12 @@ public struct PasteResult: Codable, Sendable {
     public var secureInput: App?
     public var pressSkipped: Bool?
     public var kept: Bool?
+    /// Not posted because of PasteParams.yieldToPrompt.
+    public var systemPrompt: Bool?
 
     public init(posted: Bool, restored: Bool, clipboardTaken: Bool, ms: Double, front: App? = nil,
                 check: String? = nil, checkMs: Double? = nil, field: PasteField? = nil, secureInput: App? = nil,
-                pressSkipped: Bool? = nil, kept: Bool? = nil) {
+                pressSkipped: Bool? = nil, kept: Bool? = nil, systemPrompt: Bool? = nil) {
         self.posted = posted
         self.restored = restored
         self.clipboardTaken = clipboardTaken
@@ -483,6 +517,7 @@ public struct PasteResult: Codable, Sendable {
         self.secureInput = secureInput
         self.pressSkipped = pressSkipped
         self.kept = kept
+        self.systemPrompt = systemPrompt
     }
 }
 
@@ -517,6 +552,11 @@ public struct FieldState: Codable, Sendable, Equatable {
 public struct ReadParams: Codable, Sendable {
     public var pid: Int
     public var range: TextRange
+
+    public init(pid: Int, range: TextRange) {
+        self.pid = pid
+        self.range = range
+    }
 }
 
 public struct ReadResult: Codable, Sendable, Equatable {
@@ -583,7 +623,7 @@ public struct BrowserURLResult: Codable, Sendable {
 // MARK: app.configure
 
 public struct AppConfigureParams: Codable, Sendable {
-    /// Bundle ids that get AXManualAccessibility as they come to the front
+    /// Bundle ids that get accessibility activation as they come to the front
     /// (the app's Chromium browsers), besides Electron apps; replaces the
     /// last list.
     public var manualAccessibility: [String]?
@@ -777,7 +817,7 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
 }
 
 /// output.playing: whether a process other than the helper and the app
-/// (its cues) plays sound now.
+/// (its cues) is in a call, with input and output running.
 public struct OutputPlayingResult: Codable, Sendable, Equatable {
     public var others: Bool
 
@@ -809,7 +849,8 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying,
+             Method.screenUserInput:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -818,7 +859,8 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyPause: HotkeyPauseParams.self
+        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
         case Method.textRead: ReadParams.self
@@ -827,6 +869,11 @@ public enum WireTypes {
         case Method.appConfigure: AppConfigureParams.self
         case Method.appIcons: AppIconsParams.self
         case Method.screenWindow: ScreenWindowParams.self
+        case Method.screenLook: ScreenLookParams.self
+        case Method.screenWatch: ScreenWatchParams.self
+        case Method.screenFollow: ScreenFollowParams.self
+        case Method.screenTarget: ScreenTargetParams.self
+        case Method.screenAct: ScreenActParams.self
         case Method.clipboardImage: ClipboardImageParams.self
         case Method.outputWatch: OutputWatchParams.self
         case Method.outputMute: OutputMuteParams.self
@@ -838,6 +885,8 @@ public enum WireTypes {
         case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
+        case Method.micWatch: MicWatchParams.self
+        case Method.micChanged: MicUsers.self
         case Method.captureStarted: CaptureStartedParams.self
         case Method.captureLevel: LevelParams.self
         case Method.capturePCM: PCMParams.self
@@ -854,7 +903,7 @@ public enum WireTypes {
     public static func result(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloResult.self
-        case Method.shutdown, Method.appConfigure, Method.speechAudio: Empty.self
+        case Method.shutdown, Method.appConfigure, Method.speechAudio, Method.screenWatch: Empty.self
         case Method.jobCancel: CancelResult.self
         case Method.permissionsStatus, Method.permissionsRequest: PermissionsResult.self
         case Method.captureDevices: DevicesResult.self
@@ -862,7 +911,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyPause, Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self
@@ -872,11 +921,16 @@ public enum WireTypes {
         case Method.appList: AppListResult.self
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
+        case Method.screenLook: ScreenLookResult.self
+        case Method.screenFollow: ScreenFollowResult.self
+        case Method.screenTarget: ScreenTargetResult.self
+        case Method.screenAct: ScreenActResult.self
         case Method.clipboardImage: ClipboardImageResult.self
         case Method.outputWatch: OutputState.self
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.micWatch: MicUsers.self
         case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil

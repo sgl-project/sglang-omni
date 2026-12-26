@@ -15,7 +15,7 @@ import Foundation
 //  3. the AXURL of the window's first AXWebArea, breadth first (Arc).
 //
 // Chromium builds a page's tree only when a client asks for it
-// (AXManualAccessibility, set by FrontApps as a Chromium browser comes to
+// (AXManualAccessibility, falling back to AXEnhancedUserInterface, set as a browser comes to
 // the front). When none of the three finds a web area in one of those
 // browsers, the attribute is set (once per process), and after a short
 // wait the address is read once more (retried in the result): Arc, in
@@ -84,13 +84,13 @@ enum Browser {
         var searched = false
     }
 
-    private static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success else { return nil }
         return v
     }
 
-    private static func element(_ v: CFTypeRef?) -> AXUIElement? {
+    static func element(_ v: CFTypeRef?) -> AXUIElement? {
         guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return (v as! AXUIElement)
     }
@@ -98,8 +98,10 @@ enum Browser {
     private static func role(_ e: AXUIElement) -> String { attribute(e, kAXRoleAttribute) as? String ?? "" }
 
     /// A web area's address.
-    private static func webURL(_ e: AXUIElement) -> String? {
-        let v = attribute(e, kAXURLAttribute)
+    private static func webURL(_ e: AXUIElement) -> String? { address(attribute(e, kAXURLAttribute)) }
+
+    /// What AXURL holds.
+    static func address(_ v: CFTypeRef?) -> String? {
         if let u = v as? URL { return u.absoluteString }
         if let s = v as? String, !s.isEmpty { return s }
         return nil

@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from contextlib import nullcontext
-from importlib.metadata import version
 from pathlib import Path
 from typing import Literal
 
@@ -41,12 +41,19 @@ from sglang_omni.models.auk.step_cuda_graph import (
     build_step_graph_runner,
 )
 from sglang_omni.models.auk.weight_loader import resolve_vae_file, resolve_weight_file
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.scheduling.stage_residency import torch_memory_saver
+from sglang_omni.scheduling.stage_residency import (
+    device_fingerprint,
+    require_offload_memory_saver,
+    torch_memory_saver,
+)
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
+
+logger = logging.getLogger(__name__)
 
 
 def scheduler(
@@ -107,11 +114,8 @@ def create_conditioning_executor(
     checkpoint = resolve_checkpoint(model_path)
     offload = None
     if enable_serial_offload:
-        if device.type != "cuda" or torch_memory_saver is None:
-            raise ValueError("AuK offload requires CUDA and torch_memory_saver==0.0.10")
-        elif version("torch_memory_saver") != "0.0.10":
-            raise ValueError("AuK offload requires torch_memory_saver==0.0.10")
-        elif serial_offload_source is None:
+        require_offload_memory_saver(device, "AuK")
+        if serial_offload_source is None:
             raise ValueError("AuK offload requires serial_offload_source")
         else:
             pass
@@ -145,7 +149,7 @@ def create_conditioning_executor(
             "vae",
             {"vae": vae},
             checkpoint_identity([vae_path, *Path(checkpoint).glob("config.*")]),
-            folding_backend=f"cuda-{torch.cuda.get_device_capability(device)}-weight-norm-v1",
+            folding_backend=f"{device.type}-{device_fingerprint(device)}-weight-norm-v1",
         )
     else:
         encoder = AuKConditionEncoder(
@@ -230,7 +234,16 @@ def create_auk_engine_executor(
     else:
         pass
     step_graph = None
-    if enable_dit_cuda_graph:
+    if (
+        enable_dit_cuda_graph
+        and enable_serial_offload
+        and not current_platform.supports_graph_replay_after_memory_remap()
+    ):
+        logger.warning(
+            f"AuK serial offload runs the DiT eagerly on {current_platform.device_type}: "
+            "its step graphs cannot replay after the weights they read are swapped back"
+        )
+    elif enable_dit_cuda_graph:
         if not flow.transformer.attn_mask_enabled:
             raise ValueError(
                 "AuK enable_dit_cuda_graph needs attn_mask_enabled: without the "

@@ -2,7 +2,7 @@
 """Prompt-aware talker prefill helpers.
 
 This module mirrors HF's talker prefill layout, then keeps HF's
-``trailing_text_hidden`` tensor as a device-backed FIFO of future text rows.
+trailing_text_hidden tensor as a device-backed FIFO of future text rows.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 import torch
 from safetensors import safe_open
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.models.qwen3_omni.components.talker_input import (
     build_prefill_input,

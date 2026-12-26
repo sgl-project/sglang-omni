@@ -18,7 +18,7 @@ type echoChat struct{ prompts []string }
 func (c *echoChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 	prompt := req.Messages[0].Content
 	c.prompts = append(c.prompts, prompt)
-	_, body, _ := strings.Cut(prompt, "\n\n")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		if strings.ContainsAny(line, "好的") {
@@ -37,7 +37,7 @@ func TestLiveTranslatorSkipsEchoes(t *testing.T) {
 	var mu sync.Mutex
 	got := map[int]string{}
 	done := make(chan struct{}, 2)
-	tr := &meeting.LiveTranslator{Chat: chat, Target: "zh-Hans", OnDone: func(i int, text string) {
+	tr := &meeting.LiveTranslator{Chat: chat, Target: "zh-Hans", OnDone: func(_ uint64, i int, text string) {
 		mu.Lock()
 		got[i] = text
 		mu.Unlock()
@@ -56,7 +56,7 @@ func TestLiveTranslatorSkipsEchoes(t *testing.T) {
 	if len(got) != 2 || got[1] != "译:Ship it." || got[3] != "译:Then test." {
 		t.Fatalf("translations %v, want lines 1 and 3 only", got)
 	}
-	if !strings.Contains(chat.prompts[0], "into Simplified Chinese") {
+	if !strings.Contains(chat.prompts[0], "Simplified Chinese") {
 		t.Fatalf("prompt %q does not name the language", chat.prompts[0])
 	}
 }
@@ -73,8 +73,11 @@ func (c *langChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 	c.mu.Lock()
 	c.prompts = append(c.prompts, prompt)
 	c.mu.Unlock()
-	head, body, _ := strings.Cut(prompt, "\n\n")
-	name := strings.TrimPrefix(strings.SplitN(head, ".", 2)[0], "Translate each line into ")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
+	name := "English"
+	if strings.Contains(prompt, "Simplified Chinese") {
+		name = "Simplified Chinese"
+	}
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		out = append(out, name+":"+line)
@@ -97,7 +100,7 @@ func TestLiveTranslatorAutomaticFlips(t *testing.T) {
 			var mu sync.Mutex
 			got := map[int]string{}
 			done := make(chan struct{}, 2)
-			tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", Main: tc.main, OnDone: func(i int, text string) {
+			tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", Main: tc.main, OnDone: func(_ uint64, i int, text string) {
 				mu.Lock()
 				got[i] = text
 				mu.Unlock()
@@ -127,7 +130,7 @@ func TestLiveTranslatorAutomaticFlips(t *testing.T) {
 func TestLiveTranslatorTargetChanges(t *testing.T) {
 	const n = 9
 	done := make(chan struct{}, n)
-	tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", OnDone: func(int, string) { done <- struct{}{} }}
+	tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", OnDone: func(uint64, int, string) { done <- struct{}{} }}
 	changed := make(chan struct{})
 	go func() {
 		defer close(changed)

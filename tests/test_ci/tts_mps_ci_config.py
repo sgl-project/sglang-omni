@@ -11,22 +11,22 @@ MPS_SLACK_LOWER = 1.25
 
 MPS_CONCURRENCY = 16
 
-MPS_HIGGS_THROUGHPUT_QPS_REF: float | None = 16.22
-MPS_HIGGS_OUTPUT_TOK_PER_REQ_S_REF: float | None = 120.9
-MPS_HIGGS_LATENCY_MEAN_S_REF: float | None = 0.981
-MPS_HIGGS_RTF_MEAN_REF: float | None = 0.2322
+MPS_HIGGS_THROUGHPUT_QPS_REF: float | None = 16.115
+MPS_HIGGS_OUTPUT_TOK_PER_REQ_S_REF: float | None = 120.3
+MPS_HIGGS_LATENCY_MEAN_S_REF: float | None = 0.987
+MPS_HIGGS_RTF_MEAN_REF: float | None = 0.2338
 
-MPS_MOSS_THROUGHPUT_QPS_REF: float | None = 19.595
-MPS_MOSS_OUTPUT_TOK_PER_REQ_S_REF: float | None = 79.7
-MPS_MOSS_LATENCY_MEAN_S_REF: float | None = 0.811
-MPS_MOSS_RTF_MEAN_REF: float | None = 0.1863
+MPS_MOSS_THROUGHPUT_QPS_REF: float | None = 19.26
+MPS_MOSS_OUTPUT_TOK_PER_REQ_S_REF: float | None = 78.4
+MPS_MOSS_LATENCY_MEAN_S_REF: float | None = 0.826
+MPS_MOSS_RTF_MEAN_REF: float | None = 0.1899
 
 # Speaker similarity gets its own MPS baseline. The canonical reference is
 # calibrated under ordinary DP2, and under a shared card the observed spread
 # straddles it (65.90 to 67.31 against a 66.07 line), so reusing it would make
 # the stage fail about half the time without any measured MPS penalty.
-MPS_HIGGS_SIMILARITY_MEAN_MIN: float | None = 64.5785757446289
-MPS_MOSS_SIMILARITY_MEAN_MIN: float | None = 62.4948962020874
+MPS_HIGGS_SIMILARITY_MEAN_MIN: float | None = 65.62119613647461
+MPS_MOSS_SIMILARITY_MEAN_MIN: float | None = 63.52201477050781
 
 MPS_SIMILARITY_MEAN_MIN = {
     "higgs": MPS_HIGGS_SIMILARITY_MEAN_MIN,

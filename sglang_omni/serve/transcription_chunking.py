@@ -73,7 +73,7 @@ class RMSSplitter:
     def __init__(
         self,
         *,
-        search_window_s: float = 2.0,
+        search_window_s: float = ResolvedAudioChunking.split_search_window_s,
         energy_window_samples: int = 1600,
     ) -> None:
         if search_window_s < 0:
@@ -122,7 +122,7 @@ class RMSSplitter:
                 pass
             boundary = start + chunk_samples
             # Never search past the boundary (that would overrun the context limit)
-            # and never back to `start`.
+            # and never back to start.
             search_start = max(boundary - search_samples, start + 1)
             cut = self.find_split_point(waveform, search_start, boundary)
             tail_samples = total_samples - cut
@@ -244,9 +244,9 @@ def plan_audio_chunks(
     else:
         pass
 
-    spans = (splitter or RMSSplitter()).split(
-        waveform, sample_rate, max_chunk_samples, min_tail_s=config.min_tail_s
-    )
+    spans = (
+        splitter or RMSSplitter(search_window_s=config.split_search_window_s)
+    ).split(waveform, sample_rate, max_chunk_samples, min_tail_s=config.min_tail_s)
     return ChunkPlan(
         sample_rate=sample_rate,
         duration_s=total_samples / sample_rate,
