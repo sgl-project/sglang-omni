@@ -30,8 +30,6 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	}
 	host.sessionState.Card.Blocks[0].Text = storedText
 	host.sessionState.Card.Copied = true
-	host.sessionUI.bubbleCopied = "stale"
-	host.sessionUI.bubbleSeq = 9
 	host.sessionUI.cardScrollKey = "stale"
 	host.sessionUI.langScroll.Y = 42
 	host.sessionUI.lines.id = "stale"
@@ -154,7 +152,7 @@ func TestSessionOverlayDemoMatchesProduction(t *testing.T) {
 				}
 			}
 			a.measureHook = nil
-			a.ov.live.id, a.ov.live.w = "", 0
+			a.ov.live = liveFace{}
 			a.ov.stream.h = 0
 			a.ov.textW = nil
 			a.ov.projection.pillReady = false

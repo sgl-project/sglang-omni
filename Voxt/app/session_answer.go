@@ -25,9 +25,9 @@ import (
 func (a *app) openAnswer(s session.Snapshot) {
 	card := answerCard{
 		temporary: !a.inSession(s.Kind),
-		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField,
+		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField, replace: s.Replace, overAt: s.OverAt, readOnly: s.ReadOnly,
 		highlights: s.Highlights, input: session.TextInput{Raw: s.Raw, Selection: s.Selection, Typed: s.Typed}, lang: s.TargetLanguage, llmID: s.LLM.ID,
-		why: uitext.WhyInCard(s.Delivery, s.Selection != "", s.Target.Name), attach: s.ImageHint,
+		why: uitext.WhyInCard(s.Delivery, s.Selection != "" || s.Over != "", s.Target.Name), attach: s.ImageHint,
 	}
 	if s.ImageHint == "box" && (s.ID == a.box.session || s.ID == a.box.sending) {
 		card.images, card.ui.thumbs = a.box.images, a.box.thumbs
@@ -40,7 +40,7 @@ func (a *app) openAnswer(s session.Snapshot) {
 	switch s.Delivery {
 	case deliver.ReasonNoAccess:
 		card.msg = i18n.T("Allow Accessibility to insert results where you type.")
-	case deliver.ReasonUnconfirmed, deliver.ReasonSecureInput:
+	case deliver.ReasonSecureInput:
 		// Pasted, but it did not show: say so where the user looks.
 		card.msg = uitext.DeliveryText(deliver.Result{Reason: s.Delivery}, s.Target)
 	}
@@ -83,11 +83,35 @@ func (a *app) openAnswer(s session.Snapshot) {
 	for index := range fresh {
 		card.previews[index].Turn = max(len(card.turns)-1, 0)
 	}
+	if s.State == session.Done && s.Result != "" && !s.ReadOnly && notInserted(s.Delivery) {
+		// It went nowhere: the clipboard has it, and the card says so.
+		a.copyRecent(s.Result, false)
+		card.copied = true
+		if noCursor(s.Delivery) {
+			card.readOnly, card.replace, card.why = true, false, ""
+		}
+	}
 	a.followUp = ""
 	if card.target.PID == 0 && a.answer.open {
 		card.target = a.answer.target
 	}
 	a.answer = card
+}
+
+// notInserted says a result was to be inserted and was not. (A read-only
+// selection's result was for the card from the start: Copy waits there.)
+func notInserted(why deliver.Reason) bool {
+	switch why {
+	case deliver.ReasonNone, deliver.ReasonEmpty, deliver.ReasonCard, deliver.ReasonLong, deliver.ReasonReplace:
+		return false
+	}
+	return true
+}
+
+// noCursor says it was not because nothing there takes text: the card has
+// Copy alone, as Insert would find nothing either.
+func noCursor(why deliver.Reason) bool {
+	return why == deliver.ReasonNotEditable || why == deliver.ReasonUnconfirmed
 }
 
 // endRedo ends the card's answer again, in another language or with
@@ -114,7 +138,7 @@ func (a *app) endRedo(s session.Snapshot) {
 	case s.State == session.Cancelled:
 	default:
 		why := i18n.T("the language model returned an empty answer")
-		if s.Problem != nil && s.Problem.Code != session.ProblemEmpty && s.Problem.Code != session.ProblemNoSpeech {
+		if s.Problem != nil && s.Problem.Code != session.ProblemEmpty && s.Problem.Code != session.ProblemNoWords {
 			why, _, _ = sessionProblemText(s.Problem)
 		}
 		if lang != a.answer.lang {
@@ -216,6 +240,7 @@ func (a *app) followUpWith(hold, typed string, selectionSource proto.App) bool {
 	// It is asked in the input card, as the first turn was: spoken or
 	// typed, with the answer it changes on top.
 	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: card.target, SelectionSource: selectionSource, HoldBinding: hold, Previous: card.turns, Conversation: card.conv}
+	req.Selection = cmpOr(card.ui.selection, a.boxSelection()) // what is selected in the card, before the app's
 	// The box's pictures go with the follow-up too: the same bytes in
 	// the same position, so the server's prefix cache reuses them.
 	req.Images = card.images
@@ -247,6 +272,27 @@ func (a *app) followUpWith(hold, typed string, selectionSource proto.App) bool {
 	return true
 }
 
+// editAnswer makes text the card's answer: what Copy and Insert take, and
+// what a follow-up changes.
+func (a *app) editAnswer(text string, editing bool) {
+	if !a.answer.open {
+		return
+	}
+	changed := text != a.answer.text
+	if !changed && a.answer.ui.editing == editing {
+		return
+	}
+	a.answer.ui.editing = editing
+	if changed {
+		a.answer.text, a.answer.highlights = text, nil
+		if n := len(a.answer.turns); n > 0 {
+			a.answer.turns = slices.Clone(a.answer.turns)
+			a.answer.turns[n-1].Answer.Content = text
+		}
+	}
+	a.overlaySync() // the card's size, and its keys: the field takes them while it is open
+}
+
 // canFollowUp says whether the card takes a follow-up now: a Rewrite
 // answer written from an instruction, or a translation, nothing running
 // — the current session's and the backgrounded answer's too (the card's
@@ -267,12 +313,12 @@ func (a *app) closeAnswer() {
 	if i := a.slotIndex(a.slot); i >= 0 && !a.answer.temporary && a.answer.conv != "" {
 		a.slots[i].conv = a.answer.conv
 	}
-	target := a.answer.target.PID
-	defer a.giveFrontBack(target) // after the card's window went: VoxtNew in front with no window
+	defer a.giveFrontBack(a.answer.target.PID)() // after the card's window went: VoxtNew in front with no window
 	a.answer, a.followUp, a.emptyCard = answerCard{}, "", false
 	// The window goes before the pointer can leave it.
 	a.ov.cardHover, a.ov.resize = false, cardResize{} // nor a resize it cut short
 	if a.box.open {                                   // the card that showed it
+		a.cancelBoxDictation()
 		a.dropBox()
 		a.boxSync()
 	}
@@ -328,6 +374,10 @@ const copyMark = 2 * time.Second
 // there will do; when VoxtNew is in front, that app comes back first), or
 // a text field in the app in front now. The card hides while it pastes
 // and comes back if that did not work (Voxt's).
+// selectionGone are the reasons a Replace finds the selection it was to
+// go over gone: elsewhere, not where it was, or where no text goes.
+var selectionGone = []deliver.Reason{deliver.ReasonSelectionChanged, deliver.ReasonNotFront, deliver.ReasonNoTarget, deliver.ReasonNotEditable}
+
 func (a *app) insertAnswer() {
 	a.closeLangMenu()
 	card := a.answer
@@ -341,7 +391,7 @@ func (a *app) insertAnswer() {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		res := deliver.Insert(ctx, text, deliver.Request{Text: card.text, Target: card.target, AnyEditable: true, Self: os.Getpid(),
+		res := deliver.Insert(ctx, text, deliver.Request{Text: card.text, Target: card.target, AnyEditable: true, Replace: card.replace, Over: card.overAt, Self: os.Getpid(),
 			Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok }, VerifyMS: deliver.DefaultVerifyMS})
 		a.post(func() {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityInfo, Source: sessionSource, Message: "card insert: " + res.Diag()})
@@ -357,10 +407,20 @@ func (a *app) insertAnswer() {
 				a.reopen = slices.DeleteFunc(a.reopen, func(recent reopenConversation) bool { return recent.conversation == card.conv })
 				a.setDelivery(card.id, "insert", into)
 				a.closeAnswer()
+				a.noticeMoved(into, card.target, a.answer.open)
+				return
+			}
+			if card.replace && slices.Contains(selectionGone, res.Reason) {
+				// The selection changed before Replace: copy instead.
+				a.markCopied()
+				a.answer.msg = i18n.T("The selection has changed. Copied.")
+				a.overlaySync()
+				a.boxSync()
 				return
 			}
 			a.answer.msg = uitext.DeliveryText(res, card.target)
 			a.overlaySync()
+			a.boxSync()
 		})
 	})
 }

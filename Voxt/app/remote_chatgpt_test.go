@@ -134,7 +134,7 @@ func TestChatGPTSignIn(t *testing.T) {
 			t.Errorf("settings hold %q", s)
 		}
 	}
-	if m, ok := a.featureModel(local.LLM, hotkey.Rewrite); !ok || m.ID != "codex" || m.Name != "ChatGPT (Codex) · gpt-6.1-sol" {
+	if m, ok := a.featureModel(local.LLM, hotkey.Rewrite); !ok || m.ID != "codex" || m.Name != "ChatGPT (Codex)" {
 		t.Fatalf("Rewrite's model %+v %v", m, ok)
 	}
 	click(t, tt, "Sign out")
@@ -321,16 +321,6 @@ func TestChatGPTUsageNotice(t *testing.T) {
 	}
 	if _, _, a := sessionProblemText(&session.Problem{Code: session.ProblemLLM, Err: spent}); a != actionUsage {
 		t.Errorf("failed: %q", a)
-	}
-}
-
-func TestChatGPTPrivacyLine(t *testing.T) {
-	useKeys(t, &memKeys{m: map[string]string{}})
-	a, _, tt := newTestApp(t)
-	a.navigate("/settings/privacy")
-	frames(tt)
-	if !hasPrefix(tt, "• With ChatGPT (Codex), that text goes to OpenAI") {
-		t.Errorf("no line: %q", tt.Texts())
 	}
 }
 

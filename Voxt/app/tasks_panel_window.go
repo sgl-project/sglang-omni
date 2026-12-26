@@ -5,6 +5,7 @@ package main
 // use a panel only over another application's full-screen Space.
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -178,7 +179,7 @@ func (a *app) syncTaskPanel() {
 
 func (a *app) taskPanelLook() taskPanelLook {
 	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
-		Alpha: layout.FaceAlpha(a.prefs.Overlay), Motion: a.overlayMotion()}
+		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
 }
 
 func (a *app) panelFace() (int, int) {
@@ -189,14 +190,15 @@ func (a *app) panelFace() (int, int) {
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
-		} else if frame.W == 0 || frame.H == 0 {
-			frame.W, frame.H = panelCardW, panelCardH
+		} else {
+			h := panelCardH
 			if a.panel.current == "" {
-				frame.H = panelDraftH
+				h = panelDraftH
 			}
+			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -204,17 +206,15 @@ func (a *app) panelFace() (int, int) {
 	}
 }
 
-// panelFrame is where the window goes: at the overlay's place, as far as
-// the user moved it, on the screen.
+// panelFrame is where the window goes: at the voice panel's place.
 func (a *app) panelFrame() mygo.Rectangle {
 	pw := &a.panel.win
 	w, h := a.panelFace()
-	frame := layout.Frame(pw.area, a.prefs.Overlay, w, h)
-	frame.X, frame.Y = frame.X+a.ov.cardDragged.x, frame.Y+a.ov.cardDragged.y
+	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		frame = pw.resize.resizedFrame(frame)
+		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
 	}
-	return a.onScreen(frame, pw.area)
+	return frame
 }
 
 func (a *app) measureTaskCapsule(w, h float32) {
@@ -238,15 +238,16 @@ func (a *app) panelMoved() {
 	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
 		return // its own move
 	}
-	pw.area = mygo.Screen.DisplayMatching(bounds).WorkArea
-	taskCardWindow{a}.placed(bounds)
+	from := pw.area
+	pw.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
+	a.holdVoice(bounds, from, pw.area) // watchVoiceDrag lets go of it
 	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
 }
 
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)

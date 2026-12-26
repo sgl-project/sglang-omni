@@ -7,21 +7,20 @@
     "kind": "transcribe",
     "query": "",
     "tabs": [
+      "全部",
       "转录",
       "翻译",
-      "改写",
-      "全部"
+      "提问"
     ],
-    "count_label": "1 条记录",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
     "rows": [
       {
         "id": "history-retry",
-        "title": "recognition failed",
+        "title": "没有收到内容",
         "failed_title": true,
-        "meta": "5 分钟前 · Notes · 0:08",
+        "meta": "转录，在 Notes，5 分钟前 · 识别中…",
         "selected": false,
         "copy_text": "weekly plan\nI'll send the new agenda tonight",
         "raw_copy_text": "",
@@ -33,10 +32,8 @@
           "label": "重试",
           "disabled": true,
           "stage": "recognizing",
-          "stage_text": "识别中…",
-          "tooltip": ""
-        },
-        "marks": null
+          "stage_text": "识别中…"
+        }
       }
     ]
   }

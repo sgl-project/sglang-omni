@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import aclosing
@@ -46,6 +47,7 @@ from gateway.executor.requests import (
     executor_headers,
     line_body,
     screen_upload,
+    sse_lines,
     sse_payload,
     with_reasoning,
 )
@@ -71,6 +73,7 @@ TEXT_PART = re.compile(
 JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
 )
+logger = logging.getLogger(__name__)
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -147,6 +150,10 @@ class ModelCalls:
     """The part of the executor that talks to the model."""
 
     lost_reply: Exception | None = None
+    last_reply: str = ""
+    last_reasoning: str = ""
+    last_tool_calls: str = ""
+    stop_reason: str = ""
 
     async def until_lost(
         self, response: AsyncIterator[tuple[dict, str | dict]]
@@ -241,6 +248,13 @@ class ModelCalls:
             if self.messages[-1]["role"] == "assistant":
                 # The outcome of the previous calls, so a failed action is visible to the model.
                 self.messages.append({"role": "tool", "content": outcome or "done"})
+            elif self.messages[-1]["role"] == "user" and isinstance(
+                self.messages[-1]["content"], list
+            ):
+                # note (Yanyadua): Retrying a reply lost before its first call must not cost another turn of history.
+                self.messages.pop()
+            else:
+                pass
         self.messages[1]["content"] = task
         self.messages.append(
             {
@@ -299,7 +313,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 payload = sse_payload(raw)
                 if not payload:
                     continue
@@ -390,6 +404,9 @@ class ModelCalls:
         text = await self.step_text(task, history) + note
         # Before the request, so a step that is interrupted or fails is in the log too.
         self.dump_told(text)
+        self.last_reply = self.last_reasoning = self.last_tool_calls = (
+            self.stop_reason
+        ) = ""
         pending, yielded, done, leaked = "", 0, None, False
         action_text = ActionText()
         # A type or append line and the lines of its text after it, until the next command.
@@ -427,6 +444,7 @@ class ModelCalls:
                 pass
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
+                    self.last_reply += delta
                     pending += action_text.feed(delta)
                     while "</think>" in pending and not self.reasoning:
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
@@ -560,6 +578,26 @@ class ModelCalls:
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
 
+    def log_no_command(self, attempt: str) -> None:
+        """Record what the model wrote instead of a command."""
+        written = " ".join(
+            f"{name}={text!r}"
+            for name, text in (
+                ("reply", self.last_reply),
+                ("reasoning", self.last_reasoning),
+                ("tool_calls", self.last_tool_calls),
+            )
+            if text or name == "reply"
+        )
+        reason = f", stop reason {self.stop_reason!r}" if self.stop_reason else ""
+        summary = f"No command in {self.model} reply ({attempt}{reason})"
+        dump(f"  {summary}: {written}")
+        if DESKTOP:
+            # A desktop reply can quote the user's windows and words, so only --dump-dir keeps it.
+            logger.warning(summary)
+        else:
+            logger.warning(f"{summary}: {written}")
+
     async def ask_for_action(
         self,
         client: httpx.AsyncClient,
@@ -585,6 +623,8 @@ class ModelCalls:
                     yield action, call
             if answered or self.stopped.is_set():
                 return
+            else:
+                self.log_no_command("retry" if note else "first try")
 
     async def offers(self, task: str) -> tuple[str, str]:
         """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
@@ -652,6 +692,7 @@ class ModelCalls:
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         system = system or self.line_system_prompt()
         self.cut_off = False
+        self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
         if self.model.startswith("claude-"):
             assert isinstance(image, str)
             params = dict(
@@ -694,7 +735,8 @@ class ModelCalls:
                             started = True
                             yield delta
                         final = await stream.get_final_message()
-                        self.cut_off = final.stop_reason == "max_tokens"
+                        self.stop_reason = final.stop_reason or ""
+                        self.cut_off = self.stop_reason == "max_tokens"
                     return
                 except (anthropic.APIConnectionError, anthropic.InternalServerError):
                     # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
@@ -704,12 +746,15 @@ class ModelCalls:
         body = self.request(line_body(self.model, image, text, system, max_tokens))
         if self.prefill:
             draft = self.prefill.take(body)
-            self.used_draft = bool(draft)
-            for raw in draft:
-                for content in self.read_chunk(raw):
-                    yield content
-            if draft:
+            self.used_draft = draft is not None
+            if draft is not None:
+                async with aclosing(draft.read()) as lines:
+                    async for raw in lines:
+                        for content in self.read_chunk(raw):
+                            yield content
                 return
+            else:
+                pass
         async with (
             screen_upload(self.emit),
             client.stream(
@@ -720,7 +765,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
                     yield content
 
@@ -750,11 +795,34 @@ class ModelCalls:
             data = json.loads(payload)
         if data.get("error"):
             raise ValueError("Model returned an error in the action stream")
+        else:
+            pass
         self.usage = data.get("usage") or self.usage
         choices = data.get("choices", [])
-        if any(choice.get("finish_reason") == "length" for choice in choices):
-            self.cut_off = True
-        return [choice["delta"].get("content") or "" for choice in choices]
+        contents: list[str] = []
+        for choice in choices:
+            finish_reason = choice.get("finish_reason")
+            if finish_reason:
+                self.stop_reason = finish_reason
+                if finish_reason == "length":
+                    self.cut_off = True
+                else:
+                    pass
+            else:
+                pass
+            delta = choice.get("delta") or {}
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+            if reasoning:
+                self.last_reasoning += reasoning
+            else:
+                pass
+            for tool_call in delta.get("tool_calls") or []:
+                function = tool_call.get("function") or {}
+                self.last_tool_calls += (function.get("name") or "") + (
+                    function.get("arguments") or ""
+                )
+            contents.append(delta.get("content") or "")
+        return contents
 
     def text_so_far(self, held: list[str], pending: str) -> tuple[str, str]:
         """The type or append command that is still being written, and the start of its text that no later word can change."""
@@ -803,15 +871,17 @@ class ModelCalls:
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
     def read_line(self, line: str) -> tuple[dict, str]:
-        action = self.read_action(line)
         kind = line.strip().strip("`").strip().partition(" ")[0]
-        if kind in ("type_json", "append_json"):
+        if kind in ("type", "append"):
+            return self.read_text([line])
+        elif kind in ("type_json", "append_json"):
+            action = self.read_action(line)
             if action["action"] != "unreadable":
                 return action, text_line(kind, action["text"])
             else:
                 return action, " ".join(line.split())
         else:
-            return action, line.strip()
+            return self.read_action(line), line.strip()
 
     def read_action(self, line: str) -> dict:
         try:

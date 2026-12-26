@@ -105,7 +105,7 @@ func TestLearnFromCorrection(t *testing.T) {
 		t.Errorf("suggestion %+v", s)
 	}
 	reads := readsOf(t, log)
-	if len(reads) != 31 || reads[0].Range.Location != 0 || reads[0].PID != a.pasteTarget() {
+	if len(reads) != 43 || reads[0].Range.Location != 0 || reads[0].PID != a.pasteTarget() {
 		t.Errorf("%d reads, first %+v", len(reads), reads[0])
 	}
 	tt := ui.NewTester(a.view, windowWidth, 1200)
@@ -282,27 +282,28 @@ func TestLearnNeverLogsTheEdit(t *testing.T) {
 func TestLearnSwitch(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		menu bool
+		page bool
 	}{
 		{name: "Dictionary settings"},
-		{name: "overflow menu", menu: true},
+		{name: "the page", page: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, _, tt := newTestAppIn(t, testDir(t))
+			putWord(t, a)
 			a.navigate("/dictionary")
 			frames(tt)
 			if !a.prefs.Dictionary.Learn {
 				t.Fatal("learning is off for a fresh install")
 			}
-			if test.menu {
-				chooseDictionaryMenuItem(t, tt, "Learn from my corrections")
+			if test.page {
+				clickControl(t, tt, "Learn from my fixes")
 			} else {
-				clickControl(t, tt, "Dictionary settings")
-				const name = "Learn from my corrections"
+				chooseDictionaryMenuItem(t, tt, "Dictionary settings…")
+				const name = "Learn from my fixes"
 				if _, ok := tt.Find(name); !ok {
 					t.Fatalf("no switch: %q", tt.AccessLabels())
 				}
-				want := i18n.T("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", learn.WatchSeconds)
+				want := i18n.T("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. Clear corrections are added by themselves. The others wait as suggestions.", learn.WatchSeconds)
 				r, ok := tt.Find(want)
 				if !ok || !strings.Contains(want, fmt.Sprintf("For %d seconds", learn.WatchSeconds)) {
 					t.Fatalf("no ⓘ %q in %q", want, tt.AccessLabels())
@@ -313,10 +314,6 @@ func TestLearnSwitch(t *testing.T) {
 				frames(tt)
 				if !hasExact(tt, want) {
 					t.Fatalf("no tip %q in %q", want, firstTexts(tt))
-				}
-				clickControl(t, tt, "Auto-add clear corrections")
-				if !a.settings.Get().Dictionary.AutoAdd {
-					t.Fatal("auto-add not saved")
 				}
 				clickControl(t, tt, name)
 			}
@@ -359,7 +356,7 @@ func TestLearnFinishOnNextSession(t *testing.T) {
 }
 
 func TestLearnAutomaticAlias(t *testing.T) {
-	a, _ := learnApp(t, true, func(s *settings.Settings) { s.Dictionary.AutoAdd = true }, "open Wechart now", learnField("open WeChat now"))
+	a, _ := learnApp(t, true, nil, "open Wechart now", learnField("open WeChat now"))
 	a.learner.Sleep = runWatch
 	sessionDone(a)
 	a.pump("automatic dictionary refresh", func() bool { return len(a.dv.list) == 1 })

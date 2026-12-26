@@ -153,6 +153,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             Phase.STOPPED,
             "■ Stopped (voice)",
         ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "bar"}],
+            Phase.STOPPED,
+            "■ Stopped",
+        ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
         (
             [
@@ -1040,6 +1045,31 @@ def test_cursor_moves_on_supported_successful_action_result() -> None:
     assert failed.cursor_point == (800, 400)
     malformed = bar.apply({**CLICK, "desktop_point": [float("inf"), 3]})
     assert malformed.cursor_point == (800, 400)
+
+
+def test_a_change_of_the_language_reaches_the_status_that_is_already_shown() -> None:
+    events = [
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "language", "language": "zh"},
+        {"type": "action_started", "action": CLICK["action"]},
+        {"type": "language", "language": "en"},
+        {"type": "language", "language": "zh"},
+        {"type": "done", "answer": ""},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.status, view.chinese) for view in output] == [
+        ("Ready", False),
+        ("Looking at the screen…", False),
+        ("正在观察屏幕…", True),
+        ("准备 点击 Send", True),
+        ("Preparing to click Send", False),
+        ("准备 点击 Send", True),
+        ("✓ 已完成", True),
+        None,
+    ]
 
 
 def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (

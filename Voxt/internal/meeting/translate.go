@@ -104,6 +104,9 @@ type LiveTranslator struct {
 	// rule, compose.TranslateInto): a line already in Target goes into Main
 	// instead. "" when the user picked Target: every line goes into it.
 	Main string
+	// Others are the user's other languages, which go into Main too; nil
+	// for none.
+	Others func() []string
 	// OnDone gets each translation with the generation it was asked in
 	// (Gen): a reply from before a Reset or a new target is stale.
 	OnDone func(gen uint64, segIdx int, translation string)
@@ -132,6 +135,13 @@ func (t *LiveTranslator) Reset() {
 	t.busy = false
 	t.gen++
 	t.mu.Unlock()
+}
+
+func (t *LiveTranslator) others() []string {
+	if t.Others == nil {
+		return nil
+	}
+	return t.Others()
 }
 
 // SetTarget changes the language mid-meeting; a nil chat keeps the one set.
@@ -207,7 +217,7 @@ func (t *LiveTranslator) drain() {
 		if len(batch) == 0 {
 			continue
 		}
-		for _, group := range byTarget(batch, target, main) {
+		for _, group := range byTarget(batch, target, main, t.others()) {
 			t.translate(chat, gen, group.target, group.segs)
 		}
 	}
@@ -225,12 +235,12 @@ type targetGroup struct {
 }
 
 // byTarget splits batch by the language each line goes into, in order.
-func byTarget(batch []Segment, target, main string) []targetGroup {
+func byTarget(batch []Segment, target, main string, others []string) []targetGroup {
 	var groups []targetGroup
 	for _, seg := range batch {
 		into := target
 		if main != "" {
-			into = compose.TranslateInto(target, main, seg.Text)
+			into = compose.TranslateInto(target, main, seg.Text, others...)
 		}
 		if n := len(groups); n > 0 && groups[n-1].target == into {
 			groups[n-1].segs = append(groups[n-1].segs, seg)

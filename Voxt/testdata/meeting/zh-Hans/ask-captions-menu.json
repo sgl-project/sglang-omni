@@ -1,0 +1,22 @@
+{
+  "name": "ask-captions-menu",
+  "kind": "meeting-ask",
+  "ask": {
+    "visible": true,
+    "title": "显示实时字幕？",
+    "detail": "A video is playing in Keynote",
+    "captions": true,
+    "start": "显示字幕",
+    "menu_open": true,
+    "menu": [
+      {
+        "id": "no-captions",
+        "label": "不再询问是否显示字幕"
+      },
+      {
+        "id": "settings",
+        "label": "会议设置…"
+      }
+    ]
+  }
+}

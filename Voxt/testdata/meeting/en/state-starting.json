@@ -3,56 +3,192 @@
   "kind": "overlay",
   "overlay": {
     "visible": true,
+    "shape": "chat",
     "id": "fixture-live",
     "state": "starting",
-    "stage": "",
     "mode": "meeting",
-    "progress": 0,
-    "collapsed": false,
-    "show_bar": true,
-    "show_expanded": true,
-    "show_asking": false,
-    "asking_text": "",
-    "asking_hint": "",
-    "keep_label": "",
-    "discard_label": "",
-    "show_finishing": false,
-    "live": false,
-    "paused": false,
-    "starting": true,
-    "status_text": "Meeting in progress",
+    "dot": "live",
     "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": true,
+    "paused": false,
+    "controls": true,
+    "time_stays": false,
     "mode_title": "Meeting",
-    "mode_hint": "Microphone and system audio",
-    "finishing_text": "Finishing the meeting…",
-    "problem_key": "",
-    "problem_text": "",
-    "show_microphone": true,
-    "show_system": true,
-    "microphone_levels": [
-      0.1,
-      0.4,
-      0.8
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "Meeting",
+        "hint": "A call on Zoom, Meet or Teams",
+        "selected": true
+      },
+      {
+        "id": "captions",
+        "title": "Subtitles",
+        "hint": "Captions for a talk, a video or your own slides",
+        "selected": false
+      },
+      {
+        "id": "recording",
+        "title": "Voice memo",
+        "hint": "Thinking out loud, or a talk in the room",
+        "selected": false
+      }
     ],
-    "system_levels": [
-      0.2,
-      0.5,
-      0.7
+    "translates": false,
+    "target_title": "",
+    "targets": [
+      {
+        "id": "",
+        "title": "Don’t translate",
+        "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "fold",
+        "label": "Fold into a pill"
+      },
+      {
+        "id": "copy",
+        "label": "Copy transcript",
+        "rule": true
+      },
+      {
+        "id": "context",
+        "label": "Context for this meeting…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "Dictionary…"
+      },
+      {
+        "id": "discard",
+        "label": "Discard meeting…",
+        "danger": true,
+        "rule": true
+      }
     ],
     "rows": [
       {
-        "key": "segment-mic",
-        "who": "You",
-        "speaker_id": "me",
-        "text": "First part",
-        "me": true,
-        "live": false,
-        "first": true,
-        "source": "mic"
-      },
-      {
         "key": "segment-system",
-        "who": "Speaker 1",
+        "who": "",
         "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
@@ -72,7 +208,7 @@
       },
       {
         "key": "live/system",
-        "who": "Others",
+        "who": "",
         "speaker_id": "",
         "text": "system live",
         "me": false,
@@ -80,41 +216,6 @@
         "first": true,
         "source": "system"
       }
-    ],
-    "modes": [
-      {
-        "id": "meeting",
-        "title": "Meeting",
-        "hint": "Microphone and system audio",
-        "selected": true
-      },
-      {
-        "id": "captions",
-        "title": "Subtitles",
-        "hint": "Show the latest phrase in a subtitle band",
-        "selected": false
-      },
-      {
-        "id": "recording",
-        "title": "Recording",
-        "hint": "Microphone only",
-        "selected": false
-      }
-    ],
-    "more_items": [
-      {
-        "id": "dictionary",
-        "label": "Dictionary…",
-        "selected": false,
-        "danger": false
-      },
-      {
-        "id": "cancel",
-        "label": "Cancel meeting",
-        "selected": false,
-        "danger": true
-      }
-    ],
-    "card_size": 1
+    ]
   }
 }

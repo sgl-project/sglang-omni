@@ -30,7 +30,7 @@ from pydantic import JsonValue
 
 def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+    return "data: " + json.dumps({"choices": [choice]}, ensure_ascii=False) + "\n\n"
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
@@ -378,6 +378,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("chat_template_kwargs", kept)
             self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
 
+    async def test_openai_hosted_model_renames_max_tokens(self) -> None:
+        """gpt-5 and gpt-6 reject max_tokens, requiring max_completion_tokens instead; gpt-6 further
+        rejects any non-default temperature. gpt-4o and a self-served model are unaffected.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-5.4-mini", "gpt-6.2-sol", "gpt-4o", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        gpt5_body, gpt6_body, gpt4o_body, other_body = bodies
+        for renamed in (gpt5_body, gpt6_body, gpt4o_body):
+            self.assertNotIn("max_tokens", renamed)
+            self.assertIn("max_completion_tokens", renamed)
+        self.assertIn("max_tokens", other_body)
+        self.assertNotIn("max_completion_tokens", other_body)
+        self.assertEqual(gpt5_body.get("temperature"), 0)
+        self.assertEqual(gpt4o_body.get("temperature"), 0)
+        self.assertNotIn("temperature", gpt6_body)
+
     async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
         """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
         bodies = []
@@ -418,7 +450,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([AsyncMock(**{"title.return_value": "Shop"})])
             final = asyncio.Event()
             final.set()
             with (
@@ -514,6 +546,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         }
         route = await self.route({"content": None, "tool_calls": [call]})
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_extra_arguments_do_not_fail_a_tool_that_takes_none(self) -> None:
+        for name in ("look", "ignore"):
+            function = {"name": name, "arguments": '{"request": "Click Ocean", "n": 1}'}
+            xml = f"<function={name}><parameter=request>Click Ocean</parameter></function>"
+            for message, finish in (
+                ({"tool_calls": [{"function": function}]}, "tool_calls"),
+                ({"content": xml}, "stop"),
+            ):
+                with self.subTest(name=name, finish=finish):
+                    self.assertEqual(
+                        await self.route(message, finish), {"action": name}
+                    )
+        function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
+        with self.assertRaises(ValueError):
+            await self.route({"tool_calls": [{"function": function}]})
 
     async def test_dictation_uses_original_transcript(self) -> None:
         """Structured dictation still removes only the requested prefix."""
@@ -775,6 +823,16 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
         )
 
+    async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
+        """A paragraph separator in the text to type used to cut the JSON event short."""
+        text = "one\u2029two"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        function = {"name": "type", "arguments": arguments}
+        call = {"index": 0, "id": "a", "function": function}
+        stream = event({"tool_calls": [call]}, "tool_calls").rstrip("\n")
+        actions = await self.stream_actions(stream)
+        self.assertEqual(actions, [{"action": "type", "text": text}])
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
@@ -997,6 +1055,96 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_retry_keeps_completed_tool_turns(self) -> None:
+        """A rate-limited request displaced an earlier action and left a stale observation in the retry."""
+        page = AsyncMock()
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning="low",
+        )
+        agent.may_act.set()
+        key = {"name": "key", "arguments": '{"key":"ArrowLeft"}'}
+        answer = {"name": "answer", "arguments": '{"content":"finished"}'}
+        first = event(
+            {
+                "reasoning_content": "Left first.",
+                "tool_calls": [{"index": 0, "id": "a", "function": key}],
+            },
+            "tool_calls",
+        )
+        last = event(
+            {"tool_calls": [{"index": 0, "id": "b", "function": answer}]}, "stop"
+        )
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+                yield event({"content": xml}).encode()
+                raise httpx.RemoteProtocolError("stream lost after the key")
+
+        replies = iter(
+            (
+                httpx.Response(200, text=first),
+                httpx.Response(200, stream=Interrupted()),
+                httpx.Response(429),
+                httpx.Response(200, text=last),
+            )
+        )
+        sent: list[bytes] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            sent.append(request.content)
+            return next(replies)
+
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "LOST_REPLY_WAITS_S", (0, 0, 0)),
+            patched("executor", "KEPT_TURNS", 3),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(
+                agent, "screenshot", side_effect=[b"one", b"two", b"old", b"new"]
+            ),
+            patch.object(
+                agent.tabs,
+                "describe_for_executor",
+                side_effect=["one", "two", "stale tab", "fresh tab"],
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                self.assertEqual(await agent.run("Move left then right"), "finished")
+        self.assertEqual(
+            [item.args[0] for item in page.keyboard.press.await_args_list],
+            ["ArrowLeft", "ArrowRight"],
+        )
+        messages = json.loads(sent[-1])["messages"]
+        self.assertEqual(messages[:-1], json.loads(sent[-2])["messages"][:-1])
+        results = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(results), 2)
+        first_call = next(m for m in messages if m.get("tool_calls"))
+        self.assertEqual(first_call["tool_calls"][0]["id"], results[0]["tool_call_id"])
+        self.assertEqual(first_call["reasoning_content"], "Left first.")
+        self.assertEqual(results[0]["tool_call_id"], "a")
+        self.assertIn("ArrowLeft", results[0]["content"])
+        self.assertIn("ArrowRight", results[1]["content"])
+        self.assertNotIn(b"stale tab", sent[-1])
+        self.assertIn(b"fresh tab", sent[-1])
+        images = [
+            chunk["image_url"]["url"]
+            for message in messages
+            if isinstance(message["content"], list)
+            for chunk in message["content"]
+            if chunk["type"] == "image_url"
+        ]
+        self.assertEqual(images, [executor_requests.data_url(b"new")])
 
     async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
         gateway = Gateway()
@@ -1652,6 +1800,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            accept_rebuilt_field=False,
             listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])

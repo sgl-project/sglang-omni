@@ -5,24 +5,33 @@ package main
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-func ovCardText(c *ui.Context) ui.Color { return ovInk(c, 0.9) }
+func ovCardText(c *ui.Context) ui.Color { return tok(c.Theme()).Text }
 func ovCardRule(c *ui.Context) ui.Color { return ovInk(c, 0.08) }
 
 // answerCardUI is the card's view-local menu, quote and thumbnail state.
 type answerCardUI struct {
-	langOpen, thinkMenu, pillMenu bool
-	sessionName                   string // the title being typed on the session row
-	sessionShown                  int    // the session the row last scrolled into view
-	quotesOpen                    map[int]bool
-	thumbs                        []*ui.Bitmap
-	preview                       int
-	previewScroll                 ui.ScrollState
+	langOpen, thinkMenu, pillMenu, resultMenu bool
+	sessionName                               string // the title being typed on the session row
+	sessionShown                              int    // the session the row last scrolled into view
+	quotesOpen                                map[int]bool
+	// The answer's text (overlay_card_edit.go): being edited, as draft;
+	// selection is what is selected in it.
+	editing, editFocused, editDone bool
+	draft, selection               string
+	pressedAt                      time.Time
+	thumbs                         []*ui.Bitmap
+	preview                        int
+	previewScroll                  ui.ScrollState
+	sourceOpen                     bool // what a long translation was made from shows
 }
+
+const resultCloseSpace = 26
 
 const quoteGap, quoteToggleH, quoteSize = layout.BubbleTitleGap, 16, 12
 
@@ -59,7 +68,7 @@ func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIn
 
 func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int, font string) sessionOverlayPreviewRequest {
 	text, _, _ := sessionCardBlockText(block, width, context.Theme().Dark, font)
-	background := tok(context.Theme()).OverlayOpaque
+	background := voiceFaceFill(context.Theme(), 1)
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
 		textColor: textColor, link: context.Theme().Accent, background: background,
@@ -75,10 +84,14 @@ func sessionCardBlockCount(card *sessionCardViewState) int {
 }
 
 func sessionCardBlockAt(card *sessionCardViewState, index int) sessionCardBlock {
+	var block sessionCardBlock
 	if index < len(card.Blocks) {
-		return card.Blocks[index]
+		block = card.Blocks[index]
+	} else {
+		block = card.Live[index-len(card.Blocks)]
 	}
-	return card.Live[index-len(card.Blocks)]
+	block.Long = card.Long && !block.User && (block.Kind == sessionCardBody || block.Kind == sessionCardBubble)
+	return block
 }
 
 // sessionCardBlockText maps a block to its draw metrics at the card's
@@ -92,27 +105,34 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font str
 	bodyWidth := float32(width - 2*layout.CardPadX)
 	switch block.Kind {
 	case sessionCardProblem:
-		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, "", 0}, ovSized{}, ovSized{}
 	case sessionCardProblemMore:
-		return ovSized{block.Text, 12, 0, bodyWidth, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 12, 0, bodyWidth, "", 0}, ovSized{}, ovSized{}
 	case sessionCardSource:
-		return ovSized{block.Text, 13, 0, bodyWidth, font}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 13, 0, bodyWidth, font, 0}, ovSized{}, ovSized{}
 	case sessionCardBubble:
 		inner := float32(width - (layout.AnswerW - layout.BubbleW) - 2*layout.BubblePadX)
-		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font}
+		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font, 0}
+		if block.Long {
+			text.size = layout.CardLongSize
+		}
 		if block.Title != "" {
-			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
+			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, "", 0}
 			if !dark && !block.User {
 				// note (luojiaxuan): The light face's answer has a title, not a label.
 				title.size, title.weight = layout.CardTitleSize, 700
 			}
 		}
 		if block.Quote != "" {
-			quote = ovSized{block.Quote, quoteSize, 0, inner, font}
+			quote = ovSized{block.Quote, quoteSize, 0, inner, font, 0}
 		}
 		return text, title, quote
 	default:
-		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font}, ovSized{}, ovSized{}
+		if block.Long {
+			// CardLongPadX and CardLongPadR rather than the card's own.
+			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font, 0}, ovSized{}, ovSized{}
+		}
+		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font, 0}, ovSized{}, ovSized{}
 	}
 }
 

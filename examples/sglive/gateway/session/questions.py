@@ -10,16 +10,16 @@ from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
-from gateway.session.phrases import QUESTION_REPLACEMENT, is_stop
+from gateway.session.phrases import QUESTION_REPLACEMENT, in_simplified, is_stop
 
 
 def question_replacement(text: str) -> str | None:
     """Recognize only explicit switches; cancellation words can also begin a preference answer."""
-    replacement = QUESTION_REPLACEMENT.fullmatch(text)
+    replacement = QUESTION_REPLACEMENT.fullmatch(in_simplified(text))
     if replacement is None:
         return None
     else:
-        request = replacement["request"].strip()
+        request = text[replacement.start("request") :].strip()
         if not request or replacement["task_switch"]:
             return request
         else:
@@ -41,6 +41,7 @@ class Questions:
             return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        await self.hooks.on_confirm_request(action)
         monitor = self.input_monitor()
         if monitor is not None:
             # The question is answered with a click on the client's own window, which is not a takeover.

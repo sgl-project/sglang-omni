@@ -5,6 +5,7 @@ import json
 import logging
 from array import array
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from itertools import compress
 from typing import Literal
@@ -30,6 +31,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
+from sglang_omni.models.minicpm_o.realtime_warmup import warm_up_minicpm_session
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -43,7 +45,12 @@ from sglang_omni.models.minicpm_o.thinker_state import (
     ReplyUnit,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     CONTROL,
     INJECT_TEXT,
@@ -1189,7 +1196,7 @@ def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
 ) -> RealtimeDeployment:
 
-    def factory() -> RealtimeAdapter:
+    def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
         return RealtimeAdapter(
             client,
             request_builder=lambda session: OmniRequest(
@@ -1219,6 +1226,7 @@ def build_realtime_deployment(
             ),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
+            limits=session_limits,
         )
 
     image_frames_per_unit = tuple(
@@ -1233,29 +1241,41 @@ def build_realtime_deployment(
         for slice_count, frame_count in enumerate(image_frames_per_unit, start=1)
         if frame_count >= STACKED_UNIT_IMAGES
     ]
-    return RealtimeDeployment(
-        Capabilities(
-            native_unit_ms=UNIT_MS,
-            output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
-            output_modalities=("audio", "text"),
-            input_modalities=("audio", "image"),
-            image_frames_per_unit=image_frames_per_unit,
-            default_max_slice_nums=config.vision.max_slice_nums,
-            # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
-            max_stack_frames=(
-                config.vision.stack_frames_limit if stacking_slice_counts else 1
-            ),
-            max_stack_slice_nums=max(stacking_slice_counts, default=1),
-            tail_policy="pad",
-            supports_natural_finish=True,
-            supports_reference_audio=True,
-            supports_text_injection=True,
-            supports_truncate=True,
-            supports_cancel=True,
-            sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
-            function_names=(DELEGATE_FUNCTION_NAME,),
+    capabilities = Capabilities(
+        native_unit_ms=UNIT_MS,
+        output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
+        output_modalities=("audio", "text"),
+        input_modalities=("audio", "image"),
+        image_frames_per_unit=image_frames_per_unit,
+        default_max_slice_nums=config.vision.max_slice_nums,
+        # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
+        max_stack_frames=(
+            config.vision.stack_frames_limit if stacking_slice_counts else 1
         ),
+        max_stack_slice_nums=max(stacking_slice_counts, default=1),
+        tail_policy="pad",
+        supports_natural_finish=True,
+        supports_reference_audio=True,
+        supports_text_injection=True,
+        supports_truncate=True,
+        supports_cancel=True,
+        sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
+        function_names=(DELEGATE_FUNCTION_NAME,),
+    )
+    limits = runtime_limits_for_pipeline(config)
+
+    async def warmup(timeout_seconds: float) -> None:
+        await warm_up_minicpm_session(
+            capabilities,
+            partial(factory, SessionLimits(operation_timeout_s=timeout_seconds)),
+            limits,
+            timeout_seconds,
+        )
+
+    return RealtimeDeployment(
+        capabilities,
         factory,
-        limits=runtime_limits_for_pipeline(config),
+        limits=limits,
         max_connections=config.max_sessions,
+        warmup=warmup,
     )
