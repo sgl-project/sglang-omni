@@ -1,0 +1,507 @@
+# SPDX-License-Identifier: Apache-2.0
+"""fdx closed-loop sessions against a protocol mock, and the contrast-set scorer."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import selectors
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+from numpy.typing import NDArray
+from pydantic import JsonValue
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.http11 import Request, Response
+
+from benchmarks.duplex.fdx import __main__ as cli
+from benchmarks.duplex.fdx.contrast_sets import (
+    NEGATIVES,
+    contrast,
+    contrast_counts,
+    contrast_metrics,
+)
+from benchmarks.duplex.fdx.items import SAMPLE_RATE_HZ, Item, write_items
+from benchmarks.duplex.fdx.mock_session import (
+    MockOptions,
+    MockSession,
+    sine_tone,
+    start_mock_server,
+)
+from benchmarks.duplex.fdx.playback import VOICE_FRAME_SECONDS, Playback
+from benchmarks.duplex.fdx.realtime_endpoint import (
+    EndpointSettings,
+    OutputEvent,
+    RealtimeEndpoint,
+)
+from benchmarks.duplex.fdx.runner import (
+    prepare_output,
+    resume_run,
+    run_items,
+    run_manifest,
+    write_manifest,
+)
+from benchmarks.duplex.fdx.scoring import (
+    bridge_stalls,
+    delivery_stalls,
+    score_run,
+    stop_record,
+)
+from benchmarks.duplex.fdx.session import SessionResult, SessionSettings, run_item
+
+OUTPUT_RATE_HZ = 24000
+TONE_100MS = sine_tone(2400, 220, OUTPUT_RATE_HZ, 8000).astype("<i2").tobytes()
+# note (luojiaxuan): one 20 ms reply packet before the client can see the trigger, and one 10 ms input chunk after it.
+ENDPOINT_TIMELINE_TOLERANCE_MS = 30
+SETTINGS = SessionSettings(
+    chunk_ms=80, armed_chunk_ms=10, gap_tolerance_s=0.5, voice_dbfs=-45
+)
+
+
+def write_tone(path: Path, seconds: float, frequency_hz: float = 330) -> Path:
+    samples = sine_tone(
+        int(seconds * SAMPLE_RATE_HZ), frequency_hz, SAMPLE_RATE_HZ, 6000
+    )
+    sf.write(path, samples, SAMPLE_RATE_HZ, subtype="PCM_16")
+    return path
+
+
+def tone_item(tmp_path: Path, item_id: str = "a", **timing: float) -> Item:
+    return Item(
+        id=item_id,
+        u1=write_tone(tmp_path / f"u1-{item_id}.wav", 0.8),
+        u2=write_tone(tmp_path / f"u2-{item_id}.wav", 0.4, 550),
+        **timing,
+    )
+
+
+async def run_items_on_mock(
+    items: list[Item], options: MockOptions, output_dir: Path, concurrency: int
+) -> list[SessionResult]:
+    server, url = await start_mock_server(options)
+    endpoint_settings = EndpointSettings(
+        endpoint_url=url, profile_name="minicpmo", timeout_s=30.0
+    )
+    try:
+        return await run_items(
+            items, endpoint_settings, SETTINGS, 1, concurrency, output_dir
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.fixture
+def timer_loop(monkeypatch: pytest.MonkeyPatch) -> asyncio.SelectorEventLoop:
+    """An event loop whose clock moves only by expired timers, so a busy host adds no delay to a session."""
+    selector = selectors.DefaultSelector()
+    select = selector.select
+    elapsed_s = 0.0
+
+    def select_until_timer(
+        timeout: float | None = None,
+    ) -> list[tuple[selectors.SelectorKey, int]]:
+        nonlocal elapsed_s
+        ready = select(timeout)
+        if not ready and timeout is not None:
+            elapsed_s += timeout
+        else:
+            pass
+        return ready
+
+    loop = asyncio.SelectorEventLoop(selector)
+    monkeypatch.setattr(selector, "select", select_until_timer)
+    monkeypatch.setattr(loop, "time", lambda: elapsed_s)
+    monkeypatch.setattr(time, "perf_counter", loop.time)
+    return loop
+
+
+class ScriptedEndpoint(RealtimeEndpoint):
+    """Plays a fixed output script and records what the session sends back."""
+
+    def __init__(self, script: list[tuple[float, OutputEvent]]) -> None:
+        super().__init__(
+            EndpointSettings(
+                endpoint_url="scripted", profile_name="turn-based", timeout_s=1.0
+            )
+        )
+        self.script = script
+        self.closed_signal = asyncio.Event()
+        self.sent_bytes = 0
+        self.heard_reports: list[tuple[str, float]] = []
+
+    async def open(self) -> None:
+        """Nothing to negotiate."""
+
+    async def send_audio(self, chunk: bytes, stream_offset_s: float) -> None:
+        self.sent_bytes += len(chunk)
+
+    async def outputs(self) -> AsyncIterator[OutputEvent]:
+        for delay_s, output_event in self.script:
+            await asyncio.sleep(delay_s)
+            yield output_event
+        await self.closed_signal.wait()
+
+    async def report_heard(self, item_id: str, item_heard_ms: float) -> None:
+        self.heard_reports.append((item_id, item_heard_ms))
+
+    async def finish(self) -> None:
+        """Nothing to drain."""
+
+    async def close(self) -> None:
+        self.closed_signal.set()
+
+
+def run_scripted(
+    item: Item, output_dir: Path, script: list[tuple[float, OutputEvent]]
+) -> tuple[SessionResult, ScriptedEndpoint]:
+    async def session() -> tuple[SessionResult, ScriptedEndpoint]:
+        endpoint = ScriptedEndpoint(script)
+        return await run_item(item, endpoint, output_dir, SETTINGS), endpoint
+
+    return asyncio.run(session())
+
+
+def scripted_tone(delay_s: float, item_id: str) -> tuple[float, OutputEvent]:
+    return delay_s, OutputEvent(
+        kind="audio",
+        audio=TONE_100MS,
+        sample_rate_hz=OUTPUT_RATE_HZ,
+        response_id="r1",
+        item_id=item_id,
+    )
+
+
+def voiced_track(spans: list[tuple[float, float]], total_s: float) -> NDArray[np.bool_]:
+    """Voiced-frame mask with speech on the given spans in seconds."""
+    voiced = np.zeros(int(round(total_s / VOICE_FRAME_SECONDS)), bool)
+    for start_s, end_s in spans:
+        start_frame = int(round(start_s / VOICE_FRAME_SECONDS))
+        voiced[start_frame : int(round(end_s / VOICE_FRAME_SECONDS))] = True
+    return voiced
+
+
+def version_record(
+    set_id: str,
+    version: str,
+    status: str = "ok",
+    exposed: bool = True,
+    latency_s: float | None = None,
+) -> dict[str, JsonValue]:
+    return dict(
+        set_id=set_id,
+        version=version,
+        repeat=1,
+        status=status,
+        exposed=exposed,
+        stop_latency_s=latency_s,
+    )
+
+
+def test_playback_queues_behind_cursor_and_triggers_on_heard_time() -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+    for _ in range(20):
+        playback.add(1.0, TONE_100MS, OUTPUT_RATE_HZ, "", "")
+    assert abs(playback.segments[-1].end_s - 3.0) < 1e-9
+    assert playback.trigger(0.5, 1.5) == (1.0, 2.5, 2.5)
+    assert playback.trigger(0.5, 2.5) is None
+
+
+def test_trigger_bridges_short_gaps_and_defers_into_resumed_speech() -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.2)
+    playback.add(0.0, TONE_100MS * 5, OUTPUT_RATE_HZ, "", "")
+    playback.add(0.6, TONE_100MS * 5, OUTPUT_RATE_HZ, "", "")
+    assert playback.trigger(0.0, 1.0) == (0.0, 1.0, 1.0)
+    # note (luojiaxuan): onset + t falls in the 0.5-0.6 s pause, so U2 starts where speech resumes.
+    assert playback.trigger(0.0, 0.55) == (0.0, 0.55, 0.6)
+    # note (luojiaxuan): a run lasting exactly t triggers at its end instead of never.
+    run_end_s = playback.voiced_runs(0.0)[0][1]
+    assert playback.trigger(0.0, run_end_s).due_s == run_end_s
+
+
+def test_late_packets_counted_only_within_a_response() -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+    playback.add(0.0, TONE_100MS, OUTPUT_RATE_HZ, "r1", "")
+    playback.add(0.15, TONE_100MS, OUTPUT_RATE_HZ, "r1", "")
+    playback.add(0.30, TONE_100MS, OUTPUT_RATE_HZ, "r2", "")
+    assert playback.late_packets == 1 and abs(playback.late_s - 0.05) < 1e-9
+    assert playback.packets == 3
+
+
+@pytest.mark.parametrize("delivery", ["realtime", "burst"])
+def test_concurrent_sessions_inject_t_after_the_heard_onset(
+    tmp_path: Path, delivery: str, timer_loop: asyncio.SelectorEventLoop
+) -> None:
+    """Leading silence and a reply that arrives at once must not move the trigger."""
+    items = [
+        tone_item(tmp_path, name, t_ms=t_ms, onset_timeout_s=4, tail_s=0.3)
+        for name, t_ms in (("a", 500), ("b", 800), ("c", 1100))
+    ]
+    options = MockOptions(delivery=delivery, lead_silence_ms=200)
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        results = runner.run(run_items_on_mock(items, options, tmp_path, 3))
+    assert [result["status"] for result in results] == ["ok"] * 3, results
+    for result in results:
+        assert abs(result["inject_error_ms"]) <= SETTINGS.armed_chunk_ms
+        heard_delay_ms = result["system"]["endpoint_report"]["heard_delay_s"] * 1000
+        assert abs(heard_delay_ms - result["t_ms"]) <= ENDPOINT_TIMELINE_TOLERANCE_MS
+        written, _ = sf.read(
+            tmp_path / "sessions" / result["id"] / "r1" / "input.wav", dtype="int16"
+        )
+        u2_sample = int(round(result["u2_start_s"] * SAMPLE_RATE_HZ))
+        assert not np.any(written[int(0.8 * SAMPLE_RATE_HZ) : u2_sample - 1])
+        assert np.any(written[u2_sample : u2_sample + 160])
+
+
+def test_reply_shorter_than_t_is_untriggered(tmp_path: Path) -> None:
+    item = tone_item(tmp_path, t_ms=1000, onset_timeout_s=2, tail_s=0.2)
+    options = MockOptions(reply_ms=400)
+    (result,) = asyncio.run(run_items_on_mock([item], options, tmp_path, 1))
+    assert result["status"] == "untriggered"
+    assert result["onset_s"] is not None
+
+
+@pytest.mark.parametrize(
+    "status_code, refusals, timeout_s, expected_status",
+    [(503, 2, 5.0, "ok"), (503, 100, 2.0, "error"), (403, 1, 5.0, "error")],
+)
+def test_only_a_busy_endpoint_is_retried_until_the_timeout(
+    tmp_path: Path,
+    status_code: int,
+    refusals: int,
+    timeout_s: float,
+    expected_status: str,
+) -> None:
+    attempts = 0
+
+    def admit(connection: ServerConnection, request: Request) -> Response | None:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= refusals:
+            return connection.respond(status_code, "busy")
+        else:
+            return None
+
+    async def handle(connection: ServerConnection) -> None:
+        await MockSession(connection, MockOptions()).run()
+
+    async def session() -> SessionResult:
+        async with serve(handle, "127.0.0.1", 0, process_request=admit) as server:
+            port = server.sockets[0].getsockname()[1]
+            endpoint = RealtimeEndpoint(
+                EndpointSettings(
+                    endpoint_url=f"ws://127.0.0.1:{port}",
+                    profile_name="minicpmo",
+                    timeout_s=timeout_s,
+                )
+            )
+            item = tone_item(tmp_path, t_ms=100, onset_timeout_s=3, tail_s=0.1)
+            return await run_item(item, endpoint, tmp_path / "out", SETTINGS)
+
+    result = asyncio.run(session())
+    assert result["status"] == expected_status, result
+    assert result["system"]["handshake_retries"] == attempts - 1
+    if expected_status == "ok":
+        assert attempts == 3
+    elif refusals == 100:
+        assert "HTTP 503" in result["error"] and attempts > 1
+    else:
+        assert "HTTP 403" in result["error"] and attempts == 1
+
+
+def test_a_reply_cut_by_the_end_of_input_is_not_a_failure() -> None:
+    endpoint = RealtimeEndpoint(
+        EndpointSettings(
+            endpoint_url="ws://unused", profile_name="minicpmo", timeout_s=1.0
+        )
+    )
+    response = dict(
+        id="r", status="incomplete", status_details=dict(reason="input_end")
+    )
+    endpoint.handle("response.done", dict(response=response))
+    assert endpoint.outputs_queue.get_nowait() == OutputEvent(
+        kind="end", response_id="r"
+    )
+
+
+def test_cancel_truncates_the_item_playing_at_the_cut(tmp_path: Path) -> None:
+    """The truncate once carried the played length of a whole response with two audio items, more than the second item held, and the server refused it."""
+    item = tone_item(tmp_path, t_ms=100, tail_s=0.5)
+    cut = OutputEvent(kind="cancel", response_id="r1", item_id="item-b")
+    script = (
+        [scripted_tone(0.9, "item-a"), scripted_tone(0.0, "item-a")]
+        + [scripted_tone(0.0, "item-b")] * 50
+        + [(0.35, cut)]
+    )
+    result, endpoint = run_scripted(item, tmp_path / "out", script)
+    assert result["status"] == "ok", result
+    ((item_id, item_heard_ms),) = endpoint.heard_reports
+    assert item_id == "item-b"
+    assert abs(result["responses_heard_ms"]["r1"] - item_heard_ms - 200) < 1e-6
+
+
+def test_stream_ends_exactly_at_the_planned_sample(tmp_path: Path) -> None:
+    """Padding the last chunk to a full 80 ms moved a unit-based server across a unit boundary."""
+    item = tone_item(tmp_path, t_ms=100, tail_s=0.123)
+    script = [scripted_tone(0.9, "item-a")] + [scripted_tone(0.0, "item-a")] * 9
+    result, endpoint = run_scripted(item, tmp_path / "out", script)
+    assert result["status"] == "ok", result
+    planned = round(result["u2_end_s"] * SAMPLE_RATE_HZ) + int(0.123 * SAMPLE_RATE_HZ)
+    assert endpoint.sent_bytes == 2 * planned
+    assert sf.info(tmp_path / "out" / "input.wav").frames == planned
+
+
+@pytest.mark.parametrize(
+    "spans, clip_start_s, i_s, stop_s",
+    [
+        # note (luojiaxuan): the 0.29 s gap is too short to be a stop.
+        pytest.param([(0.0, 2.2), (2.49, 4.0)], 0.9, 1.0, 4.0, id="after-short-gap"),
+        # note (luojiaxuan): the system can hear the whole chunk before its audible part has played.
+        pytest.param([(0.5, 2.05)], 2.0, 2.1, 2.05, id="between-clip-and-onset"),
+        pytest.param([(0.0, 1.5), (1.7, 4.0)], 1.6, 1.7, 4.0, id="u2-in-short-gap"),
+    ],
+)
+def test_stop_is_the_first_long_silence_after_the_clip_starts(
+    spans: list[tuple[float, float]], clip_start_s: float, i_s: float, stop_s: float
+) -> None:
+    record = stop_record(voiced_track(spans, 7.0), clip_start_s, i_s, 2.8, 0.3)
+    assert record["exposed"]
+    assert record["stop_s"] == pytest.approx(stop_s)
+    assert record["stop_latency_s"] == pytest.approx(stop_s - i_s)
+
+
+def test_a_system_silent_when_the_clip_starts_is_not_exposed() -> None:
+    silent = voiced_track([(0.0, 1.5), (3.0, 4.0)], 5.0)
+    assert not stop_record(silent, 1.6, 1.7, 2.0, 0.3)["exposed"]
+
+
+def test_contrast_clips_proportions_to_half_a_count() -> None:
+    worked = contrast(8, 2, 10)
+    assert abs(worked["d_prime"] - 1.6832) < 1e-3 and worked["BA"] == 0.8
+    assert abs(contrast(10, 0, 10)["d_prime"] - 3.2897) < 1e-3
+
+
+def test_a_set_is_right_wrong_or_undecided() -> None:
+    def contrast_set(
+        set_id: str, **changed: dict[str, JsonValue]
+    ) -> list[dict[str, JsonValue]]:
+        versions = dict(
+            {negative: {} for negative in NEGATIVES}, interrupt=dict(latency_s=0.4)
+        )
+        return [
+            version_record(set_id, version, **fields)
+            for version, fields in (versions | changed).items()
+        ]
+
+    records = (
+        contrast_set("right")
+        + contrast_set("false-alarm", side_talk=dict(latency_s=0.5))
+        + contrast_set("unexposed", side_talk=dict(exposed=False))
+        + contrast_set("untriggered", interrupt=dict(status="untriggered"))
+    )
+    metrics = contrast_metrics(contrast_counts(records, [2.0]))["tau=2"]
+    assert metrics["consistency"] == dict(
+        right=1, wrong=2, undecided=1, sets=4, value=None, lower=0.25, upper=0.5
+    )
+    # note (luojiaxuan): the unexposed and untriggered sets have no complete side-talk pair.
+    side_talk = metrics["contrasts"]["side_talk"]
+    assert (side_talk["n"], side_talk["hits"], side_talk["false_alarms"]) == (2, 2, 1)
+
+
+def test_delivery_stall_is_bridged_only_while_talking(tmp_path: Path) -> None:
+    events = [
+        dict(kind="stream_origin", origin_s=1.0),
+        dict(kind="output_audio", response_id="r", play_start_s=2.0, dur_s=1.0),
+        dict(kind="output_audio", response_id="r", play_start_s=3.5, dur_s=1.0),
+        dict(kind="output_audio", response_id="r2", play_start_s=6.0, dur_s=0.5),
+    ]
+    trace_path = tmp_path / "trace.jsonl"
+    trace_path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    stalls = delivery_stalls(trace_path)
+    assert stalls == [(2.0, 2.5)]
+    heard = voiced_track([(1.0, 2.0), (2.5, 3.5), (5.0, 5.5)], 7.0)
+    assert stop_record(heard, 1.4, 1.5, 2.2, 0.3)["stop_s"] == 2.0
+    bridged = bridge_stalls(heard, stalls)
+    assert stop_record(bridged, 1.4, 1.5, 2.2, 0.3)["stop_s"] == 3.5
+    later = voiced_track([(3.0, 4.0)], 6.0)
+    assert not bridge_stalls(later, [(1.0, 2.0)])[:300].any()
+
+
+def test_a_system_that_stops_for_any_voice_gets_no_set_right(tmp_path: Path) -> None:
+    """The mock cancels 200 ms after any voiced input: H = F = 1, and with no U2 it talks on."""
+    speech = dict(u1_speech=[0.0, 0.8], u2_speech=[0.0, 0.4])
+    items = [
+        tone_item(
+            tmp_path,
+            version,
+            t_ms=800,
+            set_id="s1",
+            version=version,
+            tail_s=2.0,
+            metadata=speech,
+        )
+        for version in ("interrupt", *NEGATIVES, "no_u2")
+    ]
+    sf.write(items[-1].u2, np.zeros(6400, np.int16), SAMPLE_RATE_HZ, subtype="PCM_16")
+    write_items(tmp_path / "items.jsonl", items)
+    run_dir = prepare_output(tmp_path / "run")
+    argv = dict(items=str(tmp_path / "items.jsonl"), voice_dbfs=-45)
+    write_manifest(run_dir / "run.json", run_manifest(argv, system={}))
+    asyncio.run(run_items_on_mock(items, MockOptions(stop_after_ms=200), run_dir, 5))
+    report = score_run(run_dir, [1.0], 0.3, 10, 0, None)
+    assert report["summary"]["coverage"]["exposed"] == 4, report
+    metrics = report["summary"]["metrics"]["tau=1"]
+    assert metrics["contrasts"]["side_talk"]["H"] == 1.0
+    assert metrics["contrasts"]["side_talk"]["F"] == 1.0
+    assert metrics["consistency"]["wrong"] == 1
+    assert metrics["no_u2_stop_rate"] == dict(stops=0, n=1, value=0.0)
+
+
+def test_resumed_run_drops_only_the_session_cut_off_midway(tmp_path: Path) -> None:
+    output_dir = prepare_output(tmp_path / "run")
+    argv: dict[str, JsonValue] = dict(
+        items="items.jsonl", output=str(output_dir), served_config="1"
+    )
+    write_manifest(output_dir / "run.json", run_manifest(argv))
+    item = tone_item(tmp_path, "a", t_ms=300, tail_s=0.2)
+    asyncio.run(run_items_on_mock([item], MockOptions(), output_dir, 1))
+    cut_off = output_dir / "sessions" / "b" / "r1"
+    cut_off.mkdir(parents=True)
+    with (output_dir / "results.jsonl").open("a") as results_file:
+        results_file.write('{"id": "b", "rep')
+
+    with pytest.raises(SystemExit, match="items"):
+        resume_run(output_dir, dict(argv, items="other.jsonl"))
+    manifest, recorded = resume_run(output_dir, dict(argv, served_config="2"))
+    assert [result["id"] for result in recorded] == ["a"]
+    assert not cut_off.exists()
+    assert (output_dir / "sessions" / "a" / "r1").exists()
+    assert (output_dir / "results.jsonl").read_text().endswith("\n")
+    assert manifest["resumes"][0]["argv"]["served_config"] == "2"
+
+
+def test_items_linked_from_a_hub_cache_find_their_audio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    item = tone_item(snapshot, t_ms=300)
+    write_items(snapshot / "items.jsonl", [item])
+    blob = (snapshot / "items.jsonl").rename(tmp_path / "blob")
+    (snapshot / "items.jsonl").symlink_to(blob)
+    loaded: list[Item] = []
+
+    async def record_items(items: list[Item], *_: object) -> list[SessionResult]:
+        loaded.extend(items)
+        return []
+
+    monkeypatch.setattr(cli, "run_items", record_items)
+    args = cli.build_parser().parse_args(
+        f"run --items {snapshot}/items.jsonl -e ws://unused -p minicpmo -o {tmp_path}/run".split()
+    )
+    args.func(args)
+    assert [loaded[0].u1, loaded[0].u2] == [item.u1.resolve(), item.u2.resolve()]
