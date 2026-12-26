@@ -106,11 +106,16 @@ protocol AudioSessionDriver: AnyObject {
     var recordPermissionGranted: Bool { get }
     func configure(mixWithOthers: Bool) throws
     func setActive(_ active: Bool) throws
+    func setPreferredIOBufferDuration(_ seconds: TimeInterval)
     func observe(
         onInterruption: @escaping @Sendable (_ began: Bool, _ shouldResume: Bool) -> Void,
         onMediaReset: @escaping @Sendable () -> Void
     ) -> [NSObjectProtocol]
     func removeObservers(_ observers: [NSObjectProtocol])
+}
+
+extension AudioSessionDriver {
+    func setPreferredIOBufferDuration(_ seconds: TimeInterval) {}
 }
 
 /// Engine driver for active microphone capture. `stopAndReset()` / `rebuild()`
@@ -121,6 +126,7 @@ protocol AudioEngineDriver: AnyObject {
     var activeInputPortType: String? { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+    func setVoiceProcessingBypassed(_ bypassed: Bool)
     func stopAndReset()
     func rebuild()
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol
@@ -130,6 +136,7 @@ protocol AudioEngineDriver: AnyObject {
 extension AudioEngineDriver {
     var voiceProcessingStatus: String { "off" }
     var activeInputPortType: String? { nil }
+    func setVoiceProcessingBypassed(_ bypassed: Bool) {}
 
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try startTap(onBuffer: onBuffer)
@@ -257,6 +264,12 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
         } else {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+        #endif
+    }
+
+    func setPreferredIOBufferDuration(_ seconds: TimeInterval) {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(seconds)
         #endif
     }
 
@@ -438,6 +451,14 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
         eng.reset()
     }
 
+    func setVoiceProcessingBypassed(_ bypassed: Bool) {
+        #if os(iOS)
+        let eng = currentEngine
+        guard eng.isRunning, eng.inputNode.isVoiceProcessingEnabled else { return }
+        eng.inputNode.isVoiceProcessingBypassed = bypassed
+        #endif
+    }
+
     func rebuild() {
         stopAndReset()
         replaceEngine(AVAudioEngine())
@@ -461,6 +482,10 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
 /// serial queue, off the main thread (iOS warns that activating a
 /// session there can freeze the UI); the samples are under the lock.
 public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
+    /// Low-latency hardware I/O buffer used while actively recording (~23 ms).
+    public static let activeIOBufferDuration: TimeInterval = 0.023
+    /// Coarse hardware I/O buffer used during background mic standby (~93 ms) to cut CPU wakeups ~4x.
+    public static let idleIOBufferDuration: TimeInterval = 0.093
     /// Grace period after a recording starts during which an engine
     /// configuration change (such as a route switch right after start)
     /// re-arms the engine instead of interrupting the recording.
@@ -711,9 +736,19 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     }
                     self.held = true
                     self.lock.withLock { self.onLost = onLost }
+                    if !self.lock.withLock({ self.running }) {
+                        self.applyIdlePowerMode(true)
+                    }
                 })
             }
         }
+    }
+
+    /// Toggles standby vs active recording power profile on an open held engine without tearing down
+    /// the audio session (avoids iOS background reactivation refusal OSStatus 561145187).
+    private func applyIdlePowerMode(_ idle: Bool) {
+        engine.setVoiceProcessingBypassed(idle)
+        session.setPreferredIOBufferDuration(idle ? Self.idleIOBufferDuration : Self.activeIOBufferDuration)
     }
 
     public func release() {
@@ -784,7 +819,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             running = true
             return true
         }
-        if started { recordCurrentAudioRoute(event: "audio.route") }
+        if started {
+            applyIdlePowerMode(false)
+            recordCurrentAudioRoute(event: "audio.route")
+        }
         return started
     }
 
@@ -1101,6 +1139,9 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
         do {
             try rearm(mixing: true, profile: .closeFieldDictation)
+            if !lock.withLock({ running }) {
+                applyIdlePowerMode(true)
+            }
             DiagnosticsLog.shared.record(.audio, "audio.hold.rearm", fields: ["ok": "true", "soft": soft ? "true" : "false"])
         } catch {
             let ns = error as NSError
@@ -1321,8 +1362,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         queue.async {
             if !self.held {
                 self.close()
-            } else if !self.engine.isRunning || self.activeProfile != .closeFieldDictation {
-                self.rearmHeld()
+            } else {
+                if !self.engine.isRunning || self.activeProfile != .closeFieldDictation {
+                    self.rearmHeld()
+                }
+                if self.held && !self.lock.withLock({ self.running }) {
+                    self.applyIdlePowerMode(true)
+                }
             }
         }
         guard collectSamples, count > 0 else {

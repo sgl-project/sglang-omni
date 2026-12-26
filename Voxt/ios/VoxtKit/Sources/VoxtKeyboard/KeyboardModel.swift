@@ -158,6 +158,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var showPausedWhileClosedPill = false
     /// Non-nil when the active local model is downloaded but not yet compiled in the foreground.
     @Published public private(set) var compileNeededModel: String? = nil
+    /// Configured background mic standby timeout in minutes (0 = after each take, 5 = default, 30 = extended).
+    @Published public private(set) var idleTimeoutMinutes: Int = 5
     private var sessionWasResumedAfterDismiss = false
 
     public var isRecording: Bool { stage != nil }
@@ -1640,6 +1642,9 @@ public final class KeyboardModel: ObservableObject {
             return trimmed.isEmpty ? nil : trimmed
         }()
         if compileNeededModel != nextCompileNeeded { compileNeededModel = nextCompileNeeded }
+        if let state, idleTimeoutMinutes != state.idleTimeoutMinutes {
+            idleTimeoutMinutes = state.idleTimeoutMinutes
+        }
         guard let state else {
             if saved != nil { saved = nil }
             show(inKeyboardBackend?.isAvailable == true ? .ready : .off)

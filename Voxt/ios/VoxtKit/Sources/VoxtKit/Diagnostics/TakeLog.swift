@@ -84,7 +84,15 @@ public final class TakeLog: @unchecked Sendable {
         if let model = s.localCleanupName(for: feature) {
             f["cleanup"] = model
             f["cleanupFramework"] = !s.localCleanup ? "none" : s.localCleanupModel == .qwen35_08B ? "Core AI" : "Core ML"
-            f["memoryMode"] = !s.localCleanup ? "recognition only" : s.memoryMode == .turns ? "turns" : "together"
+            let modeLabel: String = {
+                guard s.localCleanup else { return "recognition only" }
+                switch s.memoryMode {
+                case .onDemand: return "on_demand"
+                case .turns: return "turns"
+                case .together: return "together"
+                }
+            }()
+            f["memoryMode"] = modeLabel
         } else {
             f["cleanup"] = "remote"
         }

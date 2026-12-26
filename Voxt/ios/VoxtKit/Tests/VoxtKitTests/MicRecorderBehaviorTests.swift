@@ -10,6 +10,7 @@ private final class FakeAudioSessionDriver: AudioSessionDriver, @unchecked Senda
     var recordPermissionGranted = true
     var configureHistory: [Bool] = []
     var activeHistory: [Bool] = []
+    var preferredIOBufferHistory: [TimeInterval] = []
     var configureError: Error?
     var setActiveError: Error?
     var activeObserverCount = 0
@@ -27,6 +28,12 @@ private final class FakeAudioSessionDriver: AudioSessionDriver, @unchecked Senda
         try lock.withLock {
             activeHistory.append(active)
             if active, let error = setActiveError { throw error }
+        }
+    }
+
+    func setPreferredIOBufferDuration(_ seconds: TimeInterval) {
+        lock.withLock {
+            preferredIOBufferHistory.append(seconds)
         }
     }
 
@@ -71,6 +78,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     var startTapCount = 0
     var stopAndResetCount = 0
     var rebuildCount = 0
+    var voiceProcessingBypassHistory: [Bool] = []
     var startTapError: Error?
     var errorUntilRebuild: Error?
     private var bufferHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
@@ -80,6 +88,10 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
 
     func setRunning(_ value: Bool) {
         lock.withLock { _running = value }
+    }
+
+    func setVoiceProcessingBypassed(_ bypassed: Bool) {
+        lock.withLock { voiceProcessingBypassHistory.append(bypassed) }
     }
 
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
@@ -533,6 +545,33 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
 
         #expect(engine.lock.withLock { engine.startTapCount } >= startsBefore + 2)
         #expect(engine.isRunning)
+        recorder.release()
+    }
+
+    @Test func micRecorderEntersIdleLowPowerOnHoldAndRestoresActivePowerOnRecordAndStop() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 10 })
+
+        try await recorder.hold(onLost: {})
+        #expect(engine.lock.withLock { engine.voiceProcessingBypassHistory.last } == true, "hold standby must bypass VPIO DSP")
+        #expect(session.lock.withLock { session.preferredIOBufferHistory.last } == MicRecorder.idleIOBufferDuration, "hold standby must widen I/O buffer")
+
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.voiceProcessingBypassHistory.last } == false, "active recording must re-enable VPIO DSP")
+        #expect(session.lock.withLock { session.preferredIOBufferHistory.last } == MicRecorder.activeIOBufferDuration, "active recording must restore low-latency I/O buffer")
+
+        _ = recorder.stop()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(engine.lock.withLock { engine.voiceProcessingBypassHistory.last } == true, "stop while held must return to standby VPIO bypass")
+        #expect(session.lock.withLock { session.preferredIOBufferHistory.last } == MicRecorder.idleIOBufferDuration, "stop while held must widen I/O buffer again")
+
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.voiceProcessingBypassHistory.last } == false)
+        recorder.cancel()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(engine.lock.withLock { engine.voiceProcessingBypassHistory.last } == true, "cancel while held must return to standby VPIO bypass")
+        #expect(session.lock.withLock { session.preferredIOBufferHistory.last } == MicRecorder.idleIOBufferDuration)
         recorder.release()
     }
 }

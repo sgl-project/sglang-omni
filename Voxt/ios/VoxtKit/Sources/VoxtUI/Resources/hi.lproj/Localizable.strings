@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f से.";
 "%.1f%% errors" = "%.1f%% त्रुटियाँ";
 "%.1fx faster than mobile typing" = "मोबाइल टाइपिंग से %.1f गुना तेज़";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@, खाता साइन इन";
 "%@, runs locally" = "%@, स्थानीय रूप से चलता है";
 "%@, sign-in or API key" = "%@, साइन इन या API कुंजी";
+"%d / %d enabled" = "%d / %d सक्षम";
 "%d chunks" = "%d भाग";
 "%d connected" = "%d कनेक्ट हैं";
 "%d h" = "%d घं.";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d मि. %d से.";
 "%d min" = "%d मि.";
 "%d models" = "%d मॉडल";
-"%d / %d enabled" = "%d / %d सक्षम";
 "%d new API key(s) ready to save" = "%d नई API कुंजियाँ सहेजने के लिए तैयार हैं";
 "%d of %d selected have saved audio" = "चुने गए में से %d/%d में सहेजा गया ऑडियो है";
 "%d providers" = "%d प्रदाता";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. अनुमति प्राप्त दायरे तय करें";
 "24h" = "24h";
 "3. Keep work isolated" = "3. कार्य सेटिंग्स अलग रखें";
+"30 min" = "30 मिनट";
 "3d" = "3d";
+"5 min" = "5 मिनट";
 "7d" = "7d";
 "About" = "परिचय";
 "Access token" = "एक्सेस टोकन";
@@ -92,6 +92,8 @@
 "Advanced" = "उन्नत";
 "Advanced & diagnostics" = "उन्नत और निदान";
 "Advanced settings" = "उन्नत सेटिंग्स";
+"After each take" = "हर बार बंद";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "प्रतीक्षा समाप्त होने पर या iOS द्वारा Voxt बंद किए जाने पर, Voxt खोलने और जारी रखने के लिए कीबोर्ड पर एक बार टैप करें।";
 "AI model ready" = "AI मॉडल तैयार है";
 "Alarm stopped or AirPods Siri trigger" = "अलार्म बंद होने पर या AirPods Siri ट्रिगर";
 "All" = "सभी";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API कुंजी (वैकल्पिक)";
 "API key was rejected. Check your key in Settings → Providers." = "API कुंजी अस्वीकार कर दी गई। सेटिंग्स → प्रदाता में अपनी कुंजी जांचें।";
 "API key was rejected: %@" = "API कुंजी अस्वीकार कर दी गई: %@";
-"Show API key" = "API कुंजी दिखाएँ";
-"Hide API key" = "API कुंजी छिपाएँ";
 "API keys already saved on this iPhone" = "API कुंजियाँ इस iPhone पर पहले से सहेजी गई हैं";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "संवेदनशील कैप्चर चालू होने पर भी API कुंजियाँ और ऑथ टोकन हमेशा हटा दिए जाते हैं।";
 "App directory" = "ऐप निर्देशिका";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "ऑडियो खंड ऑन-डिवाइस मॉडल की सीमा से अधिक लंबा है। छोटा क्लिप या रिमोट स्पीच मॉडल आज़माएं।";
 "Auth method" = "प्रमाणीकरण तरीका";
 "Authentication" = "प्रमाणीकरण";
+"Auto-close mic when idle" = "निष्क्रिय होने पर माइक बंद करें";
 "Auto-save" = "ऑटो-सेव";
 "Auto-save new summaries" = "नए सारांश स्वतः सहेजें";
 "Auto-space English & numbers" = "अंग्रेज़ी और अंकों के आगे-पीछे स्पेस";
@@ -155,6 +156,7 @@
 "Background mic" = "बैकग्राउंड माइक";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "बैकग्राउंड माइक तैयार — बोलने के लिए वापस जाएँ";
+"Background standby" = "बैकग्राउंड प्रतीक्षा";
 "Base URL, https://…/v1" = "बेस URL, https://…/v1";
 "Battery" = "बैटरी";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "बैटरी खपत केवल अनप्लग्ड रन गिनती है। पूरा डेटा इसी iPhone पर रहता है और डायग्नोस्टिक्स ZIP में performance_metrics.json के रूप में एक्सपोर्ट होता है।";
@@ -197,7 +199,6 @@
 "Clean up speech" = "बोलचाल सुधारें";
 "Cleaned text" = "सुधारा गया टेक्स्ट";
 "Cleaning up with %@…" = "%@ से साफ़ किया जा रहा है…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "सुधार नियम";
 "Clear" = "साफ़ करें";
 "Clear all history…" = "पूरा इतिहास साफ़ करें…";
@@ -232,6 +233,7 @@
 "Connect your AI model" = "अपना AI मॉडल कनेक्ट करें";
 "Connected" = "जुड़ा हुआ";
 "Connected (%d ms)" = "जुड़ गया (%d ms)";
+"Connected (Language %d ms, Speech %d ms)" = "जुड़ गया (भाषा %d ms, वॉइस %d ms)";
 "Connected apps" = "कनेक्टेड ऐप्स";
 "Connected apps and auto-save" = "कनेक्टेड ऐप और ऑटो-सेव";
 "Connected in %d ms." = "%d मि.से. में कनेक्ट हुआ।";
@@ -284,7 +286,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "वर्तमान में %@ (%@) उपयोग में है।";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "वर्तमान में %@ (%@)। यह कुंजी वॉइस और भाषा मॉडल के बीच स्वतः साझा होती है।";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "कस्टम (OpenAI-संगत)";
 "Custom base URL, multiple accounts, or local proxy" = "कस्टम बेस URL, एकाधिक खाते या स्थानीय प्रॉक्सी";
@@ -422,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "इसके रूप में सुना जाता है (अल्पविराम से अलग, वैकल्पिक)";
 "HF Mirror (hf-mirror)" = "HF Mirror (hf-mirror)";
 "Hi Karen," = "नमस्ते करेन,";
+"Hide API key" = "API कुंजी छिपाएँ";
 "High memory warning" = "अधिक मेमोरी चेतावनी";
 "History" = "इतिहास";
 "Hold the globe key and choose Voxt." = "ग्लोब कुंजी दबाए रखें और Voxt चुनें।";
@@ -462,6 +464,7 @@
 "Interrupted" = "बाधित हुआ";
 "Invalid authorization URL." = "अमान्य प्राधिकरण URL।";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "iOS यह अनुमति हर उस कीबोर्ड के लिए माँगता है जो अपने ऐप के साथ काम करता है। Voxt इसका उपयोग केवल इस ऐप को ऑडियो भेजने और तैयार टेक्स्ट वापस लाने के लिए करता है।";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS कीबोर्ड की मेमोरी सीमित करता है, इसलिए लोकल स्पीच मुख्य ऐप के बैकग्राउंड माइक का उपयोग करता है और निष्क्रिय होने पर अपने आप बंद हो जाता है। प्रतीक्षा समय सेटिंग्स → कीबोर्ड में बदलें।";
 "iOS shows this warning for every keyboard with Full Access." = "iOS पूर्ण ऐक्सेस वाले हर कीबोर्ड के लिए यह चेतावनी दिखाता है।";
 "Jot a quick note…" = "त्वरित नोट लिखें…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — स्क्रिप्ट और टूल्स के लिए संरचित डेटा।";
@@ -499,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "भाषा मॉडल अनुरोध विफल (HTTP %d)।";
 "Language model request failed (HTTP %d): %@" = "भाषा मॉडल अनुरोध विफल (HTTP %d): %@";
 "Language models" = "भाषा मॉडल";
+"Language OK (%d ms), Speech failed: %@" = "भाषा मॉडल ठीक है (%d ms), वॉइस पहचान विफल: %@";
 "Language only" = "केवल भाषा";
 "Languages" = "भाषाएँ";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "भाषाएँ, प्रॉम्प्ट, शब्दकोश और स्निपेट मर्ज हो जाएँगे; आपका इतिहास सुरक्षित रहेगा।";
@@ -562,6 +566,10 @@
 "missing" = "मौजूद नहीं";
 "Model" = "मॉडल";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "मॉडल \"%@\" इस खाते के लिए उपलब्ध नहीं है। सेटिंग्स → प्रदाता में कोई अन्य मॉडल चुनें।";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में कोई दूसरा मॉडल चुनें।";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में कोई दूसरा मॉडल चुनें।";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में \"%@\" पर स्विच करें।";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में \"%@\" पर स्विच करें।";
 "Model \"%@\" is unavailable: %@" = "मॉडल \"%@\" उपलब्ध नहीं है: %@";
 "Model download failed. Check your network and try again." = "मॉडल डाउनलोड विफल हुआ। अपना नेटवर्क जांचें और पुनः प्रयास करें।";
 "Model download was incomplete. Please retry." = "मॉडल डाउनलोड अधूरा रह गया। कृपया पुनः प्रयास करें।";
@@ -642,6 +650,7 @@
 "Off (raw transcript)" = "बंद (कच्चा ट्रांसक्रिप्ट)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "बंद: पहली बार कीबोर्ड माइक टैप करने पर ही Voxt बैकग्राउंड माइक शुरू करता है।";
 "Offline multilingual" = "ऑफ़लाइन बहुभाषी";
+"Offline privacy and local testing" = "ऑफ़लाइन गोपनीयता और लोकल परीक्षण";
 "OK" = "ठीक है";
 "Omit trailing period" = "वाक्य के अंत का पूर्ण विराम हटाएं";
 "On" = "चालू";
@@ -664,7 +673,7 @@
 "Open source libraries" = "ओपन सोर्स लाइब्रेरी";
 "Open source licenses" = "ओपन सोर्स लाइसेंस";
 "Open TestFlight to update" = "अपडेट करने के लिए TestFlight खोलें";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "एक बार Voxt खोलें। यह बैकग्राउंड में माइक्रोफ़ोन तैयार रखता है (माइक्रोफ़ोन संकेतक दिखता है), जिससे कीबोर्ड किसी भी ऐप में यहाँ लौटे बिना काम करता है।";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "बैकग्राउंड ऑडियो तैयार रखने के लिए एक बार Voxt खोलें (नारंगी माइक संकेतक दिखेगा)। प्रतीक्षा समय पूरा होने पर यह अपने आप बंद हो जाता है।";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, कस्टम गेटवे";
 "OpenAI-compatible" = "OpenAI-संगत";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "एक अलग साइन-इन सत्र खोलता है ताकि आप पहले खाते से लॉग आउट किए बिना दूसरा ChatGPT खाता जोड़ सकें।";
@@ -782,7 +791,6 @@
 "Regenerate" = "फिर से बनाएँ";
 "Regenerate summary" = "सारांश फिर से बनाएँ";
 "Region" = "क्षेत्र";
-"Reload teams" = "टीमें फिर से लोड करें";
 "Remote speech service" = "रिमोट वाक् सेवा";
 "Remove On-Device ANE?" = "डिवाइस पर ANE हटाएँ?";
 "Remove provider" = "प्रदाता हटाएँ";
@@ -880,8 +888,8 @@
 "Share voice snapshot" = "वॉइस सारांश शेयर करें";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "डेस्कटॉप Voxt के साथ साझा। इसे भरने पर बिल्ट-इन निर्देश पूरी तरह बदल जाते हैं; डिफ़ॉल्ट के लिए खाली छोड़ें।";
 "Shortcut examples" = "शॉर्टकट उदाहरण";
-"Show" = "Show";
 "Show all (%d)" = "सभी दिखाएं (%d)";
+"Show API key" = "API कुंजी दिखाएँ";
 "Show speech context and cleanup rules." = "वाक् संदर्भ और सुधार नियम दिखाएँ।";
 "Show timings in History" = "इतिहास में समय दिखाएँ";
 "Sign in" = "साइन-इन";
@@ -919,11 +927,13 @@
 "Speech" = "स्पीच";
 "Speech & Language" = "ध्वनि और भाषा";
 "Speech & Language, on-device" = "आवाज़ और भाषा, डिवाइस पर";
+"Speech and Language both failed: %@" = "वॉइस और भाषा मॉडल दोनों विफल: %@";
 "Speech context" = "वाक् संदर्भ";
 "Speech endpoint (optional)" = "स्पीच एंडपॉइंट (वैकल्पिक)";
 "Speech endpoint (optional, defaults to Base URL)" = "स्पीच एंडपॉइंट (वैकल्पिक, डिफ़ॉल्ट बेस URL)";
 "Speech model" = "स्पीच मॉडल";
 "Speech models" = "वाक् पहचान मॉडल";
+"Speech OK (%d ms), Language failed: %@" = "वॉइस पहचान ठीक है (%d ms), भाषा मॉडल विफल: %@";
 "Speech only" = "केवल स्पीच";
 "Speech only, built-in" = "केवल आवाज़, बिल्ट-इन";
 "Speech only, on-device" = "केवल आवाज़, डिवाइस पर";
@@ -934,6 +944,7 @@
 "Spotlight search" = "Spotlight खोज";
 "Standard" = "मानक";
 "Standby" = "Standby";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "प्रतीक्षा के दौरान बैटरी बचाने के लिए शोर हटाना बंद रहता है और बोलने से पहले रिकॉर्डिंग नहीं होती। क्रैश रोकने के लिए लोकल मॉडल फिर भी निष्क्रिय होने पर अनलोड होते हैं।";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "ऐप खोले बिना बैकग्राउंड रिकॉर्डिंग शुरू करें, Siri से पूछें या iOS ऑटोमेशन जोड़ें।";
 "Start recording" = "रिकॉर्डिंग शुरू करें";
 "Start recording with Voxt" = "Voxt से रिकॉर्डिंग शुरू करें";
@@ -970,7 +981,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "\"सेटिंग खोलें\" पर टैप करें। यदि Voxt के अंतर्गत \"कीबोर्ड\" दिखे, तो Voxt और \"पूर्ण ऐक्सेस की अनुमति दें\" चालू करें।";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt कीबोर्ड पर माइक्रोफ़ोन टैप करें और कुछ भी बोलें।";
 "Tap to allow so iOS registers microphone access" = "अनुमति देने के लिए टैप करें ताकि iOS माइक्रोफ़ोन ऐक्सेस दर्ज करे";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "टेम्पलेट";
 "Template language" = "टेम्पलेट भाषा";
 "Term, as it must be written" = "शब्द, जैसा लिखा जाना चाहिए";
@@ -1055,7 +1065,6 @@
 "Try it" = "आज़माएँ";
 "TTFT / Total" = "TTFT / कुल";
 "Turn off" = "बंद करें";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "\"बंद करें\" इसे समाप्त कर देता है। यदि iOS Voxt को बंद कर दे (रीस्टार्ट या आपके बंद करने पर), तो एक बार फिर Voxt खोलें।";
 "Turn on" = "चालू करें";
 "Turn summaries and action items into tasks" = "सारांश और कार्य आइटम को टास्क में बदलें";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "इस वॉइस नोट को स्पष्ट स्वीकृति मानदंडों के साथ संक्षिप्त टास्क विवरण में बदलें।";
@@ -1073,10 +1082,10 @@
 "Unsupported language model API: %@" = "असमर्थित भाषा मॉडल API: %@";
 "Up to date" = "अप-टू-डेट";
 "Update available" = "अपडेट उपलब्ध";
-"Update required" = "अपडेट आवश्यक है";
 "Update cloud doc" = "क्लाउड डॉक अपडेट करें";
 "Update in TestFlight" = "TestFlight में अपडेट करें";
 "Update now" = "अभी अपडेट करें";
+"Update required" = "अपडेट आवश्यक है";
 "Updated %d (%d skipped without audio)" = "%d अपडेट हुए (%d बिना ऑडियो के छोड़े गए)";
 "Updated %d items" = "%d आइटम अपडेट हुए";
 "Updated %d items (%d skipped)" = "%d अपडेट किए गए (%d छोड़े गए)";
@@ -1143,11 +1152,47 @@
 "Your transcripts appear here." = "आपके ट्रांसक्रिप्ट यहाँ दिखाई देंगे।";
 "Your voice snapshot" = "आपका वॉइस सारांश";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“हाय करेन, अम्म, 4B का हीटर मंगलवार को बंद हो गया, उह, क्या इस हफ़्ते किसी को भेज सकती हैं? थैंक्स”";
-"Connected (Language %d ms, Speech %d ms)" = "जुड़ गया (भाषा %d ms, वॉइस %d ms)";
-"Language OK (%d ms), Speech failed: %@" = "भाषा मॉडल ठीक है (%d ms), वॉइस पहचान विफल: %@";
-"Speech OK (%d ms), Language failed: %@" = "वॉइस पहचान ठीक है (%d ms), भाषा मॉडल विफल: %@";
-"Speech and Language both failed: %@" = "वॉइस और भाषा मॉडल दोनों विफल: %@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में \"%@\" पर स्विच करें।";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में कोई दूसरा मॉडल चुनें।";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में \"%@\" पर स्विच करें।";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में कोई दूसरा मॉडल चुनें।";
+"No matching pages." = "कोई मिलते-जुलते पेज नहीं मिले।";
+"Choose a space" = "स्पेस चुनें";
+"Choose a project" = "प्रोजेक्ट चुनें";
+"Choose a repository" = "रिपॉज़िटरी चुनें";
+"Inbox" = "इनबॉक्स";
+"Choose a list" = "सूची चुनें";
+"Choose a board" = "बोर्ड चुनें";
+"Choose a record" = "रिकॉर्ड चुनें";
+"Add comment" = "टिप्पणी जोड़ें";
+"Create task" = "कार्य बनाएँ";
+"Create item" = "आइटम बनाएँ";
+"Add update" = "अपडेट जोड़ें";
+"Choose a space or paste a Confluence space or page link." = "कोई स्पेस चुनें या Confluence स्पेस या पेज लिंक पेस्ट करें।";
+"Choose a workspace or project, or paste an Asana project link." = "वर्कस्पेस या प्रोजेक्ट चुनें, या Asana प्रोजेक्ट लिंक पेस्ट करें।";
+"Choose a Jira project or paste a project or issue link." = "Jira प्रोजेक्ट चुनें या प्रोजेक्ट या इश्यू लिंक पेस्ट करें।";
+"Choose a repository or enter owner/repo." = "रिपॉज़िटरी चुनें या owner/repo दर्ज करें।";
+"Defaults to Inbox. Choose a project or paste a Todoist project link." = "डिफ़ॉल्ट रूप से इनबॉक्स में सहेजा जाएगा। प्रोजेक्ट चुनें या Todoist लिंक पेस्ट करें।";
+"Choose a ClickUp list or paste a list link." = "ClickUp सूची चुनें या सूची लिंक पेस्ट करें।";
+"Choose a monday.com board or paste a board link." = "monday.com बोर्ड चुनें या बोर्ड लिंक पेस्ट करें।";
+"Choose a HubSpot record or paste a record link." = "HubSpot रिकॉर्ड चुनें या रिकॉर्ड लिंक पेस्ट करें।";
+"Reload" = "पुनः लोड करें";
+"Search repositories…" = "रिपॉज़िटरी खोजें…";
+"Search HubSpot records…" = "HubSpot रिकॉर्ड खोजें…";
+"Search…" = "खोजें…";
+"No matching repositories." = "कोई मिलती-जुलती रिपॉज़िटरी नहीं मिली।";
+"No matching records." = "कोई मिलते-जुलते रिकॉर्ड नहीं मिले।";
+"No matching items." = "कोई मिलते-जुलते आइटम नहीं मिले।";
+"Confluence spaces" = "Confluence स्पेस";
+"Jira projects" = "Jira प्रोजेक्ट";
+"Asana projects" = "Asana प्रोजेक्ट";
+"GitHub repositories" = "GitHub रिपॉज़िटरी";
+"Todoist projects" = "Todoist प्रोजेक्ट";
+"ClickUp lists" = "ClickUp सूचियाँ";
+"monday.com boards" = "monday.com बोर्ड";
+"HubSpot records" = "HubSpot रिकॉर्ड";
+"Loading…" = "लोड हो रहा है…";
+"Paste Confluence space or page link" = "Confluence स्पेस या पेज लिंक पेस्ट करें";
+"Paste Asana project link or GID" = "Asana प्रोजेक्ट लिंक या GID पेस्ट करें";
+"Paste Jira project link or key" = "Jira प्रोजेक्ट लिंक या कुंजी पेस्ट करें";
+"Enter owner/repo or GitHub link" = "owner/repo या GitHub लिंक दर्ज करें";
+"Paste Todoist project link or ID" = "Todoist प्रोजेक्ट लिंक या ID पेस्ट करें";
+"Paste ClickUp list link or ID" = "ClickUp सूची लिंक या ID पेस्ट करें";
+"Paste monday.com board link or ID" = "monday.com बोर्ड लिंक या ID पेस्ट करें";
+"Paste HubSpot record link or type:id" = "HubSpot लिंक या type:id पेस्ट करें";

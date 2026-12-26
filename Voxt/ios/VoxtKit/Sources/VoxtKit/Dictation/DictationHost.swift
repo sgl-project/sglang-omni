@@ -54,8 +54,11 @@ public final class DictationHost: ObservableObject {
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
-    private let beatLife: TimeInterval = 10
-    var idleTimeout: Duration = .seconds(300)
+    var idleBeat: Duration = .seconds(8)
+    var effectiveIdleBeat: Duration { min(idleBeat, beat * 4) }
+    var beatLife: TimeInterval { max(10, Double(effectiveIdleBeat.components.seconds) * 3 + 2) }
+    public var idleTimeout: Duration = .seconds(300)
+    var preFirstUseGrace: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
     /// The longest recording for the keyboard: iOS may end the keyboard while it is away, and then nobody stops it.
     var maxRecordingDuration: Duration = .seconds(600)
@@ -486,7 +489,8 @@ public final class DictationHost: ObservableObject {
     private func startHeartbeat() {
         heartbeat?.cancel()
         let beat = self.beat
-        let idleTimeout = self.idleTimeout
+        let idleBeat = self.effectiveIdleBeat
+        let preFirstUseGrace = self.preFirstUseGrace
         let resultRetention = self.resultRetention
         let maxRecordingDuration = self.maxRecordingDuration
         heartbeat = Task { [weak self] in
@@ -494,9 +498,20 @@ public final class DictationHost: ObservableObject {
             var idleSince = clock.now
             var seenCommand = self?.lastCommand ?? 0
             var seenAppeared = self?.lastAppeared
+            var sawActivity = false
             var recordingSince: ContinuousClock.Instant?
             while !Task.isCancelled {
-                try? await Task.sleep(for: beat)
+                let sleepDuration: Duration = {
+                    guard let self else { return beat }
+                    if self.idleTimeout == .zero && !self.state.result.isEmpty {
+                        return min(beat, .milliseconds(250))
+                    }
+                    if self.active && !self.session.isBusy && self.state.result.isEmpty && self.state.phase == .ready {
+                        return idleBeat
+                    }
+                    return beat
+                }()
+                try? await Task.sleep(for: sleepDuration)
                 guard let self, !Task.isCancelled else { return }
                 // Poll command.json on each heartbeat so a coalesced/dropped Darwin
                 // notification can never leave the keyboard stuck in Transcribing.
@@ -513,13 +528,12 @@ public final class DictationHost: ObservableObject {
                     self.session.cancel() // its audio stays in History
                 }
                 if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared {
+                    if self.session.isBusy || self.lastCommand != seenCommand {
+                        sawActivity = true
+                    }
                     idleSince = clock.now
                     seenCommand = self.lastCommand
                     seenAppeared = self.lastAppeared
-                } else if idleSince.duration(to: clock.now) >= idleTimeout {
-                    self.end()
-                    self.onIdleEnd()
-                    return
                 }
                 if !self.state.result.isEmpty {
                     let acked = self.channel.acknowledgedResultID() >= self.state.resultID
@@ -527,6 +541,24 @@ public final class DictationHost: ObservableObject {
                     if acked || expired {
                         self.state.result = ""
                         self.resultPublishedAt = nil
+                    }
+                }
+                let currentIdleTimeout = self.idleTimeout
+                if !self.session.isBusy && !externalActive {
+                    if currentIdleTimeout == .zero {
+                        if sawActivity && self.state.result.isEmpty {
+                            self.end()
+                            self.onIdleEnd()
+                            return
+                        } else if !sawActivity && idleSince.duration(to: clock.now) >= preFirstUseGrace {
+                            self.end()
+                            self.onIdleEnd()
+                            return
+                        }
+                    } else if idleSince.duration(to: clock.now) >= currentIdleTimeout {
+                        self.end()
+                        self.onIdleEnd()
+                        return
                     }
                 }
                 self.publish()
@@ -537,6 +569,7 @@ public final class DictationHost: ObservableObject {
     private func publish() {
         state.mainAppRecording = explicitMainAppRecording ?? isExternalRecordingActive()
         state.compileNeededModel = compileNeededModelProvider()
+        state.idleTimeoutMinutes = Int(max(0, idleTimeout.components.seconds) / 60)
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
         try? channel.publish(state) // the keyboard reads it again on its next beat
     }

@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f초";
 "%.1f%% errors" = "오류 %.1f%%";
 "%.1fx faster than mobile typing" = "모바일 타이핑보다 %.1f배 빠름";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@, 계정 로그인";
 "%@, runs locally" = "%@, 로컬 실행";
 "%@, sign-in or API key" = "%@, 로그인 또는 API 키";
+"%d / %d enabled" = "%d / %d 활성화됨";
 "%d chunks" = "%d개 청크";
 "%d connected" = "%d개 연결됨";
 "%d h" = "%d시간";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d분 %d초";
 "%d min" = "%d분";
 "%d models" = "모델 %d개";
-"%d / %d enabled" = "%d / %d 활성화됨";
 "%d new API key(s) ready to save" = "저장할 수 있는 새 API 키 %d개";
 "%d of %d selected have saved audio" = "선택한 항목 중 %d/%d개에 저장된 오디오가 있습니다";
 "%d providers" = "제공자 %d개";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. 허용 범위 지정";
 "24h" = "24시간";
 "3. Keep work isolated" = "3. 업무 설정 자동 분리";
+"30 min" = "30분";
 "3d" = "3일";
+"5 min" = "5분";
 "7d" = "7일";
 "About" = "정보";
 "Access token" = "액세스 토큰";
@@ -92,6 +92,8 @@
 "Advanced" = "고급";
 "Advanced & diagnostics" = "고급 및 진단";
 "Advanced settings" = "고급 설정";
+"After each take" = "매번 종료";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "대기가 끝나거나 iOS가 Voxt를 닫으면 키보드를 한 번 탭해 Voxt를 다시 열어 계속하세요.";
 "AI model ready" = "AI 모델 준비 완료";
 "Alarm stopped or AirPods Siri trigger" = "알람 중단 시 또는 AirPods Siri 트리거";
 "All" = "전체";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API 키(선택)";
 "API key was rejected. Check your key in Settings → Providers." = "API 키가 거부되었습니다. 설정 → 제공업체에서 키를 확인하세요.";
 "API key was rejected: %@" = "API 키가 거부되었습니다: %@";
-"Show API key" = "API 키 표시";
-"Hide API key" = "API 키 숨기기";
 "API keys already saved on this iPhone" = "이 iPhone에 이미 저장된 API 키";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "민감 정보 수집을 켜더라도 API 키와 인증 토큰은 항상 제거됩니다.";
 "App directory" = "앱 디렉터리";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "오디오 구간이 기기 내 모델의 처리 한도를 초과했습니다. 더 짧게 녹음하거나 원격 음성 인식 모델을 사용해 보세요.";
 "Auth method" = "인증 방식";
 "Authentication" = "인증";
+"Auto-close mic when idle" = "대기 시 마이크 자동 종료";
 "Auto-save" = "자동 저장";
 "Auto-save new summaries" = "새 요약 자동 저장";
 "Auto-space English & numbers" = "영문과 숫자 앞뒤 공백 자동 추가";
@@ -155,6 +156,7 @@
 "Background mic" = "백그라운드 마이크";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "백그라운드 마이크 준비 완료 — 이전 앱으로 돌아가 말하세요";
+"Background standby" = "백그라운드 대기";
 "Base URL, https://…/v1" = "기본 URL, https://…/v1";
 "Battery" = "배터리";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "배터리 소모는 미충전 상태 실행만 집계합니다. 원본 기록은 이 iPhone에만 저장되며 진단 ZIP의 performance_metrics.json으로 내보내집니다.";
@@ -197,7 +199,6 @@
 "Clean up speech" = "음성 다듬기";
 "Cleaned text" = "다듬은 텍스트";
 "Cleaning up with %@…" = "%@(으)로 정리 중…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "다듬기 규칙";
 "Clear" = "지우기";
 "Clear all history…" = "전체 기록 지우기…";
@@ -232,6 +233,7 @@
 "Connect your AI model" = "AI 모델 연결";
 "Connected" = "연결됨";
 "Connected (%d ms)" = "연결됨 (%d ms)";
+"Connected (Language %d ms, Speech %d ms)" = "연결됨(언어 %d ms, 음성 %d ms)";
 "Connected apps" = "연결된 앱";
 "Connected apps and auto-save" = "연결 앱 및 자동 저장";
 "Connected in %d ms." = "%d ms 만에 연결되었습니다.";
@@ -284,7 +286,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "현재 %@(%@) 사용 중입니다.";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "현재 %@(%@) 사용 중입니다. 이 키는 음성 인식 모델과 언어 모델 간에 자동으로 공유됩니다.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "사용자 지정 (OpenAI 호환)";
 "Custom base URL, multiple accounts, or local proxy" = "사용자 지정 URL, 다중 계정 또는 로컬 프록시";
@@ -422,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "잘못 인식되는 표현(쉼표로 구분, 선택)";
 "HF Mirror (hf-mirror)" = "HF Mirror (hf-mirror)";
 "Hi Karen," = "카렌 님, 안녕하세요.";
+"Hide API key" = "API 키 숨기기";
 "High memory warning" = "높은 메모리 사용 경고";
 "History" = "기록";
 "Hold the globe key and choose Voxt." = "지구본 키를 길게 누르고 Voxt를 선택하세요.";
@@ -462,6 +464,7 @@
 "Interrupted" = "중단됨";
 "Invalid authorization URL." = "유효하지 않은 인증 URL입니다.";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "앱과 연동되는 모든 키보드에 대해 iOS가 요청하는 권한입니다. Voxt는 오디오를 앱으로 전달하고 완성된 텍스트를 돌려받는 용도로만 사용합니다.";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS 키보드는 메모리 제한이 있어 기기 내 음성은 메인 앱의 백그라운드 마이크를 사용하며 대기 시 자동으로 닫힙니다. 대기 시간은 설정 → 키보드에서 바꿀 수 있습니다.";
 "iOS shows this warning for every keyboard with Full Access." = "iOS는 전체 접근이 필요한 모든 키보드에 이 경고를 표시합니다.";
 "Jot a quick note…" = "짧은 메모 입력…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — 스크립트 및 도구용 구조화 데이터.";
@@ -499,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "언어 모델 요청에 실패했습니다 (HTTP %d).";
 "Language model request failed (HTTP %d): %@" = "언어 모델 요청에 실패했습니다 (HTTP %d): %@";
 "Language models" = "언어 모델";
+"Language OK (%d ms), Speech failed: %@" = "언어 모델 정상(%d ms), 음성 인식 실패: %@";
 "Language only" = "언어 전용";
 "Languages" = "언어";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "언어, 프롬프트, 사전 및 상용구가 병합되며 기존 기록은 그대로 유지됩니다.";
@@ -562,6 +566,10 @@
 "missing" = "누락됨";
 "Model" = "모델";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "이 계정에서는 \"%@\" 모델을 사용할 수 없습니다. 설정 → 제공업체에서 다른 모델을 선택하세요.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 다른 모델을 선택하세요.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 다른 모델을 선택하세요.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 \"%@\"(으)로 전환하세요.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 \"%@\"(으)로 전환하세요.";
 "Model \"%@\" is unavailable: %@" = "\"%@\" 모델을 사용할 수 없습니다: %@";
 "Model download failed. Check your network and try again." = "모델 다운로드에 실패했습니다. 네트워크를 확인하고 다시 시도하세요.";
 "Model download was incomplete. Please retry." = "모델 다운로드가 완료되지 않았습니다. 다시 시도하세요.";
@@ -642,6 +650,7 @@
 "Off (raw transcript)" = "끄기 (원문 유지)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "끄면 키보드 마이크를 처음 탭할 때만 Voxt가 백그라운드 마이크를 시작합니다.";
 "Offline multilingual" = "오프라인 다국어";
+"Offline privacy and local testing" = "오프라인 개인정보 보호 및 로컬 테스트";
 "OK" = "확인";
 "Omit trailing period" = "문장 끝 마침표 생략";
 "On" = "켬";
@@ -664,7 +673,7 @@
 "Open source libraries" = "오픈소스 라이브러리";
 "Open source licenses" = "오픈소스 라이선스";
 "Open TestFlight to update" = "TestFlight를 열어 업데이트";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "Voxt를 한 번 여세요. 백그라운드에서 마이크를 대기 상태로 유지하므로(마이크 표시등이 켜짐) 이 앱으로 돌아오지 않고도 어느 앱에서나 키보드를 바로 사용할 수 있습니다.";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "Voxt를 열면 백그라운드에서 마이크가 대기합니다(주황색 마이크 표시등 켜짐). 선택한 대기 시간이 지나면 자동으로 닫힙니다.";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, 사용자 지정 게이트웨이";
 "OpenAI-compatible" = "OpenAI 호환";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "독립된 로그인 세션을 열어 기존 계정에서 로그아웃하지 않고 두 번째 ChatGPT 계정을 추가할 수 있습니다.";
@@ -782,7 +791,6 @@
 "Regenerate" = "다시 생성";
 "Regenerate summary" = "요약 다시 생성";
 "Region" = "리전";
-"Reload teams" = "팀 다시 불러오기";
 "Remote speech service" = "원격 음성 인식 서비스";
 "Remove On-Device ANE?" = "기기 내 ANE를 제거할까요?";
 "Remove provider" = "제공자 제거";
@@ -880,8 +888,8 @@
 "Share voice snapshot" = "음성 스냅샷 공유";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "데스크톱 Voxt와 공유됩니다. 입력 시 기본 지침을 완전히 대체하며, 비워 두면 기본값으로 복원됩니다.";
 "Shortcut examples" = "단축어 예시";
-"Show" = "보기";
 "Show all (%d)" = "모두 보기 (%d)";
+"Show API key" = "API 키 표시";
 "Show speech context and cleanup rules." = "인식 컨텍스트와 다듬기 규칙을 표시합니다.";
 "Show timings in History" = "기록에 소요 시간 표시";
 "Sign in" = "로그인";
@@ -919,11 +927,13 @@
 "Speech" = "음성";
 "Speech & Language" = "음성 및 언어";
 "Speech & Language, on-device" = "음성 및 언어, 기기 내 실행";
+"Speech and Language both failed: %@" = "음성 인식과 언어 모델 모두 실패: %@";
 "Speech context" = "인식 컨텍스트";
 "Speech endpoint (optional)" = "음성 엔드포인트 (선택)";
 "Speech endpoint (optional, defaults to Base URL)" = "음성 엔드포인트 (선택, 기본값은 기본 URL)";
 "Speech model" = "음성 모델";
 "Speech models" = "음성 인식 모델";
+"Speech OK (%d ms), Language failed: %@" = "음성 인식 정상(%d ms), 언어 모델 실패: %@";
 "Speech only" = "음성 전용";
 "Speech only, built-in" = "음성 전용, 내장";
 "Speech only, on-device" = "음성 전용, 기기 내 실행";
@@ -934,6 +944,7 @@
 "Spotlight search" = "Spotlight 검색";
 "Standard" = "표준";
 "Standby" = "대기";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "대기 중에는 노이즈 처리를 우회해 배터리를 아끼며 말하기 전에는 녹음하지 않습니다. 기기 내 모델도 충돌 방지를 위해 대기 시 먼저 해제됩니다.";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "Voxt를 열지 않고 백그라운드 녹음, Siri 호출, 자동화 연동을 바로 사용할 수 있습니다.";
 "Start recording" = "녹음 시작";
 "Start recording with Voxt" = "Voxt에서 녹음 시작";
@@ -970,7 +981,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "설정 열기를 탭하세요. Voxt 아래에 키보드가 보이면 Voxt와 전체 접근 허용을 켜세요.";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt 키보드의 마이크를 탭하고 아무 말이나 해 보세요.";
 "Tap to allow so iOS registers microphone access" = "iOS에 마이크 권한을 등록하려면 탭하여 허용하세요";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "템플릿";
 "Template language" = "템플릿 언어";
 "Term, as it must be written" = "표기할 정확한 용어";
@@ -1055,7 +1065,6 @@
 "Try it" = "직접 써 보기";
 "TTFT / Total" = "TTFT / 전체";
 "Turn off" = "끄기";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "끄기를 누르면 종료됩니다. 기기 재시작이나 직접 종료로 iOS가 Voxt를 닫은 경우 Voxt를 다시 한 번 열어 주세요.";
 "Turn on" = "켜기";
 "Turn summaries and action items into tasks" = "요약과 실행 항목을 작업으로 변환";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "이 음성 메모를 명확한 완료 기준이 포함된 간결한 작업 명세로 정리해 주세요.";
@@ -1073,10 +1082,10 @@
 "Unsupported language model API: %@" = "지원하지 않는 언어 모델 API: %@";
 "Up to date" = "최신 버전";
 "Update available" = "업데이트 가능";
-"Update required" = "업데이트가 필요합니다";
 "Update cloud doc" = "클라우드 문서 업데이트";
 "Update in TestFlight" = "TestFlight에서 업데이트";
 "Update now" = "지금 업데이트";
+"Update required" = "업데이트가 필요합니다";
 "Updated %d (%d skipped without audio)" = "%d개 업데이트(오디오 없음 %d개 건너뜀)";
 "Updated %d items" = "%d개 항목 업데이트됨";
 "Updated %d items (%d skipped)" = "%d개 업데이트됨 (%d개 건너뜀)";
@@ -1143,11 +1152,47 @@
 "Your transcripts appear here." = "받아쓴 기록이 여기에 표시됩니다.";
 "Your voice snapshot" = "나의 음성 스냅샷";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“안녕하세요 카렌, 음 4B호 히터가 화요일부터 안 나오는데, 어 이번 주에 사람 좀 보내주실 수 있나요? 감사합니다”";
-"Connected (Language %d ms, Speech %d ms)" = "연결됨(언어 %d ms, 음성 %d ms)";
-"Language OK (%d ms), Speech failed: %@" = "언어 모델 정상(%d ms), 음성 인식 실패: %@";
-"Speech OK (%d ms), Language failed: %@" = "음성 인식 정상(%d ms), 언어 모델 실패: %@";
-"Speech and Language both failed: %@" = "음성 인식과 언어 모델 모두 실패: %@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 \"%@\"(으)로 전환하세요.";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 다른 모델을 선택하세요.";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 \"%@\"(으)로 전환하세요.";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 다른 모델을 선택하세요.";
+"No matching pages." = "일치하는 페이지가 없습니다.";
+"Choose a space" = "스페이스 선택";
+"Choose a project" = "프로젝트 선택";
+"Choose a repository" = "저장소 선택";
+"Inbox" = "받은 편지함";
+"Choose a list" = "목록 선택";
+"Choose a board" = "보드 선택";
+"Choose a record" = "레코드 선택";
+"Add comment" = "댓글 추가";
+"Create task" = "작업 만들기";
+"Create item" = "항목 만들기";
+"Add update" = "업데이트 추가";
+"Choose a space or paste a Confluence space or page link." = "스페이스를 선택하거나 Confluence 스페이스 또는 페이지 링크를 붙여 넣으세요.";
+"Choose a workspace or project, or paste an Asana project link." = "워크스페이스나 프로젝트를 선택하거나 Asana 프로젝트 링크를 붙여 넣으세요.";
+"Choose a Jira project or paste a project or issue link." = "Jira 프로젝트를 선택하거나 프로젝트 또는 이슈 링크를 붙여 넣으세요.";
+"Choose a repository or enter owner/repo." = "저장소를 선택하거나 owner/repo를 입력하세요.";
+"Defaults to Inbox. Choose a project or paste a Todoist project link." = "기본값은 받은 편지함입니다. 프로젝트를 선택하거나 Todoist 프로젝트 링크를 붙여 넣을 수 있습니다.";
+"Choose a ClickUp list or paste a list link." = "ClickUp 목록을 선택하거나 목록 링크를 붙여 넣으세요.";
+"Choose a monday.com board or paste a board link." = "monday.com 보드를 선택하거나 보드 링크를 붙여 넣으세요.";
+"Choose a HubSpot record or paste a record link." = "HubSpot 레코드를 선택하거나 레코드 링크를 붙여 넣으세요.";
+"Reload" = "다시 불러오기";
+"Search repositories…" = "저장소 검색…";
+"Search HubSpot records…" = "HubSpot 레코드 검색…";
+"Search…" = "검색…";
+"No matching repositories." = "일치하는 저장소가 없습니다.";
+"No matching records." = "일치하는 레코드가 없습니다.";
+"No matching items." = "일치하는 항목이 없습니다.";
+"Confluence spaces" = "Confluence 스페이스";
+"Jira projects" = "Jira 프로젝트";
+"Asana projects" = "Asana 프로젝트";
+"GitHub repositories" = "GitHub 저장소";
+"Todoist projects" = "Todoist 프로젝트";
+"ClickUp lists" = "ClickUp 목록";
+"monday.com boards" = "monday.com 보드";
+"HubSpot records" = "HubSpot 레코드";
+"Loading…" = "불러오는 중…";
+"Paste Confluence space or page link" = "Confluence 스페이스 또는 페이지 링크 붙여 넣기";
+"Paste Asana project link or GID" = "Asana 프로젝트 링크 또는 GID 붙여 넣기";
+"Paste Jira project link or key" = "Jira 프로젝트 링크 또는 키 붙여 넣기";
+"Enter owner/repo or GitHub link" = "owner/repo 또는 GitHub 링크 입력";
+"Paste Todoist project link or ID" = "Todoist 프로젝트 링크 또는 ID 붙여 넣기";
+"Paste ClickUp list link or ID" = "ClickUp 목록 링크 또는 ID 붙여 넣기";
+"Paste monday.com board link or ID" = "monday.com 보드 링크 또는 ID 붙여 넣기";
+"Paste HubSpot record link or type:id" = "HubSpot 레코드 링크 또는 type:id 붙여 넣기";

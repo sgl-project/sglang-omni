@@ -332,6 +332,26 @@ struct VoiceView: View {
 
                 Spacer(minLength: 8)
 
+                if primaryConnectedApp != nil {
+                    Button {
+                        VoxtHaptics.selection()
+                        sendSheetEntry = item
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(primaryConnectorButtonLabel)
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(theme.colors.control.color))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("voice.latestSend")
+                }
+
                 Button {
                     Clipboard.copy(previewText)
                     VoxtHaptics.lightImpact()
@@ -399,6 +419,18 @@ struct VoiceView: View {
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
         .padding(.top, 8)
+    }
+
+    private var primaryConnectedApp: KotoMCPServerConfig? {
+        model.connectedConnectors.first(where: { !$0.needsReconnect })
+    }
+
+    private var primaryConnectorButtonLabel: String {
+        let healthy = model.connectedConnectors.filter { !$0.needsReconnect }
+        if healthy.count == 1, let only = healthy.first {
+            return model.localizedConnectorName(only)
+        }
+        return L("Send")
     }
 
     // MARK: - Translate / Rewrite Composer
@@ -1178,13 +1210,20 @@ struct ResultCard: View {
                         }
                         editActionButton
                         if let onSend {
+                            let label: String = {
+                                let healthy = model?.connectedConnectors.filter { !$0.needsReconnect } ?? []
+                                if healthy.count == 1, let only = healthy.first, let model {
+                                    return model.localizedConnectorName(only)
+                                }
+                                return L("Send")
+                            }()
                             Button {
                                 onSend()
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "paperplane")
                                         .font(.system(size: 12, weight: .semibold))
-                                    Text(L("Send"))
+                                    Text(label)
                                 }
                             }
                             .buttonStyle(.voxt(.subtle, size: .compact))

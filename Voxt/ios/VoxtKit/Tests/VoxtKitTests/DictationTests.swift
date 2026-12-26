@@ -495,6 +495,36 @@ import Testing
         s.host.end()
         #expect(s.state.result == "" && s.state.phase == .off)
     }
+
+    @Test func afterEachUseTimeoutEndsImmediatelyAfterResultAcknowledgedButSurvivesBeforeFirstTake() async throws {
+        let s = Setup()
+        var idleEnded = 0
+        s.host.onIdleEnd = { idleEnded += 1 }
+        s.host.beat = .milliseconds(10)
+        s.host.idleTimeout = .zero
+        s.host.preFirstUseGrace = .seconds(5)
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(s.host.active && s.state.idleTimeoutMinutes == 0, "must survive pre-first-use grace so user can return from Voxt")
+
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.result == "done" && s.state.resultID == 1)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(s.host.active, "must stay alive until unacknowledged result is delivered")
+
+        try s.channel.acknowledge(1)
+        s.host.handleCommand()
+        await waitUntil(seconds: 2) { !s.host.active }
+        #expect(!s.host.active && s.state.phase == .off && idleEnded == 1)
+    }
+
+    @Test func adaptiveIdleHeartbeatExtendsBeatLifeAndSlowsIdleWrites() {
+        let s = Setup()
+        #expect(s.host.effectiveIdleBeat == .seconds(8))
+        #expect(s.host.beatLife >= 24)
+        s.host.beat = .milliseconds(10)
+        #expect(s.host.effectiveIdleBeat == .milliseconds(40))
+    }
 }
 
 @MainActor
@@ -962,5 +992,17 @@ final class FakeInput: TextInput {
         try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now."))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.input.typed == ["Typed."])
+    }
+
+    @Test func keyboardModelSurfacesIdleTimeoutMinutesFromHostState() {
+        let s = Setup(state: DictationState(phase: .off, idleTimeoutMinutes: 0))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 0)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 30))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 30)
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(30), idleTimeoutMinutes: 5))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 5)
     }
 }

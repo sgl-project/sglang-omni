@@ -43,6 +43,8 @@ public final class LocalModels: @unchecked Sendable {
     var cleans: Bool { cleanLock.withLock { _clean != nil || turnFolder != nil } }
     /// Taking turns: holds LocalInstall's load mark while the 4B is in memory, for a launch after iOS ended the app.
     private let mark: URL?
+    /// True after `turn(_:)` successfully attached a cleanup model whose load mark has not yet been cleared. Guarded by `cleanLock`.
+    private var hasActiveTurnMark = false
     /// On the queue: the stream that records now.
     fileprivate weak var open: LocalStream?
 
@@ -96,7 +98,7 @@ public final class LocalModels: @unchecked Sendable {
     func recognition() throws {
         guard let outside else { _ = try recognizer(); return }
         guard !outsideIn, !cleanLock.withLock({ gone }) else { return }
-        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
+        if clean != nil { LocalEngines.release { drop4B() } } else { clearCompletedTurnMark() }
         let started = Date()
         try OutsideRecognition.wait { try await outside.load() }
         outsideIn = true
@@ -134,7 +136,7 @@ public final class LocalModels: @unchecked Sendable {
         if let asr { return asr }
         if let asrFull { throw asrFull.error }
         guard let asrFolder else { throw LocalEngineError.unavailable("another engine recognises") }
-        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
+        if clean != nil { LocalEngines.release { drop4B() } } else { clearCompletedTurnMark() }
         do {
             let started = Date()
             let back = try Self.recognizer(asrFolder)
@@ -149,8 +151,35 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     private func drop4B() {
-        cleanLock.withLock { _clean = nil }
+        cleanLock.withLock {
+            _clean = nil
+            hasActiveTurnMark = false
+        }
         if let mark { try? FileManager.default.removeItem(at: mark) }
+    }
+
+    /// Clears the on-disk load mark only if this `LocalModels` instance actually attached a cleanup model in a turn.
+    /// Pre-existing crash marks from prior processes are preserved when no turn completed.
+    @discardableResult
+    func clearCompletedTurnMark() -> Bool {
+        let shouldClear = cleanLock.withLock { () -> Bool in
+            guard hasActiveTurnMark || _clean != nil else { return false }
+            hasActiveTurnMark = false
+            return true
+        }
+        if shouldClear, let mark {
+            try? FileManager.default.removeItem(at: mark)
+        }
+        return shouldClear
+    }
+
+    /// Marks an already-compiled cleanup model folder as ready for on-demand turn switching without swapping ASR out.
+    func armTurnFolder(_ folder: URL) {
+        cleanLock.withLock { (turnFolder, _turnFailure) = (folder, nil) }
+    }
+
+    func recordTurnCleanupAttachedForTesting() {
+        cleanLock.withLock { hasActiveTurnMark = (mark != nil) }
     }
 
     /// On the queue: the 4B, taking its turn when it is prepared.
@@ -174,7 +203,10 @@ public final class LocalModels: @unchecked Sendable {
         let released = Date(), after = Qwen3ASRANEMemory.residentFootprintMB()
         if let mark { try? "\(LocalInstall.unfinishedLoads(mark: mark) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
         let c = try Self.cleanup(folder, vocab: vocab)
-        cleanLock.withLock { _clean = c }
+        cleanLock.withLock {
+            _clean = c
+            hasActiveTurnMark = (mark != nil)
+        }
         TakeLog.shared?.event("cleanup.turn", ["releaseMs": Int(released.timeIntervalSince(started) * 1000), "loadMs": Int(Date().timeIntervalSince(released) * 1000),
                                                "beforeReleaseMB": Int(before), "afterReleaseMB": Int(after)])
         return c
@@ -207,7 +239,13 @@ public final class LocalModels: @unchecked Sendable {
     /// Taking turns: a take's processing ended, so the recognition is back before the next press
     /// unless `unloadsAfterUse` (`.onDemand`) is active, in which case models stay unloaded until needed.
     func takeEnded() {
-        guard takesTurns, !unloadsAfterUse else { return }
+        guard takesTurns else { return }
+        if unloadsAfterUse {
+            if clearCompletedTurnMark() {
+                queue.async { [self] in drop4B() }
+            }
+            return
+        }
         queue.async { [self] in try? recognition() }
     }
 

@@ -1,5 +1,3 @@
-
-// Wave 2 UI/UX overhaul
 "%.1f s" = "%.1f 秒";
 "%.1f%% errors" = "出错率 %.1f%%";
 "%.1fx faster than mobile typing" = "比手机打字快 %.1f 倍";
@@ -14,6 +12,7 @@
 "%@, account sign-in" = "%@，账号登录";
 "%@, runs locally" = "%@，本地运行";
 "%@, sign-in or API key" = "%@，支持登录或密钥";
+"%d / %d enabled" = "已启用 %d / %d";
 "%d chunks" = "%d 段";
 "%d connected" = "已连接 %d 个";
 "%d h" = "%d 小时";
@@ -21,7 +20,6 @@
 "%d m %d s" = "%d 分 %d 秒";
 "%d min" = "%d 分钟";
 "%d models" = "%d 个模型";
-"%d / %d enabled" = "已启用 %d / %d";
 "%d new API key(s) ready to save" = "包含 %d 个新 API 密钥可保存";
 "%d of %d selected have saved audio" = "%d / %d 条包含已保存音频";
 "%d providers" = "%d 个提供方";
@@ -47,7 +45,9 @@
 "2. Define allowed scopes" = "2. 设定可修改范围";
 "24h" = "24小时";
 "3. Keep work isolated" = "3. 自动隔离工作配置";
+"30 min" = "30 分钟";
 "3d" = "3天";
+"5 min" = "5 分钟";
 "7d" = "7天";
 "About" = "关于";
 "Access token" = "访问令牌";
@@ -92,6 +92,8 @@
 "Advanced" = "高级选项";
 "Advanced & diagnostics" = "高级和诊断";
 "Advanced settings" = "高级设置";
+"After each take" = "用完即关";
+"After standby ends, or if iOS closes Voxt, tap the keyboard once to open Voxt and resume." = "到期自动关麦、重启或手动划掉 Voxt 后，下次在键盘里点一下即可重新开启。";
 "AI model ready" = "AI 模型已就绪";
 "Alarm stopped or AirPods Siri trigger" = "闹钟停止时或 AirPods 呼唤 Siri";
 "All" = "全部";
@@ -120,8 +122,6 @@
 "API key (optional)" = "API 密钥（可不填）";
 "API key was rejected. Check your key in Settings → Providers." = "API 密钥被拒绝，请在设置 → 模型提供方中检查密钥。";
 "API key was rejected: %@" = "API 密钥被拒绝：%@";
-"Show API key" = "显示 API 密钥";
-"Hide API key" = "隐藏 API 密钥";
 "API keys already saved on this iPhone" = "本机已存有对应 API 密钥";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "即使开启包含敏感内容，API 密钥和鉴权令牌也始终会自动脱敏。";
 "App directory" = "应用目录";
@@ -146,6 +146,7 @@
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "这段音频超出了本机神经网络模型的单段上限，请尝试更短录音或切换云端语音识别模型。";
 "Auth method" = "认证方式";
 "Authentication" = "身份验证";
+"Auto-close mic when idle" = "空闲后自动关闭麦克风";
 "Auto-save" = "自动保存";
 "Auto-save new summaries" = "自动保存新总结";
 "Auto-space English & numbers" = "英文、数字前后加空格";
@@ -155,6 +156,7 @@
 "Background mic" = "后台收音";
 "Background mic host" = "后台收音宿主";
 "Background mic ready — switch back to speak" = "后台收音已就绪，切回刚才的 App 即可说话";
+"Background standby" = "后台待机时长";
 "Base URL, https://…/v1" = "基础地址，https://…/v1";
 "Battery" = "电量";
 "Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "电量消耗仅统计未充电时的运行。原始记录仅保存在本机，并会以 performance_metrics.json 打包进诊断 ZIP。";
@@ -197,7 +199,6 @@
 "Clean up speech" = "整理语音";
 "Cleaned text" = "整理后文本";
 "Cleaning up with %@…" = "正在用 %@ 整理…";
-"Cleanup off" = "未开启整理";
 "Cleanup rules" = "校对规则";
 "Clear" = "清空";
 "Clear all history…" = "清空全部历史…";
@@ -232,6 +233,7 @@
 "Connect your AI model" = "连接你的 AI 模型";
 "Connected" = "已连接";
 "Connected (%d ms)" = "连接成功（%d 毫秒）";
+"Connected (Language %d ms, Speech %d ms)" = "连接成功（语言模型 %d 毫秒，语音识别 %d 毫秒）";
 "Connected apps" = "连接应用";
 "Connected apps and auto-save" = "连接应用和自动保存";
 "Connected in %d ms." = "已连接，用时 %d 毫秒。";
@@ -284,7 +286,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "当前语音识别模型（%@）为本机模型，无法在键盘扩展内运行。";
 "Currently using %@ (%@)." = "当前连接%@（%@）。";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "当前连接%@（%@），此密钥将在语音识别模型和语言模型间自动共享。";
-"Currently using cloud: %@" = "当前使用云端：%@";
 "Currently using: %@" = "当前实际使用：%@";
 "Custom (OpenAI-compatible)" = "自定义（OpenAI 兼容）";
 "Custom base URL, multiple accounts, or local proxy" = "自定义接口地址、多账号或本地代理";
@@ -422,6 +423,7 @@
 "Heard as (comma-separated, optional)" = "常被识别成（用逗号分隔，可不填）";
 "HF Mirror (hf-mirror)" = "国内镜像 (hf-mirror)";
 "Hi Karen," = "凯伦你好，";
+"Hide API key" = "隐藏 API 密钥";
 "High memory warning" = "高内存风险提示";
 "History" = "历史";
 "Hold the globe key and choose Voxt." = "长按左下角地球键，选择 Voxt。";
@@ -462,6 +464,7 @@
 "Interrupted" = "已中断";
 "Invalid authorization URL." = "授权链接无效。";
 "iOS asks this of every keyboard that works with its own app. Voxt uses it only to pass audio to this app and return the finished text." = "所有与主 App 配合工作的第三方键盘，iOS 都会弹出这项提示。Voxt 仅用它把录音传给主 App 并把整理好的文字传回。";
+"iOS limits keyboard memory, so on-device speech uses the main app's background mic and closes automatically when idle. Adjust standby time in Settings → Keyboard." = "iOS 键盘扩展受内存限制无法运行本机模型。启用本机语音后，将使用主 App 后台收音，空闲到期会自动关麦（可在“设置 → 键盘”调整时长）。";
 "iOS shows this warning for every keyboard with Full Access." = "iOS 会为所有需要完全访问的键盘显示这条系统提示。";
 "Jot a quick note…" = "写一句重点笔记…";
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json)：结构化数据，适合脚本和工具处理。";
@@ -499,6 +502,7 @@
 "Language model request failed (HTTP %d)." = "语言模型请求失败（HTTP %d）。";
 "Language model request failed (HTTP %d): %@" = "语言模型请求失败（HTTP %d）：%@";
 "Language models" = "语言模型";
+"Language OK (%d ms), Speech failed: %@" = "语言模型正常（%d 毫秒），语音识别失败：%@";
 "Language only" = "仅语言";
 "Languages" = "语言";
 "Languages, prompts, dictionary and snippets will merge in; your history stays." = "语言、提示词、词典和常用短语会合并进来，本机历史记录保持不变。";
@@ -562,6 +566,10 @@
 "missing" = "缺失";
 "Model" = "模型";
 "Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "当前账号无法使用模型“%@”，请在设置 → 模型提供方中选择其他模型。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "模型“%@”不可用或不支持。请在语言模型中改选其他模型。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中改选其他模型。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "模型“%@”不可用或不支持。请在语言模型中切换到“%@”。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中切换到“%@”。";
 "Model \"%@\" is unavailable: %@" = "模型“%@”不可用：%@";
 "Model download failed. Check your network and try again." = "模型下载失败，请检查网络连接后重试。";
 "Model download was incomplete. Please retry." = "模型文件下载不完整，请重试。";
@@ -642,6 +650,7 @@
 "Off (raw transcript)" = "关闭（保留转录原文）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "关闭后，只有第一次点键盘麦克风时才会打开 Voxt 开启后台收音。";
 "Offline multilingual" = "离线多语种";
+"Offline privacy and local testing" = "极致离线隐私和本地推理测试";
 "OK" = "好的";
 "Omit trailing period" = "省略句末句号";
 "On" = "已开启";
@@ -664,7 +673,7 @@
 "Open source libraries" = "开源项目";
 "Open source licenses" = "开源致谢";
 "Open TestFlight to update" = "打开 TestFlight 更新";
-"Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "打开一次 Voxt。它会在后台保持麦克风就绪（状态栏会显示麦克风指示），之后在任何 App 里都能直接用键盘，不用再回到这里。";
+"Open Voxt once to keep background audio ready (the orange mic indicator shows). It shuts off automatically after the standby timeout." = "打开 Voxt 后可在后台保持收音（顶栏会显示橙色麦克风指示），空闲达到所选时长会自动关闭。";
 "OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、自定义网关";
 "OpenAI-compatible" = "OpenAI 兼容";
 "Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one." = "将打开隔离的登录窗口，添加第二个 ChatGPT 账号时无需退出当前账号。";
@@ -782,7 +791,6 @@
 "Regenerate" = "重生成";
 "Regenerate summary" = "重新生成总结";
 "Region" = "接入区域";
-"Reload teams" = "重新加载团队";
 "Remote speech service" = "远程语音识别服务";
 "Remove On-Device ANE?" = "移除本机 ANE？";
 "Remove provider" = "移除提供方";
@@ -880,8 +888,8 @@
 "Share voice snapshot" = "分享语音统计";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "与桌面端共用；填写后完全替换内置指令，留空恢复默认。";
 "Shortcut examples" = "快捷指令示例";
-"Show" = "展开";
 "Show all (%d)" = "展开全部（%d）";
+"Show API key" = "显示 API 密钥";
 "Show speech context and cleanup rules." = "显示识别上下文、校对规则";
 "Show timings in History" = "在历史记录中显示耗时";
 "Sign in" = "账号登录";
@@ -919,11 +927,13 @@
 "Speech" = "语音";
 "Speech & Language" = "语音和语言";
 "Speech & Language, on-device" = "语音和语言，本机离线运行";
+"Speech and Language both failed: %@" = "语音识别和语言模型均失败：%@";
 "Speech context" = "识别上下文";
 "Speech endpoint (optional)" = "语音识别接口地址（可选）";
 "Speech endpoint (optional, defaults to Base URL)" = "语音识别接口地址（可选，默认同基础地址）";
 "Speech model" = "语音识别模型";
 "Speech models" = "语音识别模型";
+"Speech OK (%d ms), Language failed: %@" = "语音识别正常（%d 毫秒），语言模型失败：%@";
 "Speech only" = "仅语音";
 "Speech only, built-in" = "仅语音识别，系统内置";
 "Speech only, on-device" = "仅语音识别，本机离线运行";
@@ -934,6 +944,7 @@
 "Spotlight search" = "聚焦搜索";
 "Standard" = "标准";
 "Standby" = "待命";
+"Standby bypasses noise processing to save battery and never records until you speak. On-device models still unload when idle to prevent crashes." = "待机时已旁路降噪并放大缓冲，不说话不会录音上传。本机大模型仍按空闲先卸载以防闪退。";
 "Start background recordings, ask Siri, or connect Voxt to iOS automations without opening the app." = "无需打开 Voxt，即可在后台录音、呼唤 Siri 或串联系统自动化。";
 "Start recording" = "开始录音";
 "Start recording with Voxt" = "用 Voxt 录音";
@@ -970,7 +981,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "点“打开设置”。如果 Voxt 页面里有“键盘”，点进去开启 Voxt 和“允许完全访问”。";
 "Tap the microphone on the Voxt keyboard and say anything." = "点按 Voxt 键盘上的麦克风，随便说一句试试。";
 "Tap to allow so iOS registers microphone access" = "点一下授权，让 Voxt 可以使用麦克风";
-"Tap to manage on-device cleanup models" = "点此展开管理本机整理模型";
 "Template" = "模板";
 "Template language" = "模板语言";
 "Term, as it must be written" = "词条（按正确写法）";
@@ -1055,7 +1065,6 @@
 "Try it" = "试一句";
 "TTFT / Total" = "首字 / 总耗时";
 "Turn off" = "关闭";
-"Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Turn on" = "开启直录";
 "Turn summaries and action items into tasks" = "将总结和待办事项转为任务";
 "Turn this voice note into a concise task spec with clear acceptance criteria." = "把这段口述整理成简洁的任务说明，并列出清晰的验收标准。";
@@ -1073,10 +1082,10 @@
 "Unsupported language model API: %@" = "暂不支持的语言模型接口：%@";
 "Up to date" = "已是最新";
 "Update available" = "发现新版本";
-"Update required" = "需要更新";
 "Update cloud doc" = "更新云文档";
 "Update in TestFlight" = "去 TestFlight 更新";
 "Update now" = "立即更新";
+"Update required" = "需要更新";
 "Updated %d (%d skipped without audio)" = "已更新 %d 条（%d 条无音频已跳过）";
 "Updated %d items" = "已更新 %d 条";
 "Updated %d items (%d skipped)" = "已更新 %d 项（跳过 %d 项）";
@@ -1143,11 +1152,47 @@
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "Your voice snapshot" = "你的语音统计";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“嗨凯伦，嗯，4B 的暖气周二就坏了，呃，这周能派人来看看吗？谢谢”";
-"Connected (Language %d ms, Speech %d ms)" = "连接成功（语言模型 %d 毫秒，语音识别 %d 毫秒）";
-"Language OK (%d ms), Speech failed: %@" = "语言模型正常（%d 毫秒），语音识别失败：%@";
-"Speech OK (%d ms), Language failed: %@" = "语音识别正常（%d 毫秒），语言模型失败：%@";
-"Speech and Language both failed: %@" = "语音识别和语言模型均失败：%@";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中切换到“%@”。";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中改选其他模型。";
-"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "模型“%@”不可用或不支持。请在语言模型中切换到“%@”。";
-"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "模型“%@”不可用或不支持。请在语言模型中改选其他模型。";
+"No matching pages." = "没有找到匹配的页面。";
+"Choose a space" = "选择空间";
+"Choose a project" = "选择项目";
+"Choose a repository" = "选择仓库";
+"Inbox" = "收件箱";
+"Choose a list" = "选择列表";
+"Choose a board" = "选择看板";
+"Choose a record" = "选择记录";
+"Add comment" = "添加评论";
+"Create task" = "创建任务";
+"Create item" = "创建条目";
+"Add update" = "添加动态";
+"Choose a space or paste a Confluence space or page link." = "选择空间，或粘贴 Confluence 空间、页面链接。";
+"Choose a workspace or project, or paste an Asana project link." = "选择工作区或项目，或粘贴 Asana 项目链接。";
+"Choose a Jira project or paste a project or issue link." = "选择 Jira 项目，或粘贴项目、工单链接。";
+"Choose a repository or enter owner/repo." = "选择仓库，或填写 owner/repo。";
+"Defaults to Inbox. Choose a project or paste a Todoist project link." = "默认保存到收件箱。可选择项目或粘贴 Todoist 项目链接。";
+"Choose a ClickUp list or paste a list link." = "选择 ClickUp 列表，或粘贴列表链接。";
+"Choose a monday.com board or paste a board link." = "选择 monday.com 看板，或粘贴看板链接。";
+"Choose a HubSpot record or paste a record link." = "选择 HubSpot 记录，或粘贴记录链接。";
+"Reload" = "重新加载";
+"Search repositories…" = "搜索仓库…";
+"Search HubSpot records…" = "搜索 HubSpot 记录…";
+"Search…" = "搜索…";
+"No matching repositories." = "没有找到匹配的仓库。";
+"No matching records." = "没有找到匹配的记录。";
+"No matching items." = "没有找到匹配的内容。";
+"Confluence spaces" = "Confluence 空间";
+"Jira projects" = "Jira 项目";
+"Asana projects" = "Asana 项目";
+"GitHub repositories" = "GitHub 仓库";
+"Todoist projects" = "Todoist 项目";
+"ClickUp lists" = "ClickUp 列表";
+"monday.com boards" = "monday.com 看板";
+"HubSpot records" = "HubSpot 记录";
+"Loading…" = "正在加载…";
+"Paste Confluence space or page link" = "粘贴 Confluence 空间或页面链接";
+"Paste Asana project link or GID" = "粘贴 Asana 项目链接或 GID";
+"Paste Jira project link or key" = "粘贴 Jira 项目链接或 Key";
+"Enter owner/repo or GitHub link" = "填写 owner/repo 或 GitHub 链接";
+"Paste Todoist project link or ID" = "粘贴 Todoist 项目链接或 ID";
+"Paste ClickUp list link or ID" = "粘贴 ClickUp 列表链接或 ID";
+"Paste monday.com board link or ID" = "粘贴 monday.com 看板链接或 ID";
+"Paste HubSpot record link or type:id" = "粘贴 HubSpot 记录链接或 type:id";

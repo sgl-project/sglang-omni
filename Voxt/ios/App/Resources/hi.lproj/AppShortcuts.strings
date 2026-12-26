@@ -11,3 +11,4 @@
 "Summarize today's recordings in ${applicationName}" = "${applicationName} में आज की रिकॉर्डिंग का सारांश बनाएं";
 "Toggle recording in ${applicationName}" = "${applicationName} रिकॉर्डिंग टॉगल करें";
 "Use ${applicationName} to start recording" = "रिकॉर्डिंग शुरू करने के लिए ${applicationName} का उपयोग करें";
+"Send my latest note with ${applicationName}" = "${applicationName} से मेरा नवीनतम नोट भेजें";
