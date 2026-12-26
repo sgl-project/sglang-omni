@@ -44,7 +44,7 @@ Two input conventions matter:
 
 The reply text is the thinker's spoken tokens only; frames where the model is listening carry a marker token and are dropped from the text.
 
-For Intel GPUs, follow the [Nemotron VoiceChat XPU recipe](../other_platforms/installation_xpu.md#nemotron-voicechat-speech-to-speech-two-xpus).
+For Intel GPUs, follow the [Nemotron VoiceChat XPU recipe](../other_platforms/installation_xpu.md#nemotron-voicechat-speech-to-speech-two-xpus). For Intel CPUs, see [Intel CPU](#intel-cpu).
 
 ### Streaming codec chunk sizes
 
@@ -82,6 +82,36 @@ Each entry is the number of **new** codec frames to collect for a decode; the la
 
 Larger chunks trade playback arrival frequency for fewer decoder calls. Measure both first-chunk latency and playback underruns with the intended client buffer when choosing a schedule. This setting does not control the native realtime duplex pipeline. Chunk sizes must be positive integers and leave enough history in the 16-frame decode window for the checkpoint's causal decoder and held-back tail; empty or null schedules and non-positive or non-integer entries fail during configuration resolution. The decoder-dependent window limit is checked when the code2wav scheduler is created.
 
+## Intel CPU
+
+Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); VoiceChat needs no extra packages on CPU. It needs an Intel Xeon with AMX and refuses to start without it, or with `float32` engines. Download the files in [Prerequisites](#prerequisites), then run the offline example with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 python examples/run_nemotron_voicechat.py \
+  --model-path /path/to/NVIDIA-NemotronLabs-VoiceChat-11B \
+  --audio /path/to/NVIDIA-NemotronLabs-VoiceChat-11B/turn_taking.wav \
+  --out reply.wav
+```
+
+The thinker and talker backbones run in bf16, without graphs; perception, the talker's sampling head and the codec stay in fp32. Each stage runs in its own process with a quarter of a NUMA node's cores as OpenMP threads, at most 32. Set `--thinker.env.OMP_NUM_THREADS`, or the same flag for `perception`, `talker` or `code2wav`, to change it. An engine runs two OpenMP pools, so keep its thread count at no more than half of the cores it may use: beyond that OpenMP threads sleep at every barrier, and a 14 s clip took 82 s with 96 thinker threads against 24 s with 32. The same limit applies to a core list you set in `SGLANG_CPU_OMP_THREADS_BIND`.
+
+Only `tp_size=1` is supported, on every device.
+
+The KV pools hold `max_running_requests` contexts of 6144 tokens rather than a share of host memory. An explicit `--talker.engine.max_total_tokens` or `--talker.engine.kv_cache_bytes` takes precedence, and the same flags work for `thinker`.
+
+Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of `interruptions.wav` (30 s) and `turn_taking.wav` (41 s), session values one 14 s conversation and two at once:
+
+| Metric | Value |
+|---|---:|
+| Offline pipeline ready | 38 s |
+| Offline RTF | 1.67-1.75 |
+| Offline time to first audio | 13.7-15.3 s (30 s clip), 18.8-21.4 s (41 s clip) |
+| Realtime session, time per 80 ms unit | 268-276 ms |
+| Peak resident memory | 30 GiB |
+
+The reply text of the three sample recordings is identical to the Intel XPU pipeline's.
+
+The `session` and tool-calling variants serve `/v1/realtime` correctly on CPU, with one or two conversations at a time, but each 80 ms unit takes about 3.4 times as long as the speech it covers, 4.5 times with the server limited to 48 cores. Reading the thinker's 17.8 GB of weights for every frame takes most of an 80 ms unit by itself, so live conversation needs an accelerator.
 
 ## Realtime conversation
 
