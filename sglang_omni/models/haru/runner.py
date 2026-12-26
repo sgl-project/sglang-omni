@@ -77,6 +77,47 @@ class HaruRequestData(SGLangARRequestData):
     frame: TimedChunk | None = None
 
 
+def sample_text(logits: torch.Tensor, states: list[HaruSessionState]) -> torch.Tensor:
+    first = states[0].sampling
+    k = first.top_k
+    if len(states) > 1 and all(state.sampling.temperature == 0 for state in states):
+        return logits.argmax(dim=-1)
+    elif (
+        len(states) > 1
+        and 0 < k < logits.shape[-1]
+        and first.temperature > 0
+        and all(
+            state.sampling.temperature == first.temperature
+            and state.sampling.top_k == k
+            and state.sampling.top_p == 1.0
+            for state in states
+        )
+    ):
+        values, indices = torch.topk(logits / first.temperature, k, dim=-1)
+        probabilities = torch.softmax(values, dim=-1)
+        # Note (BBuf): Keep the same multinomial draw on each conversation's generator before drawing its audio noise.
+        choices = torch.stack(
+            [
+                torch.multinomial(row, 1, generator=state.generator)
+                for row, state in zip(probabilities, states, strict=True)
+            ]
+        )
+        return indices.gather(-1, choices)[:, 0]
+    else:
+        return torch.cat(
+            [
+                sample_token(
+                    row[None],
+                    state.sampling.temperature,
+                    state.sampling.top_k,
+                    state.sampling.top_p,
+                    state.generator,
+                )
+                for row, state in zip(logits, states, strict=True)
+            ]
+        )
+
+
 @dataclass
 class AudioHeadGraph:
     graph: ReplayableGraph
@@ -250,42 +291,34 @@ class HaruModelRunner(ModelRunner):
         banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
         logits_rows = logits_rows.float()
-        tokens = []
-        noise = []
-        for state, logits, stream_logits in zip(
-            states,
-            logits_rows,
-            hidden_rows.float() @ model.stream_weight.T,
-            strict=True,
-        ):
+        stream_logits = hidden_rows.float() @ model.stream_weight.T
+        logits_rows[:, config.pad_token_id] = stream_logits[:, 0]
+        logits_rows[:, config.eop_token_id] = stream_logits[:, 1]
+        for state, logits in zip(states, logits_rows, strict=True):
             sampling = state.sampling
+            # Note (BBuf): The stream ids are exempt from the DRY penalty.
             if state.dry_state is not None:
                 state.dry_state.apply(logits)
             else:
                 pass
-            logits[stream_ids] = stream_logits
-            logits[config.eop_token_id] += sampling.eop_bias
+            if sampling.eop_bias:
+                logits[config.eop_token_id] += sampling.eop_bias
+            else:
+                pass
             if state.previous_token is None and sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf
             else:
                 pass
-            tokens.append(
-                sample_token(
-                    logits.unsqueeze(0),
-                    sampling.temperature,
-                    sampling.top_k,
-                    sampling.top_p,
-                    state.generator,
-                )
+        tokens = sample_text(logits_rows, states)
+        noise = [
+            torch.randn(
+                (1, config.latent_dim),
+                device=hidden_rows.device,
+                dtype=model.dtype,
+                generator=state.generator,
             )
-            noise.append(
-                torch.randn(
-                    (1, config.latent_dim),
-                    device=hidden_rows.device,
-                    dtype=model.dtype,
-                    generator=state.generator,
-                )
-            )
+            for state in states
+        ]
         latents = self.sample_audio(
             hidden_rows,
             torch.cat(noise),
@@ -308,12 +341,17 @@ class HaruModelRunner(ModelRunner):
             .numpy()
             .astype("<i2", copy=False)
         )
-        for request, state, token, latent, pcm in zip(
-            requests, states, tokens, latents, pcm_rows, strict=True
+        for request, state, token, token_id, latent, pcm in zip(
+            requests,
+            states,
+            tokens.split(1),
+            tokens.tolist(),
+            latents,
+            pcm_rows,
+            strict=True,
         ):
             state.previous_token = token
             state.previous_latent = latent[None]
-            token_id = int(token)
             if state.dry_state is not None:
                 state.dry_state.update(token_id)
             else:
@@ -329,7 +367,7 @@ class HaruModelRunner(ModelRunner):
                 },
             )
             state.frame_index += 1
-        result.next_token_ids = torch.cat(tokens)
+        result.next_token_ids = tokens
 
 
 class HaruSessionAdapter(ARSessionAdapter):

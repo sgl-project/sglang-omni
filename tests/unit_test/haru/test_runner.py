@@ -254,3 +254,55 @@ def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
         saved.append((actual, expected))
     for actual, expected in saved:
         assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("mode", ["greedy", "top_k", "mixed"])
+def test_text_draws_preserve_each_conversations_generator(
+    device: str, mode: str
+) -> None:
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    else:
+        pass
+    from haru.sampling import sample_token
+
+    from sglang_omni.models.haru.config import HaruSampling
+
+    samplings = [
+        HaruSampling(temperature=0.0 if mode == "greedy" else 0.7) for _ in range(4)
+    ]
+    if mode == "mixed":
+        samplings[0] = HaruSampling(temperature=0)
+        samplings[1] = HaruSampling(top_p=0.65)
+        samplings[2] = HaruSampling(top_k=53)
+    else:
+        pass
+    states = [
+        SimpleNamespace(
+            sampling=sampling, generator=torch.Generator(device=device).manual_seed(i)
+        )
+        for i, sampling in enumerate(samplings)
+    ]
+    reference = [
+        torch.Generator(device=device).manual_seed(i) for i in range(len(states))
+    ]
+    for _ in range(4):
+        logits = torch.randn(4, 128, device=device)
+        expected = torch.cat(
+            [
+                sample_token(
+                    row[None],
+                    sampling.temperature,
+                    sampling.top_k,
+                    sampling.top_p,
+                    generator,
+                )
+                for row, sampling, generator in zip(
+                    logits, samplings, reference, strict=True
+                )
+            ]
+        )
+        assert torch.equal(haru_runner.sample_text(logits, states), expected)
+        for state, generator in zip(states, reference, strict=True):
+            assert torch.equal(state.generator.get_state(), generator.get_state())
