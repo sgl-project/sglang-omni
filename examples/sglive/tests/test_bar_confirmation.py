@@ -165,5 +165,10 @@ def test_native_confirmation_stays_expanded_until_answer_and_editing_end() -> No
         bar_macos.capsule_width(resolved, True),
         bar_macos.capsule_width(resolved, False),
     ] == [bar_macos.WIDTH, *[bar_macos.WIDE_WIDTH] * 5, bar_macos.WIDTH]
-    room = bar_macos.WIDE_WIDTH - 3 * bar_macos.ACTION_SIZE - 4 * bar_macos.EDGE
+    room = (
+        bar_macos.WIDE_WIDTH
+        - 3 * bar_macos.ACTION_SIZE
+        - 4 * bar_macos.EDGE
+        - bar_macos.END_GAP
+    )
     assert bar_macos.text_width(prompt.status) < room

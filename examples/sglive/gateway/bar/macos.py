@@ -49,14 +49,17 @@ CARD_HEIGHT = 54
 GAP = 8
 # The capsule has two widths, so that it does not change with every step of a task.
 WIDTH = 212
-WIDE_WIDTH = 360
+WIDE_WIDTH = 376
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
 EDGE = 8
+# A click that misses the stop button must not end the session.
+END_GAP = 16
 TEXT_SIZE = 13
 DRAG_THRESHOLD_POINTS = 4
 PROGRESS_SECONDS = 8.0
 STOPPED_SECONDS = 2.0
+MIC_ERROR_SECONDS = 20.0
 WIDTH_SECONDS = 0.22
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
@@ -83,7 +86,7 @@ def idle_status(view: BarView) -> str:
     elif view.mic_pending:
         return "正在开启麦克风…" if view.chinese else "Starting mic…"
     else:
-        return view.mic_message or ("麦克风已关闭" if view.chinese else "Mic is off")
+        return "麦克风已关闭" if view.chinese else "Mic is off"
 
 
 def confirmation_panel_frame(
@@ -602,6 +605,8 @@ def main() -> None:
     command_field = AppKit.NSTextField.alloc().initWithFrame_(((0, 0), (1, 1)))
     command_field.setFont_(AppKit.NSFont.systemFontOfSize_(TEXT_SIZE))
     command_field.setUsesSingleLineMode_(True)
+    # Without it a longer text wraps, and the one line shows half of it.
+    command_field.cell().setScrollable_(True)
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
@@ -635,10 +640,13 @@ def main() -> None:
     editing_question_id: int | None = None
 
     ended_until = 0.0
+    mic_error_until = 0.0
     shown_status = ""
 
     def current_width() -> int:
-        return capsule_width(current_view, panel.editing, shown_status)
+        return capsule_width(
+            current_view, panel.editing or bool(mic_error_until), shown_status
+        )
 
     def place_controls() -> None:
         """Microphone, text, then send or stop, and last the button that ends the session."""
@@ -650,6 +658,8 @@ def main() -> None:
             if not part.isHidden():
                 right -= ACTION_SIZE
                 part.setFrameOrigin_((right, y))
+                if part is end_button and not action_button.isHidden():
+                    right -= END_GAP
         microphone_button.setFrameOrigin_((EDGE, y))
         left = EDGE + ACTION_SIZE + EDGE
         room = right - EDGE - left
@@ -685,6 +695,7 @@ def main() -> None:
         if (
             not panel_visible
             or current_view.confirming
+            or mic_error_until
             or target_screen is not None
             or workspace.accessibilityDisplayShouldReduceMotion()
         ):
@@ -729,6 +740,17 @@ def main() -> None:
                     if current_view.chinese
                     else 'Say "confirm" or "cancel"'
                 ),
+            )
+            card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
+            card_outline.setFrameSize_((width, card_height))
+            card.setHidden_(False)
+        elif confirmation is not None and mic_error_until:
+            # The capsule has one line, which cuts off what to do about it.
+            card_height = confirmation.layout(
+                current_view.mic_message,
+                width,
+                max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+                "",
             )
             card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
             card_outline.setFrameSize_((width, card_height))
@@ -782,6 +804,7 @@ def main() -> None:
             symbol, color = "mic.slash.fill", RED
             description = "取消静音" if chinese else "Unmute"
         set_symbol(microphone_button, symbol, description, color)
+        microphone_button.setToolTip_(current_view.mic_message or description)
         if panel.editing:
             # Back to speech, with the microphone on; what was typed stays for the next time.
             controls.microphone_action = return_to_speech
@@ -842,10 +865,7 @@ def main() -> None:
         elif (
             current_view.phase in (Phase.IDLE, Phase.STOPPED)
             and not current_view.is_busy
-            and (
-                now >= ended_until
-                or (current_view.mic_message and not current_view.mic_active)
-            )
+            and now >= ended_until
         ):
             task_status = idle_status(current_view)
         else:
@@ -964,7 +984,7 @@ def main() -> None:
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
         nonlocal checked_at, current_view, progress_until, limit_notice_until
-        nonlocal assistant_revision, ended_until
+        nonlocal assistant_revision, ended_until, mic_error_until
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
@@ -980,6 +1000,11 @@ def main() -> None:
         ended_expired = bool(ended_until and now >= ended_until)
         if ended_expired:
             ended_until = 0.0
+        else:
+            pass
+        mic_error_expired = bool(mic_error_until and now >= mic_error_until)
+        if mic_error_expired:
+            mic_error_until = 0.0
         else:
             pass
         step_width(now)
@@ -1027,6 +1052,10 @@ def main() -> None:
                 continue
 
             got_controls_view = True
+            if view.mic_message != current_view.mic_message:
+                mic_error_until = now + MIC_ERROR_SECONDS if view.mic_message else 0.0
+            else:
+                pass
             if view.status != current_view.status:
                 # How a task ended gives way to what the microphone does.
                 if view.status in (READY, "等待指令"):
@@ -1101,7 +1130,7 @@ def main() -> None:
                 end_editing(False)
             else:
                 pass
-        elif limit_notice_expired or ended_expired:
+        elif limit_notice_expired or ended_expired or mic_error_expired:
             refresh_status(now)
         else:
             pass

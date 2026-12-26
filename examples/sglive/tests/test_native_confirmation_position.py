@@ -811,6 +811,8 @@ def test_the_microphone_button_mutes_and_leads_back_from_typing(
         for event in (*task, {"type": "speech_started"}):
             session.event(event)
             assert not action.isHidden()
+        stop_end = action.frame().origin.x + action.frame().size.width
+        assert end.frame().origin.x - stop_end == bar_macos.END_GAP
         session.controls.useMicrophone_(microphone)
         assert sent() == ["toggle_mic"]
         session.controls.performAction_(action)
@@ -884,5 +886,74 @@ def test_the_width_changes_step_by_step_around_the_center(
         session.move((0, 300))
         session.settle()
         assert session.origin() == (0, 300) and session.frame.size.width == wide
+
+    session.run(scenario)
+
+
+def test_a_microphone_error_is_shown_whole_above_the_capsule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar()
+    message = (
+        "The microphone took too long to start. "
+        "Check its permission in System Settings and try again."
+    )
+    failed = {"type": "mic_state", "active": False, "message": message}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        card, capsule = session.content.subviews()
+        scroll = next(
+            part for part in card.subviews() if isinstance(part, AppKit.NSScrollView)
+        )
+        text = next(
+            part
+            for part in capsule.subviews()
+            if isinstance(part, bar_macos.StatusButton)
+        )
+        session.event(failed)
+        assert not card.isHidden()
+        assert scroll.documentView().string() == message
+        assert not scroll.hasVerticalScroller()
+        assert str(text.attributedTitle().string()) == "Mic is off"
+        # A confirmation takes its place.
+        session.event(
+            {"type": "confirm_request", "action": {"action": "click", "target": "Send"}}
+        )
+        assert scroll.documentView().string() == "click Send"
+        session.event({"type": "stopped", "reason": "bar"})
+        assert scroll.documentView().string() == message
+        session.now += bar_macos.MIC_ERROR_SECONDS
+        session.tick()
+        session.settle()
+        assert card.isHidden() and session.frame.size.height == bar_macos.BAR_HEIGHT
+
+        # Trying again takes it away at once.
+        for event, hidden in (
+            ({"type": "mic_state", "active": False, "pending": True}, True),
+            (failed, False),
+            ({"type": "mic_state", "active": True}, True),
+        ):
+            session.event(event)
+            assert card.isHidden() is hidden
+
+    session.run(scenario)
+
+
+def test_a_long_command_stays_on_one_line_while_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.controls.begin_editing()
+        field = next(
+            part
+            for part in session.content.subviews()[1].subviews()
+            if isinstance(part, AppKit.NSTextField) and part.isEditable()
+        )
+        assert field.cell().isScrollable() and not field.cell().wraps()
 
     session.run(scenario)
