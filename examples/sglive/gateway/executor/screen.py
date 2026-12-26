@@ -277,6 +277,10 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+CONTROL_NOTES = {
+    "field": FIELD_NOTE,
+    "slider": "; that is a slider, now at {}",
+}
 
 OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
 STOPPED_NOTE = (
