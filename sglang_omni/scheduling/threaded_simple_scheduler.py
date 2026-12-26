@@ -173,30 +173,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     break
                 else:
                     pass
-                msg = self.inbox.get()
-                if msg.type != "new_request":
-                    continue
-                else:
-                    pass
-                request_id = msg.request_id
-                with self.lock:
-                    try:
-                        if not self.running:
-                            break
-                        elif self.consume_reachable_tombstone(request_id):
-                            continue
-                        else:
-                            pass
-                        if self.dispatch_fn is not None:
-                            future = self.dispatch_fn(msg.data)
-                        else:
-                            future = self.executor.submit(self.run_one, msg.data)
-                        self.pending[request_id] = future
-                    finally:
-                        self.inbox.release_claim(request_id)
-                future.add_done_callback(
-                    lambda fut, request_id=request_id: self.finish(request_id, fut)
-                )
+                self.dispatch_message(self.inbox.get())
         finally:
             with self.capacity_freed:
                 self.running = False
@@ -205,6 +182,26 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 self.executor.shutdown(wait=False, cancel_futures=True)
             else:
                 pass
+
+    def dispatch_message(self, message: IncomingMessage) -> None:
+        """Keep the payload and future out of the idle inbox wait, including on early returns."""
+        if message.type != "new_request":
+            return
+        else:
+            pass
+        request_id = message.request_id
+        with self.lock:
+            try:
+                if not self.running or self.consume_reachable_tombstone(request_id):
+                    return
+                elif self.dispatch_fn is not None:
+                    future = self.dispatch_fn(message.data)
+                else:
+                    future = self.executor.submit(self.run_one, message.data)
+                self.pending[request_id] = future
+            finally:
+                self.inbox.release_claim(request_id)
+        future.add_done_callback(lambda completed: self.finish(request_id, completed))
 
     def stop(self) -> None:
         with self.capacity_freed:
