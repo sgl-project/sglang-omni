@@ -1491,17 +1491,13 @@ class ModelRunner(Generic[RequestDataInput]):
         pass
 
     def install_sampling_seeds(
-        self, forward_batch: ForwardBatch, requests: list[SchedulerRequest]
+        self,
+        forward_batch: ForwardBatch | ScheduleBatch,
+        requests: list[SchedulerRequest],
     ) -> None:
-        """Install per-row seeds onto sampling_info so SGLang routes to
-        multinomial_with_seed. No-op when no request set a seed, or when a
-        subclass already installed its own.
+        """Install per-row seeds for token sampling and DFlash verification.
 
-        Runs once per decode step. User-provided seeds are resolved once and
-        cached back onto sampling_params.sampling_seed. In a mixed
-        seeded/unseeded batch the SGLang sampler is batch-wide, so unseeded rows
-        receive a request-id-derived fallback seed instead of a rank-local random
-        seed; this keeps TP ranks in sync without mutating the public request seed.
+        In a mixed batch, unseeded rows get a request ID based seed so ranks agree without changing the public request seed.
         """
         sampling_info = forward_batch.sampling_info
         if sampling_info.rows_with_seed is not None:

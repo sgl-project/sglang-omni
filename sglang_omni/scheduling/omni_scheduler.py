@@ -2958,6 +2958,23 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         return None
 
+    def supports_dflash_request_seed(self) -> bool:
+        if (
+            self.draft_worker is None
+            or getattr(self, "draft_algorithm", SpeculativeAlgorithm.DFLASH)
+            != SpeculativeAlgorithm.DFLASH
+        ):
+            return False
+        else:
+            pass
+        from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
+
+        return (
+            isinstance(self.draft_worker, MinPDFlashWorker)
+            and not self.model_runner.speculative_ignores_request_seed
+            and self.draft_worker.supports_request_seed
+        )
+
     def speculative_request_error(
         self, request: Req, request_data: RequestDataT | SGLangARRequestData
     ) -> str | None:
@@ -3027,9 +3044,16 @@ class OmniScheduler(Generic[RequestDataT]):
                     "seed",
                     sampling_params.sampling_seed is not None
                     and sampling_params.top_k != 1
-                    and self.draft_algorithm
-                    in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.DSPARK)
-                    and self.model_runner.speculative_ignores_request_seed,
+                    and (
+                        (
+                            self.draft_algorithm == SpeculativeAlgorithm.DFLASH
+                            and not self.supports_dflash_request_seed()
+                        )
+                        or (
+                            self.draft_algorithm == SpeculativeAlgorithm.DSPARK
+                            and self.model_runner.speculative_ignores_request_seed
+                        )
+                    ),
                 ),
                 ("temperature", is_sampled_under_xpu_greedy_verify),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
@@ -3702,10 +3726,10 @@ class OmniScheduler(Generic[RequestDataT]):
             with self.forward_stream_ctx:
                 self.forward_stream.wait_stream(self.schedule_stream)
                 resolve_forward_inputs(batch, self.future_map)
-                self.publish_verify_requests(batch)
                 with _Upstream._forward_isolation(
                     self, batch, overlap=True
                 ):  # noqa: leading-underscore  # native scheduler contract
+                    self.publish_verify_requests(batch)
                     future_indices = batch.req_pool_indices
                     result = self.draft_worker.forward_batch_generation(
                         batch,
@@ -3747,10 +3771,10 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         resolve_forward_inputs(batch, self.future_map)
-        self.publish_verify_requests(batch)
         with _Upstream._forward_isolation(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             self, batch, overlap=False
         ):
+            self.publish_verify_requests(batch)
             result = self.draft_worker.forward_batch_generation(batch)
         self.model_runner.after_speculative_step(
             batch,
@@ -3792,16 +3816,48 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows; an earlier step's list would otherwise penalize or mask this step's rows."""
-        self.tp_worker.speculative_target_worker.verify_requests = (
+        """Bind verify hooks and seeds to the current forward's row order."""
+        preset_deterministic_seeds = (
+            batch.sampling_info is not None
+            and batch.sampling_info.sampling_seed is not None
+            and batch.sampling_info.rows_with_seed is None
+        )
+        has_seeded_sampling = (
+            batch.spec_algorithm == SpeculativeAlgorithm.DFLASH
+            and batch.forward_mode.is_decode()
+            and self.supports_dflash_request_seed()
+            and batch.sampling_info is not None
+            and not batch.sampling_info.is_all_greedy
+            and (
+                preset_deterministic_seeds
+                or any(
+                    request.sampling_params.sampling_seed is not None
+                    and request.sampling_params.top_k != 1
+                    for request in batch.reqs
+                )
+            )
+        )
+        requests = (
             self.build_sched_output(batch).requests
-            if self.model_runner.speculative_verify_takes_logits_hooks
+            if has_seeded_sampling
+            or self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
             or self.model_runner.speculative_masks_min_p_of(batch.reqs)
             else []
         )
+        self.tp_worker.speculative_target_worker.verify_requests = requests
+        if has_seeded_sampling and not preset_deterministic_seeds:
+            # note (goldenfox2025): Speculative batches omit request seeds. Install them on the forward copy so they cannot survive a batch merge.
+            self.model_runner.install_sampling_seeds(batch, requests)
+            batch.sampling_info.rows_with_seed = [
+                request.sampling_params.sampling_seed is not None
+                and request.sampling_params.top_k != 1
+                for request in batch.reqs
+            ]
+        else:
+            pass
 
-    def build_sched_output(self, batch):
+    def build_sched_output(self, batch: ScheduleBatch) -> SchedulerOutput:
         """Wrap a ScheduleBatch into the SchedulerOutput the model runner
         expects. Shared by the sync and async (launch) paths."""
         sched_reqs = [

@@ -36,6 +36,7 @@ from sglang_omni.modules.ming_audio.thinker import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -300,7 +301,7 @@ def create_thinker_executor(
             top_k=parameters.get("top_k", -1),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
             presence_penalty=parameters.get("presence_penalty", 0.0),
-            sampling_seed=parameters.get("seed"),
+            sampling_seed=resolve_request_seed(parameters),
         )
         sampling.normalize(tokenizer)
         sampling.verify(model_config.vocab_size)
@@ -351,6 +352,18 @@ def create_thinker_executor(
     ) and current_platform.is_cuda():
         # note (wilsonzheng0327, 330205812): MTP verifies one topk-1 chain and DFlash verifies one linear block per request, so the shared verify penalty applies exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
+    speculative_worker = getattr(worker, "speculative_worker", None)
+    if speculative_algorithm.is_dflash():
+        from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
+
+        if isinstance(speculative_worker, MinPDFlashWorker):
+            model_runner.speculative_ignores_request_seed = (
+                not speculative_worker.supports_request_seed
+            )
+        else:
+            pass
     else:
         pass
     return OmniScheduler(

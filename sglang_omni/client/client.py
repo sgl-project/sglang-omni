@@ -52,6 +52,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
+from sglang_omni.sampling.seed import validate_request_seed
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -818,12 +819,14 @@ class Client:
             metadata["output_modalities"] = request.output_modalities
         else:
             pass
-        return OmniRequest(
+        omni_request = OmniRequest(
             inputs=inputs,
             params=params,
             metadata=metadata,
             replica_bindings=request.replica_bindings,
         )
+        omni_request.validate_wire_seeds()
+        return omni_request
 
     @staticmethod
     def default_result_builder(request_id: str, result: object) -> GenerateChunk:
@@ -1252,8 +1255,8 @@ def build_params(request: GenerateRequest) -> dict[str, object]:
         params["stage_params"] = request.stage_params
     else:
         pass
-    if request.extra_params:
-        params.update(request.extra_params)
-    else:
-        pass
+    for name, value in request.extra_params.items():
+        params[name] = (
+            validate_request_seed(value) if name in ("seed", "sampling_seed") else value
+        )
     return params
