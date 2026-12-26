@@ -398,6 +398,7 @@ export function guardUsage(ctx) {
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
+  const turn = {};
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
@@ -417,7 +418,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   }
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels, turn);
     } catch {
       console.error('Optional computer tool unavailable');
     }
@@ -497,6 +498,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       if (!['browser', 'read', 'normal'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request.mode === 'normal' ? request : null);
       resetUsage();
+      turn.sendAttempted = false;
       mode = request.mode;
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
