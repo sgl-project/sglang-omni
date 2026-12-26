@@ -1,0 +1,3 @@
+/* The permission prompts (project.yml's INFOPLIST_KEY_* values). */
+"NSMicrophoneUsageDescription" = "Voxt graba tu voz para transcribirla, traducirla o reescribirla.";
+"NSSpeechRecognitionUsageDescription" = "Voxt reconoce tu voz con el reconocimiento de voz de Apple, solo en este iPhone cuando así lo elijas.";

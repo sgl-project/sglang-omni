@@ -33,7 +33,7 @@
         },
         {
           "id": "rewrite",
-          "label": "提问",
+          "label": "改写",
           "checked": false
         }
       ],

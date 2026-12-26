@@ -25,6 +25,8 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).KeyboardViewController</string>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Voxt records your voice to transcribe or translate it.</string>
 	<key>VoxtAppGroup</key>
 	<string>$(VOXT_APP_GROUP)</string>
 </dict>

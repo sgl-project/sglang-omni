@@ -16,6 +16,7 @@ package voxtcore
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -45,9 +46,12 @@ type Snippet struct {
 
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
-	Cleanup   bool   `json:"cleanup"`
-	Structure bool   `json:"structure,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
+	Cleanup            bool   `json:"cleanup"`
+	Structure          bool   `json:"structure,omitempty"`
+	Prompt             string `json:"prompt,omitempty"`
+	SystemOverride     string `json:"systemOverride,omitempty"`
+	OmitTrailingPeriod bool   `json:"omitTrailingPeriod,omitempty"`
+	ChineseSpacing     string `json:"chineseSpacing,omitempty"`
 }
 
 // Turn is an earlier request of a Rewrite conversation and its answer.
@@ -82,7 +86,13 @@ type ProcessRequest struct {
 	Terms    []Term    `json:"terms,omitempty"`
 	Snippets []Snippet `json:"snippets,omitempty"`
 	Previous []Turn    `json:"previous,omitempty"`
-	Provider Provider  `json:"provider"`
+	// Before is trailing polished context (<= 300 chars) from preceding blocks
+	// in an incremental long-session Transcribe run (compose.Input.Before).
+	Before string `json:"before,omitempty"`
+	// SummaryContext is an optional compact rolling summary (<= 150 words) for
+	// long-session topic continuity, sent alongside Before in the user message.
+	SummaryContext string   `json:"summaryContext,omitempty"`
+	Provider       Provider `json:"provider"`
 }
 
 // ProcessResult is the step's answer.
@@ -98,55 +108,77 @@ type ProcessResult struct {
 	Warning      string `json:"warning,omitempty"`
 	WarningField string `json:"warningField,omitempty"`
 	// Retried: Translate asked again, strictly.
-	Retried          bool  `json:"retried,omitempty"`
-	PromptTokens     int   `json:"promptTokens,omitempty"`
-	CompletionTokens int   `json:"completionTokens,omitempty"`
-	LatencyMillis    int64 `json:"latencyMillis"`
+	Retried          bool   `json:"retried,omitempty"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	LatencyMillis    int64  `json:"latencyMillis"`
+	RotatedKey       string `json:"rotatedKey,omitempty"`
 }
+
+func (r ProcessResult) rotatedKeyValue() string { return r.RotatedKey }
 
 // SpeechRequest is one recording for a remote speech service (any preset
 // in providers.SpeechPresets; defaults to openai when Preset is empty).
 type SpeechRequest struct {
 	// Path is a WAV file the app wrote.
-	Path     string `json:"path"`
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
-	Language string `json:"language,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
+	Path          string   `json:"path"`
+	Preset        string   `json:"preset,omitempty"`
+	Endpoint      string   `json:"endpoint,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Key           string   `json:"key,omitempty"`
+	AppID         string   `json:"appID,omitempty"`
+	Language      string   `json:"language,omitempty"`
+	LanguageHints []string `json:"languageHints,omitempty"`
+	Prompt        string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
 }
 
 // SpeechProvider is a remote speech service setup for connection testing.
 type SpeechProvider struct {
-	Preset   string `json:"preset"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
+	Preset            string `json:"preset"`
+	Endpoint          string `json:"endpoint,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Key               string `json:"key,omitempty"`
+	AppID             string `json:"appID,omitempty"`
+	RecognitionPrompt string `json:"recognitionPrompt,omitempty"`
 }
 
 // SpeechPreset is a remote speech service the settings offer.
 type SpeechPreset struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Endpoint     string   `json:"endpoint,omitempty"`
-	Models       []string `json:"models,omitempty"`
-	DefaultModel string   `json:"defaultModel,omitempty"`
-	KeyOptional  bool     `json:"keyOptional,omitempty"`
-	AppID        bool     `json:"appID,omitempty"`
-	KeyURL       string   `json:"keyURL,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Transport       string   `json:"transport,omitempty"`
+	Endpoint        string   `json:"endpoint,omitempty"`
+	Models          []string `json:"models,omitempty"`
+	DefaultModel    string   `json:"defaultModel,omitempty"`
+	KeyOptional     bool     `json:"keyOptional,omitempty"`
+	AppID           bool     `json:"appID,omitempty"`
+	KeyURL          string   `json:"keyURL,omitempty"`
+	SupportsContext bool     `json:"supportsContext"`
+	BatchCodec      string   `json:"batchCodec,omitempty"`
+	MaxPromptBytes  int      `json:"maxPromptBytes,omitempty"`
+}
+
+// SpeakerSegment is one timed, speaker-attributed turn wire-compatible with
+// KotoCore (`kotocore/1`) `KotoSpeakerSegment`.
+type SpeakerSegment struct {
+	ID      string `json:"id,omitempty"`
+	Speaker string `json:"speaker,omitempty"`
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	Text    string `json:"text"`
+	Final   bool   `json:"final"`
 }
 
 // SpeechResult is the recognised text.
 type SpeechResult struct {
-	Text          string `json:"text"`
-	Language      string `json:"language,omitempty"`
-	Model         string `json:"model,omitempty"`
-	LatencyMillis int64  `json:"latencyMillis"`
+	Text          string              `json:"text"`
+	Language      string              `json:"language,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	LatencyMillis int64               `json:"latencyMillis"`
+	AudioReport   *dsp.AdaptiveReport `json:"audioReport,omitempty"`
+	Segments      []SpeakerSegment    `json:"segments,omitempty"`
 }
 
 // Preset is a language model service the settings offer.
@@ -155,6 +187,7 @@ type Preset struct {
 	Name         string   `json:"name"`
 	BaseURL      string   `json:"baseURL,omitempty"`
 	KeyOptional  bool     `json:"keyOptional,omitempty"`
+	SignIn       bool     `json:"signIn,omitempty"`
 	Models       []string `json:"models,omitempty"`
 	DefaultModel string   `json:"defaultModel,omitempty"`
 	KeyURL       string   `json:"keyURL,omitempty"`
@@ -162,8 +195,11 @@ type Preset struct {
 
 // TestResult is a connection test's.
 type TestResult struct {
-	LatencyMillis int64 `json:"latencyMillis"`
+	LatencyMillis int64  `json:"latencyMillis"`
+	RotatedKey    string `json:"rotatedKey,omitempty"`
 }
+
+func (r TestResult) rotatedKeyValue() string { return r.RotatedKey }
 
 func terms(list []Term) []compose.Term {
 	out := make([]compose.Term, 0, len(list))

@@ -17,6 +17,7 @@ import uvicorn
 from fastapi import FastAPI
 from gateway import config
 from gateway.child_process import is_credential
+from gateway.model_profiles import model_profile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
@@ -113,7 +114,7 @@ def set_credentials(key: str) -> None:
             pass
     settings = config.settings
     os.environ["EXECUTOR_API_KEY"] = key
-    if settings.vision_model.startswith("claude-"):
+    if model_profile(settings.vision_model).anthropic_api:
         os.environ["ANTHROPIC_API_KEY"] = key
         os.environ["ANTHROPIC_BASE_URL"] = settings.vision_base_url.removesuffix("/v1")
     else:

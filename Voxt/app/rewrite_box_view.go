@@ -43,6 +43,7 @@ type rewriteBoxLocalUI struct {
 	inputScroll   ui.ScrollState
 	turnScroll    ui.ScrollState
 	turnsKey      string
+	turnStreaming bool
 	textScroll    ui.ScrollState
 	previewScroll ui.ScrollState
 }
@@ -122,7 +123,11 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// foot (boxLastSlot).
 			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
 				boxModeIcon(context, state.CanSwitch, actions.switchMode)
-				cardTitle(context, i18n.X("voice feature", "Ask")).SingleLine()
+				if len(state.Sessions) != 0 {
+					cardTitle(context, "Voxt").SingleLine()
+				} else {
+					cardTitle(context, i18n.T("Rewrite")).SingleLine()
+				}
 				ui.Box(context).Grow(1).MinWidth(0)
 				// A failed send: Try again, as an icon, its reason in
 				// the line under the header.
@@ -135,6 +140,10 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				}
 			})
 			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) // no rule under the header
+			// Switching a chip can replace the editor during this draw.
+			if !actions.current() {
+				return
+			}
 
 			if state.Subtitle != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -270,7 +279,9 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			cardResizeEdges(context, cardEdgeLeft|cardEdgeRight, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
-	actions.textChanged(local.text)
+	if actions.current() {
+		actions.textChanged(local.text)
+	}
 }
 
 // The task card labels the microphone. The Rewrite box keeps its compact icon.
@@ -336,7 +347,7 @@ func applyBoxPaste(local *rewriteBoxLocalUI, state rewriteBoxViewState) {
 func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	key := "box-text-" + strconv.Itoa(index)
 	textArea := readingFont(ui.TextAreaBase(context.Key(key), text).
-		Label(i18n.T("More text for Ask")).
+		Label(i18n.T("More text for the rewrite")).
 		Placeholder(state.EditorPlaceholder).
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
@@ -454,7 +465,12 @@ func boxThumbView(context *ui.Context, bitmap *ui.Bitmap, info boxImageInfo, rem
 // height.
 func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	card, count := state.Card, sessionCardBlockCount(state.Card)
-	if key := card.ID + "/" + strconv.Itoa(count); key != local.turnsKey || (card.Writing || count > 0 && sessionCardBlockAt(card, count-1).Live) && local.turnScroll.Y >= local.turnScroll.MaxY-2 {
+	// The last chunk can arrive with Done. Follow it only when the
+	// reader was already at the bottom during streaming.
+	streaming := card.Writing || count > 0 && sessionCardBlockAt(card, count-1).Live
+	follow := (streaming || local.turnStreaming) && local.turnScroll.Y >= local.turnScroll.MaxY-2
+	local.turnStreaming = streaming
+	if key := card.ID + "/" + strconv.Itoa(count); key != local.turnsKey || follow {
 		local.turnsKey, local.turnScroll.Y = key, math.MaxFloat32 // the newest turn is in view
 	}
 	overlayLocal := actions.cardLocal()
