@@ -3218,6 +3218,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     assert actor.allowed.await_args_list[0].args[2] == "field"
 
 
+@pytest.mark.parametrize("reasoning", [None, "none"])
 @pytest.mark.parametrize(
     ("deltas", "expected"),
     [
@@ -3230,10 +3231,27 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
         (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
         (["<think>\nclick 1 2 Next\n"], []),
+        (["<|close|>thi", "nk<|sep|>click 1 2 Next\n"], ["click"]),
+        (
+            ["The heading is on line one.\n<|close|>think<|sep|>click 1 2 Next\n"],
+            ["click"],
+        ),
+        (["click 1 2 Next<|close|>think<|sep|>", "\ndone"], ["click"]),
+        (
+            list(
+                " \n<|open|>think<|sep|>\nclick 1 2 Next\n<|close|>think<|sep|>\ndone ready"
+            ),
+            ["done"],
+        ),
+        (["<|open|>think<|sep|>\nclick 1 2 Next\n"], []),
+        (["type please keep <|open|>tools here\n"], ["type"]),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
-    monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning: str | None,
+    deltas: list[str],
+    expected: list[str],
 ) -> None:
     """A click inside a leading think block used to run before the closing tag arrived."""
 
@@ -3241,15 +3259,25 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         for delta in deltas:
             yield delta
 
-    async def read() -> list[dict]:
-        actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+    async def read() -> list[dict[str, str | int]]:
+        actor = Executor(
+            "",
+            "local",
+            Tabs([Mock()]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning=reasoning,
+        )
         monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
         monkeypatch.setattr(actor, "deltas", reply)
         return [a async for a, _ in actor.ask_model(None, "t", [], "", b"")]
 
     actions = asyncio.run(read())
     assert [action["action"] for action in actions] == expected
-    assert "think" not in str(actions)
+    if deltas == ["type please keep <|open|>tools here\n"]:
+        assert actions[0]["text"] == "please keep <|open|>tools here"
+    else:
+        assert "think" not in str(actions)
 
 
 @pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])

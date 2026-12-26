@@ -36,6 +36,23 @@ XML_POINT = re.compile(
     r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
 )
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+THINK_OPENINGS = ("<think>", "<|open|>think<|sep|>")
+THINK_CLOSINGS = ("</think>", "<|close|>think<|sep|>")
+MAX_THINK_CLOSE_LEN = max(len(tag) for tag in THINK_CLOSINGS)
+
+
+def first_tag(text: str, tags: tuple[str, ...]) -> tuple[int, str]:
+    found = [(text.find(tag), tag) for tag in tags if tag in text]
+    return min(found) if found else (-1, "")
+
+
+def after_thinking(text: str) -> str:
+    while True:
+        index, closing = first_tag(text, THINK_CLOSINGS)
+        if index < 0:
+            return text
+        else:
+            text = text[index + len(closing) :]
 
 
 @dataclass(kw_only=True)
@@ -52,19 +69,24 @@ class ActionText:
             text = self.tail + delta
         while True:
             if self.state == "thinking":
-                before, closing, text = text.partition("</think>")
-                if not closing:
+                index, closing = first_tag(text, THINK_CLOSINGS)
+                if index < 0:
                     # Only a split closing tag can matter in the next delta.
-                    self.tail = before[-(len("</think>") - 1) :]
+                    self.tail = text[-(MAX_THINK_CLOSE_LEN - 1) :]
                     return ""
                 else:
+                    text = text[index + len(closing) :]
                     self.state = "prefix"
             else:
                 prefix = text.lstrip()
-                if prefix.startswith("<think>"):
+                matched_open = next(
+                    (tag for tag in THINK_OPENINGS if prefix.startswith(tag)),
+                    "",
+                )
+                if matched_open:
                     self.state = "thinking"
-                    text = prefix.removeprefix("<think>")
-                elif "<think>".startswith(prefix):
+                    text = prefix.removeprefix(matched_open)
+                elif any(tag.startswith(prefix) for tag in THINK_OPENINGS):
                     self.tail = prefix
                     return ""
                 else:
@@ -76,7 +98,7 @@ class ActionText:
 def parse_tool_call(
     content: str, parameters: dict[str, dict[str, str]]
 ) -> dict[str, str | int]:
-    match = TOOL_CALL.search(content.split("</think>")[-1])
+    match = TOOL_CALL.search(after_thinking(content))
     if match is None:
         raise ValueError("No tool call in content")
     else:
