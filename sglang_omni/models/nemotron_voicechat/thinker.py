@@ -7,6 +7,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
 from sglang.srt.runtime_context import get_schedule
+from sglang.srt.utils import use_intel_amx_backend
 from torch import nn
 
 from sglang_omni.models.nemotron_voicechat.fusion import AddFusion
@@ -73,7 +74,12 @@ class NemotronVoiceChatForCausalLM(nn.Module):
             hidden = hidden[last]
         else:
             pass
-        logits = self.function_head.quant_method.apply(self.function_head, hidden)
+        if use_intel_amx_backend(self.function_head):
+            logits = torch.ops.sgl_kernel.weight_packed_linear(
+                hidden, self.function_head.weight, None, True
+            )
+        else:
+            logits = self.function_head.quant_method.apply(self.function_head, hidden)
         batch = logits.shape[0]
         # The function id is only sampled at greedy sampling
         self.function_ids[:batch] = logits.argmax(dim=-1)

@@ -11,8 +11,10 @@ import torch
 from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstream name
     _init_amx_conv_state,
 )
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.models.nemotron_voicechat.talker import HeadRMSNorm
+from sglang_omni.models.nemotron_voicechat.thinker import NemotronVoiceChatForCausalLM
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -185,3 +187,24 @@ def test_talker_head_norm_accepts_split_heads() -> None:
     queries = torch.randn(5, 16, 72, dtype=torch.bfloat16)
 
     torch.testing.assert_close(norm.forward_cpu(queries), norm.forward_native(queries))
+
+
+def test_function_head_reads_amx_packed_weights() -> None:
+    torch.manual_seed(0)
+    weight = torch.randn(64, 32, dtype=torch.bfloat16)
+    hidden = torch.randn(5, 32, dtype=torch.bfloat16)
+    model = SimpleNamespace(
+        function_head=SimpleNamespace(
+            weight=torch.ops.sgl_kernel.convert_weight_packed(weight),
+            use_intel_amx_backend=True,
+        ),
+        function_ids=torch.zeros(5, dtype=torch.long),
+    )
+
+    NemotronVoiceChatForCausalLM.sample_function_ids(
+        model, hidden, SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    )
+
+    assert torch.equal(
+        model.function_ids, (hidden.float() @ weight.float().T).argmax(-1)
+    )
