@@ -54,6 +54,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **A larger box for rules**: a feature’s rules open in a box of 700 by 400 points instead of 516 by 160.
 - **About the speech is only for hearing you**: correcting a meeting no longer reads it as what that meeting is about. The context you write for a meeting is still used.
 - **Find in settings finds a group by its title**: a search for a group’s name, such as Features in the sidebar, shows its settings. Before, the count said 1 match while the page said nothing matched.
+- **Find in settings finds a group by its title**: a search for a group’s name, such as Features in the sidebar, shows its settings. Before, the count said 1 match while the page said nothing matched.
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. Lab calls it Personal dictionary as well, not Your instructions, and its Dictionary row says which of the two is in use instead of Off or None.
 - **Slow local Qwen3-ASR on an M1 Pro** (#5425): the result took 3 to 4 seconds after you stopped, and hardly any words showed as you spoke. The small task that keeps the GPU at full speed while you record was holding recognition up; it now pauses while the speech model works.
 - **Diagnostics on Windows**: Settings → About and Copy diagnostics now show the Windows version and build, the processor and the installed memory. They were blank or 0 GB.
@@ -134,6 +135,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
 - **规则编辑框变大**：从 516 × 160 点改为约 700 × 400 点。
 - **“关于说话内容”只用于语音识别**：校对会议时不再把它当成这场会议的内容。你给某场会议写的背景仍会用到。
+- **在设置中查找能按分组标题找到设置**：搜索分组的名字，例如“侧边栏显示的功能”，会显示这一组设置。以前计数写着“1 处”，页面却说没有匹配的内容。
 - **在设置中查找能按分组标题找到设置**：搜索分组的名字，例如“侧边栏显示的功能”，会显示这一组设置。以前计数写着“1 处”，页面却说没有匹配的内容。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。Lab 里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。
 - **M1 Pro 上本地 Qwen3-ASR 很慢**（#5425）：松键后要等 3 到 4 秒才出结果，说话时的实时文字也几乎不出现。原因是 Voxt 为保持 GPU 高速而加的任务挡住了识别，现在识别时会暂停它。
