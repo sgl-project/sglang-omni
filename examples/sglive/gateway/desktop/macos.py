@@ -12,6 +12,7 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import EllipsisType
+from typing import Protocol
 
 import AppKit
 import ApplicationServices as AX
@@ -447,6 +448,10 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
     raise Unanswered(f"{name} is open but has not come to the front yet")
 
 
+class CheckInput(Protocol):
+    def __call__(self) -> None: ...
+
+
 class DesktopPage:
     url = "desktop://macos"
     pointer_bar: BarProcess | None = None
@@ -818,6 +823,8 @@ class DesktopPage:
         text: str,
         expected_text_focus: AX.AXUIElementRef | None = None,
         accept_rebuilt_field: bool = False,
+        *,
+        check_input: CheckInput,
     ) -> bool:
         """Whether the text went into a field that the page rebuilt after the approval."""
         element = ax.focus(target.pid)
@@ -834,17 +841,8 @@ class DesktopPage:
             raise PlaywrightError("No focused text target")
         else:
             chromium = is_chromium(target.pid)
+        pending_insert = None
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
-        # Note (ethanzhao): Numbers accepts AXSelectedText in the cell editor but leaves the text unchanged.
-        if role == "AXTextArea" and bundle_id(target.pid) == "com.apple.iWork.Numbers":
-            _, parent = ax.optional_attribute(element, "AXParent", for_typing=True)
-            is_numbers_editor = (
-                parent is not None
-                and ax.optional_attribute(parent, "AXRole", for_typing=True)[1]
-                == "AXCell"
-            )
-        else:
-            is_numbers_editor = False
         if role in (
             *ax.PRESSED_ROLES,
             *ax.TEXT_ROLES,
@@ -860,18 +858,33 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
-        elif not chromium and not is_numbers_editor and not ax.is_in_page(element):
+        elif not chromium and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
+            original = (
+                ax.attribute(element, "AXValue") if state != (None, None) else None
+            )
             if ax.insert(element, text):
-                await ax.wait_for_insert(element, state)
-                return element != approved_focus
+                pending_insert = ax.PendingInsert(
+                    element=element,
+                    state=state,
+                    text=original if isinstance(original, str) else None,
+                )
+                if await ax.wait_for_insert(pending_insert):
+                    return element != approved_focus
+                else:
+                    check_input()
+                    self.check(target)
+                if not pending_insert.needs_paste(ax.focus(target.pid), text):
+                    return element != approved_focus
+                else:
+                    pass
             else:
                 pass
         else:
             pass
         if (
-            not is_numbers_editor
+            pending_insert is None
             and ax.selection(element) is None
             and ARITHMETIC.fullmatch(text)
         ):
@@ -882,17 +895,32 @@ class DesktopPage:
         else:
             pass
         with ax.Paste(text) as paste:
+            if pending_insert is not None:
+                await asyncio.sleep(READ_STOP_S)
+                check_input()
+            else:
+                pass
             self.check(target)
             element = ax.focus(target.pid)
-            ax.check_input(element, for_typing=True)
-            if element != approved_focus and not (
-                accept_rebuilt_field and self.is_rebuilt_focus(approved_focus, element)
-            ):
-                raise PlaywrightError("Text focus changed before paste")
-            elif not paste.owns_clipboard():
+            if pending_insert is not None:
+                # Note (ethanzhao): A slow app can finish the write while we prepare the paste.
+                if not pending_insert.needs_paste(element, text):
+                    return element != approved_focus
+                else:
+                    before = pending_insert.state[1]
+                    check_input()
+            else:
+                ax.check_input(element, for_typing=True)
+                if element != approved_focus and not (
+                    accept_rebuilt_field
+                    and self.is_rebuilt_focus(approved_focus, element)
+                ):
+                    raise PlaywrightError("Text focus changed before paste")
+                else:
+                    before = ax.selection(element)
+            if not paste.owns_clipboard():
                 raise PlaywrightError("Clipboard changed before paste")
             else:
-                before = ax.selection(element)
                 keypress("Command+v")
             try:
                 await ax.wait_for_paste(element, before)
@@ -1157,7 +1185,11 @@ class DesktopPage:
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
                 was_rebuilt = await self.type_text(
-                    target, action["text"], expected_text_focus, accept_rebuilt_field
+                    target,
+                    action["text"],
+                    expected_text_focus,
+                    accept_rebuilt_field,
+                    check_input=check_input,
                 )
                 await asyncio.sleep(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
