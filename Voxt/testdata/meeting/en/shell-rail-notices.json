@@ -31,19 +31,19 @@
               "title": "Home",
               "keys": "⌘1",
               "selected": true
-            }
-          ]
-        },
-        {
-          "id": "Saved",
-          "title": "Saved",
-          "pages": [
+            },
             {
               "path": "/history",
               "title": "History",
               "keys": "⌘2",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Features",
+          "title": "Features",
+          "pages": [
             {
               "path": "/notes",
               "title": "Notes",
@@ -60,7 +60,7 @@
         },
         {
           "id": "Resources",
-          "title": "Yours",
+          "title": "Across features",
           "pages": [
             {
               "path": "/dictionary",

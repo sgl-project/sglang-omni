@@ -78,7 +78,7 @@ func (a *app) pageShown(path string) {
 	case tasksPath:
 		a.tasksShown() // tasks_runtime.go
 	case sglivePath:
-		a.leaveSGLivePage() // sglive_page_controller.go
+		a.leaveHiddenPage() // sglive_page_controller.go
 	case "/meetings":
 		a.dropMeetingDetail()
 		a.loadMeetings() // meetings_page.go

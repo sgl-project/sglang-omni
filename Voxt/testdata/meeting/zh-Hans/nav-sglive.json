@@ -28,23 +28,17 @@
             "selected": true
           },
           {
-            "path": "/sglive",
-            "title": "SGLive",
-            "badge": "已打开",
+            "path": "/history",
+            "title": "历史",
+            "keys": "⌘2",
             "selected": false
           }
         ]
       },
       {
-        "id": "Saved",
-        "title": "已保存",
+        "id": "Features",
+        "title": "功能",
         "pages": [
-          {
-            "path": "/history",
-            "title": "历史",
-            "keys": "⌘2",
-            "selected": false
-          },
           {
             "path": "/notes",
             "title": "笔记",
@@ -56,12 +50,18 @@
             "title": "会议",
             "keys": "⌘4",
             "selected": false
+          },
+          {
+            "path": "/sglive",
+            "title": "SGLive",
+            "badge": "已打开",
+            "selected": false
           }
         ]
       },
       {
         "id": "Resources",
-        "title": "我的",
+        "title": "跨功能",
         "pages": [
           {
             "path": "/dictionary",

@@ -30,7 +30,6 @@ func TestFileOnlySettings(t *testing.T) {
 		{"features.cardSizes", `{"translate":2}`, "Size a card opens at: map[translate:2]"},
 		{"features.meeting.powerSavingLiveOnly", "true", "Power-saving meetings keep the live transcript: On"},
 		{"features.sessions", `[{"keys":"F6"}]`, "Shortcuts of sessions 1 to 3"},
-		{"features.hidden", `["notes"]`, "Left out of the sidebar: [notes]"},
 		{"general.copyResult", "true", "Also copy the result to the clipboard: On"},
 		{"history.keepCount", "50", "Most entries kept for each feature: 50"},
 		{"models.hidden", `["asr.fast"]`, "Speech models left out of the menus: [asr.fast]"},
