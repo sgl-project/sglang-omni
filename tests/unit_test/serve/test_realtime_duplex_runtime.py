@@ -580,7 +580,8 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
 
 
 async def receive_until(
-    runtime: SessionRuntime, event_type: type[Drained | UnitCompleted | Closed]
+    runtime: SessionRuntime,
+    event_type: type[Drained | UnitCompleted | Closed | Updated],
 ) -> list[Envelope]:
     envelopes: list[Envelope] = []
     loop = asyncio.get_running_loop()
@@ -1024,6 +1025,41 @@ async def test_unit_failure_closes_session_and_logs_once(
     assert len(runtime_records) == 1
     assert runtime_records[0].levelno == logging.ERROR
     assert bool(runtime_records[0].exc_info) == has_traceback
+
+
+@pytest.mark.parametrize("is_valid", [True, False])
+@pytest.mark.asyncio
+async def test_update_deadline_during_initial_negotiation(
+    fake_clock: FakeClock,
+    is_valid: bool,
+) -> None:
+    """A timely first update used to time out while its configuration was being validated."""
+    runtime = SessionRuntime(
+        MODEL_NAME, Capabilities(), lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    async with running_runtime(runtime):
+        # note (shichangs): The clock advances when the update yields to the negotiation worker.
+        deadline_task = asyncio.create_task(
+            fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS)
+        )
+        if is_valid:
+            await runtime.update({}, "update")
+            await deadline_task
+            assert runtime.state == "OPEN"
+            envelopes = await receive_until(runtime, Updated)
+            assert [type(entry.event) for entry in envelopes] == [Created, Updated]
+            await advance_past_deadline(fake_clock, runtime, ACTIVITY_TIMEOUT_SECONDS)
+            await assert_idle_closed(runtime)
+        else:
+            with pytest.raises(ProtocolError) as error:
+                await runtime.update({"model": "wrong-model"}, "update")
+            assert error.value.code == "invalid_request"
+            await deadline_task
+            envelopes = await receive_until(runtime, Closed)
+            assert closing_failure(envelopes) == (
+                "session_update_timeout",
+                "session_update_timeout",
+            )
 
 
 @pytest.mark.asyncio

@@ -974,8 +974,9 @@ class SessionRuntime:
             elif remaining_seconds > 0:
                 await asyncio.sleep(min(remaining_seconds, maximum_wait_seconds))
             elif self.state == "CREATED":
-                self.expire_admission_if_due()
-                return
+                # note (shichangs): A timely update can still be negotiating its configuration in a worker.
+                async with self.command_lock:
+                    self.expire_admission_if_due()
             else:
                 self.state = "CLOSING"
                 self.fail(
