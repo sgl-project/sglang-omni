@@ -37,12 +37,15 @@ from sglang_omni.serve.realtime.output import (
     ResponseStarted,
     TurnFailure,
 )
+from sglang_omni.serve.realtime.output_buffer import envelope_size_bytes
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     MAX_BUFFERED_INPUT_S,
     MS_PER_SECOND,
     PCM16_BYTES_PER_SAMPLE,
     Capabilities,
+    Envelope,
+    OutputBudgetError,
     ProtocolError,
     RuntimeLimits,
     Unit,
@@ -135,8 +138,31 @@ class MagentaRT3RealtimeAdapter(CoordinatorAdapter):
             output_converter=MagentaRT3OutputConverter(),
             input_sample_rate_hz=SAMPLE_RATE_HZ,
             atomic_consumption=True,
+            deliver_partial_audio=True,
             limits=session_limits,
         )
+
+    def queue_output_events(self, output: OutputChunk) -> int:
+        """Match CoordinatorAdapter's per-unit limits and audio prefix using WebSocket byte counts."""
+        audio_prefix_count = 0
+        for event in self.output_converter(output):
+            event_size_bytes = envelope_size_bytes(Envelope(event=event))
+            if (
+                self.unit_output_count >= self.limits.max_output_chunks
+                or self.unit_output_bytes + event_size_bytes
+                > self.limits.max_output_bytes
+            ):
+                raise OutputBudgetError("native unit output budget exhausted")
+            else:
+                pass
+            self.unit_output_events.append(event)
+            self.unit_output_bytes += event_size_bytes
+            self.unit_output_count += 1
+            if self.deliver_partial_audio and isinstance(event, AudioDelta):
+                audio_prefix_count = len(self.unit_output_events)
+            else:
+                pass
+        return audio_prefix_count
 
     def build_session_request(self, session: SessionConfiguration) -> OmniRequest:
         """The session's controls and output channel count, plus its reference audio as an audio style prompt."""

@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 PCM16_SCALE = 32768.0
 PCM16_BYTES_PER_FRAME = SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE
 APPLY_FROM_SAMPLE = "apply_from_sample"
+# Note (Yucheng Hu): Two slots hold a normal unit and its eos flush without overwriting an in-flight async copy before the batch syncs at D2H.
+PINNED_FRAME_SLOTS = 2
 
 
 def session_control_request(params: dict[str, object]) -> ControlRequest:
@@ -157,18 +159,20 @@ class IngestHooks(SessionHooks):
             )
         else:
             pass
-        samples = torch.from_numpy(np.frombuffer(pcm, dtype="<i2") / PCM16_SCALE)
-        # Note (Junnan Li): Allocated, not expanded, so an empty unit keeps unit strides for the stage transport.
-        waveform = torch.empty(
-            (
-                len(pcm) // (PCM16_BYTES_PER_FRAME * input_channels),
-                SAMPLES_PER_FRAME,
-                AUDIO_CHANNELS,
+        frame_count = len(pcm) // (PCM16_BYTES_PER_FRAME * input_channels)
+        pcm_float = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        pcm_float *= np.float32(1.0 / PCM16_SCALE)
+        samples = torch.from_numpy(pcm_float)
+        if input_channels == AUDIO_CHANNELS and frame_count > 0:
+            waveform = samples.view(frame_count, SAMPLES_PER_FRAME, AUDIO_CHANNELS)
+        else:
+            # Note (Junnan Li): Allocated, not expanded, so an empty unit keeps unit strides for the stage transport.
+            waveform = torch.empty((frame_count, SAMPLES_PER_FRAME, AUDIO_CHANNELS))
+            waveform.copy_(
+                samples.view(frame_count, SAMPLES_PER_FRAME, input_channels).expand_as(
+                    waveform
+                )
             )
-        )
-        waveform.copy_(
-            samples.view(-1, SAMPLES_PER_FRAME, input_channels).expand_as(waveform)
-        )
         state = self.states[context.session_identity]
         # Note (Junnan Li): A unit's model step answers the frame before it, whose codes the encoder emits one frame late, so an update applies from the unit after its position.
         answered_sample = (
@@ -212,6 +216,21 @@ class MagentaRT3Hooks(BatchedSessionHooks):
     def __init__(self, engine: MagentaRT3StreamEngine) -> None:
         self.engine = engine
         self.states: dict[SessionIdentity, GenerationState] = {}
+        is_pinned = engine.device.type != "cpu"
+        self.frame_input_slots = torch.empty(
+            (PINNED_FRAME_SLOTS, engine.max_rows, SAMPLES_PER_FRAME, AUDIO_CHANNELS),
+            pin_memory=is_pinned,
+        )
+        self.host_output_buffer = torch.empty(
+            (
+                PINNED_FRAME_SLOTS
+                * engine.max_rows
+                * SAMPLES_PER_FRAME
+                * (AUDIO_CHANNELS + 1),
+            ),
+            dtype=torch.int16,
+            pin_memory=is_pinned,
+        )
 
     @torch.inference_mode()
     def warm_up_serving_thread(self) -> None:
@@ -262,44 +281,109 @@ class MagentaRT3Hooks(BatchedSessionHooks):
         else:
             pass
         frame_counts = [waveform.shape[0] for waveform in waveforms]
+        # Note (Yucheng Hu): Only batches that emit audio synchronize via D2H before returning; priming-only batches allocate a fresh pinned input so the next batch cannot overwrite an in-flight H2D copy.
+        will_emit_audio = any(
+            frame_count > 0
+            and self.states[append.context.session_identity].frames_stepped
+            + frame_count
+            > 1
+            for append, frame_count in zip(appends, frame_counts, strict=True)
+        )
         frame_outputs: list[list[torch.Tensor]] = [[] for _ in appends]
-        for frame in range(max(frame_counts)):
-            positions = [
-                position
-                for position, frame_count in enumerate(frame_counts)
-                if frame_count > frame
+        used_shared_input_slot = False
+        synced_device = False
+        try:
+            for frame in range(max(frame_counts)):
+                positions = [
+                    position
+                    for position, frame_count in enumerate(frame_counts)
+                    if frame_count > frame
+                ]
+                if will_emit_audio and frame < self.frame_input_slots.shape[0]:
+                    frame_input = self.frame_input_slots[frame, : len(positions)]
+                    for index, position in enumerate(positions):
+                        frame_input[index].copy_(waveforms[position][frame])
+                    used_shared_input_slot = True
+                else:
+                    frame_input = torch.stack(
+                        [waveforms[position][frame] for position in positions]
+                    )
+                    if self.engine.device.type != "cpu":
+                        frame_input = frame_input.pin_memory()
+                    else:
+                        pass
+                output = self.engine.step(
+                    [rows[position] for position in positions], frame_input
+                )
+                for index, position in enumerate(positions):
+                    state = self.states[appends[position].context.session_identity]
+                    # Note (Junnan Li): A stream's first step only primes the encoder; its silent frame is no answer to any input frame.
+                    if state.frames_stepped > 0:
+                        frame_outputs[position].append(output[index])
+                    else:
+                        pass
+                    state.frames_stepped += 1
+            session_outputs = [
+                torch.cat(outputs) for outputs in frame_outputs if outputs
             ]
-            frame_input = torch.stack(
-                [waveforms[position][frame] for position in positions]
-            )
-            if self.engine.device.type != "cpu":
-                frame_input = frame_input.pin_memory()
+            if session_outputs:
+                stereo = waveform_to_int16(torch.cat(session_outputs))
+                total_samples = stereo.shape[0]
+                needs_stereo = any(
+                    self.states[append.context.session_identity].output_channels
+                    == AUDIO_CHANNELS
+                    for append, outputs in zip(appends, frame_outputs, strict=True)
+                    if outputs
+                )
+                needs_mono = any(
+                    self.states[append.context.session_identity].output_channels
+                    != AUDIO_CHANNELS
+                    for append, outputs in zip(appends, frame_outputs, strict=True)
+                    if outputs
+                )
+                if needs_mono:
+                    mono = torch.div(
+                        stereo.sum(dim=-1, dtype=torch.int32),
+                        2,
+                        rounding_mode="floor",
+                    ).to(torch.int16)
+                    device_samples = (
+                        torch.cat((stereo.view(-1), mono)) if needs_stereo else mono
+                    )
+                else:
+                    device_samples = stereo.view(-1)
+                element_count = device_samples.numel()
+                if element_count <= self.host_output_buffer.numel():
+                    host_tensor = self.host_output_buffer[:element_count]
+                    host_tensor.copy_(device_samples)
+                    synced_device = True
+                    host_samples = host_tensor.numpy()
+                else:
+                    host_samples = device_samples.cpu().numpy()
+                    synced_device = True
+                if needs_stereo and needs_mono:
+                    stereo_samples = host_samples[: total_samples * AUDIO_CHANNELS]
+                    mono_samples = host_samples[total_samples * AUDIO_CHANNELS :]
+                elif needs_stereo:
+                    stereo_samples = host_samples
+                    mono_samples = host_samples[:0]
+                else:
+                    stereo_samples = host_samples[:0]
+                    mono_samples = host_samples
+            else:
+                stereo_samples = np.empty(0, dtype=np.int16)
+                mono_samples = stereo_samples
+        finally:
+            if (
+                used_shared_input_slot
+                and not synced_device
+                and self.engine.device.type != "cpu"
+            ):
+                torch.get_device_module(self.engine.device).synchronize(
+                    self.engine.device
+                )
             else:
                 pass
-            output = self.engine.step(
-                [rows[position] for position in positions], frame_input
-            )
-            for index, position in enumerate(positions):
-                state = self.states[appends[position].context.session_identity]
-                # Note (Junnan Li): A stream's first step only primes the encoder; its silent frame is no answer to any input frame.
-                if state.frames_stepped > 0:
-                    frame_outputs[position].append(output[index])
-                else:
-                    pass
-                state.frames_stepped += 1
-        session_outputs = [torch.cat(outputs) for outputs in frame_outputs if outputs]
-        stereo = (
-            waveform_to_int16(torch.cat(session_outputs))
-            if session_outputs
-            else torch.zeros((0, AUDIO_CHANNELS), dtype=torch.int16)
-        )
-        mono = torch.div(
-            stereo.sum(dim=-1, dtype=torch.int32), 2, rounding_mode="floor"
-        )
-        host_samples = torch.cat((stereo.view(-1), mono.to(torch.int16))).cpu().numpy()
-        total_samples = stereo.shape[0]
-        stereo_samples = host_samples[: total_samples * AUDIO_CHANNELS]
-        mono_samples = host_samples[total_samples * AUDIO_CHANNELS :]
         sample_offset = 0
         for append, outputs in zip(appends, frame_outputs, strict=True):
             state = self.states[append.context.session_identity]
@@ -322,7 +406,7 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                     start_ms,
                     duration_ms,
                     append.chunk.seq,
-                    samples.astype("<i2").tobytes(),
+                    samples.astype("<i2", copy=False).tobytes(),
                     format=chunk_format,
                     eos=append.chunk.eos,
                 )
