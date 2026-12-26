@@ -142,10 +142,13 @@ private:
   // Logits of normalized hidden states x.
   mlx::core::array OutputProjection(const mlx::core::array &x) const;
   // One layer over x laid out as ForwardRows takes its embeddings; a single
-  // row is a plain sequence of any batch.
-  mlx::core::array Layer(
-      const mlx::core::array &x, int layer, const std::vector<int> &row_lengths,
-      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // row is a plain sequence of any batch. row_masks starts empty and is kept
+  // from layer to layer of one pass.
+  mlx::core::array
+  Layer(const mlx::core::array &x, int layer,
+        const std::vector<int> &row_lengths,
+        const std::vector<std::vector<omni_common::KVCache> *> &row_caches,
+        std::vector<std::optional<mlx::core::array>> &row_masks) const;
   // Queries of the normed input, [batch, heads, length, head_dim], before
   // rotation.
   mlx::core::array Queries(const mlx::core::array &normed,

@@ -59,6 +59,51 @@ mx::array StackRows(const std::vector<mx::array> &rows) {
   return mx::concatenate(padded, 0);
 }
 
+// Causal attention of queries [batch, heads, length, head_dim] over keys and
+// values [batch, kv_heads, key_count, head_dim]. mask is this row's in every
+// layer, made by the first.
+mx::array CausalAttention(const mx::array &queries, const mx::array &keys,
+                          const mx::array &values, float scale,
+                          [[maybe_unused]] std::optional<mx::array> &mask) {
+  const int length = queries.shape(2);
+#ifdef __APPLE__
+  return mx::fast::scaled_dot_product_attention(queries, keys, values, scale,
+                                                /*window_size=*/-1,
+                                                length > 1 ? "causal" : "");
+#else
+  // Note (XXXXRT666): without cuDNN, MLX on CUDA runs attention as separate
+  // operations: it makes the causal mask again in each layer and multiplies
+  // grouped queries through lists of pointers. Here the queries that share a
+  // key head form one matrix, and the first product also scales and masks, so
+  // a decode round of MOSS launches 814 kernels instead of 1039. Launching them
+  // is most of its time, which fell from 7.6 to 6.8 ms on an H200.
+  const int batch = queries.shape(0);
+  const int kv_head_count = keys.shape(1);
+  const int key_count = keys.shape(2);
+  const int group_size = queries.shape(1) / kv_head_count;
+  const int query_count = group_size * length;
+  if (!mask.has_value()) {
+    const mx::array query_positions = mx::add(
+        mx::remainder(mx::arange(query_count, mx::int32), mx::array(length)),
+        mx::array(key_count - length));
+    mask = mx::where(
+        mx::greater_equal(mx::expand_dims(query_positions, 1),
+                          mx::expand_dims(mx::arange(key_count, mx::int32), 0)),
+        mx::array(0.0f, queries.dtype()),
+        mx::array(mx::finfo(queries.dtype()).min, queries.dtype()));
+  } else {
+  }
+  const mx::array scores = mx::addmm(
+      mx::broadcast_to(*mask, {batch, kv_head_count, query_count, key_count}),
+      mx::reshape(queries,
+                  {batch, kv_head_count, query_count, queries.shape(3)}),
+      mx::swapaxes(keys, -1, -2), scale);
+  return mx::reshape(
+      mx::matmul(mx::softmax(scores, -1, /*precise=*/true), values),
+      queries.shape());
+#endif
+}
+
 } // namespace
 
 BatchedKVCache::BatchedKVCache(
@@ -180,9 +225,11 @@ mx::array Qwen3Decoder::AttentionOutputAndMlp(const mx::array &x,
               prefix + ".mlp.down_proj"));
 }
 
-mx::array Qwen3Decoder::Layer(
-    const mx::array &x, int layer, const std::vector<int> &row_lengths,
-    const std::vector<std::vector<KVCache> *> &row_caches) const {
+mx::array
+Qwen3Decoder::Layer(const mx::array &x, int layer,
+                    const std::vector<int> &row_lengths,
+                    const std::vector<std::vector<KVCache> *> &row_caches,
+                    std::vector<std::optional<mx::array>> &row_masks) const {
   const std::string prefix = Name("layers." + std::to_string(layer));
   const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
   const mx::array queries = Queries(normed, prefix);
@@ -203,10 +250,9 @@ mx::array Qwen3Decoder::Layer(
   const auto filled = AppendRows(keys, values, layer, row_lengths, row_caches);
   std::vector<mx::array> attended;
   for (size_t row = 0; row < row_lengths.size(); ++row) {
-    attended.push_back(mx::fast::scaled_dot_product_attention(
-        row_queries[row], filled[row].first, filled[row].second,
-        AttentionScale(), /*window_size=*/-1,
-        row_lengths[row] > 1 ? "causal" : ""));
+    attended.push_back(CausalAttention(row_queries[row], filled[row].first,
+                                       filled[row].second, AttentionScale(),
+                                       row_masks[row]));
   }
   return AttentionOutputAndMlp(x, mx::concatenate(attended, 2), prefix);
 }
@@ -223,13 +269,14 @@ mx::array Qwen3Decoder::Forward(const mx::array &embeddings,
   const bool is_prefill = embeddings.shape(1) > kSingleGraphTokens;
   const std::vector<int> row_lengths = {embeddings.shape(1)};
   const std::vector<std::vector<KVCache> *> row_caches = {&caches};
+  std::vector<std::optional<mx::array>> row_masks(1);
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
       captured->push_back(hidden);
     } else {
     }
     const mx::array layer_input = hidden;
-    hidden = Layer(hidden, layer, row_lengths, row_caches);
+    hidden = Layer(hidden, layer, row_lengths, row_caches, row_masks);
     if (is_prefill) {
       mx::async_eval(hidden);
       mx::eval(layer_input);
@@ -252,12 +299,13 @@ Qwen3Decoder::ForwardRows(const mx::array &embeddings,
                           const std::vector<int> &capture_layers,
                           std::vector<mx::array> *captured) const {
   mx::array hidden = embeddings;
+  std::vector<std::optional<mx::array>> row_masks(row_lengths.size());
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
       captured->push_back(hidden);
     } else {
     }
-    hidden = Layer(hidden, layer, row_lengths, row_caches);
+    hidden = Layer(hidden, layer, row_lengths, row_caches, row_masks);
   }
   return hidden;
 }
