@@ -40,8 +40,20 @@ type captureSession struct {
 	totalSamples   int
 }
 
+// The caller pins its OS thread and pairs each success with CoUninitialize.
+// x/sys returns S_FALSE as an error when this thread already uses the MTA.
+func initializeAudioCOM() error {
+	err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED)
+	if err == windows.Errno(windows.S_FALSE) {
+		return nil
+	}
+	return err
+}
+
 func (server *helperServer) serveCaptureDevices(message proto.Message) {
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := initializeAudioCOM(); err != nil {
 		server.fail(message.ID, proto.CodeInternal, "Could not initialize WASAPI: %v", err)
 		return
 	}
@@ -141,7 +153,7 @@ func (session *captureSession) run() {
 		reason, runErr = session.runFile(path)
 	} else {
 		runtime.LockOSThread()
-		if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+		if err := initializeAudioCOM(); err != nil {
 			runErr = proto.Errorf(proto.CodeInternal, "Could not initialize WASAPI: %v", err)
 		} else {
 			if session.job.method == proto.MethodCaptureSystem {
