@@ -2874,12 +2874,44 @@ def test_mac_click_can_retry_when_the_requested_window_did_not_open(
         replies=[click + "\n"],
         task=task,
     )
-    assert "only when that result is visible" in prompts[1]
-    assert "retry once if safe" in prompts[1]
+    assert prompts[1].index("retry once if safe") < prompts[1].index("count this click")
     assert "write done" not in prompts[1]
     assert "Do not submit twice" in prompts[1]
     assert acts_of(page) == ["click", "click"]
     assert "retry once" not in prompts[2].splitlines()[-1]
+
+
+def test_missing_control_does_not_offer_another_retry(monkeypatch):
+    click = "click 100 100 Compose"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        "",
+        lambda _: Image.new("RGB", (1280, 800)),
+        first=click,
+        first_hit="Compose",
+        hit="Compose",
+        replies=["click #1\n", click + "\n"],
+        task="Open the compose window",
+    )
+    assert acts_of(page) == ["click", "click"]
+    assert "there is no control #1" in prompts[-1]
+    assert prompts[-1].count("retry once") == 1
+    assert "Do not retry again" in prompts[-1].splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    "intervening", ["wait", "click 200 200 Other", "click #1   UNSURE: timed out"]
+)
+def test_retry_hint_does_not_skip_a_possible_screen_action(intervening):
+    data = io.BytesIO()
+    Image.new("RGB", (128, 80)).save(data, "PNG")
+    shot = screen.ScreenSample(data.getvalue())
+    click = "click 100 100 Compose"
+    history = [f"{click}   {screen.UNCHANGED_CLICK}", intervening, click]
+    assert (
+        screen.no_effect(shot, shot, history, named_click=True)
+        == screen.UNCHANGED_CLICK
+    )
 
 
 def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatch):
@@ -2892,7 +2924,7 @@ def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatc
         hit="Mail",
         replies=["click 100 100 Mail\n"] * 4,
     )
-    assert "If no visible change was expected" in prompts[1]
+    assert "count this click" in prompts[1]
     assert "Do not retry again" in prompts[2]
     assert "write done and report" in prompts[2].splitlines()[-1]
     assert prompts[2].count("retry once") == 1
@@ -2928,7 +2960,7 @@ def test_unchanged_mac_click_on_numbered_button(monkeypatch):
         first="click #1",
     )
     assert acts_of(page) == ["click"]
-    assert "If no visible change was expected" in prompts[1]
+    assert "count this click" in prompts[1]
     assert "NO EFFECT" not in prompts[1]
 
 
@@ -2948,12 +2980,20 @@ def test_mac_click_with_small_change_keeps_the_hint(monkeypatch):
     assert "had no effect" not in prompts[1]
 
 
-def test_mac_click_with_visible_result_still_counts(monkeypatch):
-    page, prompts, _ = two_acts_on_a_mac(monkeypatch, "", new_page, first_hit="Mail")
+def test_mac_click_on_next_leaves_a_changed_page_without_a_click_hint(monkeypatch):
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        "",
+        new_page,
+        first_hit="Next",
+        first="click 100 100 Next",
+        task="Go through all four setup pages",
+    )
     assert acts_of(page) == ["click"]
-    assert "Click sent" in prompts[1]
-    assert "only when that result is visible" in prompts[1]
-    assert "screen looks the same" not in prompts[1]
+    assert "click 100 100 Next" in prompts[1]
+    assert "Click sent" not in prompts[1]
+    assert "count this click" not in prompts[1]
+    assert "retry once" not in prompts[1]
     assert "SMALL CHANGE" not in prompts[1]
 
 

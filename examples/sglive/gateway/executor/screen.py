@@ -214,8 +214,8 @@ CLICK_COUNT_HINT = (
     "If no visible change was expected, count this click toward the requested total. Do not submit twice"
 )
 UNCHANGED_CLICK = (
-    f"{CLICK_SENT} The screen looks the same. {CLICK_COUNT_HINT}. "
-    "If the expected result is missing, retry once if safe"
+    "No visible change. If the user wanted a visible result and it is missing, retry once if safe. "
+    "If asked only for clicks, count this click toward the total. Do not submit twice"
 )
 RETRIED_CLICK = (
     "NO VISIBLE CHANGE after retrying. Do not retry again for the same missing result. "
@@ -271,7 +271,7 @@ def no_effect(
     ):
         return ""
     elif not looks_same(sample, previous):
-        return f"{CLICK_SENT} {CLICK_COUNT_HINT}" if named_click else ""
+        return ""
     elif history[-1] == "wait":
         # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
         moved = sample is not previous and small_change(sample, previous)
@@ -296,12 +296,17 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     elif named_click:
-        if len(history) >= 2:
-            action, note = history_parts(history[-2])
+        # A failed command such as a missing control did not use or reset the retry.
+        # An uncertain action may have reached the app, so stop at it.
+        for index in range(len(history) - 2, -1, -1):
+            action, note = history_parts(history[index])
+            if note.startswith("FAILED:"):
+                continue
             if action == history[-1] and note.startswith(
                 (UNCHANGED_CLICK, RETRIED_CLICK)
             ):
                 return RETRIED_CLICK
+            break
         return UNCHANGED_CLICK
     else:
         return "NO EFFECT: the screen did not change"
