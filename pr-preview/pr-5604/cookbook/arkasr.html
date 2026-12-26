@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit fbf6dd179434. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 43e048dcf83d. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -663,6 +663,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 </ul>
 </li>
@@ -752,6 +753,56 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <p>This path was validated on a MacBook Air with an M4 and 16 GB of unified
 memory using the official checkpoint and <code class="docutils literal notranslate"><span class="pre">tests/data/query_to_cars.wav</span></code>. The
 server returned the expected transcript through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+</section>
+<section id="intel-cpu">
+<h3>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h3>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>, then serve with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GiB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GiB and 456 GiB in two launches on a 1 TB host. <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code> resizes the pool with it, and <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> replaces the cap.</p>
+<p>This has been validated on two Intel Xeon 6980P (256 physical cores, 512 logical CPUs, AMX BF16/INT8/tile, 1 TB RAM) with Ubuntu 25.04, kernel 6.17, PyTorch 2.14.0+cpu and SGLang 1.0.0, running the model in BF16. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged.</p>
+<p>The engine used only 64 physical cores of NUMA node 1 (<code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=128-191</span></code>), so these numbers describe that slice and not the whole machine:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Measure</p></th>
+<th class="head text-right"><p>Main</p></th>
+<th class="head text-right"><p>With the cap</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Ready time</p></td>
+<td class="text-right"><p>102 s</p></td>
+<td class="text-right"><p>26-39 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Process memory</p></td>
+<td class="text-right"><p>464.9 GiB</p></td>
+<td class="text-right"><p>12.4 GiB</p></td>
+</tr>
+<tr class="row-even"><td><p>Latency, 4 s clip</p></td>
+<td class="text-right"><p>1.48 s</p></td>
+<td class="text-right"><p>1.43-1.51 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Latency, 29 s clip</p></td>
+<td class="text-right"><p>3.77 s</p></td>
+<td class="text-right"><p>3.84-4.43 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Decode speed</p></td>
+<td class="text-right"><p>28.0 tok/s</p></td>
+<td class="text-right"><p>28.3 tok/s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Two concurrent requests</p></td>
+<td class="text-right"><p>15-19.5 s</p></td>
+<td class="text-right"><p>15-19 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Each run used a fresh server on a host checked to be quiet, with an external thread-widening workaround that <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">#4733</a> has since replaced, and counted ready time from launch to the first HTTP 200 from <code class="docutils literal notranslate"><span class="pre">/health</span></code>, Python imports included. A streaming client sent one cold request and then clips of 3.9, 4.2, 7.7, 19.1 and 29.3 s three times each, calling <code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code> before every request, and counted decoded tokens with the checkpoint tokenizer. It then sent two concurrent pairs twice each. Runs with async decode on and off were interleaved against an unmodified main, and transcripts were identical across repeats and runs.</p>
+<p>The cap removes 97% of the process memory and leaves single-request latency where it was. With two rounds per configuration, small differences are not conclusive. The table measures one request at a time: throughput under high concurrency has not been validated, and two overlapping requests are already far slower than two sequential ones, on main as with the cap, so send requests one at a time.</p>
+<p>The table predates #4733, which keeps stage threads from collapsing onto one core, so a launch needs no workaround now. One launch on a base that includes it, with the same binding and no workaround, held the same 12.4 GiB and returned identical transcripts, but was slower: a 4 s clip took 7.0 s and a 29 s clip 25.3 s, decoding about 3.3 tokens/s. The cap does not change decode speed, so that difference comes from the base and not from the cap.</p>
 </section>
 <section id="ascend-npu">
 <h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
@@ -1154,6 +1205,7 @@ transcript as one segment, and <code class="docutils literal notranslate"><span 
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 </ul>
 </li>
