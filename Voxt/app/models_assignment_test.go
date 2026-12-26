@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -329,5 +330,27 @@ func TestSetFeatureModelMeeting(t *testing.T) {
 	}
 	if s.Features.Transcribe.ASR != "" || s.Features.Transcribe.LLM != "" {
 		t.Errorf("Transcribe changed to %q and %q", s.Features.Transcribe.ASR, s.Features.Transcribe.LLM)
+	}
+}
+
+// TestNamedSpeechModelNotStoodInForByRemote: a feature naming an on-device
+// speech model that is not installed gets no remote speech service in its
+// place, which would send its audio off the computer (Voxt transcribe and
+// Home's readiness use this choice). Another on-device model, a named remote
+// service and the automatic choice are as before.
+func TestNamedSpeechModelNotStoodInForByRemote(t *testing.T) {
+	groq := local.Model{Kind: local.ASR, ID: providers.GroqASR}
+	onDevice := local.Model{Kind: local.ASR, ID: models.ASRFast}
+	prefs := settings.Defaults()
+	prefs.Features.Transcribe.ASR = models.ASRAccurate
+	if selected, ok := chooseFeatureModel(prefs, []local.Model{groq}, local.ASR, hotkey.Transcribe); ok || selected.ID != "" {
+		t.Fatalf("a missing on-device model was replaced by %q", selected.ID)
+	}
+	if selected, ok := chooseFeatureModel(prefs, []local.Model{onDevice, groq}, local.ASR, hotkey.Transcribe); !ok || selected.ID != models.ASRFast {
+		t.Fatalf("another on-device model: %q, %v", selected.ID, ok)
+	}
+	prefs.Features.Transcribe.ASR = providers.GroqASR
+	if selected, ok := chooseFeatureModel(prefs, []local.Model{onDevice, groq}, local.ASR, hotkey.Transcribe); !ok || selected.ID != providers.GroqASR {
+		t.Fatalf("the named remote service: %q, %v", selected.ID, ok)
 	}
 }
