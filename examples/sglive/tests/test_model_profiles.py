@@ -37,6 +37,10 @@ def anthropic_profile(**params: object) -> ModelProfile:
         ("kimi-k2", ModelProfile()),
         ("gpt-4o", ModelProfile(sglang_extensions=False)),
         ("openai/gpt-4o", ModelProfile(sglang_extensions=False)),
+        (
+            "gpt-6",
+            ModelProfile(sglang_extensions=False, custom_temperature=False),
+        ),
         ("openai/gpt-oss-120b", ModelProfile()),
         ("Qwen/Qwen3-ASR-1.7B", ModelProfile(vocabulary_prompt=True)),
         ("Qwen3-ASR-0.6B-4bit", ModelProfile(vocabulary_prompt=True)),

@@ -8,7 +8,14 @@ import httpx
 import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
-from gateway.executor.actions import is_checkout, is_command, parse_action
+from gateway.executor.actions import (
+    is_checkout,
+    is_command,
+    is_risky_key,
+    parse_action,
+    presses_enter,
+    presses_focused,
+)
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -906,3 +913,237 @@ def test_a_marked_action_ends_a_typed_text_but_a_sentence_does_not() -> None:
         assert is_command(line, in_text=True)
     for line in ("ask key customers for feedback", "ask open questions first"):
         assert not is_command(line, in_text=True)
+
+
+@pytest.mark.parametrize(
+    "action, expected_focused, expected_enter",
+    [
+        ({"action": "enter"}, True, True),
+        ({"action": "key", "key": "Shift+Space"}, True, False),
+        ({"action": "key", "key": "Control+Space"}, True, False),
+        ({"action": "key", "key": "Alt+Space"}, True, False),
+        ({"action": "key", "key": "Meta+Space"}, True, False),
+        ({"action": "key", "key": "Command+Space"}, True, False),
+        ({"action": "key", "key": "ControlOrMeta+Space"}, True, False),
+        ({"action": "key", "key": "Shift + Space"}, True, False),
+        ({"action": "key", "key": "Shift+ "}, True, False),
+        ({"action": "key", "key": "Shift + "}, True, False),
+        ({"action": "key", "key": " "}, True, False),
+        ({"action": "key", "key": "++ "}, True, False),
+        ({"action": "key", "key": " + + "}, True, False),
+        ({"action": "key", "key": "Shift+++ "}, True, False),
+        ({"action": "key", "key": "Shift+ + + "}, True, False),
+        ({"action": "key", "key": "Control+++ "}, True, False),
+        ({"action": "key", "key": "Space+Shift"}, True, False),
+        ({"action": "key", "key": "Space+a"}, True, False),
+        ({"action": "key", "key": "Shift+Space+a"}, True, False),
+        ({"action": "press_key", "key": "Shift+Space"}, True, False),
+        ({"action": "press_key", "key": "++ "}, True, False),
+        ({"action": "key", "key": "Shift+Enter"}, True, True),
+        ({"action": "key", "key": "Control+Return"}, True, True),
+        ({"action": "key", "key": "Command+NumpadEnter"}, True, True),
+        ({"action": "key", "key": "\n"}, True, True),
+        ({"action": "key", "key": "\r"}, True, True),
+        ({"action": "key", "key": "Shift+\n"}, True, True),
+        ({"action": "key", "key": "Control+\n"}, True, True),
+        ({"action": "key", "key": "Control+\r"}, True, True),
+        ({"action": "key", "key": "Meta+\r"}, True, True),
+        ({"action": "key", "key": "++\n"}, True, True),
+        ({"action": "key", "key": "++\r"}, True, True),
+        ({"action": "key", "key": "Shift+++\n"}, True, True),
+        ({"action": "press_key", "key": "\n"}, True, True),
+        ({"action": "press_key", "key": "Shift+\n"}, True, True),
+        ({"action": "key", "key": "+"}, False, False),
+        ({"action": "key", "key": "Command++"}, False, False),
+        ({"action": "key", "key": "Command++ "}, False, False),
+        ({"action": "key", "key": "Shift++"}, False, False),
+        ({"action": "key", "key": "Command + +"}, False, False),
+        ({"action": "key", "key": " + a"}, False, False),
+        ({"action": "key", "key": "Shift + + a"}, False, False),
+        ({"action": "key", "key": "Shift+a"}, False, False),
+        ({"action": "key", "key": ""}, False, False),
+        ({"action": "key", "key": "\t"}, False, False),
+        ({"action": "hold", "key": "+", "ms": 100}, False, False),
+        ({"action": "hold", "key": "Shift++", "ms": 100}, False, False),
+        ({"action": "hold", "key": "Shift+Space", "ms": 100}, True, False),
+        ({"action": "hold", "key": "\n", "ms": 100}, True, True),
+        ({"action": "hold", "key": "\r", "ms": 100}, True, True),
+        ({"action": "hold", "key": "Shift+\n", "ms": 100}, True, True),
+        ({"action": "hold", "key": "Shift+\r", "ms": 100}, True, True),
+        ({"action": "click", "x": 10, "y": 10}, False, False),
+    ],
+)
+def test_presses_focused_and_enter_recognize_modified_activation_shortcuts(
+    action: dict[str, object], expected_focused: bool, expected_enter: bool
+) -> None:
+    """Modified Space and Enter shortcuts must classify as activating without matching literal plus."""
+    assert presses_focused(action) is expected_focused
+    assert presses_enter(action) is expected_enter
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_risky",
+    [
+        ("\n", False),
+        ("\r", False),
+        ("Command++", False),
+        ("Command++ ", False),
+        ("Control+\n", True),
+        ("Meta+\r", True),
+        ("Shift+\n", True),
+        ("Shift+++\n", True),
+        ("Control+++\n", True),
+    ],
+)
+def test_is_risky_key_recognizes_modified_enter_aliases(
+    shortcut: str, expected_risky: bool
+) -> None:
+    """Modified Playwright Enter aliases must be classified as risky while bare aliases stay focused-checked."""
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "key", "key": "Shift+Space"},
+        {"action": "key", "key": "Control+Space"},
+        {"action": "key", "key": "Alt+Space"},
+        {"action": "key", "key": "Meta+Space"},
+        {"action": "key", "key": "Command+Space"},
+        {"action": "key", "key": "Shift+ "},
+        {"action": "key", "key": "Space+Shift"},
+        {"action": "key", "key": "++ "},
+        {"action": "key", "key": " + + "},
+        {"action": "key", "key": "Shift+++ "},
+        {"action": "key", "key": "Shift+ + + "},
+        {"action": "key", "key": "Control+++ "},
+        {"action": "key", "key": "\n"},
+        {"action": "key", "key": "\r"},
+        {"action": "key", "key": "Shift+\n"},
+        {"action": "key", "key": "++\n"},
+        {"action": "key", "key": "Shift+++\n"},
+        {"action": "press_key", "key": "Shift+Space"},
+        {"action": "press_key", "key": "++ "},
+        {"action": "press_key", "key": "\n"},
+    ],
+)
+def test_activation_shortcuts_on_focused_send_ask_first(
+    action: dict[str, str],
+) -> None:
+    """Modified Space and Enter-alias shortcuts activate focused Chromium buttons and must ask first."""
+
+    async def check(page) -> None:
+        await page.focus("#send")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed(dict(action), None)
+        assert confirm.await_count == 1
+        assert await page.title() == ""
+
+        # Confirm that the same activation shortcut actually triggers the focused button when approved.
+        approved_confirm = AsyncMock(return_value=True)
+        approved_runner = Executor("", "", Tabs([page]), no_events, approved_confirm)
+        approved_runner.may_act.set()
+        assert await approved_runner.allowed(dict(action), None)
+        assert approved_confirm.await_count == 1
+        await executor_browser.press_shortcut(page, action["key"])
+        assert await page.title() == "sent 1"
+
+    run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize("key", ["Shift+Space", "Control+Space", "Shift+ "])
+def test_modified_space_in_text_fields_and_checkout_buttons(key: str) -> None:
+    """Modified Space must ask on checkout buttons while staying allowed inside text fields."""
+
+    async def check_form(page) -> None:
+        await page.focus("textarea")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 0
+
+    run_on_page(
+        '<form method="post"><textarea></textarea><button>Send</button></form>',
+        check_form,
+    )
+
+    async def check_checkout_button(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 1
+
+    on_shop({SHOP: START}, check_checkout_button)
+
+    async def check_checkout_input(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 0
+
+    on_shop({SHOP: "<input>"}, check_checkout_input)
+
+
+@pytest.mark.parametrize("key", ["\n", "\r", "Shift+\n"])
+def test_enter_aliases_in_inputs_and_holds_ask_first(key: str) -> None:
+    """Playwright Enter aliases in text inputs, checkout inputs, and holds must ask before submitting."""
+
+    async def check_form_input(page) -> None:
+        await page.focus("#to")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert not await runner.allowed({"action": "hold", "key": key, "ms": 100}, None)
+        assert confirm.await_count == 2
+        assert await page.title() == ""
+
+        await executor_browser.press_shortcut(page, key)
+        assert await page.title() == "sent 1"
+
+    run_on_page(MAIL, check_form_input)
+
+    async def check_checkout_input(page) -> None:
+        await page.keyboard.press("Tab")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": key}, None)
+        assert confirm.await_count == 1
+
+    on_shop({SHOP: "<input>"}, check_checkout_input)
+
+
+def test_windows_desktop_modified_space_on_focused_risky_control_asks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows desktop confirmation checks must inspect focused controls on modified Space."""
+
+    class WindowsDesktop:
+        def foreground(self) -> int:
+            return 1
+
+        async def focused_label(self) -> str:
+            return "Delete"
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run_windows() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([WindowsDesktop()]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": "Shift+Space"}, 1)
+        assert not await runner.allowed(
+            {"action": "press_key", "key": "Control+Space"}, 1
+        )
+        assert confirm.await_count == 2
+
+    asyncio.run(run_windows())

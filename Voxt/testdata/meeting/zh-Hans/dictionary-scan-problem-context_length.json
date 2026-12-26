@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "文字太长，语言模型处理不了。",
+      "warning": "文字太长，语言模型处理不了",
       "error_code": "llm.context_length",
       "can_start": false,
       "stop_disabled": false

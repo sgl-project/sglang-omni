@@ -9,12 +9,10 @@
     "pill": {
       "kind": "transcribe",
       "title": "转录",
-      "working_label": "整理中…",
+      "working_label": "转录中",
       "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
       "elapsed_text": "0:00",
       "thinking_label": "思考强度：已关闭",
-      "skip_label": "用识别原文",
-      "skip_tooltip": "不等语言模型，直接插入识别原文",
       "levels": [
         0,
         0,
@@ -37,8 +35,8 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": true,
-      "can_think": true
+      "can_think": true,
+      "cancel_tip": "取消"
     },
     "menu": {
       "kind": "pill-thinking",
@@ -112,10 +110,10 @@
   "session_ui": {
     "menu": "pill-thinking",
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     },

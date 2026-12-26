@@ -25,7 +25,6 @@ type dictionaryState struct {
 	suggestions     []learn.Suggestion
 	suggestionReads int
 	scanner         *learn.Scanner
-	selPress        *selectionPress
 	// glossaryTerms is the whole dictionary for the feature pages' prompt
 	// preview (feature_prompts.go), read again after each change;
 	// glossaryReads numbers the reads: only the last one lands.
@@ -264,10 +263,6 @@ func (a *app) setDictionaryGlossary(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Glossary = on })
 }
 
-func (a *app) setDictionaryAutoAdd(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Dictionary.AutoAdd = on })
-}
-
 func (a *app) setDictionaryLearn(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Learn = on })
 }
@@ -276,7 +271,7 @@ func (a *app) setDictionaryNotesOff(off bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.NotesOff = off })
 }
 
-func (a *app) openDictionaryTranscribe() { a.navigate("/transcribe") }
+func (a *app) openDictionaryModels() { a.navigate(modelsPath) }
 
 func (a *app) openDictionaryTerm(id string) {
 	if id == "" {
@@ -341,16 +336,6 @@ func (a *app) saveTerm(term store.Term, fromDialog bool) {
 			a.loadDict()
 		})
 	})
-}
-
-func (a *app) setDictionaryTermEnabled(id string, enabled bool) {
-	for _, term := range a.dv.list {
-		if term.ID == id {
-			term.Enabled = enabled
-			a.saveTerm(term, false)
-			return
-		}
-	}
 }
 
 // deleteDictionaryTerm deletes a term from profile ("": the active one).

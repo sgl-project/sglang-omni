@@ -212,8 +212,7 @@ func TestRewriteFollowUpSelectionRetry(t *testing.T) {
 		t.Fatalf("after the failure: box %v %q, overlay %s, card %+v", a.box.shown, a.box.err, a.overlayModeNow(), a.answer)
 	}
 	chat.set("two", 0)
-	a.ov.dragged.x, a.ov.dragged.y = -300, -200
-	a.overlaySync()
+	moveVoice(a.app, -300, -100)
 	moved := a.ov.frame
 	failed := a.sess.ID
 	a.boxSend()
@@ -225,7 +224,7 @@ func TestRewriteFollowUpSelectionRetry(t *testing.T) {
 	if a.answer.text != "two" || len(a.answer.turns) != 2 || a.answer.turns[1].Selection != chatB || !a.answer.conversation {
 		t.Errorf("card %+v", a.answer)
 	}
-	if frame := a.ov.frame; frame.X != moved.X || frame.Y+frame.Height != moved.Y+moved.Height || frame.Width != moved.Width {
+	if frame := a.ov.frame; frame.X != moved.X || frame.Y != moved.Y || frame.Width != moved.Width {
 		t.Errorf("retry moved the card: %+v, want the position and width of %+v", frame, moved)
 	}
 }
@@ -240,8 +239,7 @@ func TestRewriteInitialFailureRetryKeepsCardPosition(t *testing.T) {
 	if a.answer.problem == nil || len(a.answer.turns) != 0 {
 		t.Fatalf("initial failure has previous turns: %+v", a.answer)
 	}
-	a.ov.dragged.x, a.ov.dragged.y = -300, -200
-	a.overlaySync()
+	moveVoice(a.app, -300, -100)
 	moved := a.ov.frame
 	failed := a.sess.ID
 	chat.set("recovered", 0)
@@ -250,7 +248,8 @@ func TestRewriteInitialFailureRetryKeepsCardPosition(t *testing.T) {
 	if a.answer.text != "recovered" {
 		t.Fatalf("retry answer %+v", a.answer)
 	}
-	if frame := a.ov.frame; frame.X != moved.X || frame.Y+frame.Height != moved.Y+moved.Height || frame.Width != moved.Width {
+	// Its top edge is where the answer began, its foot no lower than before.
+	if frame := a.ov.frame; frame.X != moved.X || frame.Y < moved.Y || frame.Y+frame.Height > moved.Y+moved.Height || frame.Width != moved.Width {
 		t.Errorf("initial retry moved the card: %+v, want the position and width of %+v", frame, moved)
 	}
 }

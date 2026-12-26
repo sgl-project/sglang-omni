@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -14,12 +15,11 @@ import (
 
 func TestMeetingSettingsModeKey(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.prefs.Features.Meeting.Mode = "subtitles"
-	if a.meetingSettingsKey() != "subtitles|0|0|0" {
+	if a.meetingSettingsKey() != "0|0|0|0" {
 		t.Fatalf("mode key %q", a.meetingSettingsKey())
 	}
-	a.prefs.Features.Meeting.NoDetect, a.prefs.Features.Meeting.AutoStart = true, true
-	if a.meetingSettingsKey() != "subtitles|0|1|1" {
+	a.prefs.Features.Meeting.NoDetect, a.prefs.Features.Meeting.AutoStart, a.prefs.Features.Meeting.NoCaptionOffer = true, true, true
+	if a.meetingSettingsKey() != "0|1|1|1" {
 		t.Fatalf("the key does not follow the detection's switches: %q", a.meetingSettingsKey())
 	}
 }
@@ -34,29 +34,13 @@ func TestMeetingFeatureLabels(t *testing.T) {
 }
 
 // TestMeetingSpeechSettings: meeting settings choose the speech model
-// (Automatic by default, as Transcribe's menu) and the language it
-// listens for, which the meeting's live and final requests then carry;
-// Automatic and Same as the main language go back to the defaults (#3991).
+// (Automatic by default, as Transcribe's menu); the language it listens
+// for, from the settings file, goes with the meeting's requests (#3991).
 func TestMeetingSpeechSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
-	a.navigate("/meetings")
-	a.mvUI.setOpen = true
+	a.navigate("/settings/meetings")
 	frames(tt)
-	// Without MTD installed the labels cannot be on: choosing On is saved,
-	// but the row still shows Off and says what is missing.
-	const needsMTD = "Post-meeting labels need MOSS-Transcribe-Diarize. Install it in Speech models."
-	click(t, tt, "Speaker labels in meetings")
-	click(t, tt, "On: label speakers")
-	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, needsMTD) || has(tt, "After it ends: about 85 s before the summary.") {
-		t.Fatalf("speaker labels: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
-	}
-	if !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
-		t.Fatalf("speaker labels without MTD: not shown off: %q", tt.Texts())
-	}
-	if !slices.Contains(tt.AccessLabels(), "Speech model for meetings") {
-		t.Fatalf("no speech model menu: %q", tt.AccessLabels())
-	}
 	readyModels(a)
 	a.updateSettings(func(s *settings.Settings) { s.General.MainLanguage = "zh" })
 	frames(tt)
@@ -66,17 +50,18 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	if texts := tt.Texts(); !slices.Contains(texts, auto) || !slices.Contains(texts, fakeASRModel.Name) {
 		t.Fatalf("menu: %q", texts)
 	}
-	click(t, tt, fakeASRModel.Name)
+	pick := func(key ui.Key) { // every feature's menu reads Automatic
+		tt.Key(0, key)
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+	}
+	pick(ui.KeyEnd)
 	if id := a.lib.settings.Get().Features.Meeting.ASR; id != fakeASRModel.ID {
 		t.Fatalf("speech model %q, want %q", id, fakeASRModel.ID)
 	}
 
-	ja := uitext.LangLabel("ja")
-	click(t, tt, "Spoken language in meetings")
-	click(t, tt, ja)
-	if l := a.lib.settings.Get().Features.Meeting.Lang; l != "ja" {
-		t.Fatalf("spoken language %q", l)
-	}
+	// The spoken language is in the settings file only.
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.Lang = "ja" })
 	ta, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem)
 	if err != nil {
 		t.Fatal(err)
@@ -86,9 +71,8 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	}
 
 	click(t, tt, "Speech model for meetings")
-	click(t, tt, auto)
-	click(t, tt, "Spoken language in meetings")
-	click(t, tt, "Same as the main language")
+	pick(ui.KeyHome)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.Lang = "" })
 	m := a.lib.settings.Get().Features.Meeting
 	if m.ASR != "" || m.Lang != "" {
 		t.Fatalf("not back to the defaults: %+v", m)
@@ -98,53 +82,12 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	}
 }
 
-// #4134: Meeting settings edit, save and reset the correction style.
-func TestMeetingCorrectionStyleSettings(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
-	a.navigate("/meetings")
-	a.mvUI.setOpen = true
-	frames(tt)
-	const label = "Correction style for meeting transcripts"
-	if !slices.Contains(tt.AccessLabels(), label) {
-		t.Fatalf("no correction style editor: %q", tt.AccessLabels())
-	}
-	custom := "Keep the conversation's tone. 保留英文产品名。"
-	click(t, tt, label)
-	tt.Command("selectAll")
-	tt.Type(custom)
-	frames(tt)
-	a.saveMeetingCorrectionStyle()
-	if got := a.lib.settings.Get().Features.Meeting.CorrectionStyle; got != custom {
-		t.Fatalf("saved style %q, want %q", got, custom)
-	}
-	a.meetingUI.correction.text = custom + " \n"
-	a.saveMeetingCorrectionStyle()
-	if got := a.lib.settings.Get().Features.Meeting.CorrectionStyle; got != custom {
-		t.Fatalf("trimmed saved style %q, want %q", got, custom)
-	}
-	if got := a.meetingUI.correction.text; got != custom+" \n" {
-		t.Fatalf("autosave changed the focused editor to %q", got)
-	}
-	frames(tt)
-	click(t, tt, "Reset to default prompt")
-	if got := a.lib.settings.Get().Features.Meeting.CorrectionStyle; got != "" || a.meetingUI.correction.text != meeting.DefaultCorrectionStyle {
-		t.Fatalf("reset saved %q, editor %q", got, a.meetingUI.correction.text)
-	}
-	a.meetingUI.correction.text = " \n"
-	a.saveMeetingCorrectionStyle()
-	if got := a.lib.settings.Get().Features.Meeting.CorrectionStyle; got != "" || a.meetingUI.correction.text != meeting.DefaultCorrectionStyle {
-		t.Fatalf("blank saved %q, editor %q", got, a.meetingUI.correction.text)
-	}
-}
-
 // TestMeetingSpeechSettingsNoModel: with no speech model installed the
 // menu reads Automatic and cannot open.
 func TestMeetingSpeechSettingsNoModel(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
-	a.navigate("/meetings")
-	a.mvUI.setOpen = true
+	a.navigate("/settings/models")
 	frames(tt)
 	_ = tt.ClickControl("Speech model for meetings")
 	frames(tt)
@@ -174,5 +117,17 @@ func TestMeetingSettingsAutomaticNamesGatedModel(t *testing.T) {
 	a.prefs.Features.Meeting.Speakers = true
 	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: MOSS-Transcribe-Diarize)" {
 		t.Errorf("meeting zh with speaker labels: %q", got)
+	}
+}
+
+// The meeting's shortcut is changed in Settings › Shortcuts alone; Meetings
+// shows it and goes there.
+func TestMeetingShortcutIsALink(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/meetings")
+	frames(tt)
+	clickControl(t, tt, "Shortcut")
+	if a.shownPath() != "/settings/shortcuts" {
+		t.Fatalf("went to %s", a.shownPath())
 	}
 }

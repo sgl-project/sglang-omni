@@ -14,6 +14,7 @@ type meetingFixtureState struct {
 	HistoryAccess         *historyAccessViewState     `json:"history_access,omitempty"`
 	Session               *sessionOverlayViewState    `json:"session,omitempty"`
 	SessionUI             *sessionOverlayFixtureUI    `json:"session_ui,omitempty"`
+	VoicePrimitives       *voicePrimitivesDemoState   `json:"voice_primitives,omitempty"`
 	UpdatesSettings       *updatesViewState           `json:"updates_settings,omitempty"`
 	UpdatesRelease        *releaseViewState           `json:"updates_release,omitempty"`
 	Home                  *homeViewState              `json:"home,omitempty"`
@@ -24,6 +25,7 @@ type meetingFixtureState struct {
 	Notes                 *notesViewState             `json:"notes,omitempty"`
 	Snippets              *snippetsViewState          `json:"snippets,omitempty"`
 	SnippetsUI            *snippetsFixtureUI          `json:"snippets_ui,omitempty"`
+	SGLivePage            *sglivePageViewState        `json:"sglive_page,omitempty"`
 	Remote                *remoteViewState            `json:"remote,omitempty"`
 	RemoteCards           *remoteCardsViewState       `json:"remote_cards,omitempty"`
 	RemoteDialog          *remoteDialogViewState      `json:"remote_dialog,omitempty"`
@@ -33,7 +35,7 @@ type meetingFixtureState struct {
 	Settings              *settingsDialogViewState    `json:"settings,omitempty"`
 	MeetingSettings       *settingsMeetingViewState   `json:"meeting_settings,omitempty"`
 	ShortcutPrompt        *shortcutPromptViewState    `json:"shortcut_prompt,omitempty"`
-	KeyRecorder           *keyRecorderViewState       `json:"key_recorder,omitempty"`
+	KeyRecorder           *keyButtonViewState         `json:"key_recorder,omitempty"`
 	Shell                 *shellViewState             `json:"shell,omitempty"`
 	ShellUI               *shellFixtureUI             `json:"shell_ui,omitempty"`
 	Nav                   *navViewState               `json:"shell_nav,omitempty"`

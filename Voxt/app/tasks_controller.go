@@ -130,7 +130,6 @@ type tasksModel struct {
 	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
 	checkID                uint64            // Ignore checks superseded by a new check or a saved key.
 	missing, noKey, sglive bool              // sglive: tasks go to an SGLive gateway (tasks_sglive.go)
-	askSGLive              bool              // Settings asks before tasks first go to that gateway.
 	found                  bool
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
@@ -221,7 +220,7 @@ func (a *app) taskHeard(said taskSpeech, to string) {
 	if !a.prefs.Features.TaskTold && !a.tasks.setup.busy {
 		a.tasksShown() // First use via shortcut skips warmup and the Tasks page.
 	}
-	a.panelDraft()
+	a.panelSpokenDraft()
 }
 
 // talkToTask makes the draft the next words of task id; "": a new task's.

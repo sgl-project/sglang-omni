@@ -17,6 +17,8 @@ class ModelProfile:
     pixel_coordinates: bool = False
     # Whether its server takes the fields that sglang adds to Chat Completions; OpenAI's own API rejects them.
     sglang_extensions: bool = True
+    # Whether it takes a temperature other than the default of 1.
+    custom_temperature: bool = True
     # Whether a speech recognition model takes the vocabulary as its prompt.
     vocabulary_prompt: bool = False
 
@@ -54,6 +56,10 @@ PROFILES = (
     (
         r"(?i)\s*(.*/)?(claude-|deepseek|kimi-k3)[^/]*$",
         ModelProfile(pixel_coordinates=True),
+    ),
+    (
+        r"(?i)\s*(.*/)?gpt-6[^/]*$",
+        ModelProfile(sglang_extensions=False, custom_temperature=False),
     ),
     # The models OpenAI hosts; gpt-oss has open weights and is commonly served by sglang.
     (r"(?i)\s*(.*/)?gpt-(?!oss)[^/]*$", ModelProfile(sglang_extensions=False)),

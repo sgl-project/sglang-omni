@@ -65,13 +65,49 @@ func TestRewriteAnswerFollowUp(t *testing.T) {
 }
 
 // TestStrictShortcuts: Rewrite started with its shortcut, then the
-// Transcribe shortcut. By default it stops the recording (Voxt 1.x's
-// common stop); with Strict shortcuts it does nothing, and the session
-// keeps recording until Rewrite's own shortcut stops it (#3823).
+// Transcribe shortcut. By default it switches the recording to Transcribe
+// (the Rewrite card's box closes), which goes on recording until the
+// Transcribe shortcut stops it, and the words go in as a dictation; with
+// Strict shortcuts it does nothing, and the session keeps recording until
+// Rewrite's own shortcut stops it (#3823).
+// TestSwitchToAskOpensTheBox: a dictation switched to Ask by Ask's
+// shortcut opens the Rewrite card's input box for that session, as Ask's
+// shortcut does at the start; Ask's next tap sends, and the answer shows
+// in the card.
+func TestSwitchToAskOpensTheBox(t *testing.T) {
+	chat := &fakeChat{text: "Sorry, I am running late."}
+	set, keys, _ := fileSetup(t, "write that I am late", chat)
+	a := newSessionApp(t, "readonly,"+script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger)), func(s *settings.Settings) {
+		set(s)
+		s.Features.Transcribe.Enhance = false
+	}, keys)
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
+	if a.box.open {
+		t.Fatal("a dictation opened the box")
+	}
+	front := helpertest.Apps["com.tinyspeck.slackmacgap"]
+	press := func(binding string) {
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: binding, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+	}
+	press("rewrite/0")
+	a.pump("the switch", func() bool { return a.sess.Kind == store.KindRewrite })
+	if !a.box.open || a.box.session != a.sess.ID || a.box.target.BundleID != a.sess.Target.BundleID || a.sess.State != session.Recording {
+		t.Fatalf("after the switch: %s, box %+v", a.sess.State, a.box)
+	}
+	press("rewrite/0")
+	a.pump("the answer", func() bool { return a.sess.State.Ended() && a.answer.open })
+	if a.sess.State != session.Done || a.answer.text != "Sorry, I am running late." || a.sess.StartKind != store.KindTranscribe {
+		t.Errorf("end %s %q, answer %q", a.sess.State, a.sess.Result, a.answer.text)
+	}
+}
+
 func TestStrictShortcuts(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "default", true: "strict"}[strict], func(t *testing.T) {
 			chat := &fakeChat{text: "Sorry, I am running late."}
+			if !strict {
+				chat.text = "写我迟到了" // it ends as a translation
+			}
 			set, keys, _ := fileSetup(t, "write that I am late", chat)
 			a := newSessionApp(t, "readonly,"+script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger)), func(s *settings.Settings) {
 				set(s)
@@ -82,14 +118,20 @@ func TestStrictShortcuts(t *testing.T) {
 			press := func(binding string) {
 				a.hotkeyFired(proto.HotkeyEventParams{Binding: binding, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			}
-			press("transcribe/0")
 			if !strict {
-				a.pump("the stop", func() bool { return a.sess.State != session.Recording })
-				if a.sess.Kind != store.KindRewrite {
-					t.Errorf("switched to %s", a.sess.Kind)
+				press("translate/0")
+				a.pump("the switch", func() bool { return a.sess.Kind == store.KindTranslate })
+				if a.sess.State != session.Recording || a.box.open {
+					t.Fatalf("after the switch: %s, box open %t", a.sess.State, a.box.open)
+				}
+				press("transcribe/0")
+				a.pump("the end", func() bool { return a.sess.State.Ended() })
+				if a.sess.State != session.Done || a.sess.Kind != store.KindTranslate || a.sess.StartKind != store.KindRewrite {
+					t.Errorf("end %s %s (started %s)", a.sess.Kind, a.sess.State, a.sess.StartKind)
 				}
 				return
 			}
+			press("transcribe/0")
 			// Half a second of audio: a stop would have ended the recording by then.
 			pressed := time.Now()
 			a.pump("more audio", func() bool { return time.Since(pressed) > 500*time.Millisecond || a.sess.State != session.Recording })

@@ -13,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -83,18 +84,19 @@ func BenchmarkW0Pages(b *testing.B) {
 		"/home": "Today", "/history": "Benchmark history result",
 		"/transcribe": "Models", "/translate": "Models", "/rewrite": "Models",
 		"/app-enhancement": "Team chat", modelsPath: "Speech models", remotePath: "On this Mac",
-		"/dictionary": "BenchmarkTerm", "/notes": "Keys to record a note", "/meetings": "Benchmark meeting title", "/logs": "benchmark log line",
+		"/dictionary": "BenchmarkTerm", "/notes": "Keys to record a note", "/meetings": "Benchmark meeting title", "/logs": "benchmark log line", sglivePath: "What you can say",
 	}
 	for _, page := range pages {
 		b.Run(strings.TrimPrefix(page.path, "/"), func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
 			seedRenderBenchmarkFixtures(b, a)
-			a.prefs.Features.TasksOn = true
+			shipSGLive(b)
+			a.prefs.Features.TasksOn, a.prefs.Features.SGLive.On = true, true
 			a.navigate(page.path)
 			benchmarkRenderFrames(b, tt, sentinels[page.path])
 		})
 	}
-	for _, section := range settingsSections(true) {
+	for _, section := range settingsSections(settings.Features{}) {
 		b.Run("settings-"+section.id, func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
 			a.prefs.Features.TasksOn = true
@@ -139,7 +141,6 @@ func benchmarkFirstFrame(b *testing.B, a *app, sentinel string) {
 		fresh.hist.view, fresh.hist.viewKey = historyViewState{}, historyViewCacheKey{}
 		fresh.dv.view, fresh.dv.viewKey = dictionaryViewState{}, dictionaryViewCacheKey{}
 		fresh.dictUI.listUI = ui.ListState{}
-		fresh.mvUI.listUI = ui.ListState{}
 		fresh.mv.listItems, fresh.mv.listKey, fresh.mv.detailView = nil, meetingListCacheKey{}, nil
 		fresh.nvUI.listUI = ui.ListState{}
 		return fresh

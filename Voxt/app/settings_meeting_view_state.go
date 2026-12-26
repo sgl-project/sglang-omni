@@ -1,11 +1,11 @@
 package main
 
 import (
-	"slices"
+	"cmp"
 	"strings"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -13,84 +13,62 @@ import (
 )
 
 type settingsMeetingViewState struct {
-	VoiceMatching                bool                        `json:"voice_matching,omitempty"`
-	LiveSpeakers                 bool                        `json:"live_speakers"`
-	SpeakerReady                 bool                        `json:"speaker_ready"`
-	SpeakerOnDisk                bool                        `json:"speaker_on_disk,omitempty"`
-	SpeakerDownloading           bool                        `json:"speaker_downloading"`
-	SpeakerProgress              int                         `json:"speaker_progress"`
-	SpeakerFailed                bool                        `json:"speaker_failed"`
-	CaptureModeOptions           []settingsLanguageViewState `json:"capture_mode_options"`
-	CaptureModeSelected          string                      `json:"capture_mode_selected"`
+	Shortcut                     string                      `json:"shortcut,omitempty"` // its keys, changed in Settings › Shortcuts
 	DetectMeetings               bool                        `json:"detect_meetings"`
 	AutoStart                    bool                        `json:"auto_start"`
+	OfferCaptions                bool                        `json:"offer_captions"`
 	HideFromSharing              bool                        `json:"hide_from_sharing"`
 	ASROptions                   []settingsLanguageViewState `json:"asr_options"`
 	ASRSelected                  string                      `json:"asr_selected"`
 	ASRDisabled                  bool                        `json:"asr_disabled"`
-	SpokenLanguageOptions        []settingsLanguageViewState `json:"spoken_language_options"`
-	SpokenLanguageSelected       string                      `json:"spoken_language_selected"`
+	ASRNote                      string                      `json:"asr_note,omitempty"`
 	LLMOptions                   []settingsLanguageViewState `json:"llm_options"`
 	LLMSelected                  string                      `json:"llm_selected"`
-	TranslateOptions             []settingsLanguageViewState `json:"translate_options"`
-	TranslateSelected            string                      `json:"translate_selected"`
-	PresentationSeconds          int                         `json:"presentation_seconds,omitempty"`
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
-	// Speakers holds the speaker label choices and what each costs.
+	// Speakers is when the meeting tells speakers apart: off, as they speak, or after it ends.
 	Speakers featureSelectViewState `json:"speakers"`
+	// SpeakerModel is the model that takes, while it is not installed.
+	SpeakerModel *meetingSpeakerModelViewState `json:"speaker_model,omitempty"`
+	// Spoken is the language the speech model listens for.
+	Spoken featureSelectViewState `json:"spoken"`
+}
+
+type meetingSpeakerModelViewState struct {
+	Note        string `json:"note"`
+	Downloading bool   `json:"downloading,omitempty"`
 }
 
 type settingsMeetingStateInput struct {
-	VoiceMatching                                                  bool
-	SpeakerReady, SpeakerOnDisk, SpeakerDownloading, SpeakerFailed bool
-	SpeakerProgress                                                int
-	Meeting                                                        settings.Meeting
-	ReadyASR                                                       []local.Model
-	ShownASR                                                       []local.Model
+	Meeting  settings.Meeting
+	ReadyASR []local.Model
+	ShownASR []local.Model
+	// SpokenAuto is the language the user mostly speaks (a code), which a
+	// meeting listens for unless the settings name one.
+	SpokenAuto string
 	// AutomaticASR is the speech model a meeting on Automatic opens: the
 	// language gate's first for the meeting's language (meetingTrackASR's
 	// rule), so "now:" never names a model the gate would skip (#4067).
 	AutomaticASR   local.Model
+	ANE            meetingANEInput
 	ReadyLLM       []local.Model
 	CorrectionText string
-	// AutomaticTranslate is the language live translation's Automatic
-	// writes in: Translate's (session.TranslateTarget).
-	AutomaticTranslate string
 }
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
-		VoiceMatching:       input.VoiceMatching,
-		LiveSpeakers:        input.Meeting.LiveSpeakers,
-		PresentationSeconds: input.Meeting.PresentationSeconds,
-		SpeakerReady:        input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
-		CaptureModeOptions: []settingsLanguageViewState{
-			{Label: translator.T("Full meeting (microphone and system audio)")},
-			{Code: "translate", Label: translator.T("Live translation (each line with its translation)")},
-			{Code: "captions", Label: translator.T("Subtitles (captions with their translation)")},
-			{Code: "recording", Label: translator.T("Recording (microphone only)")},
-		},
 		DetectMeetings:               !input.Meeting.NoDetect,
 		AutoStart:                    input.Meeting.AutoStart,
+		OfferCaptions:                !input.Meeting.NoCaptionOffer,
 		HideFromSharing:              input.Meeting.HideFromSharing,
-		ASRDisabled:                  len(input.ReadyASR) == 0,
+		ASRDisabled:                  len(input.ReadyASR) == 0 || input.ANE.MeetingActive,
 		NoLLM:                        len(input.ReadyLLM) == 0,
 		CorrectionStyle:              input.CorrectionText,
 		CorrectionStyleResetDisabled: input.Meeting.CorrectionStyle == "" && strings.TrimSpace(input.CorrectionText) == strings.TrimSpace(meeting.DefaultCorrectionStyle),
-		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers, slices.ContainsFunc(input.ReadyASR, func(m local.Model) bool { return m.ID == models.ASRMoss })),
 	}
-	if input.Meeting.Mode == "subtitles" {
-		// Saved before captions: system audio only. Kept until the user picks another.
-		state.CaptureModeOptions = append(state.CaptureModeOptions, settingsLanguageViewState{Code: "subtitles", Label: translator.T("System audio only")})
-	}
-	state.CaptureModeSelected = state.CaptureModeOptions[0].Label
-	for _, option := range state.CaptureModeOptions {
-		if option.Code == input.Meeting.Mode {
-			state.CaptureModeSelected = option.Label
-		}
-	}
+	state.buildMeetingSpeakers(translator, input.Meeting, input.ANE.Status)
+	state.buildMeetingSpoken(translator, input.Meeting.Lang, input.SpokenAuto)
 
 	automaticASR := translator.T("Automatic")
 	if input.AutomaticASR.ID != "" {
@@ -107,16 +85,9 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 			break
 		}
 	}
-
-	state.SpokenLanguageOptions = append(state.SpokenLanguageOptions, settingsLanguageViewState{Label: translator.T("Same as the main language")})
-	for _, code := range mainLanguages {
-		state.SpokenLanguageOptions = append(state.SpokenLanguageOptions, settingsLanguageViewState{Code: code, Label: settingsLanguageLabel(translator, code)})
-	}
-	state.SpokenLanguageSelected = state.SpokenLanguageOptions[0].Label
-	for _, option := range state.SpokenLanguageOptions[1:] {
-		if option.Code == input.Meeting.Lang {
-			state.SpokenLanguageSelected = option.Label
-		}
+	state.addNeuralEngine(translator, input.Meeting, input.ANE)
+	if input.ANE.MeetingActive {
+		state.ASRDisabled, state.ASRNote = true, translator.T("You can change it once the meeting ends")
 	}
 
 	state.LLMSelected = translator.T("Automatic")
@@ -128,49 +99,63 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		state.LLMSelected = model.Name
 	}
 
-	automaticTarget := translator.T("Automatic")
-	if input.AutomaticTranslate != "" {
-		automaticTarget = translator.T("Automatic (now: %s)", compose.LanguageName(input.AutomaticTranslate, translator.Locale()))
-	}
-	state.TranslateSelected = automaticTarget
-	state.TranslateOptions = append(state.TranslateOptions, settingsLanguageViewState{Label: automaticTarget})
-	for _, code := range compose.TargetLanguages {
-		option := settingsLanguageViewState{Code: code, Label: compose.LanguageName(code, translator.Locale())}
-		state.TranslateOptions = append(state.TranslateOptions, option)
-		if code == input.Meeting.TranslateTarget {
-			state.TranslateSelected = option.Label
-		}
-	}
 	return state
 }
 
-// meetingSpeakersChoice shows the speaker label choices, off first.
-// The effects come from replaying one 52-minute meeting on a remote language model.
-// Without MTD installed the labels cannot be on: it shows off, and says why.
-func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSelectViewState {
-	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("Off: the fastest summary"), Short: translator.T("MOSS off"), Value: "off",
-			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
-			Effects: []string{
-				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
-				translator.T("Fewer recognition errors than with labels in the test."),
-				translator.T("Live speaker labels work independently."),
-			}},
-		{Label: translator.T("On: label speakers"), Short: translator.T("Speaker labels"), Value: "on",
-			Note: translator.T("MOSS-Transcribe-Diarize numbers remote speakers after the meeting."),
-			Effects: []string{
-				translator.T("After it ends: about 85 s before the summary."),
-				translator.T("More recognition errors in the test, and fewer names and terms right."),
-				translator.T("Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."),
-			}},
+// The values of Tell speakers apart.
+const (
+	speakersOff   = "off"
+	speakersLive  = "live"
+	speakersAfter = "after"
+)
+
+// buildMeetingSpeakers fills in Tell speakers apart, and what its model
+// needs while it is missing.
+func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Translator, meeting settings.Meeting, status map[string]models.Status) {
+	labels := []string{translator.X("speakers", "Off"), translator.T("As they speak"), translator.T("After")}
+	state.Speakers = featureSelectViewState{Value: labels[0], Options: []featureOptionViewState{
+		{Label: labels[0], Value: speakersOff}, {Label: labels[1], Value: speakersLive}, {Label: labels[2], Value: speakersAfter},
 	}}
-	state.Value = state.Options[0].Label
-	if !mtd {
-		state.Options[0].Note = translator.T("Post-meeting labels need MOSS-Transcribe-Diarize. Install it in Speech models.")
-		return state
+	note := ""
+	switch {
+	case meeting.Speakers:
+		state.Speakers.Value, note = labels[2], translator.T("2.1 GB, on this Mac. Chinese or English only")
+	case meeting.LiveSpeakers:
+		state.Speakers.Value, note = labels[1], translator.T("199 MB, on this Mac. Up to eight voices")
+	default:
+		return
 	}
-	if on {
-		state.Value = state.Options[1].Label
+	switch model := status[meetingSpeakerModelID(meeting)]; {
+	case model.Installed:
+	case model.Downloading:
+		state.SpeakerModel = &meetingSpeakerModelViewState{Note: translator.T("Downloading speaker model… %d%%", percent(model.Done, model.Total)), Downloading: true}
+	case model.Err != nil:
+		state.SpeakerModel = &meetingSpeakerModelViewState{Note: translator.T("The speaker model did not download")}
+	default:
+		state.SpeakerModel = &meetingSpeakerModelViewState{Note: note}
 	}
-	return state
+}
+
+// meetingSpeakerModelID is the model that tells a meeting's speakers apart.
+func meetingSpeakerModelID(meeting settings.Meeting) string {
+	if meeting.Speakers {
+		return models.ASRMoss
+	}
+	return models.SpeakerDiarization
+}
+
+// buildMeetingSpoken fills in Spoken language: the one the user mostly speaks, or one of Voxt's.
+func (state *settingsMeetingViewState) buildMeetingSpoken(translator *i18n.Translator, code, auto string) {
+	languages := settingsMainLanguageOptions(translator)[1:]
+	same := translator.T("Same as you mostly speak")
+	if language, ok := lang.Lookup(auto); ok {
+		same = translator.T("Same as you mostly speak (%s)", cmp.Or(language.Native, language.NameIn(translator.Locale())))
+	}
+	state.Spoken = featureSelectViewState{Value: same, Note: translator.T("Pick one when the whole meeting is in it"), Options: []featureOptionViewState{{Label: same}}}
+	for _, language := range languages {
+		state.Spoken.Options = append(state.Spoken.Options, featureOptionViewState{Label: language.Label, Value: language.Code})
+		if language.Code == code {
+			state.Spoken.Value = language.Label
+		}
+	}
 }

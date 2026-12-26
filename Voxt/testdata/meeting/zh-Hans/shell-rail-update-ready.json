@@ -7,6 +7,21 @@
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
+      "footer": [
+        {
+          "path": "/lab",
+          "title": "Lab",
+          "keys": "⌘6",
+          "changed": true,
+          "selected": false
+        },
+        {
+          "path": "/settings",
+          "title": "设置",
+          "keys": "⌘,",
+          "selected": false
+        }
+      ],
       "groups": [
         {
           "id": "",
@@ -16,83 +31,46 @@
               "title": "首页",
               "keys": "⌘1",
               "selected": true
-            },
+            }
+          ]
+        },
+        {
+          "id": "Saved",
+          "title": "已保存",
+          "pages": [
             {
               "path": "/history",
               "title": "历史",
               "keys": "⌘2",
               "selected": false
-            }
-          ]
-        },
-        {
-          "id": "Features",
-          "title": "功能",
-          "pages": [
-            {
-              "path": "/transcribe",
-              "title": "转录",
-              "keys": "⌘3",
-              "selected": false
-            },
-            {
-              "path": "/translate",
-              "title": "翻译",
-              "keys": "⌘4",
-              "selected": false
-            },
-            {
-              "path": "/rewrite",
-              "title": "改写",
-              "keys": "⌘5",
-              "selected": false
             },
             {
               "path": "/notes",
               "title": "笔记",
+              "keys": "⌘3",
               "selected": false
             },
             {
               "path": "/meetings",
               "title": "会议",
-              "selected": false
-            },
-            {
-              "path": "/app-enhancement",
-              "title": "应用增强",
-              "keys": "⌘6",
+              "keys": "⌘4",
               "selected": false
             }
           ]
         },
         {
           "id": "Resources",
-          "title": "资源",
+          "title": "我的",
           "pages": [
             {
               "path": "/dictionary",
               "title": "词典",
+              "keys": "⌘5",
               "selected": false
             },
             {
               "path": "/snippets",
               "title": "片段",
-              "selected": false
-            }
-          ]
-        },
-        {
-          "id": "System",
-          "title": "系统",
-          "pages": [
-            {
-              "path": "/logs",
-              "title": "日志",
-              "selected": false
-            },
-            {
-              "path": "/settings",
-              "title": "设置",
               "selected": false
             }
           ]
@@ -109,19 +87,19 @@
           "num": 2
         },
         {
-          "path": "/transcribe",
+          "path": "/notes",
           "num": 3
         },
         {
-          "path": "/translate",
+          "path": "/meetings",
           "num": 4
         },
         {
-          "path": "/rewrite",
+          "path": "/dictionary",
           "num": 5
         },
         {
-          "path": "/app-enhancement",
+          "path": "/lab",
           "num": 6
         }
       ],
@@ -143,7 +121,7 @@
       "ready": true,
       "version": "2.1.4",
       "label": "重启以更新",
-      "tooltip": "Voxt 2.1.4 已就绪，重启即可完成更新。"
+      "tooltip": "重启以完成更新"
     },
     "logs_height": 220,
     "palette": {

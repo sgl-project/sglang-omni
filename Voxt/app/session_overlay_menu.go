@@ -17,6 +17,10 @@ func langMenuFrame(card mygo.Rectangle, top bool) mygo.Rectangle {
 }
 
 func (a *app) langMenuWanted() bool {
+	if a.answer.ui.langOpen && a.answer.ui.pillMenu && !a.answer.ui.thinkMenu {
+		_, pill, recording := a.recordingPill()
+		return recording && pill.LangText != "" && pill.CanSwitch
+	}
 	if !a.answer.ui.langOpen || !a.ov.shown {
 		return false
 	}
@@ -25,7 +29,12 @@ func (a *app) langMenuWanted() bool {
 	}
 	card := a.ov.projection.view.Card
 	return a.ov.mode == ovAnswer && card != nil &&
-		(a.answer.ui.thinkMenu && card.CanThink || !a.answer.ui.thinkMenu && card.CanLanguage)
+		(a.answer.ui.resultMenu || a.answer.ui.thinkMenu && card.CanThink || !a.answer.ui.thinkMenu && card.CanLanguage)
+}
+
+// recordingPill is the recording's bar and where it is.
+func (a *app) recordingPill() (mygo.Rectangle, *sessionPillViewState, bool) {
+	return a.ov.frame, &a.ov.projection.view.Pill, a.ov.shown && a.ov.mode == ovRecording
 }
 
 func (a *app) syncLangMenu() {
@@ -33,6 +42,7 @@ func (a *app) syncLangMenu() {
 	menu := &a.ov.lang
 	if !a.langMenuWanted() || a.ov.projection.view.Menu == nil {
 		if !a.ov.shown || a.ov.mode != ovAnswer || a.answer.ui.pillMenu {
+			a.answer.ui.resultMenu = false
 			a.answer.ui.langOpen, a.answer.ui.thinkMenu, a.answer.ui.pillMenu = false, false, false
 		}
 		if menu.shown {
@@ -43,18 +53,22 @@ func (a *app) syncLangMenu() {
 		}
 		return
 	}
-	state := a.ov.projection.view.Menu
-	frame := langMenuFrame(a.ov.frame, a.prefs.Overlay.Position == "top")
+	state, down := a.ov.projection.view.Menu, a.voiceOpensDown(a.ov.area)
+	frame := langMenuFrame(a.ov.frame, down)
 	if a.answer.ui.pillMenu {
-		frame = pillMenuFrame(a.ov.frame, a.prefs.Overlay.Position == "top", len(state.Options))
-	} else if a.answer.ui.thinkMenu {
-		frame = thinkMenuFrame(frame, a.prefs.Overlay.Position == "top", len(state.Options))
+		pill := a.ov.frame
+		if !a.answer.ui.thinkMenu {
+			pill, _, _ = a.recordingPill()
+		}
+		frame = pillMenuFrame(pill, down, len(state.Options))
+	} else if a.answer.ui.thinkMenu || a.answer.ui.resultMenu {
+		frame = thinkMenuFrame(frame, down, len(state.Options))
 	} else if a.ov.projection.view.Card.ShowThinking {
 		frame.X -= layout.CardBtn + layout.CardHeadGap
 	}
 	moved := frame != menu.frame || !menu.shown
 	menu.frame = frame
-	if a.answer.ui.thinkMenu {
+	if a.answer.ui.thinkMenu || a.answer.ui.resultMenu {
 		a.ov.ui.langScroll.Y = 0
 	} else if !menu.shown {
 		a.ov.ui.langScroll.Y = float32(max(0, state.SelectedIndex*ovLangRowH-langMenuHeight()/2))

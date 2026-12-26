@@ -108,7 +108,7 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 		if destination == "" {
 			destination = "DeepSeek"
 		}
-		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Settings.")
+		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Lab › Tasks.")
 		if input.Ask {
 			notice = translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
 		}

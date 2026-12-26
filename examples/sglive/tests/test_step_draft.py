@@ -23,7 +23,7 @@ ERROR = b'data: {"error": {"message": "CUDA out of memory", "code": 500}}\n\n'
 
 def chunk(text: str, finish: str | None = None) -> bytes:
     choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish}
-    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+    return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n".encode()
 
 
 ENDS = {
@@ -54,6 +54,9 @@ class Reply(httpx.AsyncByteStream):
         if self.end == "hang":
             await asyncio.Event().wait()
         elif self.end == "cut":
+            raise httpx.ReadError("cut")
+        elif self.end == "late cut":
+            await asyncio.sleep(0.6)
             raise httpx.ReadError("cut")
         for data in ENDS[self.end]:
             yield data
@@ -92,10 +95,11 @@ class Run:
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
-    async def settle(self, *args) -> None:
+    async def settle(self, *args) -> bytes | None:
         self.settling = True
-        await self.real_settle(*args)
+        shot = await self.real_settle(*args)
         self.settling = False
+        return shot
 
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg(next(self.shades))
@@ -163,6 +167,22 @@ def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
     reply = Reply("done full", "compact")
     run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
     assert asyncio.run(run.answer()) == "full answer"
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("drafted", [False, True])
+def test_unicode_separators_stay_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """A UTF-8 line separator split one JSON event and broke the step or discarded its draft."""
+    text = "first\u2028second\u2029third\u0085last"
+    data = chunk(text, "stop").replace(b"\n", b"\r\n")
+    # Split inside a multibyte character and between CR and LF.
+    cut = data.index(b"\xe2") + 1
+    monkeypatch.setitem(ENDS, "unicode", [data[:cut], data[cut:-1], data[-1:], DONE])
+    reply = Reply("done Heading\n", "unicode")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "Heading\n" + text
     assert [event["drafted"] for event in run.events("done")] == [drafted]
 
 
@@ -258,6 +278,33 @@ def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
         assert run.actions[1]["drafted"]
 
     asyncio.run(check())
+
+
+def test_a_line_of_a_draft_runs_while_the_next_one_is_written() -> None:
+    """A step that waited for the whole draft would hang here, as this one never ends."""
+
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\nclick 80", "hang")])
+        task = asyncio.create_task(run.answer())
+        async with asyncio.timeout(5):
+            while run.clicks < 2:
+                await asyncio.sleep(0.01)
+        assert len(run.bodies) == 2
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+
+    asyncio.run(check())
+
+
+def test_a_draft_that_breaks_after_its_first_line_does_not_repeat_it() -> None:
+    """The line has been done by then, so another reply to the same screen would do it twice."""
+    run = Run([FIRST, Reply("click 90 90 next\nclick 80", "late cut"), "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 2
+    assert "next" in run.bodies[-1]["messages"][1]["content"][1]["text"]
 
 
 def test_stop_during_settle_closes_the_draft() -> None:

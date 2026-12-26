@@ -5,11 +5,12 @@
     "revision": 1,
     "session_id": "session-loading",
     "state": "reading",
-    "mode": "working",
+    "mode": "recording",
     "pill": {
       "kind": "translate",
       "title": "Translate",
-      "working_label": "Reading the selection…",
+      "working_label": "Translating",
+      "lang_text": "→ Simplified Chinese",
       "elapsed_text": "0:00",
       "levels": [
         0,
@@ -30,18 +31,18 @@
         0
       ],
       "heard": false,
-      "starting": false,
+      "starting": true,
       "waiting": "",
-      "can_skip": false,
-      "can_think": false
+      "can_think": false,
+      "cancel_tip": "Cancel Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }
