@@ -246,8 +246,8 @@ func TestCommandUpdatesAppEnhancementRules(t *testing.T) {
 	}
 
 	// Open App enhancement page shows the new group immediately.
-	if a.aeUI.name != "WeChat" || a.aeUI.prompt != "SecretPromptWeChat: keep it casual." || !has(tt, "WeChat") {
-		t.Errorf("open page after replace: name=%q prompt=%q", a.aeUI.name, a.aeUI.prompt)
+	if detail := a.appEnhancementModel().Detail; detail == nil || detail.Name != "WeChat" || detail.Prompt != "SecretPromptWeChat: keep it casual." || !has(tt, "WeChat") {
+		t.Errorf("open page after replace: detail=%+v", detail)
 	}
 
 	// Merge: update g-wechat in place and add g-safari, keeping g-code untouched.
@@ -296,8 +296,8 @@ func TestCommandUpdatesAppEnhancementRules(t *testing.T) {
 	if !safariMatch.Matched() || safariMatch.GroupID() != "g-safari" {
 		t.Fatalf("safari match after merge: %+v", safariMatch)
 	}
-	if a.aeUI.name != "WeChat Chat" || a.aeUI.prompt != "SecretPromptUpdated: short replies." {
-		t.Errorf("open page after merge: name=%q prompt=%q", a.aeUI.name, a.aeUI.prompt)
+	if detail := a.appEnhancementModel().Detail; detail == nil || detail.Name != "WeChat Chat" || detail.Prompt != "SecretPromptUpdated: short replies." || !has(tt, "WeChat Chat") {
+		t.Errorf("open page after merge: detail=%+v", detail)
 	}
 
 	// Read back from CLI matches stored rules.
@@ -364,19 +364,38 @@ func TestCommandLeavesAppEnhancementEditAlone(t *testing.T) {
 		}
 	}
 
-	checkRefused("website draft input", func() { a.aeUI.urlIn = "slack.com" }, func() { a.aeUI.urlIn = "" })
-	checkRefused("custom autoKey draft", func() { a.aeUI.keyCustom = true }, func() { a.aeUI.keyCustom = false })
-	checkRefused("add apps bundle draft", func() { a.aeUI.appsOpen, a.aeUI.bundleIn = true, "com.example.draft" }, func() { a.aeUI.appsOpen, a.aeUI.bundleIn = false, "" })
+	checkRefused("rule editor sheet open", func() { a.aeUI.editing = true; frames(tt) }, func() { a.aeUI.editing = false; frames(tt) })
+	checkRefused("instruction text sheet open", func() { a.aeUI.instruction.open = true }, func() { a.aeUI.instruction.open = false })
 	checkRefused("delete dialog open", func() { a.aeUI.delAsk = true }, func() { a.aeUI.delAsk = false })
-	checkRefused("unsaved local name edit", func() { a.aeUI.name = "User typing" }, func() { a.aeUI.name = "Saved" })
-	checkRefused("unsaved local prompt edit", func() { a.aeUI.prompt = "User typing prompt" }, func() { a.aeUI.prompt = "Saved prompt" })
 
-	// Trailing whitespace that Normalized() already trimmed does not block future updates.
-	a.aeUI.name = "Saved "
+	// Canceling an open sheet edit (even after typing into local fields) does not
+	// block subsequent CLI updates.
+	a.aeUI.editing = true
+	frames(tt)
+	a.aeUI.name = "Canceled edit"
+	a.aeUI.urlIn = "canceled.example.com"
+	a.aeUI.keyCustom = true
+	a.aeUI.editing = false
+	frames(tt)
 	if a.appEnhancementEditing() {
-		t.Error("trailing space in synced group name should not be treated as an unsaved edit")
+		t.Error("canceled rule sheet edit should not block CLI updates")
 	}
-	a.aeUI.name = "Saved"
+
+	// Starting a brand-new rule draft blocks CLI updates even when no rules exist yet.
+	emptyJSON := []byte(`{"version":1,"groups":[]}`)
+	if _, err := a.setRulesForCommand(ctx, emptyJSON, false); err != nil {
+		t.Fatal(err)
+	}
+	a.addAppEnhancementGroup()
+	if _, err := a.setRulesForCommand(ctx, incoming, false); err == nil || !strings.Contains(err.Error(), "being edited") {
+		t.Fatalf("new rule sheet when empty: err = %v, want being edited refusal", err)
+	}
+	a.aeUI.editing = false
+	frames(tt)
+	if _, err := a.setRulesForCommand(ctx, savedJSON, false); err != nil {
+		t.Fatalf("restore savedJSON after canceling new rule sheet: %v", err)
+	}
+	frames(tt)
 
 	// Unreadable startup document refuses reads and merges, while replace recovers it.
 	a.aeErr = "corrupt json"

@@ -56,7 +56,6 @@ func TestCommandWaitsForDebouncedAppEnhancementSave(t *testing.T) {
 	}
 
 	// A second UI edit supersedes the first callback with a distinct name.
-	a.aeUI.name = "Final UI Name"
 	a.setAppEnhancementGroupName("g-chat", "Final UI Name")
 	frames(tt)
 	if len(pending) != 2 {
@@ -94,7 +93,6 @@ func TestCommandWaitsForDebouncedAppEnhancementSave(t *testing.T) {
 	}
 
 	// A failed save blocks CLI writes without leaving an edit pending.
-	a.aeUI.name = "Unsaved on disk"
 	a.setAppEnhancementGroupName("g-cmd", "Unsaved on disk")
 	frames(tt)
 	a.lib.close()
@@ -209,8 +207,8 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 				if live, _ := a.sceneConfig().Rules(); len(live.Groups) != 1 || live.Groups[0].ID != "g-chat" {
 					t.Errorf("dictation session observed unapproved candidate rules before commit: %+v", live.Groups)
 				}
-				// User begins typing a draft without changing aeSaveSeq.
-				a.aeUI.urlIn = "slack.com"
+				// User opens the rule editor sheet without changing aeSaveSeq.
+				a.aeUI.editing = true
 			}
 			fn()
 		}
@@ -221,8 +219,8 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 			t.Fatalf("setRulesForCommand err = %v, want being edited refusal", err)
 		}
 		assertConflictLogs(t, a, beforeLogs)
-		if a.aeUI.urlIn != "slack.com" {
-			t.Errorf("draft urlIn = %q, want slack.com", a.aeUI.urlIn)
+		if !a.aeUI.editing {
+			t.Error("editor sheet flag was cleared on conflict")
 		}
 		for label, got := range map[string]appctx.Rules{"page": a.aeRules, "book": a.aeBook.get(), "store": storedRules(t, a)} {
 			if len(got.Groups) != 1 || got.Groups[0].ID != "g-chat" || got.Groups[0].Name != "Saved" {
@@ -326,9 +324,9 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 		a.postQueue = func(fn func()) {
 			postCalls++
 			if postCalls == 2 {
-				// First Put succeeded; now trigger a draft conflict AND close the
-				// store so the compensating rollback Put fails.
-				a.aeUI.urlIn = "slack.com"
+				// First Put succeeded; now trigger an editor sheet conflict AND close
+				// the store so the compensating rollback Put fails.
+				a.aeUI.editing = true
 				a.lib.close()
 			}
 			fn()
@@ -342,7 +340,7 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 		if a.aeSavePending || a.aeSaveErr == "" {
 			t.Fatalf("failed rollback: pending=%v err=%q", a.aeSavePending, a.aeSaveErr)
 		}
-		a.aeUI.urlIn = ""
+		a.aeUI.editing = false
 		if _, err := a.setRulesForCommand(ctx, incomingJSON, false); err == nil || !strings.Contains(err.Error(), "last App enhancement save") {
 			t.Fatalf("CLI write after failed rollback: err = %v, want last save failure", err)
 		}
@@ -434,18 +432,13 @@ func TestCommandRespectsLLMDebugDraftAndLastGroupDeleteAndLimits(t *testing.T) {
 			t.Fatalf("CLI changed LLM debug draft: prompt=%q filled=%q", a.llmDbg.prompt, a.llmDbg.filled)
 		}
 
-		// Saving the prompt from LLM debug keeps other App enhancement page
-		// drafts intact while syncing aeUI.prompt.
-		a.aeUI.urlIn = "keep.example.com"
-		a.aeUI.keyCustom = true
+		// Saving the prompt from LLM debug updates the saved group without
+		// falsely blocking subsequent CLI updates.
 		a.useLLMDebugPrompt(groupPreset)
 		frames(tt)
-		if a.aeUI.urlIn != "keep.example.com" || !a.aeUI.keyCustom || a.aeUI.prompt != "Unsaved LLM debug draft" {
-			t.Fatalf("useLLMDebugPrompt lost drafts or failed to sync prompt: urlIn=%q keyCustom=%v prompt=%q", a.aeUI.urlIn, a.aeUI.keyCustom, a.aeUI.prompt)
+		if detail := a.appEnhancementModel().Detail; detail == nil || detail.Prompt != "Unsaved LLM debug draft" {
+			t.Fatalf("useLLMDebugPrompt did not update group prompt: detail=%+v", detail)
 		}
-
-		// Clearing unrelated drafts unblocks CLI writes.
-		a.aeUI.urlIn, a.aeUI.keyCustom = "", false
 		if _, err := a.setRulesForCommand(ctx, updatedJSON, false); err != nil {
 			t.Fatalf("after useLLMDebugPrompt: err = %v, want nil", err)
 		}
@@ -455,7 +448,6 @@ func TestCommandRespectsLLMDebugDraftAndLastGroupDeleteAndLimits(t *testing.T) {
 		a.llmDbg.filled = groupPreset.title
 		a.llmDbg.prompt = "CLI prompt"
 		frames(tt)
-		a.aeUI.prompt = "Edited on page"
 		a.setAppEnhancementGroupPrompt("g-chat", "Edited on page")
 		frames(tt)
 		if _, err := a.setRulesForCommand(ctx, savedJSON, false); err != nil {

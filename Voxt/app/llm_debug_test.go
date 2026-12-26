@@ -138,7 +138,7 @@ func TestLLMDebugReloadsUneditedGroupPrompt(t *testing.T) {
 	}
 	setPrompt("Old prompt")
 	a.navigate(llmDebugPath)
-	a.llmDbg.preset = "App enhancement: Chat"
+	a.llmDbg.preset = "App rules: Chat"
 	frames(tt)
 	model := a.llmDebugModel()
 	if a.llmDbg.prompt != "Old prompt" || model.SavedPrompt != "Old prompt" || model.Edited {

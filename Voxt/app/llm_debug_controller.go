@@ -164,9 +164,6 @@ func (a *app) useLLMDebugPrompt(p llmDebugPreset) {
 	v := a.llmDbg.prompt
 	if p.group != "" {
 		a.updateGroup(p.group, func(g *appctx.Group) { g.Prompt = v })
-		if a.aeUI.editFor == p.group {
-			a.aeUI.prompt = v
-		}
 	} else {
 		a.savePrompt(p.feature, v)
 	}

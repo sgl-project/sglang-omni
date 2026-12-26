@@ -19,7 +19,7 @@ $VOXT app-enhancement rules set --merge patch.json
 
 The saved rules take effect immediately: the next dictation reads the updated in-memory rule book, the document is persisted to the library before the command returns, and an open App enhancement page refreshes immediately. Voxt does not restart.
 
-When the App enhancement page holds an unsaved edit, an uncommitted website/bundle/custom-key draft, or an open Delete group dialog, `rules set` is refused with exit code 4 and changes nothing. Finish the edit in Voxt, then run the command again.
+When an App rules editor sheet, instruction sheet, or Delete rule dialog is open in Voxt (or a UI save is still pending), `rules set` is refused with exit code 4 and changes nothing. Finish the edit in Voxt, then run the command again.
 
 ## JSON format
 

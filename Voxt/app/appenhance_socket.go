@@ -13,7 +13,6 @@ import (
 	"log"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -57,29 +56,10 @@ func (a *app) closeAppEnhancementSocket() {
 // appEnhancementEditing reports whether the App enhancement page holds an
 // unsaved edit or open draft that a command-line update would overwrite.
 func (a *app) appEnhancementEditing() bool {
-	if a.aeSavePending {
+	if a.aeSavePending || a.aeUI.editing || a.aeUI.instruction.open {
 		return true
 	}
-	if len(a.aeRules.Groups) == 0 {
-		return false
-	}
-	if a.aeUI.delAsk {
-		return true
-	}
-	if a.aeUI.appsOpen && strings.TrimSpace(a.aeUI.bundleIn) != "" {
-		return true
-	}
-	if a.aeUI.editFor == "" {
-		return strings.TrimSpace(a.aeUI.urlIn) != "" || a.aeUI.keyCustom
-	}
-	g, ok := a.aeRules.Group(a.aeUI.editFor)
-	if !ok {
-		return false
-	}
-	if strings.TrimSpace(a.aeUI.urlIn) != "" || a.aeUI.keyCustom {
-		return true
-	}
-	return strings.TrimSpace(a.aeUI.name) != g.Name || a.aeUI.prompt != g.Prompt
+	return len(a.aeRules.Groups) > 0 && a.aeUI.delAsk
 }
 
 // rulesForCommand reads the current App enhancement rules on the main
@@ -285,6 +265,7 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 		a.aeRules = cloneRules(next)
 		a.aeSaveSeq++
 		a.aeCache.valid = false
+		a.aeDraft = nil
 		a.aeUI.editFor = ""
 		a.aeErr = ""
 		msg := fmt.Sprintf("saved App enhancement rules for the command line: %d groups, %d bytes", len(next.Groups), len(raw))
