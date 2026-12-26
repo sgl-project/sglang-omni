@@ -94,6 +94,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.shutdown_callback = shutdown_callback
         self.request_arrival_hook = request_arrival_hook
         self.shutdown_lock = threading.Lock()
+        self.stop_requested = False
         self.aborted: collections.OrderedDict[str, None] = collections.OrderedDict()
         self.abort_lock = threading.Lock()
         self.active_work = 0
@@ -164,7 +165,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
             if self.batch_wait_when_idle
             else None
         )
-        while len(batch) < self.max_batch_size:
+        while len(batch) < self.max_batch_size and not self.stop_requested:
             try:
                 msg = self.inbox.get_nowait()
             except _queue_mod.Empty:
@@ -302,7 +303,11 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def start(self) -> None:
         """Run the processing loop (blocks the thread)."""
-        self.running = True
+        with self.shutdown_lock:
+            if self.stop_requested:
+                return
+            else:
+                self.running = True
         if self.max_concurrency > 1:
             self.start_concurrent()
         else:
@@ -313,7 +318,9 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         try:
             while self.running:
                 msg = self.next_message()
-                if msg.type == "new_request":
+                if not self.running:
+                    break
+                elif msg.type == "new_request":
                     batch = [msg]
                     with self.abort_lock:
                         self.active_work += 1
@@ -323,7 +330,10 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                         else:
                             pass
                         batch = self.collect_batch(msg)
-                        self.run_batch(batch, loop)
+                        if not self.running:
+                            break
+                        else:
+                            self.run_batch(batch, loop)
                     except Exception as exc:
                         logger.exception(
                             "SimpleScheduler: compute_fn failed for %s", msg.request_id
@@ -372,7 +382,9 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     msg = await asyncio.wait_for(async_inbox.get(), timeout=0.1)
                 except asyncio.TimeoutError:
                     continue
-                if msg.type != "new_request":
+                if not self.running:
+                    return
+                elif msg.type != "new_request":
                     continue
                 else:
                     pass
@@ -423,11 +435,12 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 logger.debug("SimpleScheduler: run_workers cancelled during shutdown")
 
     def stop(self) -> None:
-        self.running = False
-        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
         with self.shutdown_lock:
+            self.stop_requested = True
+            self.running = False
             callback = self.shutdown_callback
             self.shutdown_callback = None
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
         if callback is not None:
             callback()
         else:
