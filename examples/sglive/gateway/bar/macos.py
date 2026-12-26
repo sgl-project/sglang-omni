@@ -689,7 +689,7 @@ def main() -> None:
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
-        dismissed_revision = current_view.box_revision
+        dismissed_revision = current_view.assistant_revision
 
     def dismiss_reply() -> None:
         nonlocal dismissed_reply
@@ -1159,11 +1159,11 @@ def main() -> None:
             content = box_content(current_view) if current_view.interactive else None
             is_question = current_view.question_id is not None
             if content is not None and (
-                is_question or current_view.box_revision != dismissed_revision
+                is_question or current_view.assistant_revision != dismissed_revision
             ):
                 task_box.show(
                     content,
-                    current_view.box_revision,
+                    current_view.assistant_revision,
                     not is_question,
                     capsule,
                     visible_frame(panel.screen() or AppKit.NSScreen.mainScreen()),

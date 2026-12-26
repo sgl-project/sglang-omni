@@ -98,11 +98,6 @@ class BarView:
     step: str = ""
     reply_point: tuple[float, float] | None = None
 
-    @property
-    def box_revision(self) -> int:
-        """A reply beside the pointer is nothing new for the box over the capsule."""
-        return self.assistant_revision - (self.reply_point is not None)
-
 
 @dataclass(kw_only=True, frozen=True)
 class BoxContent:
@@ -114,9 +109,9 @@ class BoxContent:
 
 
 def box_content(view: BarView) -> BoxContent | None:
-    """What the box over the capsule says. A confirmation has the place to itself."""
-    reply = view.assistant_text if view.reply_point is None else ""
-    if view.confirming or not (view.rows or reply):
+    """What the box over the capsule says. A confirmation has the place to itself, and a reply beside the pointer takes over from it."""
+    reply = view.assistant_text
+    if view.confirming or view.reply_point is not None or not (view.rows or reply):
         return None
     else:
         rows = "\n".join(view.rows)

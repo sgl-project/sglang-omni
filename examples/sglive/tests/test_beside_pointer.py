@@ -99,14 +99,12 @@ def test_speech_without_a_task_shows_no_step_beside_the_pointer() -> None:
     assert session.view.reply_point == (500, 300)
 
 
-def test_the_reply_beside_the_pointer_is_not_in_the_box_too() -> None:
+def test_the_reply_beside_the_pointer_takes_over_from_the_box() -> None:
     session = Session()
     before = session.follow(TASK, PROGRESS, click(500, 300))
     view = session.follow(done("报告好了。"))
     assert view.reply_point == (500, 300)
-    assert box_content(view) == box_content(before)
-    # A box that the user closed, or scrolled, stays as it is.
-    assert view.box_revision == before.box_revision
+    assert box_content(before).text == "甲：好了" and box_content(view) is None
     reply = box_content(reply_view(view))
     assert (reply.title, reply.text) == ("整理报告", "报告好了。")
     # It stays while the next task moves the pointer, and goes with the first line of that task.
@@ -114,7 +112,8 @@ def test_the_reply_beside_the_pointer_is_not_in_the_box_too() -> None:
     assert view.reply_point == (500, 300)
     assert box_content(reply_view(view)) == reply
     view = session.follow(PROGRESS)
-    assert reply_view(view) is None and view.box_revision > before.box_revision
+    assert reply_view(view) is None and box_content(view).text == "甲：好了"
+    assert view.assistant_revision > before.assistant_revision
     assert reply_view(session.follow(done("都好了。"))).assistant_text == "都好了。"
     view = session.follow({"type": "session_state", "connected": False})
     assert reply_view(view) is None and view.step == ""
@@ -456,7 +455,7 @@ def test_the_windows_box_leaves_the_reply_to_the_window_beside_the_pointer(
         assert texts == ["甲：好了"]
         texts.clear()
         windows.show(session.follow(done("报告好了。")))
-        assert texts[0] == "甲：好了" and set(texts[1:]) == {"报告好了。"}
+        assert texts[0] == "" and set(texts[1:]) == {"报告好了。"}
         # A question is over the capsule only.
         windows.show(session.follow(TASK, QUESTION))
         assert not windows.reply.is_shown and texts[-1] == "哪份？"

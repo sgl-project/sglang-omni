@@ -324,7 +324,7 @@ class TextBox:
         """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
         layout = self.layout
         was_at_end = layout is None or self.first_line >= layout.last_first_line
-        if view.box_revision == self.closed_revision and view.question_id is None:
+        if view.assistant_revision == self.closed_revision and view.question_id is None:
             view = replace(view, rows=(), assistant_text="")
         else:
             pass
@@ -333,7 +333,7 @@ class TextBox:
         )
         if layout is None:
             self.first_line = 0
-        elif view.box_revision != self.shown_revision:
+        elif view.assistant_revision != self.shown_revision:
             self.first_line = layout.reply_line
             self.kept_character = None
         elif self.drag is not None and self.kept_character is not None:
@@ -342,7 +342,7 @@ class TextBox:
             self.first_line = layout.last_first_line
         else:
             pass
-        self.shown_revision = view.box_revision
+        self.shown_revision = view.assistant_revision
         if layout is not None:
             self.first_line = min(self.first_line, layout.last_first_line)
         else:
@@ -796,7 +796,7 @@ def main() -> None:
 
     def click(control: Control | None) -> None:
         if control is Control.DISMISS:
-            box.closed_revision = current.box_revision
+            box.closed_revision = current.assistant_revision
             redraw()
         elif control is Control.CLOSE:
             field.close(submit=False)
@@ -858,7 +858,7 @@ def main() -> None:
         if view is None:
             reply.drag = None
             reply_panel.set_visible(False)
-        elif view.box_revision != reply.shown_revision:
+        elif view.assistant_revision != reply.shown_revision:
             reply.drag = None
             open_reply(view)
         else:
