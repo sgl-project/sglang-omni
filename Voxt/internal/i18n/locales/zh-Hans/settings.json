@@ -585,7 +585,7 @@
   "Stop automatic approvals for all current turns.": "暂停所有进行中任务的本轮自动授权",
   "Revoke access": "撤销授权",
   "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
-  "An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site for this turn. Other links, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model.": "说“打开”并附上完整的 HTTPS 链接，独立的后台 Chrome 就会静音打开。可授权本轮重复读取同一网站。打开其他链接、点击、填写和操作 Mac App 前仍会询问。网页或 App 内容可能发给任务模型。",
+  "An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site or Apple Mail for this turn. Other links, clicks, typing and other Mac app actions still ask first. Page or app contents may go to your task model.": "说“打开”并附上完整的 HTTPS 链接，独立的后台 Chrome 就会静音打开。可授权本轮重复读取同一网站或 Apple 邮件。打开其他链接、点击、填写和执行其他 Mac App 操作前仍会询问。网页或 App 内容可能发给任务模型。",
   "Open Accessibility": "打开辅助功能设置",
   "Check DeepSeek Harness installation": "检查 DeepSeek Harness 安装情况",
   "Could not verify the DeepSeek Harness helper. Check that the desktop app is installed.": "无法验证 DeepSeek Harness 的电脑操作助手，请检查桌面版是否安装完整",
