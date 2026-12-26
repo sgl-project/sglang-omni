@@ -11,13 +11,14 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, get_args
 
 MANIFEST_FORMAT_VERSION = 1
 LISTED_NODE_ID_LIMIT = 50
 
 ManifestRole = Literal["reference", "shard"]
 TestOutcome = Literal["passed", "failed", "error", "skipped", "xfailed", "xpassed"]
+TEST_OUTCOMES: tuple[TestOutcome, ...] = get_args(TestOutcome)
 
 
 class CoverageManifest(TypedDict):
@@ -67,6 +68,31 @@ def load_manifests(
         elif manifest.get("format_version") != MANIFEST_FORMAT_VERSION:
             errors.append(
                 f"{manifest_path}: unsupported coverage manifest format {manifest.get('format_version')!r}."
+            )
+        elif missing_keys := sorted(
+            set(CoverageManifest.__annotations__) - set(manifest)
+        ):
+            errors.append(
+                f"{manifest_path}: coverage manifest has no {', '.join(missing_keys)}."
+            )
+        elif not isinstance(manifest["commit"], str) or not manifest["commit"]:
+            errors.append(f"{manifest_path}: coverage manifest names no commit.")
+        elif not isinstance(manifest["outcome_by_node_id"], dict):
+            errors.append(f"{manifest_path}: coverage manifest has no outcome table.")
+        elif not all(
+            outcome in TEST_OUTCOMES
+            for outcome in manifest["outcome_by_node_id"].values()
+        ):
+            errors.append(
+                f"{manifest_path}: coverage manifest records an outcome other than {', '.join(TEST_OUTCOMES)} for "
+                + format_node_ids(
+                    "test(s)",
+                    Counter(
+                        node_id
+                        for node_id, outcome in manifest["outcome_by_node_id"].items()
+                        if outcome not in TEST_OUTCOMES
+                    ),
+                )
             )
         else:
             loaded.append(manifest)
@@ -252,21 +278,13 @@ def verify_coverage(
         )
     else:
         pass
-    outcome_names: tuple[TestOutcome, ...] = (
-        "passed",
-        "failed",
-        "error",
-        "skipped",
-        "xfailed",
-        "xpassed",
-    )
     report.summary_lines.extend(
         [
             "| Shard | Attempt | Exit | Selected | "
-            + " | ".join(name.capitalize() for name in outcome_names)
+            + " | ".join(name.capitalize() for name in TEST_OUTCOMES)
             + " | Not run |",
             "| --- | ---: | ---: | ---: | "
-            + " | ".join("---:" for _ in outcome_names)
+            + " | ".join("---:" for _ in TEST_OUTCOMES)
             + " | ---: |",
         ]
     )
@@ -281,7 +299,7 @@ def verify_coverage(
         report.summary_lines.append(
             f"| {partition_id} | {shard['run_attempt']}.{shard['pytest_attempt']} | {shard['exit_status']} | "
             f"{len(shard['selected_node_ids'])} | "
-            + " | ".join(str(outcome_counts[name]) for name in outcome_names)
+            + " | ".join(str(outcome_counts[name]) for name in TEST_OUTCOMES)
             + f" | {not_run_count} |"
         )
     report.summary_lines.append("")

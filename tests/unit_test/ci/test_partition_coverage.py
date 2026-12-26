@@ -107,6 +107,13 @@ def run_shards_and_reference(
         (workspace / relative_path).write_text(source, encoding="utf-8")
     durations_path = workspace / "durations.json"
     durations_path.write_text(json.dumps(durations), encoding="utf-8")
+    # note (onedaydayy): the checker rejects a report that names no commit, so the workspace is a repository as the CI checkout is.
+    for git_arguments in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"],
+    ):
+        subprocess.run(["git", *git_arguments], cwd=workspace, check=True)
     manifest_root = tmp_path / "partition-coverage"
     recorder = ["-p", "scripts.ci.utils.pytest_partition_coverage"]
     run_pytest(
@@ -554,12 +561,6 @@ def test_partition_coverage_reports_identify_their_commit_partition_and_attempts
         partition_count=1,
     )
     workspace = tmp_path / "workspace"
-    for git_arguments in (
-        ["init", "-q"],
-        ["add", "-A"],
-        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"],
-    ):
-        subprocess.run(["git", *git_arguments], cwd=workspace, check=True)
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=workspace,
@@ -1152,6 +1153,82 @@ def test_partition_coverage_reports_a_malformed_job_record(
 
     assert partition_coverage.main(["--partitions", "1", str(tmp_path)]) == 1
     assert "job.attempts: malformed job record." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("changed_fields", "expected_error"),
+    [
+        (
+            {"outcome_by_node_id": {"u.py::c": "unknown"}},
+            "coverage manifest records an outcome other than passed, failed, error, skipped, xfailed, xpassed for 1 test(s): u.py::c.",
+        ),
+        (
+            {"outcome_by_node_id": {"u.py::c": None}},
+            "coverage manifest records an outcome other than passed, failed, error, skipped, xfailed, xpassed for 1 test(s): u.py::c.",
+        ),
+        ({"commit": ""}, "coverage manifest names no commit."),
+        ({"commit": None}, "coverage manifest names no commit."),
+        ({"outcome_by_node_id": None}, "coverage manifest has no outcome table."),
+    ],
+    ids=[
+        "unknown-outcome",
+        "null-outcome",
+        "empty-commit",
+        "null-commit",
+        "no-outcome-table",
+    ],
+)
+def test_partition_coverage_rejects_a_report_with_an_unusable_field(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    changed_fields: dict[str, str | dict[str, str | None] | None],
+    expected_error: str,
+) -> None:
+    """Each report is checked before it is compared, so an outcome pytest never reports or a failed git rev-parse cannot pass."""
+    for name, manifest in {
+        "reference": {**REFERENCE_MANIFEST, **changed_fields},
+        "shard-0": build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+        "shard-1": {**build_manifest("shard", ["u.py::c"], 1), **changed_fields},
+    }.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for partition_id in range(2):
+        write_job_record(tmp_path / f"shard-{partition_id}", partition_id, 1, 0)
+
+    assert partition_coverage.main(["--partitions", "2", str(tmp_path)]) == 1
+    output = capsys.readouterr().out
+    assert f"{tmp_path / 'shard-1.json'}: {expected_error}" in output
+    assert f"{tmp_path / 'reference.json'}: {expected_error}" in output
+
+
+def test_partition_coverage_rejects_reports_that_all_name_no_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reports that all lost their commit agree with each other, so the same-commit check alone would accept them."""
+    for name, manifest in {
+        "reference": REFERENCE_MANIFEST,
+        "shard-0": build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+        "shard-1": build_manifest("shard", ["u.py::c"], 1),
+    }.items():
+        (tmp_path / f"{name}.json").write_text(
+            json.dumps({**manifest, "commit": ""}), encoding="utf-8"
+        )
+        (tmp_path / f"{name}-without-commit.json").write_text(
+            json.dumps(
+                {key: value for key, value in manifest.items() if key != "commit"}
+            ),
+            encoding="utf-8",
+        )
+    for partition_id in range(2):
+        write_job_record(tmp_path / f"shard-{partition_id}", partition_id, 1, 0)
+
+    assert partition_coverage.main(["--partitions", "2", str(tmp_path)]) == 1
+    output = capsys.readouterr().out
+    assert f"{tmp_path / 'shard-1.json'}: coverage manifest names no commit." in output
+    assert (
+        f"{tmp_path / 'shard-1-without-commit.json'}: coverage manifest has no commit."
+        in output
+    )
+    assert "The unpartitioned reference collection left no report." in output
 
 
 def test_partition_coverage_fails_a_shard_whose_last_test_ends_pytest_with_exit_0(
