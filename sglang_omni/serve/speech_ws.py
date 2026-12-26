@@ -59,7 +59,7 @@ def new_speech_ws_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex}"
 
 
-async def cancel_tasks(*tasks: asyncio.Future[int] | asyncio.Future[None]) -> None:
+async def cancel_tasks(*tasks: asyncio.Future[None]) -> None:
     for task in tasks:
         if not task.done():
             task.cancel()
@@ -86,6 +86,7 @@ class SpeechWebSocketSession:
         self.config: SpeechStreamSessionConfig | None = None
         self.buffer = ""
         self.sentence_index = 0
+        self.sent_sentence_bytes: int = 0
         self.committed_sentence_count = 0
         self.segment_index = 0
         self.active_request_id: str | None = None
@@ -309,11 +310,11 @@ class SpeechWebSocketSession:
         self.sentence_index += 1
         request_id = f"{self.session_id}-{sentence_index}"
         self.active_request_id = request_id
-        total_bytes = 0
+        self.sent_sentence_bytes = 0
         failed = False
         try:
             if self.config.stream_audio:
-                total_bytes = await self.run_generation_until_disconnect(
+                await self.run_generation_until_disconnect(
                     self.stream_sentence_audio(
                         sentence,
                         request_id=request_id,
@@ -321,7 +322,7 @@ class SpeechWebSocketSession:
                     )
                 )
             else:
-                total_bytes = await self.run_generation_until_disconnect(
+                await self.run_generation_until_disconnect(
                     self.send_sentence_audio(
                         sentence,
                         request_id=request_id,
@@ -359,7 +360,7 @@ class SpeechWebSocketSession:
                     "type": "audio.done",
                     "id": request_id,
                     "sentence_index": sentence_index,
-                    "total_bytes": total_bytes,
+                    "total_bytes": self.sent_sentence_bytes,
                     "error": failed,
                 }
             )
@@ -370,7 +371,7 @@ class SpeechWebSocketSession:
         *,
         request_id: str,
         sentence_index: int,
-    ) -> int:
+    ) -> None:
         assert self.config is not None
         request = self.speech_request_from_config(sentence=sentence, stream=True)
         encode_speed = self.speech_service.resolve_encode_speed(request)
@@ -383,25 +384,18 @@ class SpeechWebSocketSession:
         audio_stream = SpeechAudioStream(
             output_sample_rate=self.config.sample_rate, speed=encode_speed
         )
-        total_bytes = 0
-        chunk_count = 0
-        started = False
 
         async def send_audio_bytes(audio_bytes: bytes) -> None:
-            nonlocal started, total_bytes, chunk_count
-            if not started:
+            if self.sent_sentence_bytes == 0:
                 await self.send_audio_start(
                     request_id=request_id,
                     sentence_index=sentence_index,
                     sentence=sentence,
                     sample_rate=audio_stream.sample_rate,
                 )
-                started = True
             else:
                 pass
             await self.send_audio_frame(audio_bytes, active_request_id=request_id)
-            total_bytes += len(audio_bytes)
-            chunk_count += 1
 
         async for chunk in self.client.generate(gen_req, request_id=request_id):
             if chunk.audio_data is None:
@@ -418,11 +412,10 @@ class SpeechWebSocketSession:
             await send_audio_bytes(final_audio_bytes)
         else:
             pass
-        if chunk_count == 0:
+        if self.sent_sentence_bytes == 0:
             raise ClientError("No audio output generated from the pipeline.")
         else:
             pass
-        return total_bytes
 
     async def send_sentence_audio(
         self,
@@ -430,7 +423,7 @@ class SpeechWebSocketSession:
         *,
         request_id: str,
         sentence_index: int,
-    ) -> int:
+    ) -> None:
         assert self.config is not None
         request = self.speech_request_from_config(sentence=sentence, stream=False)
         gen_req = self.speech_service.build_generate_request(
@@ -458,7 +451,6 @@ class SpeechWebSocketSession:
             sample_rate=result.sample_rate or DEFAULT_SAMPLE_RATE,
         )
         await self.send_audio_frame(result.audio_bytes)
-        return len(result.audio_bytes)
 
     def speech_request_from_config(
         self,
@@ -534,7 +526,9 @@ class SpeechWebSocketSession:
             pass
         return payload
 
-    async def run_generation_until_disconnect(self, generation: Awaitable[int]) -> int:
+    async def run_generation_until_disconnect(
+        self, generation: Awaitable[None]
+    ) -> None:
         generation_task = asyncio.ensure_future(generation)
         disconnect_task = asyncio.create_task(self.watch_client_disconnect())
         try:
@@ -550,7 +544,8 @@ class SpeechWebSocketSession:
                 else:
                     pass
                 await cancel_tasks(disconnect_task)
-                return generation_task.result()
+                generation_task.result()
+                return
             else:
                 pass
 
@@ -689,6 +684,8 @@ class SpeechWebSocketSession:
     ) -> None:
         try:
             await self.websocket.send_bytes(audio_bytes)
+            # note (shichangs): A later chunk can fail after the client has received part of the sentence.
+            self.sent_sentence_bytes += len(audio_bytes)
         except WebSocketDisconnect:
             if active_request_id is not None:
                 await self.abort_request(active_request_id)

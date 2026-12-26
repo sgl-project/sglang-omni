@@ -1012,6 +1012,48 @@ def test_speech_websocket_send_failure_aborts_active_stream() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_speech_websocket_counts_audio_sent_before_a_sentence_error() -> None:
+    """A failed sentence reported zero bytes even after sending binary audio frames."""
+
+    class PartialSpeechClient(TwoChunkStreamingSpeechClient):
+        async def generate(
+            self, request: GenerateRequest, request_id: str | None = None
+        ) -> AsyncIterator[GenerateChunk]:
+            assert request_id is not None
+            yield GenerateChunk(request_id=request_id, audio_data=b"\x01\x02")
+            if request.prompt == "First.":
+                yield GenerateChunk(
+                    request_id=request_id, audio_data=b"\x03\x04\x05\x06"
+                )
+                raise RuntimeError("Synthesis failed after two frames")
+            else:
+                pass
+
+    client = PartialSpeechClient()
+    websocket = RecordingWebSocket()
+    session = SpeechWebSocketSession(
+        websocket,
+        client=client,
+        speech_service=SpeechRequestValidator(default_model="tts"),
+    )
+    session.config = SpeechStreamSessionConfig(stream_audio=True)
+
+    await session.generate_sentence("First.")
+    assert len(websocket.sent_bytes) == 2
+    assert websocket.sent_text[-2]["type"] == "error"
+    failed = websocket.sent_text[-1]
+    assert failed["type"] == "audio.done" and failed["error"] is True
+    assert failed["total_bytes"] == sum(map(len, websocket.sent_bytes))
+    assert client.aborted == [failed["id"]]
+
+    await session.generate_sentence("Second.")
+    assert len(websocket.sent_bytes) == 3
+    completed = websocket.sent_text[-1]
+    assert completed["type"] == "audio.done" and completed["error"] is False
+    assert completed["total_bytes"] == len(websocket.sent_bytes[-1])
+
+
 def test_speech_websocket_stream_exception_aborts_active_request() -> None:
     async def run() -> None:
         client_impl = InvalidAudioStreamingSpeechClient()
