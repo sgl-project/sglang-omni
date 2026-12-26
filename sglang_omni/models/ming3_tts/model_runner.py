@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import torch
-from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
@@ -216,7 +216,7 @@ class Ming3TTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.append_acoustic_step(result, requests)
+        self.append_acoustic_step(result, requests, schedule_batch.chunked_req)
 
     def post_decode(
         self,
@@ -225,7 +225,7 @@ class Ming3TTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.append_acoustic_step(result, requests)
+        self.append_acoustic_step(result, requests, None)
 
     def post_decode_launch(
         self,
@@ -247,7 +247,7 @@ class Ming3TTSModelRunner(ModelRunner):
             )
             for request in requests
         ]
-        launched = self.launch_acoustic_step(result, requests)
+        launched = self.launch_acoustic_step(result, requests, None)
         launched.before_launch = before_launch
         host_token_ids = self.next_host_staging(
             (len(requests),), result.next_token_ids.dtype
@@ -287,28 +287,34 @@ class Ming3TTSModelRunner(ModelRunner):
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         """A prompt chunk before the last one samples no latent, so it is no step."""
+        chunked_request = scheduler_output.chunked_request
         return {
             request.request_id
             for request in scheduler_output.requests
-            if request.data.req.inflight_middle_chunks > 0
+            if request.data.req is chunked_request
         }
 
     def append_acoustic_step(
-        self, result: GenerationBatchResult, requests: list[SchedulerRequest]
+        self,
+        result: GenerationBatchResult,
+        requests: list[SchedulerRequest],
+        chunked_request: Req | None,
     ) -> None:
-        launched = self.launch_acoustic_step(result, requests)
+        launched = self.launch_acoustic_step(result, requests, chunked_request)
         self.commit_acoustic_step(launched, requests, range(len(requests)))
 
     def launch_acoustic_step(
-        self, result: GenerationBatchResult, requests: list[SchedulerRequest]
+        self,
+        result: GenerationBatchResult,
+        requests: list[SchedulerRequest],
+        chunked_request: Req | None,
     ) -> LaunchedAcousticStep:
         """Sample the step and advance each request's next-step inputs."""
         request_states: list[Ming3TTSRequestData] = [
             request.data for request in requests
         ]
         is_middle_chunk = [
-            request_state.req.inflight_middle_chunks > 0
-            for request_state in request_states
+            request_state.req is chunked_request for request_state in request_states
         ]
         latent_dim = request_states[0].latent_history.shape[-1]
         initial_noise = torch.cat(

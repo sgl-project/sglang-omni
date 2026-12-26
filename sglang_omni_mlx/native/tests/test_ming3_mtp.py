@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 import math
 import random
-import struct
 import subprocess
 from pathlib import Path
 from typing import TypedDict
 
 import pytest
+from checkpoint_files import write_safetensors
 
 VOCABULARY = 32
 HIDDEN = 32
@@ -26,35 +26,12 @@ HIDDEN = 32
 LAYER_DEVIATION = 0.12
 
 
-class TensorHeader(TypedDict):
-    dtype: str
-    shape: list[int]
-    data_offsets: list[int]
-
-
 class ProbeRow(TypedDict):
     budget: int
     tokens: int
     finish_reason: str
     draft_tokens: int
     accepted_draft_tokens: int
-
-
-def write_safetensors(
-    path: Path, tensors: dict[str, tuple[list[int], list[float]]]
-) -> None:
-    header: dict[str, TensorHeader] = {}
-    data = bytearray()
-    for name, (shape, values) in tensors.items():
-        header[name] = {
-            "dtype": "F32",
-            "shape": shape,
-            "data_offsets": [len(data), len(data) + 4 * len(values)],
-        }
-        data += struct.pack(f"<{len(values)}f", *values)
-    encoded = json.dumps(header).encode()
-    encoded += b" " * (-len(encoded) % 8)
-    path.write_bytes(struct.pack("<Q", len(encoded)) + encoded + bytes(data))
 
 
 @pytest.fixture

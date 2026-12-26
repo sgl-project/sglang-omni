@@ -53,7 +53,7 @@ func TestProblemSystemSilenceConditions(t *testing.T) {
 	}
 }
 
-func TestProblemSystemSilentOnce(t *testing.T) {
+func TestProblemSystemSilentUntilSound(t *testing.T) {
 	clock := fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	ps := problemState{clock: clock.Now}
 	mode := ModeMeeting
@@ -74,8 +74,12 @@ func TestProblemSystemSilentOnce(t *testing.T) {
 	}
 	ps.noteLevel(SourceSystem, -120)
 	clock.t = clock.t.Add(10 * time.Second)
+	if p := ps.pick(mode, nil); p == nil {
+		t.Fatal("the warning went while system audio is still silent")
+	}
+	ps.noteLevel(SourceSystem, -40)
 	if p := ps.pick(mode, nil); p != nil {
-		t.Fatalf("prompt should show only once, got %+v", p)
+		t.Fatalf("the warning outlived the silence: %+v", p)
 	}
 }
 

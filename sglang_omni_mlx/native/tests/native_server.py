@@ -6,9 +6,11 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import math
 import os
 import select
 import socket
+import struct
 import subprocess
 import time
 import uuid
@@ -18,6 +20,8 @@ from pathlib import Path
 
 EVENT_TIMEOUT_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 30
+# How long curl waits for 100 Continue before it sends the body anyway.
+CONTINUE_TIMEOUT_SECONDS = 1
 EXIT_TIMEOUT_SECONDS = 10
 STATE_POLL_SECONDS = 0.02
 VOXT_SAMPLE_RATE = 16000
@@ -135,6 +139,30 @@ class SupervisedServer:
         )
         return client
 
+    def post_after_continue(
+        self, path: str, content_type: str, body: bytes
+    ) -> list[int]:
+        """The statuses of a POST that holds its body until 100 Continue, as curl does over 1 MB."""
+        with (
+            socket.create_connection(
+                ("127.0.0.1", self.port), timeout=CONTINUE_TIMEOUT_SECONDS
+            ) as client,
+            client.makefile("rb") as reader,
+        ):
+            client.sendall(
+                f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: {content_type}\r\n"
+                f"Content-Length: {len(body)}\r\nExpect: 100-continue\r\n\r\n".encode()
+            )
+            statuses = [int(reader.readline().split()[1])]
+            if statuses == [100]:
+                reader.readline()
+                client.settimeout(REQUEST_TIMEOUT_SECONDS)
+                client.sendall(body)
+                statuses.append(int(reader.readline().split()[1]))
+            else:
+                pass
+        return statuses
+
     def request_states(self) -> dict[str, int]:
         return self.request("GET", "/health").json()["request_states"]
 
@@ -193,6 +221,23 @@ def silent_wav(
         writer.setsampwidth(2)
         writer.setframerate(sample_rate)
         writer.writeframes(b"\0\0" * frame_count * channel_count)
+    return output.getvalue()
+
+
+def tone_pcm(seconds: int) -> bytes:
+    return b"".join(
+        struct.pack("<h", round(3276 * math.sin(0.05 * index)))
+        for index in range(seconds * VOXT_SAMPLE_RATE)
+    )
+
+
+def tone_wav(seconds: int) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(VOXT_SAMPLE_RATE)
+        writer.writeframes(tone_pcm(seconds))
     return output.getvalue()
 
 

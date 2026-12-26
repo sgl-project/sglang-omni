@@ -2,6 +2,6 @@
   "name": "Voxt UI Demo",
   "identifier": "dev.hehehai.voxtnew.uidemo",
   "version": "0.1.0",
-  "main": "..",
+  "main": "../app",
   "out": "../build/demo"
 }

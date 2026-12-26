@@ -71,6 +71,24 @@ final class CaptureSilenceTests: XCTestCase {
         XCTAssertEqual(output.levels.map { $0.seconds }, [0.05, 0.1])
     }
 
+    func testFileCaptureStopsAtDurationLimit() throws {
+        let tone = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/audio/tone-22050-stereo.wav").path
+        // At 100x each 10 ms tick queues a second of buffers before maxSeconds can stop the input.
+        let output = try capture(CaptureParams(sampleRate: 16000, frameMs: 100, levelHz: 20, maxSeconds: 0.25),
+                                 file: CaptureFileConfig(path: tone, speed: 100)) { run in
+            try run.begin()
+        }
+        XCTAssertEqual(output.result?.reason, CaptureReason.maxSeconds)
+        XCTAssertEqual(output.result?.samples, 4000)
+        XCTAssertEqual(output.result?.seconds, 0.25)
+        XCTAssertEqual(output.result?.frames, 3)
+        XCTAssertEqual(output.frames.map { $0.offset }, [0, 1600, 3200])
+        XCTAssertEqual(output.frames.map { $0.data.count }, [3200, 3200, 1600])
+        XCTAssertEqual(output.levels.map { $0.seconds }, [0.05, 0.1, 0.15, 0.2, 0.25])
+    }
+
     func testCancelEndsPaddedCaptureOnce() throws {
         let output = try capture(CaptureParams(sampleRate: 16000)) { run in
             run.padSystemSilence(8000)
@@ -91,7 +109,7 @@ final class CaptureSilenceTests: XCTestCase {
         var error: RPCError?
     }
 
-    private func capture(_ params: CaptureParams, _ action: (CaptureRun) -> Void) throws -> Output {
+    private func capture(_ params: CaptureParams, file: CaptureFileConfig? = nil, _ action: (CaptureRun) throws -> Void) throws -> Output {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
         defer { try? FileManager.default.removeItem(at: url) }
@@ -99,8 +117,13 @@ final class CaptureSilenceTests: XCTestCase {
         defer { try? handle.close() }
         let run = CaptureRun(out: Writer(handle: handle), job: "system-idle",
                              params: params,
-                             system: true, file: nil, t0: 0, onEnd: { _ in })
-        action(run)
+                             system: file == nil, file: file, t0: 0, onEnd: { _ in })
+        try action(run)
+        // A file input ends on its own: wait for the job's answer, the only line with an id.
+        let deadline = Date().addingTimeInterval(10)
+        while file != nil, Date() < deadline, try !String(decoding: Data(contentsOf: url), as: UTF8.self).contains("\"id\"") {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
 
         try handle.seek(toOffset: 0)
         let data = try XCTUnwrap(handle.readToEnd())
@@ -111,6 +134,8 @@ final class CaptureSilenceTests: XCTestCase {
                 output.levels.append(try JSONDecoder().decode(LevelParams.self, from: XCTUnwrap(message.params)))
             } else if message.method == Method.capturePCM {
                 output.frames.append(try JSONDecoder().decode(PCMParams.self, from: XCTUnwrap(message.params)))
+            } else if message.method == Method.captureStarted {
+                continue
             } else if let result = message.result {
                 XCTAssertNil(output.result)
                 output.result = try JSONDecoder().decode(CaptureResult.self, from: result)

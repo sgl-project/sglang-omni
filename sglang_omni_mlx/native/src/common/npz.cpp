@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/npz.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -43,6 +49,19 @@ Integer ReadLittleEndian(const std::vector<char> &bytes, size_t offset) {
 // An open archive read at absolute offsets, shared by its members' readers.
 class ArchiveFile {
 public:
+#ifdef _WIN32
+  explicit ArchiveFile(const std::filesystem::path &path)
+      : handle_(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                            nullptr)),
+        path_(path.string()) {
+    if (handle_ == INVALID_HANDLE_VALUE) {
+      throw std::runtime_error("cannot read " + path_);
+    } else {
+    }
+  }
+  ~ArchiveFile() { CloseHandle(handle_); }
+#else
   explicit ArchiveFile(const std::filesystem::path &path)
       : descriptor_(open(path.c_str(), O_RDONLY)), path_(path.string()) {
     if (descriptor_ < 0) {
@@ -51,13 +70,28 @@ public:
     }
   }
   ~ArchiveFile() { close(descriptor_); }
+#endif
   ArchiveFile(const ArchiveFile &) = delete;
   ArchiveFile &operator=(const ArchiveFile &) = delete;
 
   void Read(char *data, size_t byte_count, size_t offset) const {
     while (byte_count > 0) {
+#ifdef _WIN32
+      // Note (Jiaxin Deng): an OVERLAPPED offset is pread's positional read;
+      // the members' readers share the handle.
+      OVERLAPPED at{};
+      at.Offset = static_cast<DWORD>(offset);
+      at.OffsetHigh = static_cast<DWORD>(static_cast<uint64_t>(offset) >> 32);
+      DWORD got = 0;
+      const DWORD want = static_cast<DWORD>(
+          std::min<size_t>(byte_count, std::numeric_limits<DWORD>::max()));
+      const long long read_count = ReadFile(handle_, data, want, &got, &at)
+                                       ? static_cast<long long>(got)
+                                       : -1;
+#else
       const ssize_t read_count =
           pread(descriptor_, data, byte_count, static_cast<off_t>(offset));
+#endif
       if (read_count <= 0) {
         throw std::runtime_error("cannot read " + path_);
       } else {
@@ -74,7 +108,11 @@ public:
   }
 
 private:
+#ifdef _WIN32
+  HANDLE handle_;
+#else
   int descriptor_;
+#endif
   std::string path_;
 };
 

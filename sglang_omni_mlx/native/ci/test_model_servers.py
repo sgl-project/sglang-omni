@@ -59,6 +59,7 @@ MOSS_DRAFT_REPO = "wilsonzheng0327/MOSS-Transcribe-Diarize-dflash"
 NEMOTRON_REPO = "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit"
 SENSEVOICE_REPO = "mlx-community/SenseVoiceSmall"
 FUNASR_REPO = "FunAudioLLM/Fun-ASR-Nano-2512-hf"
+FUNASR_DRAFT_REPO = "wilsonzheng0327/Fun-ASR-Nano-dflash"
 # Voxt's SenseVoice settings for long audio: speech runs cut into overlapping chunks.
 SENSEVOICE_VAD_FIELDS = {
     "vad_threshold": "0.5",
@@ -375,13 +376,27 @@ def test_cohere_voice_activity_needs_every_setting(cohere_server: ModelServer) -
     assert "vad_threshold" in json.loads(body)["detail"]
 
 
-def test_cohere_reports_the_language_it_decoded(cohere_server: ModelServer) -> None:
+def test_cohere_transcribes_all_of_long_audio_by_default(
+    cohere_server: ModelServer,
+) -> None:
+    status, body = cohere_server.post_form({"language": "en"}, clip("0344_en_long"))
+    assert status == 200
+    text = json.loads(body)["text"]
+    assert text.startswith("In every way they sought to undermine the authority")
+    # Decoded whole, the minute loses the sentences in its middle.
+    assert "Paul takes pride in his ministry" in text
+    assert text.endswith("neither by men nor by man.")
+
+
+def test_cohere_decodes_a_language_with_a_region(cohere_server: ModelServer) -> None:
     status, body = cohere_server.post_form(
-        {"language": "fr-FR", "stream": "true", "include_generation_metadata": "true"},
-        clip("0006_en_short"),
+        {"language": "zh-CN", "stream": "true", "include_generation_metadata": "true"},
+        clip("0152_zh_short"),
     )
     assert status == 200
-    assert sse_events(body)[0]["generation_metadata"]["language"] == "en"
+    done = sse_events(body)[0]
+    assert done["text"] == "互联网结合了大众传播和人际传播的要素。"
+    assert done["generation_metadata"]["language"] == "zh"
 
 
 @pytest.mark.parametrize("temperature", ["nan", "-1"])
@@ -1014,19 +1029,18 @@ def test_funasr_invalid_requests_are_rejected(
     assert "detail" in json.loads(body)
 
 
-def test_funasr_disconnected_stream_stops_its_decode(
-    funasr_server: ModelServer,
-) -> None:
+def check_disconnect_stops_the_decode(server: ModelServer, wav: bytes) -> None:
+    """A stream closed two seconds into decoding wav leaves the server idle."""
     boundary = uuid.uuid4().hex
     body = (
         (
             f'--{boundary}\r\nContent-Disposition: form-data; name="stream"\r\n\r\ntrue\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
         ).encode()
-        + long_wav(600)
+        + wav
         + f"\r\n--{boundary}--\r\n".encode()
     )
-    connection = http.client.HTTPConnection("127.0.0.1", funasr_server.port, timeout=30)
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
     connection.request(
         "POST",
         "/v1/audio/transcriptions",
@@ -1036,19 +1050,46 @@ def test_funasr_disconnected_stream_stops_its_decode(
     response = connection.getresponse()
     assert response.status == 200
     time.sleep(2.0)
-    assert json.loads(funasr_server.request("GET", "/health")[1])["request_states"] == {
+    assert json.loads(server.request("GET", "/health")[1])["request_states"] == {
         "running": 1
     }
     closed_at = time.monotonic()
     response.close()
     connection.close()
-    while (
-        json.loads(funasr_server.request("GET", "/health")[1])["request_states"] != {}
-    ):
+    while json.loads(server.request("GET", "/health")[1])["request_states"] != {}:
         assert (
             time.monotonic() - closed_at < 2.0
         ), "the decode kept running after its client left"
         time.sleep(0.05)
+
+
+def test_funasr_disconnected_stream_stops_its_decode(
+    funasr_server: ModelServer,
+) -> None:
+    check_disconnect_stops_the_decode(funasr_server, long_wav(600))
+
+
+def test_funasr_uses_the_published_dflash_draft() -> None:
+    draft = Path(DATA_ROOT) / "models" / FUNASR_DRAFT_REPO.replace("/", "_")
+    server = ModelServer(
+        "funasr_server", "funasr", FUNASR_REPO, ("--draft-model-path", str(draft))
+    )
+    try:
+        fields = {"stream": "true", "include_generation_metadata": "true"}
+        status, body = server.post_form(fields, clip("0064_en_mid"))
+        assert status == 200
+        result, end = sse_events(body)
+        assert end == "[DONE]"
+        assert result["text"]
+        assert result["generation_metadata"]["accepted_draft_token_count"] > 0
+        # A penalized request decodes without the draft.
+        status, body = server.post_form(
+            {**fields, "repetition_penalty": "1.1"}, clip("0064_en_mid")
+        )
+        assert status == 200
+        assert "verify_round_count" not in sse_events(body)[0]["generation_metadata"]
+    finally:
+        server.stop()
 
 
 def test_funasr_serves_no_realtime_api(funasr_server: ModelServer) -> None:
