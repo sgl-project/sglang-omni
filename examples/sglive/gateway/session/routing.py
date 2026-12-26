@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import anthropic
 import httpx
+from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
@@ -60,6 +61,10 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
+# note (XXXXRT): a page that is loading or hangs answers late or never, and the router works without its title.
+TITLE_TIMEOUT_S = 0.2
+# The page chooses its title, and a very long one would slow every routing call.
+MAX_TITLE_LENGTH = 200
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
@@ -78,6 +83,7 @@ class Routing:
     pending_asr: asyncio.Task[None] | None
     pending_text: str | None
     utterance_final: asyncio.Event | None
+    bar: BarProcess | None
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
@@ -98,6 +104,11 @@ class Routing:
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
+        if self.speech and self.bar is not None:
+            # Note (Zihao Wang): typing cuts off the utterance before silence can tell the bar it ended.
+            self.bar.send({"type": "speech_stopped"})
+        else:
+            pass
         self.drop_speech()
         self.preroll.clear()
         self.silence_s = 0.0
@@ -502,6 +513,7 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
+        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
@@ -613,6 +625,10 @@ class Routing:
                 message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
+            if self.task is asyncio.current_task():
+                await self.hooks.on_task_error(message)
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "error",
@@ -751,6 +767,7 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
+            is_busy = self.task is not None and not self.task.done()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -759,7 +776,7 @@ class Routing:
                 and not CLIENT
                 and progress is None
                 and instant(text) is None
-                and not (self.task and not self.task.done())
+                and not is_busy
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
@@ -784,11 +801,12 @@ class Routing:
                     EXECUTOR_MODEL,
                     text,
                     self.memory.recent_lines(),
-                    await self.tabs.describe(),
+                    await self.screen_for_router(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     is_same_window,
                     **({"allow_progress": True} if progress is not None else {}),
+                    **({"allow_stop": True} if is_busy else {}),
                 )
                 draft = None
                 try:
@@ -851,6 +869,13 @@ class Routing:
                                 "reason": "stale_progress",
                             }
                         )
+                    return
+                elif route["action"] == "stop":
+                    if not from_text:
+                        self.mark_speech_consumed("Task stopped (voice).")
+                    else:
+                        pass
+                    await self.stop("voice", since)
                     return
                 elif route["action"] == "ignore":
                     self.pending_text = None
@@ -1068,6 +1093,17 @@ class Routing:
                 pass
         return True
 
+    async def screen_for_router(self) -> str:
+        """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
+        if tabs := await self.tabs.describe():
+            return tabs
+        try:
+            async with asyncio.timeout(TITLE_TIMEOUT_S):
+                title = await self.tabs.page.title()
+        except (PlaywrightError, TimeoutError):
+            return ""
+        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
         simplified = in_simplified(text)
@@ -1156,6 +1192,7 @@ class Routing:
                         stopped=self.executor.stopped,
                         expected_hits=self.executor.approved_desktop_hits,
                         expected_text_focus=self.executor.approved_desktop_text_focus,
+                        accept_rebuilt_field=self.executor.approved_rebuilt_field,
                     )
                 except Unanswered as exc:
                     # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
@@ -1212,14 +1249,14 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        await self.broadcast(
-            {
-                "type": "done",
-                "status": "completed",
-                "answer": "",
-                "dictation": self.dictating,
-            }
-        )
+        done = {
+            "type": "done",
+            "status": "completed",
+            "answer": "",
+            "dictation": self.dictating,
+        }
+        await self.hooks.on_executor_event(done)
+        await self.broadcast(done)
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))

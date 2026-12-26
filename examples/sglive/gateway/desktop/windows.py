@@ -75,6 +75,26 @@ KEYS = {
 kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
 dwmapi = getattr(ctypes.windll, "dwmapi", None)
 shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+version = ctypes.windll.version
+version.GetFileVersionInfoSizeW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+version.GetFileVersionInfoW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+]
+version.GetFileVersionInfoW.restype = wintypes.BOOL
+version.VerQueryValueW.argtypes = [
+    ctypes.c_void_p,
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(wintypes.UINT),
+]
+version.VerQueryValueW.restype = wintypes.BOOL
 kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
     wintypes.UINT,
     ctypes.c_size_t,
@@ -143,6 +163,8 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetClassNameW.restype = ctypes.c_int
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.FindWindowExW.restype = wintypes.HWND
+user32.FindWindowW.restype = wintypes.HWND
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowExW.argtypes = [
     wintypes.HWND,
     wintypes.HWND,
@@ -200,7 +222,6 @@ APP_ALIASES = {
     "计算器": "calc",
     "paint": "mspaint",
     "画图": "mspaint",
-    "visual studio code": "code",
 }
 UNICODE_TEXT = 13
 
@@ -278,9 +299,7 @@ def snapshot_process_names() -> dict[int, str]:
     return names
 
 
-def process_name(
-    pid: int, snapshot_cache: list[dict[int, str] | None] | None = None
-) -> str | None:
+def process_executable(pid: int) -> str | None:
     if not pid:
         return None
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
@@ -291,9 +310,21 @@ def process_name(
             if kernel32.QueryFullProcessImageNameW(
                 handle, 0, buffer, ctypes.byref(size)
             ):
-                return os.path.basename(buffer.value) or None
+                return buffer.value or None
         finally:
             kernel32.CloseHandle(handle)
+    return None
+
+
+def process_name(
+    pid: int, snapshot_cache: list[dict[int, str] | None] | None = None
+) -> str | None:
+    if not pid:
+        return None
+    elif path := process_executable(pid):
+        return os.path.basename(path) or None
+    else:
+        pass
     # Elevated and SYSTEM dialogs refuse OpenProcess from a normal user process; fall back to a process snapshot.
     if snapshot_cache is None:
         return snapshot_process_names().get(pid)
@@ -462,6 +493,41 @@ def app_name_key(name: str) -> str:
     return APP_ALIASES.get(name, name)
 
 
+def executable_description(path: str) -> str:
+    """Read FileDescription from the executable's version resource."""
+    size_bytes = version.GetFileVersionInfoSizeW(path, None)
+    if not size_bytes:
+        return ""
+    else:
+        data = ctypes.create_string_buffer(size_bytes)
+    value = ctypes.c_void_p()
+    size = wintypes.UINT()
+    if not version.GetFileVersionInfoW(
+        path, 0, size_bytes, data
+    ) or not version.VerQueryValueW(
+        data, r"\VarFileInfo\Translation", ctypes.byref(value), ctypes.byref(size)
+    ):
+        return ""
+    else:
+        translations = ctypes.cast(value, ctypes.POINTER(wintypes.WORD))
+    for index in range(0, size.value // ctypes.sizeof(wintypes.WORD) - 1, 2):
+        language, codepage = translations[index], translations[index + 1]
+        if (
+            version.VerQueryValueW(
+                data,
+                rf"\StringFileInfo\{language:04x}{codepage:04x}\FileDescription",
+                ctypes.byref(value),
+                ctypes.byref(size),
+            )
+            and value.value
+            and size.value
+        ):
+            return ctypes.wstring_at(value.value)
+        else:
+            pass
+    return ""
+
+
 def window_title(window: int) -> str:
     buffer = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(window, buffer, len(buffer))
@@ -472,12 +538,15 @@ def matching_windows(name: str) -> list[int]:
     """Find user-visible top-level windows for an application."""
     wanted = app_name_key(name)
     applications: list[int] = []
-    process_names: dict[int, str] = {}
-    snapshot_cache: list[dict[int, str] | None] = [None]
+    short_matches: dict[str, list[int]] = {}
+    process_names: dict[int, tuple[str, str, str]] = {}
+    descriptions: dict[str, str] = {}
+    snapshot: dict[int, str] | None = None
     shell_window = user32.GetShellWindow()
 
     @ENUM_WINDOWS_PROC
     def collect(window: int, unused: int) -> bool:
+        nonlocal snapshot
         style = user32.GetWindowLongW(window, GWL_EXSTYLE)
         if (
             window == shell_window
@@ -496,13 +565,35 @@ def matching_windows(name: str) -> list[int]:
         if process_id is None:
             return True
         if process_id not in process_names:
-            process_names[process_id] = app_name_key(
-                process_name(process_id, snapshot_cache) or ""
-            )
-        executable = process_names[process_id]
+            path = process_executable(process_id)
+            if path:
+                if path not in descriptions:
+                    descriptions[path] = executable_description(path).strip()
+                else:
+                    pass
+                process_names[process_id] = (
+                    app_name_key(os.path.basename(path)),
+                    descriptions[path],
+                    path,
+                )
+            else:
+                if snapshot is None:
+                    snapshot = snapshot_process_names()
+                else:
+                    pass
+                process_names[process_id] = (
+                    app_name_key(snapshot.get(process_id, "")),
+                    "",
+                    "",
+                )
+        executable, description, path = process_names[process_id]
+        matches_name = wanted in (executable, app_name_key(description))
+        matches_first_word = (
+            bool(description) and wanted == description.split(maxsplit=1)[0].casefold()
+        )
         # Note (CruxZhou): Chromium's installed web apps share the browser process but have their own _crx_ app IDs.
         if (
-            executable == wanted
+            (matches_name or matches_first_word)
             and executable in CHROMIUM_BROWSERS
             and (
                 title.partition(" - ")[0].casefold() == "sglive"
@@ -510,10 +601,17 @@ def matching_windows(name: str) -> list[int]:
             )
         ):
             pass
-        elif executable == wanted:
+        elif wanted == "steam" and executable == "steamwebhelper":
+            if window_app_id(window).casefold() == "valve.steam.client":
+                applications.append(window)
+            else:
+                pass
+        elif matches_name or (
+            executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted
+        ):
             applications.append(window)
-        elif executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted:
-            applications.append(window)
+        elif path and matches_first_word and executable not in PACKAGED_APP_HOSTS:
+            short_matches.setdefault(os.path.normcase(path), []).append(window)
         else:
             pass
         return True
@@ -522,8 +620,12 @@ def matching_windows(name: str) -> list[int]:
     try:
         if not user32.EnumWindows(collect, 0):
             raise PlaywrightError("Could not enumerate open windows")
-        else:
+        elif applications:
             return applications
+        elif len(short_matches) == 1:
+            return next(iter(short_matches.values()))
+        else:
+            return []
     finally:
         comtypes.CoUninitialize()
 
@@ -599,6 +701,7 @@ class DesktopMouse:
         self.controller = mouse.Controller()
         self.size = ImageGrab.grab().size
         self.guard = guard
+        self.is_held = False
 
     def check_guard(self) -> None:
         if self.guard is not None:
@@ -611,17 +714,25 @@ class DesktopMouse:
             int(y / VIEWPORT["height"] * self.size[1]),
         )
 
+    def hold(self) -> None:
+        self.is_held = True
+        self.controller.press(mouse.Button.left)
+
+    def let_go(self) -> None:
+        self.controller.release(mouse.Button.left)
+        self.is_held = False
+
     async def click(self, x: float, y: float) -> None:
         self.move(x, y)
         # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
         self.check_guard()
-        self.controller.press(mouse.Button.left)
+        self.hold()
         try:
             await asyncio.sleep(HOLD_S)
         finally:
-            self.controller.release(mouse.Button.left)
+            self.let_go()
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
@@ -635,7 +746,7 @@ class DesktopMouse:
         self.move(start_x, start_y)
         await asyncio.sleep(HOVER_S)
         self.check_guard()
-        self.controller.press(mouse.Button.left)
+        self.hold()
         try:
             await asyncio.sleep(HOLD_S)
             for step_index in range(1, DRAG_STEP_COUNT + 1):
@@ -646,7 +757,7 @@ class DesktopMouse:
                 )
                 await asyncio.sleep(DRAG_STEP_S)
         finally:
-            self.controller.release(mouse.Button.left)
+            self.let_go()
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def wheel(self, dx: float, dy: float) -> None:
@@ -778,6 +889,16 @@ class DesktopKeyboard:
         await asyncio.sleep(SETTLE_S)
 
 
+def control_center(rect: tuple[int, int, int, int]) -> tuple[int, int]:
+    left, top, right, bottom = rect
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def taskbar_owns_point(taskbar: int, point: tuple[int, int]) -> bool:
+    hit_window = user32.WindowFromPoint(wintypes.POINT(*point))
+    return bool(hit_window and user32.GetAncestor(hit_window, GA_ROOT) == taskbar)
+
+
 class DesktopPage:
     url = "desktop://windows"
 
@@ -843,20 +964,45 @@ class DesktopPage:
         return window_title(self.foreground()) or "Windows desktop"
 
     async def elements(self) -> list[dict]:
-        """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
+        """Read foreground controls and visible taskbar app buttons."""
         from gateway.desktop import uia
 
         window = self.foreground()
-        if not window or window in self.no_controls:
-            return []
-        try:
-            found = await asyncio.get_running_loop().run_in_executor(
-                uia.THREAD, uia.read, window
-            )
-        except Exception:
-            return []
-        if not found:
-            self.no_controls.add(window)
+        loop = asyncio.get_running_loop()
+        found = []
+        if window and window not in self.no_controls:
+            try:
+                found = await loop.run_in_executor(uia.THREAD, uia.read, window)
+            except (comtypes.COMError, OSError):
+                pass
+            else:
+                if not found:
+                    self.no_controls.add(window)
+                else:
+                    pass
+        else:
+            pass
+        taskbar = user32.FindWindowW("Shell_TrayWnd", None)
+        if not taskbar:
+            return found
+        else:
+            try:
+                buttons = await loop.run_in_executor(
+                    uia.THREAD, uia.taskbar_controls, taskbar
+                )
+            except (comtypes.COMError, OSError):
+                return found
+        width_pixels, height_pixels = self.mouse.size
+        for button in buttons:
+            point = control_center(button["rect"])
+            if (
+                0 <= point[0] < width_pixels
+                and 0 <= point[1] < height_pixels
+                and taskbar_owns_point(taskbar, point)
+            ):
+                found.append(button)
+            else:
+                pass
         return found
 
     async def focused_label(self) -> str:
@@ -870,8 +1016,52 @@ class DesktopPage:
         except Exception:
             return ""
 
+    async def click_taskbar_button(
+        self, entry: dict, foreground: int, can_click: Callable[[], bool]
+    ) -> tuple[int, int]:
+        from gateway.desktop import uia
+
+        self.leave_system_prompts()
+        taskbar = user32.FindWindowW("Shell_TrayWnd", None)
+        point = control_center(entry["rect"])
+        if not taskbar or not taskbar_owns_point(taskbar, point):
+            raise PlaywrightError("The taskbar button is covered or has moved")
+        else:
+            pass
+        try:
+            matches = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD,
+                uia.taskbar_button_matches,
+                point,
+                entry["taskbar_id"],
+                entry["taskbar_runtime_id"],
+            )
+        except comtypes.COMError:
+            raise PlaywrightError("Could not verify the taskbar button") from None
+        self.leave_system_prompts()
+        if (
+            not matches
+            or not can_click()
+            or self.foreground() != foreground
+            or not taskbar_owns_point(taskbar, point)
+        ):
+            raise PlaywrightError("The taskbar button or foreground window changed")
+        else:
+            self.mouse.controller.position = point
+        if self.mouse.controller.position != point:
+            raise PlaywrightError("The pointer did not reach the taskbar button")
+        else:
+            self.mouse.controller.click(mouse.Button.left)
+        dump(f"  taskbar click: {entry['name']} at {point}")
+        return point
+
     async def open_app(self, name: str) -> None:
-        if not name.strip():
+        name = name.strip()
+        if len(name) >= 2 and name[0] == name[-1] == '"':
+            name = name[1:-1].strip()
+        else:
+            pass
+        if not name:
             raise PlaywrightError("No application name was supplied")
         self.leave_system_prompts()
         before = self.foreground()
@@ -944,7 +1134,7 @@ class DesktopPage:
             self.leave_system_prompts()
             active = self.foreground()
             if active not in (before, start, 0):
-                if app_name_key(name) in CHROMIUM_BROWSERS and (
+                if (windows or app_name_key(name) in CHROMIUM_BROWSERS) and (
                     active not in await asyncio.to_thread(matching_windows, name)
                     or self.foreground() != active
                 ):

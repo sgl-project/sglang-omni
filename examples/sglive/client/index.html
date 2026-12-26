@@ -395,6 +395,7 @@ let nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
 let wantedMicrophoneId = localStorage.microphone;
+let speakerId = localStorage.speaker || "", pendingSpeakerId = "", speakerRequest = 0;
 const actionRows = new Map();
 
 let previewEnabled = true;
@@ -874,7 +875,7 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
     if (stoppedSpeechId < activeSpeechId) return;
     // Note (Zihao Wang): At the same sample rate, closing the shared context would also cut off the front.
-    if (e.reason === "speech_started" && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
+    if (["speech_started", "other conversation"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
       for (const source of ttsSources) source.stop();
       ttsSources.clear();
       playAt = frontAudioEndSeconds;
@@ -1068,19 +1069,47 @@ addEventListener("pagehide", () => {
   ws.close();
 });
 
-function useSpeaker() {
-  if (localStorage.speaker) playCtx?.setSinkId(localStorage.speaker).catch((error) => log(texts.speakerFailed(error.message), "err"));
+function showSpeaker() {
+  const speaker = $("speaker");
+  speaker.value = pendingSpeakerId || speakerId || "default";
+  if (!speaker.value) speaker.value = "default";
+}
+
+async function useSpeaker(requestedId = pendingSpeakerId || speakerId) {
+  const request = ++speakerRequest;
+  const context = playCtx;
+  if (!requestedId) return showSpeaker();
+  if (!context?.setSinkId) return;
+  try {
+    await context.setSinkId(requestedId);
+    if (context !== playCtx) return;
+    if (request === speakerRequest) {
+      if (pendingSpeakerId) localStorage.speaker = requestedId;
+      speakerId = requestedId;
+      pendingSpeakerId = "";
+      return;
+    }
+    // A late success changes the actual output even when its preference is discarded.
+    if (pendingSpeakerId) return;
+  } catch (error) {
+    if (context !== playCtx || request !== speakerRequest) return;
+    log(texts.speakerFailed(error.message), "err");
+    pendingSpeakerId = "";
+    if (requestedId === (speakerId || "default")) speakerId = context.sinkId || "";
+    showSpeaker();
+  }
+  const target = speakerId || "default";
+  if ((context.sinkId || "default") !== target) return useSpeaker(target);
 }
 
 async function listDevices() {
   // note (Haoling Pu): a page opened over plain http from another machine has no mediaDevices.
   const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
-  const show = (select, kind, selectedDeviceId) => {
-    select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
-    select.value = selectedDeviceId;
-  };
-  show($("microphone"), "audioinput", mic?.stream.getTracks()[0].getSettings().deviceId ?? wantedMicrophoneId ?? "default");
-  show($("speaker"), "audiooutput", localStorage.speaker ?? "default");
+  const options = kind => devices.filter(device => device.kind === kind).map(device => new Option(device.label, device.deviceId));
+  $("microphone").replaceChildren(...options("audioinput"));
+  $("microphone").value = mic?.stream.getTracks()[0].getSettings().deviceId ?? wantedMicrophoneId ?? "default";
+  $("speaker").replaceChildren(...options("audiooutput"));
+  showSpeaker();
   $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
   // note (Haoling Pu): without the microphone permission the browser hides the names.
   $("devices").hidden = !devices.some((device) => device.label);
@@ -1207,6 +1236,6 @@ $("microphone").onchange = async () => {
   closeMic();
   await setMicActive(true, stream);
 };
-$("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
+$("speaker").onchange = () => { pendingSpeakerId = $("speaker").value; return useSpeaker(pendingSpeakerId); };
 </script>
 </html>

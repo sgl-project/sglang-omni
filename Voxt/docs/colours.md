@@ -54,4 +54,4 @@ A colour chosen in Settings → Appearance replaces the first seven rows and not
 
 ## Overlays
 
-They have no colours of their own. Settings → Overlay style → Opacity scales `Pop`: the default 80% draws the design's .97 (`layout.FaceAlpha`).
+They have no colours of their own. Settings → Overlay style → Opacity is how opaque `Pop` is drawn, 80% by default (`layout.FaceAlpha`).

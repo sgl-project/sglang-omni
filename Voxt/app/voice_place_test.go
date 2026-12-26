@@ -21,8 +21,8 @@ func TestVoicePanelHasOnePlace(t *testing.T) {
 		t.Helper()
 		check := func(what string, frame mygo.Rectangle) {
 			t.Helper()
-			if !sameTop(frame, want) {
-				t.Errorf("%s at %+v, want the bar's top at %+v", what, frame, want)
+			if !sameBottom(frame, want) {
+				t.Errorf("%s at %+v, want the bar's bottom at %+v", what, frame, want)
 			}
 		}
 		snap(a, session.Snapshot{ID: "s1", State: session.Recording})
@@ -46,8 +46,11 @@ func TestVoicePanelHasOnePlace(t *testing.T) {
 	t.Run("dragged", func(t *testing.T) {
 		a, _, _ := newTestAppIn(t, dir)
 		snap(a, session.Snapshot{ID: "s1", State: session.Recording})
-		if want := layout.Frame(ovTestArea, settings.Defaults().Overlay, a.ov.w, a.ov.h); a.ov.frame != want || want.Y != ovTestArea.Y+152-layout.Pad {
-			t.Fatalf("a new user's bar at %+v, want %+v, 152 from the top", a.ov.frame, want)
+		if want := layout.Frame(ovTestArea, settings.Defaults().Overlay, a.ov.w, a.ov.h); a.ov.frame != want || want.Y+want.Height != ovTestArea.Y+ovTestArea.Height-96+layout.Pad {
+			t.Fatalf("a new user's bar at %+v, want %+v, 96 from the bottom", a.ov.frame, want)
+		}
+		if a.ov.layout.Alpha != settings.DefaultOpacity {
+			t.Errorf("a new user's bar is %v opaque, want %v", a.ov.layout.Alpha, settings.DefaultOpacity)
 		}
 		moveVoice(a, -250, 90)
 		moved = a.ov.frame

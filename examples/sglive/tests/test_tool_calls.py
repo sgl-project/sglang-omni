@@ -450,7 +450,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([AsyncMock(**{"title.return_value": "Shop"})])
             final = asyncio.Event()
             final.set()
             with (
@@ -546,6 +546,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         }
         route = await self.route({"content": None, "tool_calls": [call]})
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_extra_arguments_do_not_fail_a_tool_that_takes_none(self) -> None:
+        for name in ("look", "ignore"):
+            function = {"name": name, "arguments": '{"request": "Click Ocean", "n": 1}'}
+            xml = f"<function={name}><parameter=request>Click Ocean</parameter></function>"
+            for message, finish in (
+                ({"tool_calls": [{"function": function}]}, "tool_calls"),
+                ({"content": xml}, "stop"),
+            ):
+                with self.subTest(name=name, finish=finish):
+                    self.assertEqual(
+                        await self.route(message, finish), {"action": name}
+                    )
+        function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
+        with self.assertRaises(ValueError):
+            await self.route({"tool_calls": [{"function": function}]})
 
     async def test_dictation_uses_original_transcript(self) -> None:
         """Structured dictation still removes only the requested prefix."""
@@ -1784,6 +1800,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            accept_rebuilt_field=False,
             listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
