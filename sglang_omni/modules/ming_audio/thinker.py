@@ -17,10 +17,15 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.modules.ming_audio.moe_scale import enable_ascend_moe_routing_scale
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
 class Ming3AudioThinker(BailingMoeV3ForCausalLM):
+    def __init__(self, config, quant_config=None, prefix: str = "") -> None:
+        super().__init__(config=config, quant_config=quant_config, prefix=prefix)
+        enable_ascend_moe_routing_scale(self)
+
     def forward(
         self,
         input_ids: torch.Tensor,

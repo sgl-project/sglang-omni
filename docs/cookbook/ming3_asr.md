@@ -13,6 +13,52 @@ Startup uses one GPU. Preprocessing runs on the CPU. The audio encoder and the l
 sgl-omni serve --model-path inclusionAI/Ming-3.0-asr-tiny
 ```
 
+### Ascend NPU
+
+Start the server with the NPU pipeline configuration, selecting the checkpoint with `--model-path`:
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-asr-tiny \
+  --config examples/configs/ming3_asr_npu.yaml \
+  --port 8000
+```
+
+- Preprocessing stays on the CPU; the Whisper encoder and the language model share one NPU device.
+- The language model uses SGLang's `ascend` attention backend and PyTorch sampling. Decode graphs stay enabled; prefill graph capture is disabled because a multi-request prefill replay reuses one request's batch metadata on Ascend. `torch.compile` stays off.
+- The DSpark draft is CUDA-only, so the NPU stage runs without speculative decoding.
+- `routed_scaling_factor` is folded into the top-k weights by the Ascend top-k op. The Ascend fused MoE runner does not apply the factor and the model layer applies it only on A2A paths, so without this the non-A2A NPU path drops it and ASR WER goes from 1.39% to 2.54%. `enable_ascend_moe_routing_scale` sets `apply_routed_scaling_factor_on_output` on the top-k config, which makes `npu_moe_gating_top_k` scale the routed weights.
+- The audio encoder uses `torch_npu.npu_gelu` in fp32, which implements the erf definition. Ascend maps `GELU(approximate="none")` to the tanh variant, which drifts from the CUDA reference.
+- The KDA gate fix is in [sgl-project/sglang#54559](https://github.com/sgl-project/sglang/pull/54559), which must be in the installed SGLang build; `sglang==0.5.23` and `1.0.0` on PyPI predate it, and without it long utterances lose segments.
+- Validated on Ascend 910.
+
+The NPU installer accepts the `0.5.23` release line only, and no release contains
+this fix yet. Until one does, backport it into the installed package. Both call
+sites in `ascend_kda_backend.py` pass a non-contiguous view to
+`fused_kda_gate_npu`; the change is two `.contiguous()` calls, so no rebuild or
+reinstall is needed:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+
+import sglang
+
+path = Path(sglang.__file__).parent / "srt/hardware_backend/npu/attention/ascend_kda_backend.py"
+source = path.read_text()
+for old, new in (
+    ("g.flatten(-2),", "g.flatten(-2).contiguous(),"),
+    ("dense_a.flatten(-2),", "dense_a.flatten(-2).contiguous(),"),
+):
+    if source.count(old):
+        source = source.replace(old, new)
+path.write_text(source)
+PY
+```
+
+Restart the server afterwards, and re-run this after reinstalling SGLang or
+recreating the container.
+
 Send one audio file to `POST /v1/audio/transcriptions`. The examples below use `tests/data/query_to_cars.wav` and return `how many cars are there in the picture`.
 
 ## DSpark decoding
