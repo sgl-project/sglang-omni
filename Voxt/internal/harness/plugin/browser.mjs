@@ -328,9 +328,10 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
     const extension = labels?.extension === 'true';
-    if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser();
+    if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser(() => {
+        turn.stopped = true;
+    });
     let lifetime = new AbortController();
-    let loginBlocked = false;
     let browser, closing, lastRead;
     const dispose = () => {
         lastRead = undefined;
@@ -339,7 +340,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
         return closing;
     };
     const close = () => {
-        loginBlocked = false;
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
         return dispose();
@@ -369,7 +369,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     throw Error('Browser requires one foreground task action at a time');
                 if (turn.app || turn.stopped) throw Error('Browser action unavailable. Wait for a new user request.');
                 if (extension && !['open', 'read'].includes(args.action)) throw Error('Chrome extension is read-only.');
-                if (loginBlocked) throw Error('Mailbox sign-in stopped. Wait for a new user request.');
                 const url = new URL(args.url);
                 if (
                     !['https:', 'http:'].includes(url.protocol) ||
@@ -422,6 +421,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         let decision;
                         try {
                             decision = await Promise.race([request(), interrupted]);
+                        } catch (error) {
+                            if (!signal.aborted) turn.stopped = true;
+                            throw error;
                         } finally {
                             signal.removeEventListener('abort', cancel);
                         }
@@ -453,17 +455,18 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (browser) browser.check(args);
                         else (await import('./browser-extension.mjs')).checkAction(args);
                         check();
-                        turn.stopped = true;
                     }
                     await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
                         proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
                     check();
+                    // Do not repeat a failed launch or reopen the extension popup.
+                    if (extension || !browser) turn.stopped = true;
                     if (!browser) await start(false);
                     try {
                         const result = await browser.run(args, signal, review, proof);
                         check();
                         if (!result?.login) {
-                            if (extension) turn.stopped = false;
+                            turn.stopped = false;
                             if (args.action !== 'read') return result;
                             lastRead = { url: url.href, result };
                             if (previous?.url === url.href && previous.result === result)
@@ -473,7 +476,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (!mailbox || new URL(result.login).origin !== url.origin) throw Error('Unexpected mailbox login.');
                         // Do not let the model repeat a failed sign-in or keep
                         // asking to resume. Only the host can start another turn.
-                        loginBlocked = true;
+                        turn.stopped = true;
                         await dispose();
                         await approve('voxt-mail-login');
                         await start(true);
@@ -490,7 +493,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                                 clearTimeout(timer);
                             }
                             if (!mailbox) throw Error('Mailbox not found. Stop and ask the user to sign in.');
-                            loginBlocked = false;
+                            turn.stopped = false;
                             const current = new URL(mailbox);
                             if (
                                 current.search ||

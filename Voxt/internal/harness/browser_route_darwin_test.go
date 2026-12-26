@@ -30,6 +30,9 @@ func TestBrowserBridgePreflight(t *testing.T) {
 		{0600, "Open https://example.org/ and do not fill the form", ""},
 		{0600, "用我的 Chrome 查 Gmail，不要发送邮件", ""},
 		{0600, "Check the Gmail API", ""},
+		{0600, "Use Chrome to open https://example.org/?q=x", "readonly"},
+		{0600, "请用我的 Chrome 打开 http://example.org/", "readonly"},
+		{0600, "请用 Safari 打开 http://example.org/", ""},
 		{0600, "Read the signed-in page", ""},
 	} {
 		if err := os.Chmod(path, tc.mode); err != nil {

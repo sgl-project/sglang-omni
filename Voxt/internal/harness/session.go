@@ -99,7 +99,7 @@ func (s *Session) Say(words, background string) error {
 
 // SayWithBackup reads the backup choice for this request, so changing
 // the setting never closes the conversation or stops its services.
-func (s *Session) SayWithBackup(words, background, backupDir string) error {
+func (s *Session) SayWithBackup(words, background, backupDir string, resume ...ResumeTools) error {
 	text := words
 	if background != "" {
 		text = background + "\n\n" + words
@@ -127,7 +127,11 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 			s.started.baseline.Store(nil)
 		}
 		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
-		s.doLocked(func() { s.begin(text, backupDir) })
+		mode := taskToolset(words, s.cfg.Computer)
+		if len(resume) > 0 && s.cfg.Computer && resume[0].mode != "" {
+			mode = resume[0].mode
+		}
+		s.doLocked(func() { s.begin(text, backupDir, mode) })
 	}
 	s.touch()
 	return nil
@@ -339,7 +343,7 @@ func (s *Session) touch() {
 }
 
 // begin starts a turn with the user's words, from rest.
-func (s *Session) begin(text, backupDir string) {
+func (s *Session) begin(text, backupDir, mode string) {
 	s.turnUsage = turnUsage{}
 	s.answer = ""
 	s.backupErr = nil
@@ -373,7 +377,7 @@ func (s *Session) begin(text, backupDir string) {
 	s.p.baseline.Store(&before)
 	cfg := s.cfg
 	cfg.BackupDir = backupDir
-	prompt, err := s.taskPrompt(text, cfg)
+	prompt, err := s.taskPrompt(text, cfg, mode)
 	if err != nil {
 		s.fail(err)
 		return

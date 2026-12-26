@@ -246,25 +246,28 @@ export function promptHistory() {
     current = { sessionId, digest: description?.digest, suffixBytes: description?.suffixBytes };
   }
   function project(request) {
-    if (!current?.digest || request.sessionId !== current.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
+    if (!current?.digest || request.sessionId !== current.sessionId) return compactReads(request);
+    if (request.purpose || !Array.isArray(request.messages)) return request;
     const { messages } = request;
-    let projected, foundCurrent = false;
+    // Steering adds user messages within a running turn. Only the attested
+    // host prompt starts a new turn and ages out previous tool results.
+    let projected, start;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
           m.content[0]?.type !== 'text' || typeof m.content[0].text !== 'string') continue;
-      const host = foundCurrent ? known.get(m.id) : current;
-      if (!host) continue;
+      // Identical consecutive prompts have the same digest but distinct IDs.
+      if (start === undefined && !current.id && known.has(m.id)) break;
+      const host = start === undefined ? current : known.get(m.id);
+      if (!host || host.id && host.id !== m.id) continue;
       const { text } = m.content[0];
-      if (createHash('sha256').update(text).digest('hex') !== host.digest) {
-        if (!foundCurrent) return request;
-        continue;
-      }
+      if (createHash('sha256').update(text).digest('hex') !== host.digest) continue;
       const bytes = Buffer.from(text);
       const end = bytes.length - host.suffixBytes;
       if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return request;
-      if (!foundCurrent) {
-        foundCurrent = true;
+      if (start === undefined) {
+        start = i;
+        current.id = m.id;
         known.set(m.id, current);
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
@@ -273,17 +276,18 @@ export function promptHistory() {
       projected ??= messages.slice();
       projected[i] = Object.freeze({ ...m, content: Object.freeze([block]) });
     }
-    return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+    const input = projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
+    return compactReads(input, start);
   }
   return { begin, project };
 }
 
 // Project only the final model input. The SDK freezes the request used for
 // replay. Never edit its messages, tools, call IDs or persisted transcript.
-export function compactReads(request) {
+export function compactReads(request, start) {
   if (!request.sessionId || request.purpose || !Array.isArray(request.messages)) return request;
   const { messages } = request;
-  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+  const current = start ?? messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
@@ -407,14 +411,21 @@ export function guardUsage(ctx) {
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
+  const turn = {};
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
     const project = llm.forAdapter.bind(llm);
-    llm.forAdapter = (...args) => compactReads(history.project(project(...args)));
+    llm.forAdapter = (...args) => {
+      const request = history.project(project(...args));
+      // The tools still enforce refusal at dispatch, even for queued calls.
+      // Stop advertising them to the model until the next user turn.
+      if (!turn.stopped || !Array.isArray(request.tools)) return request;
+      const tools = request.tools.filter(t => t.name !== 'voxt_browser' && t.name !== 'voxt_computer');
+      return Object.freeze({ ...request, tools: Object.freeze(tools) });
+    };
   });
   let endBrowser;
-  const turn = {};
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.
   let mode = 'normal', release;

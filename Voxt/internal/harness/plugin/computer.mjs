@@ -90,7 +90,7 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
         console.error('Optional task browser unavailable');
     }
     // The SDK owns one root conversation. Keep element IDs in its child only.
-    let client, lastRead;
+    let client, lastRead, active;
     const close = () => {
         client?.close();
         client = undefined;
@@ -118,24 +118,26 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
             async execute(args, exec) {
                 if (!exec.agent || exec.agent.session.header.parentSession || !exec.callId)
                     throw Error('Computer control requires the main task');
+                if (turn.busy) throw Error('Wait for the previous computer action');
+                active = new AbortController();
+                const signal = AbortSignal.any([exec.signal, active.signal]);
                 const approve = async (reason) => {
-                    exec.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     const decision = await ctx.waterfall(
                         scopeTarget(exec.agent, exec.agent),
                         'approval/request',
                         {
                             agent: exec.agent,
-                            signal: exec.signal,
+                            signal,
                             toolName: 'voxt_computer',
                             callId: exec.callId,
                             reason,
                         },
                         () => Promise.resolve('unavailable'),
                     );
-                    exec.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     return decision === 'allowed-once';
                 };
-                if (turn.busy) throw Error('Wait for the previous computer action');
                 turn.busy = true;
                 try {
                     const previous = lastRead;
@@ -145,7 +147,8 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                     if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
                     client ??= start(command);
                     try {
-                        const result = await client.run(code, args.description, approve, exec.signal);
+                        const result = await client.run(code, args.description, approve, signal);
+                        signal.throwIfAborted();
                         turn.stopped = false;
                         if (args.action === 'read') lastRead = { app: args.app, tree: result };
                         return result;
@@ -154,12 +157,14 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                         throw error;
                     }
                 } finally {
+                    active = undefined;
                     turn.busy = false;
                 }
             },
         }),
     );
     return () => {
+        active?.abort(Error('Task ended'));
         lastRead = undefined;
         return endBrowser?.();
     };
@@ -201,6 +206,10 @@ export function start([host, ...args], timeout = 90000) {
                 // No remembered grants, system input or arbitrary forms.
                 const choices = m.params?.requestedSchema?.properties?.decision?.enum;
                 const ask = pending;
+                // One app per operation. Consume the prompt before awaiting the
+                // decision so a repeated helper request cannot prompt again.
+                const approve = ask?.approve;
+                if (ask) ask.approve = undefined;
                 const ok =
                     m.method === 'elicitation/create' &&
                     Array.isArray(choices) &&
@@ -209,7 +218,7 @@ export function start([host, ...args], timeout = 90000) {
                     m.params.message.startsWith(
                         'Allow computer use to launch if needed, read, capture, and control ',
                     ) &&
-                    (await ask?.approve?.('voxt-session:' + m.params.message));
+                    (await approve?.('voxt-session:' + m.params.message)) && !ask.declined;
                 // A helper can acknowledge a decline with a successful RPC.
                 // Never treat that acknowledgement as an app read or permission.
                 if (ask && !ok) ask.declined = true;

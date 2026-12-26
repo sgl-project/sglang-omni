@@ -122,3 +122,40 @@ test('ending a task invalidates an outstanding approval or launch', async () => 
         assert.equal(closed, launched);
     }
 });
+
+test('approval errors, unavailable Chrome and failed mailbox handoff stop both tools until a new turn', async () => {
+    for (const stage of ['approval', 'launch', 'resume']) {
+        const turn = {};
+        let tool, asks = 0;
+        const url = 'https://mail.google.com/';
+        const end = registerBrowser({
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            async waterfall() {
+                asks++;
+                if (stage === 'approval') throw Error('Approval unavailable');
+                return 'allowed-once';
+            },
+        }, x => x, x => x, async () => {
+            if (stage === 'launch') throw Error('No Chrome');
+            return {
+                run: async args => args.action === 'open' ? 'Opened' : { login: url },
+                resume: async () => false,
+                close() {},
+            };
+        }, undefined, turn);
+        const invoke = action => tool.execute({ action, url }, {
+            agent: { session: { header: {} } }, callId: action, signal: new AbortController().signal,
+        });
+        if (stage === 'approval') await assert.rejects(invoke('open'), /Approval unavailable/);
+        else if (stage === 'launch') await assert.rejects(invoke('open'), /No Chrome/);
+        else {
+            await invoke('open');
+            await assert.rejects(invoke('read'), /Mailbox not found/);
+        }
+        await end();
+        await assert.rejects(invoke('open'), /new user request/);
+        assert.throws(() => program({ action: 'read', app: 'org.example.Mail' }, undefined, turn), /new user request/);
+        assert.equal(asks, stage === 'resume' ? 4 : 1);
+    }
+});

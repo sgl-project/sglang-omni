@@ -164,6 +164,14 @@ func (s *Session) take(e event) {
 	if !own && e.SessionID != "" && !slices.Contains(now.Agents, e.SessionID) {
 		s.update(func(now *Snapshot) { now.Agents = append(now.Agents, e.SessionID) })
 	}
+	// DSH can start another turn for a background job or accept more
+	// user input before settling. Earlier progress cannot answer it.
+	if own {
+		switch e.Event.Type {
+		case "turn/start", "user/message", "tool/call":
+			s.answer = ""
+		}
+	}
 	switch e.Event.Type {
 	case "turn/start":
 		if !own {
@@ -191,9 +199,6 @@ func (s *Session) take(e event) {
 			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
 		}
 	case "tool/call":
-		if own {
-			s.answer = ""
-		}
 		if s.reserveExceeded(now) {
 			s.update(func(now *Snapshot) { s.limitLocked(now) })
 			return

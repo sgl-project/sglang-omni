@@ -10,10 +10,18 @@ import (
 
 // Only a direct instruction in the user's own words selects an app.
 // A mention in a page, URL, selected text or earlier turn is not consent.
+// A word boundary also matches Chrome.md and Safari.py. Keep adjacent
+// Chinese text and sentence punctuation, but leave file paths to the SDK.
+const (
+	browserEnd    = `(?:$|[\s\p{Han},?!:;，。！？：；]|\.(?:\s|$))`
+	browserAction = `(?:please\s+)?(?:check|open|read|summarize|count|visit|browse)\s+[^\n]+\s+(?:in|using|with)\s+`
+	personalName  = `(?:my|personal|signed[- ]in|current)\s+chrome`
+)
+
 var (
-	namedBrowser   = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我|麻烦)?\s*(?:用|使用|在|通过)|(?:please\s+)?(?:use|using|in|with|open in)\s+)\s*(safari|firefox|chrome)\b`)
-	browserSuffix  = regexp.MustCompile(`(?i)^(?:please\s+)?(?:check|open|read|summarize|count|visit|browse)\s+[^\n]+\s+(?:in|using|with)\s+(safari|firefox|chrome)[.!?]?$`)
-	personalChrome = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我)?\s*(?:用|使用|在|通过|打开|查看)\s*(?:我的|个人|已登录的|当前的?)\s*chrome\b|(?:please\s+)?(?:use|using|in|with|open|check|read)\s+(?:my|personal|signed[- ]in|current) chrome\b)`)
+	namedBrowser   = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我|麻烦)?\s*(?:用|使用|在|通过)|(?:please\s+)?(?:use|using|in|with|open in)\s+)\s*(safari|firefox|chrome)` + browserEnd)
+	browserSuffix  = regexp.MustCompile(`(?i)^` + browserAction + `(safari|firefox|chrome)[.!?]?$`)
+	personalChrome = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我)?\s*(?:用|使用|在|通过|打开|查看)\s*(?:我的|个人|已登录的|当前的?)\s*chrome|(?:please\s+)?(?:use|using|in|with|open|check|read)\s+` + personalName + `)` + browserEnd + `|^` + browserAction + personalName + `[.!?]?$`)
 	// Keep the small tool set for standalone inbox shortcuts. Any extra
 	// subject (e.g. "Gmail API") stays with the SDK.
 	mailboxRequest = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我)?\s*(?:查|查看|查一下|看看|打开|读取)\s*|(?:please\s+)?(?:check|read|open|summarize|count)\s+(?:my\s+)?)(?:gmail|outlook)(?:\s+inbox|\s*收件箱)?[.?!。？！]?$`)
@@ -55,8 +63,7 @@ func BrowserProblem(words string, enabled, extension bool) string {
 	}
 	// Validate the direct destination, never classify verbs such as
 	// "send" in "do not send". The extension enforces its action schema.
-	if webTask.MatchString(words) {
-		link := browserURL.FindString(words)
+	if link := browserURL.FindString(words); link != "" || webTask.MatchString(words) {
 		u, err := url.Parse(link)
 		if err != nil || len(link) > 2048 || strings.Contains(link, `\`) ||
 			u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" ||

@@ -169,6 +169,19 @@ func TestUnchangedBrowserSnapshot(t *testing.T) {
 	}
 }
 
+func TestRefusedBrowserRetries(t *testing.T) {
+	s := New(Config{})
+	for i, step := range []Step{
+		{Tool: "voxt_browser", Denied: true, Failed: true, Input: `{"action":"open","url":"https://example.invalid/1"}`},
+		{Tool: "voxt_computer", Failed: true, Input: `{"action":"read","app":"org.example.MockNotes"}`},
+		{Tool: "voxt_browser", Failed: true, Input: `{"action":"open","url":"https://example.invalid/2"}`},
+	} {
+		if s.repeatedRead(step, "not available") != (i == 2) {
+			t.Fatal(i)
+		}
+	}
+}
+
 func TestInspectRetries(t *testing.T) {
 	s := New(Config{})
 	step := Step{sessionID: "main", Tool: "cordis_inspect", Failed: true}
@@ -209,17 +222,19 @@ func TestBrowserReadVariants(t *testing.T) {
 	}
 }
 
-func TestTaskProgressBeforeToolIsNotFinal(t *testing.T) {
-	s := New(Config{ID: "main"})
-	s.snap.State = Working
-	s.heard("I will check", "main", 10)
-	var e event
-	e.SessionID = "main"
-	e.Event.Type = "tool/call"
-	e.Event.Data.Name = "read"
-	s.take(e)
-	s.rest(Waiting, "", nil)
-	if got := s.Snapshot(); got.Result != "" || len(got.Said) != 1 {
-		t.Fatalf("progress became final: %+v", got)
+func TestTaskProgressIsNotFinal(t *testing.T) {
+	for _, next := range []string{"tool/call", "turn/start", "user/message"} {
+		s := New(Config{ID: "main"})
+		s.snap.State = Working
+		s.heard("I will check", "main", 10)
+		var e event
+		e.SessionID = "main"
+		e.Event.Type = next
+		e.Event.Data.Name = "read"
+		s.take(e)
+		s.rest(Waiting, "", nil)
+		if got := s.Snapshot(); got.Result != "" || len(got.Said) != 1 {
+			t.Errorf("progress became final after %s: %+v", next, got)
+		}
 	}
 }

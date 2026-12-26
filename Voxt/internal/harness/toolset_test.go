@@ -14,6 +14,9 @@ func TestTaskToolset(t *testing.T) {
 		{"Please use Safari to check Gmail", true, "safari"},
 		{"用 Chrome 打开我的订单", true, "browser"},
 		{"Open my orders in Chrome", true, "browser"},
+		{"Check Gmail in my Chrome", true, "browser"},
+		{"Open Outlook using signed-in Chrome.", true, "browser"},
+		{"Translate 'Check Gmail in my Chrome' into Chinese", true, "normal"},
 		{"Check Gmail in Safari", true, "safari"},
 		{"Read Outlook using Firefox.", true, "firefox"},
 		{"Open https://example.org/Safari", true, "browser"},
@@ -37,10 +40,23 @@ func TestTaskToolset(t *testing.T) {
 		{"Read data.csv and write a summary to report.md", true, "normal"},
 		{"Read https://example.org/a.txt", true, "normal"},
 		{"Explain the Gmail API", true, "normal"},
+		{"在 Chrome.md 中查找所有 TODO", true, "normal"},
+		{"Use Safari.py to generate a report", true, "normal"},
+		{"Read my Chrome.txt notes", true, "normal"},
+		{"请用Firefox查看我的邮箱", true, "firefox"},
+		{"Use Safari. Check the inbox", true, "safari"},
 		{"Inspect project dependencies", true, "normal"},
 	} {
 		if got := taskToolset(tt.words, tt.computer); got != tt.want {
 			t.Errorf("%q: got %q want %q", tt.words, got, tt.want)
+		}
+	}
+}
+
+func TestPersonalBrowserPreflight(t *testing.T) {
+	for _, words := range []string{"Check Gmail in my Chrome", "Open Outlook using signed-in Chrome.", "请用我的 Chrome 打开 Gmail"} {
+		if got := BrowserProblem(words, true, false); got != "isolated" {
+			t.Errorf("%q: got %q want isolated", words, got)
 		}
 	}
 }

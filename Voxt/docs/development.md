@@ -84,7 +84,7 @@ VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarn
 ```
 
 The route test checks file tools and browser selection on three consecutive turns, verifies that previous routing instructions disappear and denies
-Mac app access before it can reach a browser. To exercise a signed-in
+Mac app access before it can reach a browser. After refusal, the model no longer sees either control tool. A fourth turn reads a file and writes a report with the regular SDK tools. A final resume checks that the original Firefox restriction returns without replaying the old URL. To exercise a signed-in
 fixture account on a Mac with Chrome installed, run the following before
 releasing browser changes. The test uses a loopback server, temporary
 profiles and a mock keychain.

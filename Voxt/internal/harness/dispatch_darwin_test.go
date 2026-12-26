@@ -365,6 +365,10 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	source, report := filepath.Join(work, "a.md"), filepath.Join(work, "b.md")
+	if err := os.WriteFile(source, []byte("fixture conclusion 934"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := int(calls.Add(1))
@@ -387,7 +391,39 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 		for _, tool := range req.Tools {
 			got[tool.Function.Name] = true
 		}
-		if len(got) != 7 || !got["grep"] || !got["glob"] || !got[want] || !got["read"] || !got["write"] || !got["edit"] || !got["ask_user_question"] {
+		if n == 11 {
+			if len(got) != 7 || !got["voxt_computer"] || !bytes.Contains(req.Messages, []byte("org.mozilla.firefox for browsing")) || bytes.Contains(req.Messages, []byte("unreplayed.example")) {
+				t.Error("resume lost the Firefox restriction or replayed the request")
+			}
+			streamDispatchFixture(w, n, "", nil, 110)
+			return
+		}
+		// A file task after three restricted turns must regain the SDK tools.
+		if n >= 8 {
+			if !got["bash"] || !got["read"] || !got["write"] || bytes.Contains(req.Messages, []byte("Use only voxt_browser")) {
+				t.Error("previous browser restriction carried into file task")
+			}
+			switch n {
+			case 8:
+				streamDispatchFixture(w, n, "read", map[string]string{"file_path": source}, 110)
+			case 9:
+				if !bytes.Contains(req.Messages, []byte("fixture conclusion 934")) {
+					t.Error("missing source text")
+				}
+				streamDispatchFixture(w, n, "write", map[string]string{"file_path": report, "content": "fixture conclusion 934"}, 110)
+			default:
+				streamDispatchFixture(w, n, "", nil, 110)
+			}
+			return
+		}
+		// Keep issuing the disallowed call once to verify dispatch also
+		// rejects a stale selection after the tool disappears.
+		denied := n <= 6 && n%3 != 1
+		if got[want] == denied {
+			t.Errorf("request %d: tool %s visibility after refusal", n, want)
+		}
+		delete(got, want)
+		if len(got) != 6 || !got["grep"] || !got["glob"] || !got["read"] || !got["write"] || !got["edit"] || !got["ask_user_question"] {
 			t.Errorf("request %d: tools %+v", n, req.Tools)
 		}
 		if n <= 6 && n%3 != 0 {
@@ -404,13 +440,13 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 	s := New(Config{Dir: work, Home: sdk, Approve: true, Bare: true, Computer: true, Command: []string{bin}, Verify: VerifyDesktop, BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"}})
 	defer s.Close()
 	deadline := time.After(75 * time.Second)
-	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件，保存到 report.md", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail"} {
+	for i, words := range []string{"用 Safari 看看 Gmail 里有多少封未读邮件，保存到 report.md", "请用 Firefox 打开 Outlook 收件箱", "Check Gmail", "读取 a.md 并把结论写到 b.md"} {
 		say(t, s, words)
 		denied := false
 		for {
 			now := s.Snapshot()
 			if now.State == Asking && len(now.Asks) > 0 {
-				if denied || i == 2 || now.Asks[0].Step.Tool != "voxt_computer" {
+				if denied || i >= 2 || now.Asks[0].Step.Tool != "voxt_computer" {
 					t.Fatalf("unexpected approval on turn %d", i)
 				}
 				if err := s.Allow(now.Asks[0].ID, false); err != nil {
@@ -430,7 +466,16 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 			}
 		}
 	}
-	if calls.Load() != 7 {
+	if data, err := os.ReadFile(report); err != nil || string(data) != "fixture conclusion 934" {
+		t.Fatalf("unexpected report %q (%v)", data, err)
+	}
+	if err := s.SayWithBackup("Go on from where you stopped.", "", "", ResumeToolsFor("Use Firefox to open https://unreplayed.example/")); err != nil {
+		t.Fatal(err)
+	}
+	if now := until(t, s, "resumed", rested); now.State != Waiting || now.Result != "done" {
+		t.Fatalf("resume: %+v", now)
+	}
+	if calls.Load() != 11 {
 		t.Fatal(calls.Load())
 	}
 }

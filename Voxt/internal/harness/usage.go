@@ -16,6 +16,7 @@ const maxUnmeteredResponses = 25
 type turnUsage struct {
 	reads                 map[string][]observation
 	lastTokens, unmetered int
+	deniedActions         int
 }
 
 func (u *turnUsage) reserveExceeded(now Snapshot) bool {
@@ -82,6 +83,13 @@ type observation struct {
 // Ignore changing descriptions. Only a read or an explicit failure provides
 // evidence of no progress. A successful click by itself proves neither.
 func (s *Session) repeatedRead(step Step, text string) bool {
+	// A refusal closes both tools for this turn. Changing the URL or
+	// switching apps cannot make a later attempt succeed.
+	if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") &&
+		(step.Denied || s.deniedActions > 0 && step.Failed) {
+		s.deniedActions++
+		return s.deniedActions >= 3
+	}
 	// An inspector guessing parameters produces a different error each
 	// time. Count failed attempts together until a tool makes progress.
 	if step.Tool == "cordis_inspect" && step.Failed {

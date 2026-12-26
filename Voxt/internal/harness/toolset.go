@@ -27,16 +27,20 @@ func taskToolset(words string, computer bool) string {
 	return "normal"
 }
 
-func (s *Session) taskPrompt(text string, cfg Config) (string, error) {
+// ResumeTools carries only a tool restriction. A saved request cannot
+// authorize a URL shortcut or replay the action that was interrupted.
+type ResumeTools struct{ mode string }
+
+func ResumeToolsFor(words string) ResumeTools {
+	return ResumeTools{taskToolset(words, true)}
+}
+
+func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, error) {
 	suffix := "\n\n" + standing(cfg)
 	if _, desktop := desktopInvocation(cfg.Command); !desktop {
 		return text + suffix, nil
 	}
 	snap := s.Snapshot()
-	mode := "normal"
-	if len(snap.Words) > 0 {
-		mode = taskToolset(snap.Words[0], cfg.Computer)
-	}
 	switch mode {
 	case "safari", "firefox":
 		id := "com.apple.Safari"

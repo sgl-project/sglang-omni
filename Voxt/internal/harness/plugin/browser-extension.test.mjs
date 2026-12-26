@@ -19,7 +19,7 @@ async function host(t, reply) {
         socket.on('error', () => {});
         socket.on('data', data => {
             const request = JSON.parse(data);
-            const response = reply(request);
+            const response = reply(request, socket);
             if (response) socket.write(JSON.stringify(response) + '\n');
         });
     });
@@ -128,4 +128,25 @@ test('Chrome extension asks only for possible actions and stops retrying refusal
     await assert.rejects(invoke('read'), /new user request/);
     assert.equal(asks, 4);
     assert.equal(opens, 2);
+});
+
+test('a Chrome host disconnect between reads stops app fallback before another call', options, async t => {
+    let tool, peer;
+    const turn = {};
+    await host(t, ({ id, session }, socket) => {
+        peer = socket;
+        return { id, session, ok: true, result: 'Opened' };
+    });
+    const end = registerBrowser({
+        effect() {}, tools: { register(value) { tool = value; } },
+        async waterfall() { return 'allowed-once'; },
+    }, x => x, x => x, undefined, { extension: 'true' }, turn);
+    t.after(end);
+    await tool.execute({ action: 'open', url }, {
+        callId: 'open', agent: { session: { header: {} } }, signal: AbortSignal.timeout(3500),
+    });
+    const closed = once(peer, 'close');
+    peer.end();
+    await closed;
+    assert.throws(() => program({ action: 'read', app: 'org.example.Mail' }, undefined, turn), /new user request/);
 });

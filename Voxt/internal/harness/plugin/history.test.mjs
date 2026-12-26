@@ -159,3 +159,35 @@ test('app reads share the follow-up budget and only identical trees of the same 
   assert.match(next.messages[1].content[0].text, /Earlier read omitted/);
   assert.equal(next.messages.at(-1), messages.at(-1));
 });
+
+test('steering keeps active reads and does not restore old browser instructions', () => {
+  const history = promptHistory();
+  const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
+  const request = messages => history.project({ sessionId: 'main', messages });
+  function begin(id, words, suffix) {
+    const text = words + suffix;
+    const digest = createHash('sha256').update(text).digest('hex');
+    history.begin('main', { digest, suffixBytes: Buffer.byteLength(suffix) });
+    return user(id, text);
+  }
+  const first = begin('one', 'Read Safari', '\n\nUse only Safari');
+  request([first]);
+  const second = begin('two', 'Read report', '\n\nUse only Firefox');
+  const messages = [first, second, ...read('report', '文'.repeat(16385))];
+  request(messages);
+  const steer = user('three', 'Also give me a summary');
+  const active = request([...messages, steer]).messages;
+  assert.equal(active[0].content[0].text, 'Read Safari');
+  assert.deepEqual(active.slice(1), [...messages.slice(1), steer]);
+  // An identical request starts a new turn. Its predecessor may still
+  // be the last visible host message while the SDK appends the new one.
+  const next = begin('four', 'Read report', '\n\nUse only Firefox');
+  const pending = request([...messages, steer]).messages;
+  assert.equal(pending[0], first);
+  assert.match(pending[3].content[0].text.slice(0, 64), /Earlier read omitted/);
+  const done = request([...messages, steer, next]).messages;
+  assert.match(done[3].content[0].text.slice(0, 64), /Earlier read omitted/);
+  assert.equal(done[4], steer);
+  assert.equal(done[1].content[0].text, 'Read report');
+  assert.equal(done[5], next);
+});
