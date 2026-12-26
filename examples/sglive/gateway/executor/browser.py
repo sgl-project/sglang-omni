@@ -231,12 +231,21 @@ def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
             return f"{day}T{clock}" if day and clock else None
         elif kind == "month":
             found = re.fullmatch(r"(\d{4})\D+(\d{1,2})\D*", text)
-            if found and 1 <= int(found.group(2)) <= 12:
-                return f"{found.group(1)}-{int(found.group(2)):02}"
-            else:
+            if not found:
                 return None
+            else:
+                year, month = map(int, found.groups())
+            return datetime.date(year, month, 1).isoformat()[:7]
         else:
-            return text if re.fullmatch(r"\d{4}-W\d{2}", text) else None
+            # A week the year does not have, as 2025-W53, would empty the field.
+            found = re.fullmatch(r"(\d{4})-W(\d{2})", text)
+            if not found:
+                return None
+            else:
+                datetime.date.fromisocalendar(
+                    int(found.group(1)), int(found.group(2)), 1
+                )
+            return text
     except ValueError:
         return None
 

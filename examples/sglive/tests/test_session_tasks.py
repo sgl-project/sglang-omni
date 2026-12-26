@@ -920,7 +920,12 @@ def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
         ("month", "2026/3", "month day", "2026-03"),
         ("month", "2026-13", "month day", None),
         ("month", "March 2026", "month day", None),
+        ("month", "0000-02", "month day", None),
         ("week", "2026-W10", "month day", "2026-W10"),
+        ("week", "2026-W53", "month day", "2026-W53"),
+        ("week", "2025-W53", "month day", None),
+        ("week", "2026-W00", "month day", None),
+        ("week", "0000-W10", "month day", None),
         ("week", "week 10", "month day", None),
     ],
 )
@@ -946,6 +951,38 @@ def test_browser_says_how_to_write_a_date_it_cannot_read(
             assert action["status"] == "failed"
             assert action["message"] == "this is a date field; type it as 2026-03-05"
             assert await page.input_value("input") == ""
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "chosen", "text"),
+    [
+        ("week", "2026-W01", "2025-W53"),
+        ("week", "2026-W01", "2026-W00"),
+        ("month", "2026-01", "0000-02"),
+        ("date", "2026-01-01", "2026-02-30"),
+    ],
+)
+def test_browser_keeps_the_chosen_date_when_the_typed_one_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, kind: str, chosen: str, text: str
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return f"type {text}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(f"<input type={kind} value={chosen}>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("input")
+            await ask(gateway, f"Type {text}")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert await page.input_value("input") == chosen
 
     asyncio.run(run())
 
