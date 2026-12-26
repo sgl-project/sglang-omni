@@ -7,8 +7,8 @@ import asyncio
 import hashlib
 import random
 from collections.abc import AsyncIterator
-from multiprocessing.queues import Queue
 from pathlib import Path
+from queue import Queue
 from typing import Protocol
 
 import pytest
