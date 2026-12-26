@@ -84,6 +84,7 @@ add_library(common STATIC
   src/common/fastconformer.cpp
   src/common/form.cpp
   src/common/gpu_clock.cpp
+  src/common/gpu_turn_gate.cpp
   src/common/kaldi_fbank.cpp
   src/common/kv_cache.cpp
   src/common/layers.cpp
@@ -92,6 +93,7 @@ add_library(common STATIC
   src/common/previewed_realtime.cpp
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
+  src/common/realtime_duplex.cpp
   src/common/reference_audio.cpp
   src/common/sanm_encoder.cpp
   src/common/text.cpp
@@ -477,7 +479,8 @@ install(TARGETS music3_server music3_synthesize RUNTIME DESTINATION bin)
 # Note (Jiaxin Deng): Qwen3-TTS CustomVoice: qwen3_tts_server, with the CUDA
 # server's /v1/audio/speech API, and its parity tool; the talker and code
 # predictor reuse Qwen3's decoder.
-add_library(qwen3_tts STATIC src/qwen3_tts/qwen3_tts_codec.cpp src/qwen3_tts/qwen3_tts_model.cpp)
+add_library(qwen3_tts STATIC src/qwen3_tts/qwen3_tts_codec.cpp src/qwen3_tts/qwen3_tts_model.cpp
+  src/qwen3_tts/qwen3_tts_stream.cpp)
 target_link_libraries(qwen3_tts PUBLIC common)
 target_compile_options(qwen3_tts PRIVATE ${OMNI_WARNINGS} ${OMNI_NO_FP_CONTRACT})
 add_executable(qwen3_tts_server src/qwen3_tts/qwen3_tts_server.cpp)
@@ -684,6 +687,33 @@ install(FILES "${opencc_SOURCE_DIR}/deps/darts-clone-0.32h/COPYING.md"
   DESTINATION share/licenses/gpt_sovits RENAME darts-clone-BSD.md)
 install(FILES ../../LICENSE DESTINATION share/licenses/gpt_sovits RENAME Apache-2.0.txt)
 
+# AmphionLive-1.0: native 80 ms full-duplex spoken dialogue on /v1/realtime
+# (Nemotron-3.5-ASR-0.6B perception, Qwen3.5 9B hybrid / Qwen3 1.7B-4B Thinker,
+# co-resident Qwen3-TTS 0.6B or text-only Talker).
+add_library(amphionlive STATIC
+  src/amphionlive/amphionlive_config.cpp
+  src/amphionlive/amphionlive_perception.cpp
+  src/amphionlive/amphionlive_heads.cpp
+  src/amphionlive/amphionlive_kernels.cpp
+  src/amphionlive/amphionlive_thinker.cpp
+  src/amphionlive/amphionlive_session.cpp
+  src/amphionlive/amphionlive_realtime.cpp)
+target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts)
+target_compile_options(amphionlive PRIVATE ${OMNI_WARNINGS})
+add_executable(amphionlive_server src/amphionlive/amphionlive_server.cpp)
+target_link_libraries(amphionlive_server PRIVATE amphionlive asr_service)
+target_compile_options(amphionlive_server PRIVATE ${OMNI_WARNINGS})
+set_target_properties(amphionlive_server PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS amphionlive_server RUNTIME DESTINATION bin)
+
+add_executable(amphionlive_probe EXCLUDE_FROM_ALL tools/amphionlive_probe.cpp)
+target_link_libraries(amphionlive_probe PRIVATE amphionlive)
+target_compile_options(amphionlive_probe PRIVATE ${OMNI_WARNINGS})
+set_target_properties(amphionlive_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
 # The protocol tests' stand-in server (tests/stub_server.cpp); built only on
 # request and never installed.
 add_executable(stub_server EXCLUDE_FROM_ALL tests/stub_server.cpp)
@@ -768,4 +798,12 @@ add_executable(arkasr_probe EXCLUDE_FROM_ALL tests/arkasr_probe.cpp)
 target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(arkasr_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# AmphionLive XML tool-call parser and custom Metal kernel parity tests;
+# checkpoint-free, built only on request and run by mac-ci's native job.
+add_executable(amphionlive_test EXCLUDE_FROM_ALL tests/amphionlive_test.cpp)
+target_link_libraries(amphionlive_test PRIVATE amphionlive)
+target_compile_options(amphionlive_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(amphionlive_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
