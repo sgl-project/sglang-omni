@@ -390,7 +390,7 @@ def test_progress_phrase_inside_an_instruction_still_routes(
     ],
 )
 def test_progress_describes_only_the_attempt(
-    action: dict[str, str | int | float]
+    action: dict[str, str | int | float],
 ) -> None:
     progress = TaskProgress()
     progress.record_action(action, action_id=2, status="succeeded")

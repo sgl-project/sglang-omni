@@ -100,9 +100,13 @@ EFFECT_RULE = (
     "Perform those actions only when requested by the user. Do not seek permission again for requested ordinary actions. "
     "Ask a question for missing details. Never handle passwords, verification codes or system permissions for the user."
 )
-ASK_RULE = "\n" + EFFECT_RULE + """
+ASK_RULE = (
+    "\n"
+    + EFFECT_RULE
+    + """
 If an unrequested send, submission, approval, comment or move to trash is necessary to fulfill the request, prefix that action with ask and wait for the user's decision. Otherwise do not take it.
 Always use ask before spending or transferring money, placing orders, bookings, trades, subscriptions, paid upgrades, trials with possible charges, or permanent deletion (including deleting from trash). When the cost or permanence is unclear, use ask. Example: ask click X Y Pay now"""
+)
 # What helps in one application only: app_notes/some-name.txt joins the prompt while a window with "some name" in its title
 # is in front, so no other task carries it.
 APP_NOTES = {
@@ -166,7 +170,9 @@ SYSTEM_PROMPT = (
     (
         CLIENT_LINES
         if CLIENT
-        else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
+        else DESKTOP_LINES + (HOLD_RULE if MACOS else "")
+        if DESKTOP
+        else BROWSER_LINES
     )
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
@@ -203,7 +209,8 @@ TOOLS_PROMPT = (
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
     + COMMUNICATION_RULES
-    + " " + EFFECT_RULE
+    + " "
+    + EFFECT_RULE
 )
 DESKTOP_PROMPT = (
     f"You control a {COMPUTER} for a user who talks to you by voice. Act with the tools. "
@@ -218,7 +225,8 @@ DESKTOP_PROMPT = (
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
     "remark, thanks, agreement such as OK or good, or speech to someone else. "
     + COMMUNICATION_RULES
-    + " " + EFFECT_RULE
+    + " "
+    + EFFECT_RULE
 )
 XY = {
     "x": {"type": "integer", "description": "X coordinate as integer in [0, 1000]"},
