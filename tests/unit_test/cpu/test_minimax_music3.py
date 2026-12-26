@@ -16,6 +16,8 @@ from sglang_omni.models.minimax_music3.model_runner import (
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 
+CONTEXT_LENGTH = MiniMaxMusic3EngineBuilder.context_length
+
 
 @pytest.mark.parametrize(
     ("platform", "expected_deterministic", "expected_memory_fraction"),
@@ -35,6 +37,38 @@ def test_generation_defaults_follow_the_platform(
 
     assert defaults["enable_deterministic_inference"] is expected_deterministic
     assert defaults.get("mem_fraction_static") == expected_memory_fraction
+
+
+@pytest.mark.parametrize(
+    ("platform", "operator_max_total_tokens", "kv_cache_bytes", "expected_tokens"),
+    [
+        # Each request decodes as a conditioned and an unconditioned row.
+        (CPUOmniPlatform(), None, None, 2 * 3 * CONTEXT_LENGTH),
+        (CPUOmniPlatform(), 8192, None, 8192),
+        (CPUOmniPlatform(), None, 1 << 30, None),
+        (CUDAOmniPlatform(), None, None, None),
+    ],
+    ids=["cpu", "cpu-token-cap", "cpu-kv-bytes", "cuda"],
+)
+def test_cpu_kv_pool_holds_one_context_per_cfg_row(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    operator_max_total_tokens: int | None,
+    kv_cache_bytes: int | None,
+    expected_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(
+        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+    )
+    overrides: dict[str, object] = {
+        "max_running_requests": 3,
+        "max_total_tokens": operator_max_total_tokens,
+    }
+
+    MiniMaxMusic3EngineBuilder(enable_async_decode=True).adjust_overrides(overrides)
+
+    assert overrides["max_total_tokens"] == expected_tokens
 
 
 def test_window_is_emitted_from_cpu_hidden_states() -> None:
