@@ -1200,3 +1200,9 @@
 "In-keyboard" = "En teclado";
 "Streaming" = "En vivo";
 "Re-clean" = "Volver a limpiar";
+"Choose speech model" = "Elegir modelo de voz";
+"Choose language model" = "Elegir modelo de lenguaje";
+"No speech model is selected yet." = "Aún no se eligió un modelo de voz.";
+"No language model is selected yet." = "Aún no se eligió un modelo de lenguaje.";
+"No speech or language model is selected yet." = "Aún no se eligieron modelos de voz ni de lenguaje.";
+"Choose a model below if you want to switch." = "Elige un modelo abajo si quieres cambiar.";

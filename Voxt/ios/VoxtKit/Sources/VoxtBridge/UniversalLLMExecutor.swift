@@ -977,7 +977,7 @@ public struct UniversalLLMExecutor: Sendable {
 
     /// Extracts a clean, single-line human-readable error message from JSON API errors
     /// (up to 400 characters) instead of returning truncated pretty-printed JSON braces.
-    internal static func extractHTTPErrorDetail(from raw: String) -> String {
+    public static func extractHTTPErrorDetail(from raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if let data = trimmed.data(using: .utf8),

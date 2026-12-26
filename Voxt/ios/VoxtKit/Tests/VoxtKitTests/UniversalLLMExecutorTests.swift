@@ -399,4 +399,19 @@ struct UniversalLLMExecutorTests {
             #expect(!text.contains("\"error\""))
         }
     }
+
+    @Test func extractHTTPErrorDetailParsesOpenAI401Cleanly() {
+        let raw = """
+        {
+          "error": {
+            "message": "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).",
+            "type": "invalid_request_error",
+            "param": null,
+            "code": null
+          }
+        }
+        """
+        let clean = UniversalLLMExecutor.extractHTTPErrorDetail(from: raw)
+        #expect(clean == "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).")
+    }
 }

@@ -2027,7 +2027,7 @@ private struct HistoryPerformanceCard: View {
             }
 
             VStack(spacing: 10) {
-                stageRow(label: "DSP", ms: metrics.dspMs, emptyText: "—")
+                stageRow(label: "DSP", ms: metrics.dspMs, emptyText: L("Off"))
                 stageRow(label: "ASR", ms: metrics.asrMs, emptyText: "—")
                 stageRow(label: "LLM", ms: metrics.llmMs, emptyText: L("Off"))
             }

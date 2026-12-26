@@ -1200,3 +1200,9 @@
 "In-keyboard" = "キーボード内";
 "Streaming" = "ストリーミング";
 "Re-clean" = "再整理";
+"Choose speech model" = "音声認識モデルを選択";
+"Choose language model" = "言語モデルを選択";
+"No speech model is selected yet." = "音声認識モデルがまだ選択されていません。";
+"No language model is selected yet." = "言語モデルがまだ選択されていません。";
+"No speech or language model is selected yet." = "音声モデルと言語モデルがまだ選択されていません。";
+"Choose a model below if you want to switch." = "切り替える場合は下のボタンから選択してください。";

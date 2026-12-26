@@ -200,7 +200,7 @@ struct UIContractEvalTests {
         #expect(!cardSlice.contains("Color.amber"))
         #expect(!cardSlice.contains("Text(verbatim: path)"))
         #expect(cardSlice.contains("localizedPathLabel("))
-        #expect(!cardSlice.contains("stageRow(label: \"DSP\", ms: metrics.dspMs, emptyText: L(\"Off\"))"))
+        #expect(cardSlice.contains("stageRow(label: \"DSP\", ms: metrics.dspMs, emptyText: L(\"Off\"))"))
 
         let statusBarURL = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtDesign/Components/VoxtStatusBar.swift")
         let statusBar = try String(contentsOf: statusBarURL, encoding: .utf8)

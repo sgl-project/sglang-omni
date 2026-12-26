@@ -1200,3 +1200,9 @@
 "In-keyboard" = "鍵盤直錄";
 "Streaming" = "串流";
 "Re-clean" = "重新整理";
+"Choose speech model" = "前往選擇語音辨識模型";
+"Choose language model" = "前往選擇語言模型";
+"No speech model is selected yet." = "目前尚未選擇語音辨識模型。";
+"No language model is selected yet." = "目前尚未選擇語言模型。";
+"No speech or language model is selected yet." = "目前尚未選擇語音和語言模型。";
+"Choose a model below if you want to switch." = "如需切換，可前往選擇模型。";

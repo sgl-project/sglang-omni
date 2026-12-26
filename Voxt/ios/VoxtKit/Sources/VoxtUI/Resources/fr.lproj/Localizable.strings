@@ -1200,3 +1200,9 @@
 "In-keyboard" = "Dans le clavier";
 "Streaming" = "Continu";
 "Re-clean" = "Réorganiser";
+"Choose speech model" = "Choisir un modèle vocal";
+"Choose language model" = "Choisir un modèle de langue";
+"No speech model is selected yet." = "Aucun modèle vocal n’est sélectionné.";
+"No language model is selected yet." = "Aucun modèle de langue n’est sélectionné.";
+"No speech or language model is selected yet." = "Aucun modèle vocal ni de langue n’est sélectionné.";
+"Choose a model below if you want to switch." = "Choisissez un modèle ci-dessous pour changer.";

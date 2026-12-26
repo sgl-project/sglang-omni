@@ -1947,11 +1947,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? "HTTP \(status)"
             if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
                 throw PipelineError.emptyTranscript
             }
-            throw PipelineError.httpStatus(status, String(msg.prefix(200)))
+            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let choices = parsed?["choices"] as? [[String: Any]]
@@ -2109,11 +2109,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(256), encoding: .utf8) ?? ""
+            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
             if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
                 throw PipelineError.emptyTranscript
             }
-            throw PipelineError.httpStatus(status, String(msg.prefix(160)))
+            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawText: String
@@ -2188,8 +2188,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (upData, upResp) = try await performRequestWithRetry(uploadReq, firstAttemptTimeout: audio.count > 256_000 ? 15 : 8)
         let upStatus = (upResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(upStatus) else {
-            let msg = String(data: upData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(upStatus, msg)
+            let msg = String(data: upData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(upStatus, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         struct IDReply: Decodable { let id: String }
         let fileID = try JSONDecoder().decode(IDReply.self, from: upData).id
@@ -2260,8 +2260,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (createData, createResp) = try await performRequestWithRetry(createReq, firstAttemptTimeout: 8)
         let createStatus = (createResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(createStatus) else {
-            let msg = String(data: createData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(createStatus, msg)
+            let msg = String(data: createData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(createStatus, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         let txID = try JSONDecoder().decode(IDReply.self, from: createData).id
         defer {
@@ -2288,8 +2288,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let (stData, stResp) = try await performRequestWithRetry(pollReq, firstAttemptTimeout: 6)
             let stCode = (stResp as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(stCode) else {
-                let msg = String(data: stData.prefix(160), encoding: .utf8) ?? ""
-                throw PipelineError.httpStatus(stCode, msg)
+                let msg = String(data: stData.prefix(4096), encoding: .utf8) ?? ""
+                throw PipelineError.httpStatus(stCode, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
             }
             let st = try JSONDecoder().decode(StatusReply.self, from: stData)
             if st.status == "completed" {
@@ -2307,8 +2307,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let (trData, trResp) = try await performRequestWithRetry(trReq, firstAttemptTimeout: 8)
         let trCode = (trResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(trCode) else {
-            let msg = String(data: trData.prefix(160), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(trCode, msg)
+            let msg = String(data: trData.prefix(4096), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(trCode, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
         }
         struct TranscriptToken: Decodable { let text: String? }
         struct TranscriptReply: Decodable {

@@ -1108,6 +1108,21 @@ extension AppModel {
                 activate: isActive
             )
         }
+        if !updated.supportsLanguage, let speechSlot = speechSlotID(for: updated) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let isActive = settings.speech.preset == speechSlot
+            settings.upsertSavedSpeechService(
+                SavedProviderProfile(
+                    id: speechSlot,
+                    preset: canonical,
+                    label: updated.label,
+                    endpoint: updated.effectiveSpeechEndpoint,
+                    model: clean,
+                    appID: updated.appID
+                ),
+                activate: isActive
+            )
+        }
         _ = saveProviderAccount(updated)
         pruneStaleModelRefs()
         saveNow()
