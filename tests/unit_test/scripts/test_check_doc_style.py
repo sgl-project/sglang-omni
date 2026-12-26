@@ -382,6 +382,67 @@ def copy_script_fixture(tmp_path: Path, document_text: str) -> tuple[Path, Path]
     return repository_root, document_path
 
 
+def test_renamed_example_config_in_unchanged_docs(tmp_path: Path) -> None:
+    repository_root, document = copy_script_fixture(
+        tmp_path,
+        "# Guide\n\n~~~bash\nCUDA_VISIBLE_DEVICES=0 sgl-omni serve \\\n"
+        '  --config "examples/test_only/fixture_config.yaml" \\\n'
+        "  --port 8000\n~~~\n",
+    )
+    config = repository_root / "examples/test_only/fixture_config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("model_path: example\n", encoding="utf-8")
+    assert check_docs(repository_root / "docs") == []
+    config.rename(config.with_name("renamed.yaml"))
+
+    violations = check_docs(repository_root / "docs")
+    assert [(v.path, v.line_number, v.rule) for v in violations] == [
+        (document, 5, "missing-example-config")
+    ]
+
+    result = subprocess.run(
+        [sys.executable, str(repository_root / "scripts/check_doc_style.py")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "docs/guide.md:5: missing-example-config:" in result.stderr
+    assert "examples/test_only/fixture_config.yaml" in result.stderr
+
+
+def test_check_source_only_checks_literal_shell_config_paths(tmp_path: Path) -> None:
+    source = (
+        "```sh\n"
+        "sgl-omni serve --config='./examples/configs/old file.yml'; wait\n"
+        "sgl-omni serve --config cosmos3.yaml  # --config examples/comment.yaml\n"
+        'sgl-omni serve --config "examples/$MODEL.yaml"\n'
+        "sgl-omni serve --config examples/<model>.yaml\n"
+        "sgl-omni serve --config examples/.../model.yaml\n"
+        "sgl-omni serve --config examples/../local.yaml\n"
+        "sgl-omni serve --config /tmp/local.yaml --serve-config examples/other.yaml\n"
+        "./sgl-omni-router --config examples/omni.toml\n"
+        "sgl-omni serve --config \\\n  examples/separate.yaml\n"
+        "sgl-omni serve --config examples/partial.yaml\\\n$SUFFIX\n"
+        "```\n```text\nsgl-omni serve --config examples/ignored.yaml\n```\n"
+    )
+    violations = check_source(Path("guide.md"), source, repository_root=tmp_path)
+
+    assert [(v.line_number, v.rule) for v in violations] == [
+        (2, "missing-example-config")
+    ]
+    assert "./examples/configs/old file.yml" in violations[0].detail
+
+
+def test_check_source_keeps_config_before_multiline_quote(tmp_path: Path) -> None:
+    source = "~~~bash\nserve --config examples/a.yaml --option '[1,\n2]'\n~~~\n"
+    violations = check_source(Path("guide.md"), source, repository_root=tmp_path)
+
+    assert len(violations) == 1
+    assert "examples/a.yaml" in violations[0].detail
+
+
 @pytest.mark.parametrize(
     "document_text, expected_exit_code",
     [("# Clean\n", 0), ("# Bad\n\n😀\n", 1), ("# Bad\n\n```\n😀\n", 1)],
