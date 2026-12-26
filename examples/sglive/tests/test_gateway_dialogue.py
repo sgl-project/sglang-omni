@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from gateway import server
 from gateway.session import listen_ahead, routing
@@ -1331,5 +1332,86 @@ def test_old_partial_replacement_cannot_cancel_the_next_question(
             router.assert_not_awaited()
             await gateway.answer_question(gateway.question_id, "answer B")
             assert await second == "answer B"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failing", ["asr", "router"])
+def test_a_task_waits_after_words_that_no_model_could_read(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """The task went on by itself after a failed request, also when the lost words were a stop."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            task = gateway.task = asyncio.create_task(asyncio.sleep(60))
+            may_act = gateway.executor.may_act
+            error = httpx.ReadTimeout("no answer")
+            if failing == "asr":
+                gateway.transcribe = AsyncMock(side_effect=error)
+            else:
+                gateway.transcribe = AsyncMock(return_value="先到这儿吧")
+                router.side_effect = error
+            await (await speak(gateway))
+            (event,) = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0]["type"] == "error"
+            ]
+            assert event["terminal"] is False and "say stop" in event["message"]
+            assert not may_act.is_set() and not task.done()
+
+            gateway.transcribe = AsyncMock(return_value="")
+            await (await speak(gateway))
+            assert not may_act.is_set(), "a cough does not resume the task"
+
+            router.side_effect, router.return_value = None, {"action": "ignore"}
+            gateway.transcribe = AsyncMock(return_value="没事，继续")
+            await (await speak(gateway))
+            assert may_act.is_set() and not task.done()
+            task.cancel()
+
+    asyncio.run(run())
+
+
+def test_a_confirmation_resumes_a_task_that_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, _):
+            asking = gateway.task = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            gateway.transcribe = AsyncMock(side_effect=httpx.ReadTimeout("no answer"))
+            await (await speak(gateway))
+            assert not gateway.executor.may_act.is_set()
+            gateway.pending_confirm.set_result(True)
+            assert await asking
+            assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_working", [True, False])
+def test_a_stop_is_heard_after_the_window_changed(
+    monkeypatch: pytest.MonkeyPatch, is_working: bool
+) -> None:
+    """A sound right after "停" dropped the word when the task had brought another window to the front."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "DESKTOP", True)
+            windows = iter(["editor", "browser", "browser"])
+            gateway.tabs = Mock()
+            gateway.tabs.page.foreground = lambda: next(windows, "browser")
+            gateway.task = asyncio.create_task(asyncio.sleep(60 if is_working else 0))
+            await asyncio.sleep(0.01)
+            gateway.hold()
+            gateway.pending = asyncio.create_task(asyncio.sleep(60))
+            gateway.pending_audio = LOUD
+            gateway.hold()
+            assert gateway.carried == (LOUD if is_working else b"")
+            gateway.task.cancel()
 
     asyncio.run(run())
