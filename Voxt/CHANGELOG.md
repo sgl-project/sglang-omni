@@ -9,7 +9,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
 - **Tasks with DeepSeek Harness**: Open Tasks in the sidebar to start a task by voice or by typing, check progress in the floating panel and insert the result in the original text field. No task is sent before you read what it may do and press Got it.
 - **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
-- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
+- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder. Set it up in Settings → History and storage → Settings for another computer, or with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
 - **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
@@ -22,6 +22,15 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
+- **Resize the recording bar**: with live text in lines, drag its edges or corners to change its size, as with the answer card. Voxt keeps the size for the next recording.
+- **The recording bar grows smoothly**: when the live text wraps to a new line, the bar grows to it instead of jumping, and it does not lose a line again when the last words are rewritten.
+- **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
+- **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
+- **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
+- **The Ask card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
+- **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
+- **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
+- **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
@@ -38,7 +47,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Fixed
 - **Find in settings finds a group by its title**: a search for a group’s name, such as Features in the sidebar, shows its settings. Before, the count said 1 match while the page said nothing matched.
+- **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. Lab calls it Personal dictionary as well, not Your instructions, and its Dictionary row says which of the two is in use instead of Off or None.
 - **Slow local Qwen3-ASR on an M1 Pro** (#5425): the result took 3 to 4 seconds after you stopped, and hardly any words showed as you spoke. The small task that keeps the GPU at full speed while you record was holding recognition up; it now pauses while the speech model works.
+- **Diagnostics on Windows**: Settings → About and Copy diagnostics now show the Windows version and build, the processor and the installed memory. They were blank or 0 GB.
 - **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
 - A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
 - A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
@@ -72,7 +83,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。
 - **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
-- **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
+- **配置迁移与同步**。导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。在“设置 → 历史与存储”的“供另一台电脑使用的设置”里设置，也可以用 `voxt-sync`。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
 - **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
@@ -85,6 +96,15 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 变更
 - **侧边栏新增「功能」一组**：笔记、会议、任务和 SGLive 都在这里，历史移到首页下面。设置 → 外观里可以关掉笔记和会议，以前只能改设置文件。
 - **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。
+- **录音浮窗可以拖动改大小**：实时文字分行显示时，拖动浮窗的边或角就能改变大小，和结果卡片一样。松手后会记住，下次录音沿用。
+- **录音浮窗平滑长高**：实时文字换行时，浮窗会平滑地长高，不再一下跳高；末尾几个字被改写时，也不会忽高忽低。
+- **实时文字只往后接**：说话时，录音浮窗不再显示句末的标点。模型会先猜一个标点，等后面的字出来又改掉，看起来像原地改写。
+- **结果卡片前不再空一秒**：没有可以输入的地方时，录音浮窗会一直留到结果卡片接上，不再先消失约一秒。
+- **录音浮窗的高度跟着文字走**：拖出来的大小是上限，录一句短话不再打开一个又高又空的浮窗。文字超出后按整行滚动，第一行不再被切掉一半。
+- **调整 Ask 卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
+- **会议卡片可以调整大小**：和其他卡片一样，拖边或角即可。拉高后能看到更多说过的话，下次开会沿用这个大小。
+- **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
+- **录音条默认回到屏幕底部**：居中，离底部 96 点，也恢复了原来的半透明，能看到后面的内容。卡片从那里向上展开。你拖动过或在设置里选过的位置不变。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
 - **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。
@@ -101,7 +121,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 修复
 - **在设置中查找能按分组标题找到设置**：搜索分组的名字，例如“侧边栏显示的功能”，会显示这一组设置。以前计数写着“1 处”，页面却说没有匹配的内容。
+- **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。Lab 里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。
 - **M1 Pro 上本地 Qwen3-ASR 很慢**（#5425）：松键后要等 3 到 4 秒才出结果，说话时的实时文字也几乎不出现。原因是 Voxt 为保持 GPU 高速而加的任务挡住了识别，现在识别时会暂停它。
+- **Windows 上的诊断信息**：“设置 → 诊断与关于”和“复制诊断信息”现在会显示 Windows 版本、处理器和已安装的内存，之前是空的或 0 GB。
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。

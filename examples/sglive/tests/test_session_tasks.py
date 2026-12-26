@@ -487,6 +487,26 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("hangs", [False, True])
+def test_the_router_gets_the_title_of_the_only_tab(
+    monkeypatch: pytest.MonkeyPatch, hangs: bool
+) -> None:
+    """Without it, "a bit warmer, please" reads as said to someone else. A page that does not answer holds nothing up."""
+    route = AsyncMock(return_value={"action": "ignore"})
+    monkeypatch.setattr(routing, "route_request", route)
+
+    async def run() -> None:
+        title = "Thermostat " * 100
+        async with session(f"<title>{title}</title>") as (gateway, _, page):
+            if hangs:
+                monkeypatch.setattr(page, "title", asyncio.Event().wait)
+            await ask(gateway, "a bit warmer, please")
+            screen = route.await_args.args[5]
+            assert screen == ("" if hangs else f"Open page: {title[:200]}")
+
+    asyncio.run(run())
+
+
 def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) -> None:
     async def reply(prompt: str, step: int) -> str:
         return f"key {shortcut}" if step == 1 else "done"

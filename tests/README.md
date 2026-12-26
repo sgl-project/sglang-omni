@@ -65,6 +65,7 @@ tests/
     ├── scripts/
     │   ├── test_asr_ci_labels.py
     │   ├── test_check_comment_backticks.py
+    │   ├── test_check_diff_style.py
     │   ├── test_check_doc_style.py
     │   ├── test_check_doc_style_navigation.py
     │   ├── test_check_if_else.py

@@ -519,7 +519,7 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
 
     async def run() -> Gateway:
         gateway = Gateway()
-        gateway.tabs = Tabs([Mock()])
+        gateway.tabs = Tabs([Mock(title=AsyncMock(return_value=""))])
         gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
         for step in range(30):
             gateway.memory.record(EventKind.ACTION, f"click {step} 0 Field")
