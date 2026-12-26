@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/asrtest"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 )
 
 type fakeStreamer struct {
@@ -244,7 +246,7 @@ func TestStreamingASRCancelClosesStreamWithoutLeak(t *testing.T) {
 	}
 }
 
-func TestStreamingASRReturnsErrorWhenFinishFailsEvenWithPartial(t *testing.T) {
+func TestStreamingASRSalvagesTextWhenFinishFails(t *testing.T) {
 	live := newFakeLiveStream()
 	live.failOnFinish = errors.New("tail timeout")
 	var calls Calls
@@ -261,11 +263,11 @@ func TestStreamingASRReturnsErrorWhenFinishFailsEvenWithPartial(t *testing.T) {
 
 	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
 	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sv3", MethodStreamFinish, finParams))
-	if finErr == nil {
-		t.Fatalf("expected error so batch fallback runs on saved audio, got result %+v", finRes)
+	if finErr != nil {
+		t.Fatalf("expected salvage instead of error, got %+v", finErr)
 	}
-	if finErr.Code != CodeSpeech {
-		t.Fatalf("expected speech error code, got %+v", finErr)
+	if finRes.Text != "partial so far" {
+		t.Fatalf("expected salvaged text, got %q", finRes.Text)
 	}
 }
 
@@ -288,5 +290,202 @@ func TestWarmupPreconnectsProviderEndpoint(t *testing.T) {
 	}
 	if !res.Warmed {
 		t.Fatalf("expected warmed=true, got %+v", res)
+	}
+}
+
+func TestShortTranscribeDisablesThinkingForLowLatency(t *testing.T) {
+	var captured llm.Request
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		captured = req
+		return llm.Response{Text: "Clean output."}, nil
+	}}
+	req := ProcessRequest{
+		Task:         "transcribe",
+		Text:         "uh hello world test",
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true},
+	}
+	res, err := transcribe(context.Background(), backend, nil, req, false)
+	if err != nil {
+		t.Fatalf("transcribe failed: %v", err)
+	}
+	if res.Text != "Clean output." {
+		t.Fatalf("unexpected text %q", res.Text)
+	}
+	if captured.Thinking == nil || captured.Thinking.Mode != llm.ThinkOff {
+		t.Fatalf("expected short transcribe to set Thinking=ThinkOff, got %+v", captured.Thinking)
+	}
+}
+
+func TestTranscribeUsesChinesePromptWhenSpeechIsPredominantlyChinese(t *testing.T) {
+	var captured llm.Request
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		captured = req
+		return llm.Response{Text: "<output>第一点明天开会，第二点发周报。</output>"}, nil
+	}}
+	req := ProcessRequest{
+		Task:         "transcribe",
+		Text:         "嗯，第一点我们明天开会，不对，后天开会，第二点把周报发给小李。",
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true, Structure: true},
+	}
+	res, err := transcribe(context.Background(), backend, nil, req, false)
+	if err != nil {
+		t.Fatalf("transcribe failed: %v", err)
+	}
+	if res.Text != "第一点明天开会，第二点发周报。" {
+		t.Fatalf("unexpected text %q", res.Text)
+	}
+	var sys string
+	for _, m := range captured.Messages {
+		if m.Role == "system" {
+			sys = m.Content
+		}
+	}
+	if !strings.Contains(sys, "基础清理") || !strings.Contains(sys, "结构整理") {
+		t.Fatalf("expected zh-Hans cleanup+structure prompt for Chinese dictation even on English phone, got: %q", sys)
+	}
+}
+
+func TestTranscribeStructureInjectsNaturalParagraphingGuidanceChineseAndEnglish(t *testing.T) {
+	captureSystem := func(text, mainLang string, structure bool, userRules string) string {
+		var captured llm.Request
+		backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+			captured = req
+			return llm.Response{Text: "<output>ok</output>"}, nil
+		}}
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         text,
+			MainLanguage: mainLang,
+			Feature:      Feature{Cleanup: true, Structure: structure, Prompt: userRules},
+		}, false)
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+		for _, m := range captured.Messages {
+			if m.Role == "system" {
+				return m.Content
+			}
+		}
+		return ""
+	}
+
+	zhSys := captureSystem("首先我觉得界面很简洁，其次分段也很自然。", "en", true, "口吻更亲切")
+	if !strings.Contains(zhSys, "结构整理：") || !strings.Contains(zhSys, "空行") {
+		t.Fatalf("expected Chinese natural paragraphing guidance when Structure=true, got: %q", zhSys)
+	}
+	if strings.Index(zhSys, "结构整理：") > strings.Index(zhSys, "附加规则：") {
+		t.Fatalf("expected user rules after built-in natural paragraphing guidance")
+	}
+
+	zhNoStruct := captureSystem("首先我觉得界面很简洁。", "zh", false, "")
+	if strings.Contains(zhNoStruct, "自动分段") {
+		t.Fatalf("did not expect natural paragraphing guidance when Structure=false")
+	}
+
+	enSys := captureSystem("First the UI is super clean. Second the paragraph breaks feel natural.", "en", true, "")
+	if !strings.Contains(enSys, "Structure:") || !strings.Contains(enSys, "blank lines") {
+		t.Fatalf("expected English natural paragraphing guidance when Structure=true, got: %q", enSys)
+	}
+}
+
+func TestTranscribeStructureSystemPromptIsCacheStableAcrossInputs(t *testing.T) {
+	var systems []string
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				systems = append(systems, m.Content)
+			}
+		}
+		return llm.Response{Text: "<output>ok</output>"}, nil
+	}}
+	for _, sample := range []string{
+		"明天见。",
+		"今天讨论了三件事：第一是界面简洁度，第二是长短文自适应分段，第三是保留说话人原本的语气，最后确认一下周五上线时间。",
+	} {
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         sample,
+			MainLanguage: "zh",
+			Feature:      Feature{Cleanup: true, Structure: true},
+		}, false)
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+	}
+	if len(systems) != 2 || systems[0] != systems[1] {
+		t.Fatalf("expected byte-identical system prompt across short and long inputs for KV cache reuse")
+	}
+}
+
+type fakeChatter struct {
+	fn func(ctx context.Context, req llm.Request) (llm.Response, error)
+}
+
+func (f fakeChatter) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return f.fn(ctx, req)
+}
+
+func TestStreamingPushPreservesPerSegmentFinalFlag(t *testing.T) {
+	live := newFakeLiveStream()
+	live.events <- asr.Event{
+		Kind: asr.EventPartial,
+		Text: "Settled turn. Speaking now",
+		Result: asr.Result{
+			Text: "Settled turn. Speaking now",
+			Segments: []asr.SpeakerSegment{
+				{Speaker: "s1", Start: 100 * time.Millisecond, End: 900 * time.Millisecond, Text: "Settled turn.", Final: true},
+				{Speaker: "s2", Start: 1000 * time.Millisecond, End: 1600 * time.Millisecond, Text: "Speaking now", Final: false},
+			},
+		},
+	}
+
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return &fakeStreamer{onOpen: func(context.Context, asr.StreamRequest) (asr.Stream, error) { return live, nil }}, nil
+	}
+
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "soniox", EnableSpeakerDiarization: true})
+	startRes, startErr := decodeReply[StreamStartResult](t, calls.Call("sf1", MethodStreamStart, startParams))
+	if startErr != nil || !startRes.Streaming {
+		t.Fatalf("start failed: %+v %+v", startRes, startErr)
+	}
+
+	// Poll until readLoop consumes the pre-queued partial event (no time.Sleep).
+	pushParams, _ := json.Marshal(StreamPushRequest{
+		StreamID:  startRes.StreamID,
+		PCMBase64: "",
+	})
+	var pushRes StreamPushResult
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var pushErr *Error
+		pushRes, pushErr = decodeReply[StreamPushResult](t, calls.Call("sf2", MethodStreamPush, pushParams))
+		if pushErr != nil {
+			t.Fatalf("push error: %+v", pushErr)
+		}
+		if len(pushRes.Segments) == 2 {
+			break
+		}
+	}
+	if len(pushRes.Segments) != 2 {
+		t.Fatalf("expected 2 segments in streamPush, got %+v", pushRes.Segments)
+	}
+	if !pushRes.Segments[0].Final {
+		t.Fatalf("expected settled segment 0 to have Final=true, got %+v", pushRes.Segments[0])
+	}
+	if pushRes.Segments[1].Final {
+		t.Fatalf("expected provisional segment 1 to have Final=false, got %+v", pushRes.Segments[1])
+	}
+
+	// Finish forces all final segments to Final=true.
+	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
+	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sf3", MethodStreamFinish, finParams))
+	if finErr != nil {
+		t.Fatalf("finish error: %+v", finErr)
+	}
+	if len(finRes.Segments) != 2 || !finRes.Segments[0].Final || !finRes.Segments[1].Final {
+		t.Fatalf("expected all segments Final=true on finish, got %+v", finRes.Segments)
 	}
 }

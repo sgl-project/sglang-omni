@@ -46,6 +46,13 @@ func TestCardSwitch(t *testing.T) {
 	for _, feature := range []string{"transcribe", "translate", "rewrite"} {
 		t.Run(feature, func(t *testing.T) {
 			a, tt := pageTester(t, "/settings/"+feature)
+			note := "Review the result before inserting it. When off, Voxt types at the cursor. If text is selected, choose Replace in the card."
+			if feature == "rewrite" {
+				note = "Review the result before inserting it. When off, Voxt tries to replace selected text or type at the cursor. If it can’t, the result stays in the card."
+			}
+			if !hasExact(tt, note) {
+				t.Errorf("the card switch should explain what happens to selected text: %q", note)
+			}
 			was := a.prefs.Features.ShowsCard(feature)
 			for _, want := range []bool{!was, was, !was} {
 				clickControl(t, tt, name)
