@@ -22,6 +22,11 @@ if TYPE_CHECKING:
 else:
     pass
 
+# The talker speaks a text token in about 6 codec tokens; a floor above that length
+# makes it fill a short reply with words that are not in the text.
+MIN_CODEC_TOKENS_PER_TEXT_TOKEN = 3
+MAX_DEFAULT_MIN_NEW_TOKENS = 50
+
 
 def build_talker_request(
     state: MiniCPMOPipelineState,
@@ -153,8 +158,13 @@ def build_sglang_talker_request(
             sampling_seed=resolve_sampling_seed(params),
         )
         rep_penalty = float(params.get("talker_repetition_penalty", 1.05))
+        default_min_new_tokens = min(
+            MIN_CODEC_TOKENS_PER_TEXT_TOKEN * tts_token_ids.numel(),
+            MAX_DEFAULT_MIN_NEW_TOKENS,
+        )
         min_new_tokens = min(
-            int(params.get("talker_min_new_tokens", 50)), max_new_tokens
+            int(params.get("talker_min_new_tokens", default_min_new_tokens)),
+            max_new_tokens,
         )
         if min_new_tokens < 0:
             raise ValueError(

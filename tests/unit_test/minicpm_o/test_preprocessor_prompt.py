@@ -37,6 +37,7 @@ from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_r
 from sglang_omni.models.minicpm_o.talker_request import (
     build_sglang_talker_request,
     build_talker_request,
+    make_talker_scheduler_adapters,
 )
 from sglang_omni.models.minicpm_o.thinker_model_runner import MiniCPMOThinkerModelRunner
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -428,9 +429,59 @@ def test_speech_sampling_fields_reach_the_talker() -> None:
 
     sampling_params = talker_request.req.sampling_params
     assert sampling_params.max_new_tokens == 30
-    assert talker_request.talker_model_inputs["min_new_tokens"] == 30
+    assert talker_request.talker_model_inputs["min_new_tokens"] == 6
     assert sampling_params.temperature == pytest.approx(0.3)
     assert sampling_params.top_k == 25
+
+
+def build_chat_talker_request(
+    reply_token_count: int, talker_params: dict[str, int]
+) -> SGLangARRequestData:
+    state = MiniCPMOPipelineState(
+        prompt={"input_ids": torch.tensor([7, 151703])},
+        thinker_out={
+            "output_ids": [100] * reply_token_count + [151704],
+            "extra_model_outputs": {
+                "hidden_states_seq": torch.zeros(reply_token_count + 1, 4)
+            },
+        },
+    )
+    build_request, _ = make_talker_scheduler_adapters(
+        model=SimpleNamespace(
+            build_condition_embeddings=lambda token_ids, hidden: torch.zeros(
+                len(token_ids) + 2, 8
+            )
+        ),
+        codec_vocab_size=64,
+        codec_eos_id=63,
+        tts_bos_token_id=151703,
+        tts_eos_token_id=151704,
+    )
+    return build_request(
+        StagePayload(
+            request_id="chat",
+            request=OmniRequest(inputs=[], params=talker_params),
+            data=state.to_dict(),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply_token_count", "talker_params", "min_new_tokens"),
+    [
+        (2, {}, 6),
+        (16, {}, 48),
+        (17, {}, 50),
+        (300, {}, 50),
+        (2, {"talker_min_new_tokens": 40}, 40),
+        (17, {"talker_max_new_tokens": 30}, 30),
+    ],
+)
+def test_a_short_reply_may_end_before_two_seconds_of_speech(
+    reply_token_count: int, talker_params: dict[str, int], min_new_tokens: int
+) -> None:
+    talker_request = build_chat_talker_request(reply_token_count, talker_params)
+    assert talker_request.talker_model_inputs["min_new_tokens"] == min_new_tokens
 
 
 def test_a_negative_talker_minimum_length_is_rejected() -> None:
