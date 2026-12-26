@@ -88,6 +88,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 - **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
 - **Long press stops the recording on release again** (#5274): with "Return finishes a recording" on, letting go of a shortcut set to Long press left the recording running until you pressed it again.
+- **Memory in power-saving meetings**: with speaker labels on, Voxt no longer uses more and more memory the longer the meeting lasts.
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 
@@ -169,6 +170,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 - **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
 - **长按快捷键松开后会停止录音**（#5274）：打开“按回车结束录音”时，松开设为“长按”的快捷键后录音不会停，要再按一次才结束。
+- **省电会议模式的内存**：打开说话人标注后，会议越长占用内存越多的问题已修复。
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 
