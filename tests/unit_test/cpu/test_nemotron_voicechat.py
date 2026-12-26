@@ -13,6 +13,15 @@ from sglang.srt.layers.amx_utils import (  # noqa: leading-underscore  # upstrea
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
+from sglang_omni.models.nemotron_voicechat.duplex_stages import (
+    TalkerBuilder,
+    ThinkerBuilder,
+)
+from sglang_omni.models.nemotron_voicechat.engine_builder import (
+    NemotronVoiceChatEngineBuilder,
+    NemotronVoiceChatTalkerEngineBuilder,
+    VoiceChatEngineBuilder,
+)
 from sglang_omni.models.nemotron_voicechat.talker import HeadRMSNorm
 from sglang_omni.models.nemotron_voicechat.thinker import NemotronVoiceChatForCausalLM
 
@@ -208,3 +217,21 @@ def test_function_head_reads_amx_packed_weights() -> None:
     assert torch.equal(
         model.function_ids, (hidden.float() @ weight.float().T).argmax(-1)
     )
+
+
+@pytest.mark.parametrize(
+    ("builder", "expected"),
+    [
+        (NemotronVoiceChatEngineBuilder(), None),
+        (ThinkerBuilder(), None),
+        (NemotronVoiceChatTalkerEngineBuilder(), "torch_native"),
+        (TalkerBuilder(), "torch_native"),
+    ],
+    ids=["thinker", "session_thinker", "talker", "session_talker"],
+)
+def test_cpu_attention_backend(
+    builder: VoiceChatEngineBuilder, expected: str | None
+) -> None:
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults.get("attention_backend") == expected

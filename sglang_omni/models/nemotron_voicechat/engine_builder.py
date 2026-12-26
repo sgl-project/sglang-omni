@@ -9,8 +9,10 @@ from pathlib import Path
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
+from sglang.srt.server_args import ServerArgs
 from transformers import AutoTokenizer
 
+from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.nemotron_voicechat.duplex_config import CONTEXT_LENGTH
 from sglang_omni.models.nemotron_voicechat.hf_config import (
     VOICECHAT_MODEL_ARCH_OVERRIDE,
@@ -47,6 +49,13 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
+
+if current_platform.is_cpu():
+    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
+        VoiceChatCPUMamba2Backend,
+    )
+else:
+    pass
 
 TALKER_SPEAKER = "Aria"
 TALKER_PROMPT_FRAMES = 37
@@ -202,6 +211,23 @@ class NemotronVoiceChatEngineBuilder(VoiceChatEngineBuilder):
     def customize_server_args(self, server_args):
         initialize_mamba_selective_state_update_backend(server_args)
 
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        if current_platform.is_cpu():
+            model_runner = model_worker.model_runner
+            mamba_backend = VoiceChatCPUMamba2Backend(model_runner)
+            model_runner.attn_backend.linear_attn_backend = mamba_backend
+            model_runner.attn_backend.attn_backend_list[1] = mamba_backend
+        else:
+            pass
+
     def make_model_runner(self, model_worker, output_proc):
         return NemotronVoiceChatModelRunner(model_worker, output_proc)
 
@@ -245,6 +271,9 @@ class NemotronVoiceChatTalkerEngineBuilder(VoiceChatEngineBuilder):
         defaults = super().generation_defaults(dtype=dtype)
         if current_platform.is_cuda() and get_visible_gpu_sm_version(self.gpu_id) != 90:
             defaults["attention_backend"] = "triton"
+        elif current_platform.is_cpu():
+            # SGLang's AMX attention needs a head width divisible by 32; the talker's is 72.
+            defaults["attention_backend"] = "torch_native"
         else:
             pass
         return defaults
