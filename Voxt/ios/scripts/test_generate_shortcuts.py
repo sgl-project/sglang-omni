@@ -3,9 +3,11 @@
 
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -81,6 +83,47 @@ class GenerateShortcutsTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("signed into iCloud", result.stderr)
         self.assertFalse((out / ".stamp").exists())
+
+    def test_release_configuration_fails_when_signing_is_unavailable(self):
+        project = Path(__file__).parents[1] / "App/project.yml"
+        text = project.read_text()
+        start = text.index("      - name: Generate Apple Shortcuts templates\n")
+        end = text.index("      - name: Build the Go core\n", start)
+        script = textwrap.dedent(
+            text[start:end]
+            .split("        script: |\n", 1)[1]
+            .split("        basedOnDependencyAnalysis: false", 1)[0]
+        )
+        app = self.root / "project/App"
+        scripts = self.root / "project/scripts"
+        app.mkdir(parents=True)
+        scripts.mkdir()
+        shutil.copy2(SCRIPT, scripts / "generate-shortcuts.py")
+        env = dict(
+            self.env,
+            SRCROOT=str(app),
+            PRODUCT_BUNDLE_IDENTIFIER="dev.example.voxt",
+            DEVELOPMENT_TEAM="TEAM123456",
+            CONFIGURATION="Release",
+        )
+        release = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertNotEqual(release.returncode, 0)
+        self.assertIn("signed into iCloud", release.stderr)
+        env["CONFIGURATION"] = "Debug"
+        debug = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(debug.returncode, 0, debug.stderr)
 
 
 if __name__ == "__main__":
