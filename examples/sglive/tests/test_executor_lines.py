@@ -141,7 +141,14 @@ def test_done_with_a_full_stop_keeps_the_answer_on_the_next_line(
 NO_ACTION = "I will press the key now."
 
 
-@pytest.mark.parametrize("empty", ["", NO_ACTION])
+@pytest.mark.parametrize(
+    "empty",
+    [
+        "",
+        NO_ACTION,
+        "<tool_call><function=tool>\n<parameter=call>\nkey b\n</parameter>",
+    ],
+)
 def test_reply_without_an_action_is_asked_again(
     monkeypatch: pytest.MonkeyPatch, empty: str
 ) -> None:
@@ -3541,6 +3548,108 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
     actions = asyncio.run(read())
     assert [action["action"] for action in actions] == expected
     assert "think" not in str(actions)
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        (
+            "click 283 279 D4\n\n<tool_call>\n<function>\n<parameter>\ntype\n268\n</parameter>\n</function>",
+            ["click 283 279 D4"],
+        ),
+        ("select 305 345 Hotel<tool_call>", ["select 305 345 Hotel"]),
+        ("progress Waiting...<tool_call>\n", ["progress Waiting..."]),
+        (
+            "question Which address?<tool_call>\n<function=click>\nkey a",
+            ["question Which address?"],
+        ),
+        (
+            "click 1 2 Explain <tool_call> in XML\nkey a",
+            ["click 1 2 Explain <tool_call> in XML", "key a"],
+        ),
+        ("select 1 2 <tool_call>\nkey a", ["select 1 2 <tool_call>", "key a"]),
+        ("click 1 2 Box<tool_call>type ready<tool_call>type ready", ["click 1 2 Box"]),
+        (
+            "click 1 2 Box<tool_call><function=type>ready</function></tool_call>",
+            ["click 1 2 Box"],
+        ),
+        (
+            "click 769 223 Month<tool_call>results]\nclick 734 531 July[/results]\n",
+            ["click 769 223 Month"],
+        ),
+        (
+            "progress Opening the menu<tool_call>\n<function=click>\nkey Enter",
+            ["progress Opening the menu"],
+        ),
+        ("I am thinking<tool_call>\n<think></think>key b\n</tool_call>", []),
+        (
+            "type 268<tool_call>\r\n<function=type>\r\nenter\r\n</function>",
+            ["type 268"],
+        ),
+        ("type 268<tool_call>\n<key Enter</key Enter>", ["type 268"]),
+        (
+            "type Show <tool_call></tool_call> here",
+            ["type Show <tool_call></tool_call> here"],
+        ),
+        (
+            "type Show <tool_call><x/></tool_call> here\nkey Tab",
+            ["type Show <tool_call><x/></tool_call> here", "key Tab"],
+        ),
+        ("type 268<tool_call><function=type>\nenter\n</function>", ["type 268"]),
+        ("type 268<tool_call>\n<function=type>", ["type 268"]),
+        ("append 268<tool_call>\n<function>\nenter\n</function>", ["append 268"]),
+        ("type <tool_call>\n<function=type>\nkey a", []),
+        ("enter<tool_call>\n<function=click>\nkey Tab", []),
+        ("enter<tool_call><function=x></function></tool_call>\nkey b", []),
+        ("done<tool_call>\n<function=scroll>", []),
+        (
+            "type Write <tool_call>\non its own line",
+            ["type Write <tool_call>\non its own line"],
+        ),
+        (
+            "type first line\n<tool_call>\nlast line",
+            ["type first line\n<tool_call>\nlast line"],
+        ),
+        ("select 30 40 A<tool_call> B\n", ["select 30 40 A<tool_call> B"]),
+        (
+            "progress Explain <tool_call> in XML\nkey Tab\n",
+            ["progress Explain <tool_call> in XML", "key Tab"],
+        ),
+        ('append_json "<tool_call>"\n', ['append_json "<tool_call>"']),
+        (
+            'type_json "<tool_call>\\n<function=type>"\n',
+            ['type_json "<tool_call>\\n<function=type>"'],
+        ),
+        (
+            "type uses <tool_call> and then more\nkey a",
+            ["type uses <tool_call> and then more", "key a"],
+        ),
+        ('type_json "<tool_call>"\n</think>\nkey Enter', ['type_json "<tool_call>"']),
+        ("The tag <tool_call> is shown\nkey a", ["key a"]),
+        ("type abc\nxyz<tool_call>\n<function=x>\nenter", ["type abc\nxyz"]),
+        ("click 1 2 Start<tool_call>  \n<function>\nkey Tab", ["click 1 2 Start"]),
+    ],
+)
+def test_only_top_level_lines_are_actions(
+    monkeypatch: pytest.MonkeyPatch, response: str, expected: list[str]
+) -> None:
+    """A model wrote XML after a click and the executor typed its closing tags into a spreadsheet."""
+
+    async def read(chunks: list[str]) -> list[str]:
+        async def reply(*args: object) -> AsyncIterator[str]:
+            for chunk in chunks:
+                yield chunk
+
+        actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [
+            line
+            async for _, line in actor.ask_model(None, "t", [], "", b"", in_parts=True)
+        ]
+
+    assert asyncio.run(read([response])) == expected
+    assert asyncio.run(read(list(response))) == expected
 
 
 @pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
