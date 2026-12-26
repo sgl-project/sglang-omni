@@ -3,7 +3,7 @@
 
 Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when nothing on the cases every run scored still waits for a person and its recall rises by more than that noise while its false positives do not. While anything waits, the result goes to a person: neither a pass nor a failure. The counts with the undecided matches all left false positives, all credited, or credited for one side only are reported beside the verdict.
 
-The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, gives earlier gate reports again, except where a run has undecided matches or the runs are of a kind now refused.
+The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, gives earlier gate reports again, except where a run has undecided matches or the runs are of a kind now refused. An earlier report is reproduced exactly only by the commit that wrote it.
 """
 
 from __future__ import annotations
