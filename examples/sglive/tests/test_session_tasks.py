@@ -1595,6 +1595,38 @@ def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("line_break", ["\n", "\r"])
+def test_dictated_line_break_does_not_send_a_chat_message(line_break: str) -> None:
+    content = """<form onsubmit="event.preventDefault();window.sent.push(this.message.value)">
+<input name=message><button>Send</button></form><script>window.sent=[]</script>"""
+
+    async def run() -> None:
+        async with session(content, answers=[False]) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"开始听写，明天开会。{line_break}请带上报告。")
+            assert await page.evaluate("window.sent") == []
+            assert await page.input_value("input") == "明天开会。 请带上报告。"
+            assert not client.of("confirm_request")
+
+            await ask(gateway, "回车")
+            assert len(client.of("confirm_request")) == 1
+            assert await page.evaluate("window.sent") == []
+
+    asyncio.run(run())
+
+
+def test_dictation_inserts_crlf_as_one_line_break() -> None:
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "Start dictation. Monday")
+            await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
+            assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
+            assert not gateway.dictating
+
+    asyncio.run(run())
+
+
 def test_english_dictation_stops_after_a_quoted_sentence() -> None:
     """The gateway typed the stop command after a closing quote and kept listening."""
 

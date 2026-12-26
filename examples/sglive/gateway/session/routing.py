@@ -1449,7 +1449,7 @@ class Routing:
                         pass
                     if self.executor.stopped.is_set():
                         return
-                await page.keyboard.type(action["text"])
+                await self.executor.enter_text(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
