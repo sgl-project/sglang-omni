@@ -49,6 +49,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **The Rewrite card's Speak stayed on while another answer streamed in the background**, and pressing it did nothing. Speak and Send now wait for that answer.
+- **A follow-up typed into the Rewrite card stayed in the input after Send**, with Send still on, so a second press sent the same turn again. The input is empty once the turn is sent. Text typed immediately before or after Enter now reaches the right request instead of being dropped or sent with the previous turn again. If the request fails, its instruction and anything typed while it was running return to the input for editing instead of staying hidden behind Send.
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
@@ -132,6 +134,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **后台还有回答在输出时，改写卡片的“说话”按钮仍可点击，点了没反应**：现在“说话”和“发送”会等那条回答结束。
+- **在改写卡片里打字追问，发送后文字还留在输入框里**，发送键也还亮着，再点一次会把同一轮再发一遍。现在发送后输入框会清空。在按回车前后紧接着输入的文字也会进入正确的请求，不会丢失，也不会随上一轮重复发送。请求失败时，指令和请求进行中输入的文字都会回到输入框供你修改，不再藏在仍可点击的发送键后面。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
@@ -459,8 +463,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Fixed
 
-- **The Rewrite card's Speak stayed on while another answer streamed in the background**, and pressing it did nothing. Speak and Send now wait for that answer.
-- **A follow-up typed into the Rewrite card stayed in the input after Send**, with Send still on, so a second press sent the same turn again. The input is empty once the turn is sent. Text typed immediately before or after Enter now reaches the right request instead of being dropped or sent with the previous turn again. If the request fails, its instruction and anything typed while it was running return to the input for editing instead of staying hidden behind Send.
 - **Final meeting transcription collapses repetition loops**: live captions already did this (#3981); the final pass now applies the same guard to plain and diarized recognition, so a repeated phrase no longer reaches correction and summary as a long loop.
 - **MOSS meetings use the personal dictionary** (#4416): post-stop Final and speaker-diarization requests carry enabled terms in MOSS's Hotwords format; live and intermediate previews stay unchanged, and Qwen3-ASR behavior is unchanged.
 - **Rewrite keeps typed follow-ups through failed starts and card transitions** (#4375): a refused start or an early missing-model failure no longer erases the follow-up you typed. Text typed while a follow-up is running also stays in the card when that request finishes or is cancelled with Esc.
@@ -523,8 +525,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 修复
 
-- **后台还有回答在输出时，改写卡片的“说话”按钮仍可点击，点了没反应**：现在“说话”和“发送”会等那条回答结束。
-- **在改写卡片里打字追问，发送后文字还留在输入框里**，发送键也还亮着，再点一次会把同一轮再发一遍。现在发送后输入框会清空。在按回车前后紧接着输入的文字也会进入正确的请求，不会丢失，也不会随上一轮重复发送。请求失败时，指令和请求进行中输入的文字都会回到输入框供你修改，不再藏在仍可点击的发送键后面。
 - **会后识别也会折叠重复文本**：实时字幕早已这样处理（#3981），现在会后普通识别和分人识别也会这样处理，重复的幻觉句不再整段送进校对和总结。
 - **会议使用 MOSS 时也会用上个人词典**（#4416）：停止后的最终识别和分说话人请求按 MOSS 的 Hotwords 格式带上启用的词条；实时字幕和中间预览保持不变，Qwen3-ASR 行为不变。
 - **改写在开始失败或卡片状态切换时保留已输入的追问**（#4375）：开始被拒绝或较早发现没有可用语言模型时，不再清掉已经输入的追问。追问进行期间继续输入的文字，在请求完成或按 Esc 取消后也会留在卡片里。
