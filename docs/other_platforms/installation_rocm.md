@@ -26,7 +26,7 @@ git clone https://github.com/sgl-project/sglang-omni.git
 cd sglang-omni
 
 # Build using the default base image (MI35x), or pass --build-arg SGLANG_IMAGE=...
-# for your GPU architecture and host ROCm version (for example, MI210 / MI300X).
+# for your GPU architecture and host ROCm version.
 docker build -f docker/rocm.Dockerfile -t sglang-omni:rocm .
 
 docker run -it --rm \
@@ -71,7 +71,7 @@ Useful options:
 
 ### SGLang for ROCm (installed separately)
 
-`sglang` is intentionally not listed in `pyproject_rocm.toml` because every published PyPI wheel pulls `flashinfer_python[cu13]` and NVIDIA CUDA runtime packages. Therefore, we should install it from source for ROCm following the step bellow.
+`sglang` is intentionally not listed in `pyproject_rocm.toml` because every published PyPI wheel pulls `flashinfer_python[cu13]` and NVIDIA CUDA runtime packages. Therefore, we should install it from source for ROCm following the steps below.
 
 ```bash
 uv venv .venv -p 3.12 --seed
@@ -90,8 +90,7 @@ cp pyproject_rocm.toml pyproject.toml
 uv pip install --no-build-isolation --no-deps .
 cd ../../../..
 
-# 4. Install SGLang from pyproject_other.toml (use runtime_common on gfx90a,
-# or all_hip on gfx942/gfx950)
+# 4. Install SGLang from pyproject_other.toml (use all_hip or runtime_common depending on your GPU)
 cp python/pyproject_other.toml python/pyproject.toml
 
 SGLANG_BUILD_RUST_EXTS=none uv pip install -e "python[runtime_common]" --no-build-isolation
@@ -106,7 +105,8 @@ git submodule update --init --recursive
 # Install pip for Flydsl
 uv pip install pip
 
-GPU_ARCHS=gfx90a AITER_USE_SYSTEM_TRITON=1 uv pip install --no-build-isolation --no-deps -e .
+# Set GPU_ARCHS to your AMD GPU target (for example, gfx942 or gfx950)
+GPU_ARCHS=<GPU_ARCH> AITER_USE_SYSTEM_TRITON=1 uv pip install --no-build-isolation --no-deps -e .
 ```
 
 Then return to your `sglang-omni` checkout and run `scripts/rocm/install_rocm.sh`.
@@ -156,7 +156,7 @@ pytest tests/unit_test/rocm/test_install_script.py -v
 
 **Launch**
 
-Whisper defaults to the `flashinfer` attention backend (CUDA-only), and SGLang's `triton` backend does not support encoder-decoder cross attention. Pass `--asr.engine.attention_backend torch_native` on ROCm (and `SGLANG_USE_AITER=0` on GPUs such as MI210 where AITER attention is unsupported):
+Whisper defaults to the `flashinfer` attention backend (CUDA-only), and SGLang's `triton` backend does not support encoder-decoder cross attention. Pass `--asr.engine.attention_backend torch_native` on ROCm (and `SGLANG_USE_AITER=0` on GPUs where AITER attention is unsupported):
 
 ```bash
 SGLANG_USE_AITER=0 sgl-omni serve \
