@@ -271,7 +271,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// The trailing text box stays visible while earlier inputs
 			// scroll: the composer, one field for speaking and typing.
 			boxComposer(context, state, actions, local)
-			cardResizeEdges(context, actions.resize, actions.endResize, &local.resizing)
+			cardResizeEdges(context, cardEdgeLeft|cardEdgeRight, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
 	if actions.current() {

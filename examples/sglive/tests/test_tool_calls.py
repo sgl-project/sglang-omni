@@ -450,7 +450,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([AsyncMock(**{"title.return_value": "Shop"})])
             final = asyncio.Event()
             final.set()
             with (

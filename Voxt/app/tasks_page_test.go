@@ -342,7 +342,7 @@ func TestTasksPageBackup(t *testing.T) {
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Task settings")
-	if a.shownPath() != labTasksPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
 		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	checkTaskPresets(t, a, tt)

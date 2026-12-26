@@ -88,7 +88,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | Variable | What it does | Default |
 |---|---|---|
 | `VOXTNEW_ACCEPT_PROXY` | Upstream proxy for the network that `TestAccept` in `internal/models` uses. | Unset: direct connection |
-| `VOXTNEW_ANE_MODEL` | Directory of Cohere Transcribe 2's Core ML models (github.com/ultragtx/cohere-transcribe-coreml-ane). When it is set and `voxtnew-ane` is beside the helper, meetings are recognised on the Neural Engine, as with Lab → Meetings → Power-saving meeting mode, without the switch or a download. Meetings are recognised live and in the final pass. No speech model loads on the GPU. For testing exported models. | Unset: the switch decides |
+| `VOXTNEW_ANE_MODEL` | Directory of Cohere Transcribe 2's Core ML models (github.com/ultragtx/cohere-transcribe-coreml-ane). When it is set and `voxtnew-ane` is beside the helper, meetings are recognised on the Neural Engine, as with Settings → Meetings → Power-saving meeting mode, without the switch or a download. Meetings are recognised live and in the final pass. No speech model loads on the GPU. For testing exported models. | Unset: the switch decides |
 | `VOXTNEW_SILERO_DIR` | Folder of the Silero weights (the `vad.silero` model) for `SileroTests` in the Swift helper package. | Unset: the test is skipped |
 | `VOXTNEW_SILERO_REF` | Reference speech probabilities that `SileroTests` compares the Swift Silero with, frame by frame. | Unset: the test is skipped |
 | `VOXTNEW_APP` | The app whose Omni runtime `scripts/mac-latency.sh` uses. | `/Applications/Voxt.app` |
@@ -144,7 +144,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MTD_DRAFT_DIR` | DFlash draft model snapshot that `TestEvalMTD` uses with the MTD model. | Unset: no draft |
 | `VOXTNEW_OMNI_MODELS` | Speech models for the latency test, as `id=folder;…`. | Set by `scripts/mac-latency.sh` |
 | `VOXTNEW_OMNI_RUNTIME` | Directory of the Omni runtime (`scripts/build-omni.sh --out DIR`). | Unset: the runtime in the app bundle |
-| `VOXTNEW_WINDOW_PAGES` | Comma-separated pages that `TestWindowPreview` writes, for example `/home,/lab`. | Unset: every page |
+| `VOXTNEW_WINDOW_PAGES` | Comma-separated pages that `TestWindowPreview` writes, for example `/home,/settings/how-it-works`. | Unset: every page |
 | `VOXTNEW_WINDOW_SCENES` | Comma-separated scenes that `TestWindowPreview` writes: `en`, `zh`, `narrow`, `new`. | Unset: every scene |
 | `VOXTNEW_WINDOW_SHOTS` | Directory where `TestWindowPreview` writes the main window's pages as PNGs, in English and Chinese. | Unset: the test skips |
 | `VOXTNEW_OVERLAY_SHOTS` | Directory where the overlay snapshot tests write PNGs. | Unset: the tests skip |

@@ -30,7 +30,7 @@ func TestTranslatePage(t *testing.T) {
 	for _, s := range []string{
 		"Translate", "Translate can’t hear you yet",
 		"Translate needs an AI service", "Translate into", "Automatic (now: Simplified Chinese)",
-		"Instructions, words and app rules",
+		"Rules for Translate",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -70,7 +70,7 @@ func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
 		"Ask", "Ask needs a speech model", "Ask needs an AI service",
-		"Instructions, words and app rules",
+		"Rules for Ask",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -190,9 +190,9 @@ func TestSessionBlocker(t *testing.T) {
 	}
 }
 
-// The Lab page defaults to asking. TestTasksPageAsksFirst exercises switching presets.
+// The Tasks settings page defaults to asking. TestTasksPageAsksFirst exercises switching presets.
 func TestTasksAskSwitch(t *testing.T) {
-	a, tt := pageTester(t, labTasksPath)
+	a, tt := pageTester(t, tasksSettingsPath)
 	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "Ask before changes") {
 		t.Fatal("missing safe default")
 	}

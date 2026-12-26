@@ -199,6 +199,7 @@ def parse_multi_choice_response(
 
     Priority: Answer: X, then (A), then a space-padded letter, then the option text, with the last occurrence breaking ties.
     Returns (choice, is_unparseable); a response that names no option returns an empty choice, which scores as wrong.
+    An option quoted at the start of a line, such as "B. Black.", counts as a space-padded letter.
     """
     # note (ratish): a lowercase letter counts only when no word follows it, so the article in "Answer: a dog" is not read as A.
     answer_matches = re.findall(
@@ -222,6 +223,14 @@ def parse_multi_choice_response(
         if f"({choice})" in response:
             candidates.append(choice)
     if not candidates:
+        quoted_option = rf"^\s*([{''.join(all_choices)}])(?:\.(?!\S)[^.\n]*| $)"
+        quoted_letters = re.findall(quoted_option, response, re.MULTILINE)
+        if quoted_letters[-len(all_choices) :] == all_choices:
+            # note (sakura657): a full option list with no option quoted after it restates the question.
+            pass
+        else:
+            # note (sakura657): only the letter is kept, so the article in "B. A coconut tree." is not read as A.
+            response = re.sub(quoted_option, r" \1 ", response, flags=re.MULTILINE)
         for choice in all_choices:
             if f" {choice} " in response:
                 candidates.append(choice)

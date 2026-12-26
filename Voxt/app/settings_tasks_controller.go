@@ -138,7 +138,7 @@ func (a *app) showTaskComputerHelper() { a.checkTaskComputer(true) }
 func (a *app) resumeTaskPermissions() {
 	pane := a.computerSetup.awaiting
 	a.computerSetup.awaiting = ""
-	if pane != "" && a.shownPath() == labTasksPath {
+	if pane != "" && a.shownPath() == tasksSettingsPath {
 		a.probeTaskComputer(true, pane)
 	}
 }
@@ -174,7 +174,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 				return
 			}
 			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
-			if !interactive || a.shownPath() != labTasksPath {
+			if !interactive || a.shownPath() != tasksSettingsPath {
 				return
 			}
 			if err != nil {
@@ -189,7 +189,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 				a.toast(i18n.T("The DeepSeek Harness helper has Accessibility and Screen Recording access."))
 				return
 			}
-			if a.win != nil && a.shownPath() == labTasksPath {
+			if a.win != nil && a.shownPath() == tasksSettingsPath {
 				a.computerSetup.awaiting = pane
 				mygo.Shell.ShowItemInFolder(status.Path)
 				go mygo.Shell.OpenExternal(pane)

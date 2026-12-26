@@ -274,8 +274,8 @@ func TestOverlayFlows(t *testing.T) {
 				}
 				if anchor == nil {
 					anchor = &f.steps[i]
-				} else if s.bottom-s.h != anchor.bottom-anchor.h || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
-					t.Errorf("step %v: the anchor moved: top %d (was %d), centre %d (was %d)", s, s.bottom-s.h, anchor.bottom-anchor.h, s.centre/2, anchor.centre/2)
+				} else if s.bottom != anchor.bottom || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
+					t.Errorf("step %v: the anchor moved: bottom %d (was %d), centre %d (was %d)", s, s.bottom, anchor.bottom, s.centre/2, anchor.centre/2)
 				}
 				switch s.mode {
 				case ovAnswer:

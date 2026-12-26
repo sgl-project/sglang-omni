@@ -80,7 +80,6 @@ type General struct {
 
 // Appearance: the main window's visual settings.
 type Appearance struct {
-	HideLab            bool    `json:"hideLab,omitempty"`
 	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
@@ -385,7 +384,7 @@ func Defaults() Settings {
 		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
-		Overlay:    Overlay{Position: "top", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 152, LiveLines: true},
+		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
 			TasksOn: true, TaskPermission: TaskAutomatic,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
@@ -432,7 +431,7 @@ func Migrate(data []byte) (Settings, error) {
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
-	migratePanelPlace(data, &s)
+	migratePanelPlace(&s)
 	migrateReturnFinishes(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)

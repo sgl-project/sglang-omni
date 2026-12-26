@@ -101,7 +101,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
 				panelCard(c, state, actions, local, k, handle)
-				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
+				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
 		}
 		if state.Open {

@@ -1,16 +1,13 @@
 package main
 
-// Every card (the answer card, the Rewrite card, the meeting card) is a
+// Every card (the answer card and the recording bar's lines, the Rewrite card, the task card) is a
 // floating window around a face. What cards share works on a floatingCard, so a
 // card gets it by being one: resizing from the edges and corners (wall
 // 145), the edges a press holds following the pointer, the others staying
 // where they are, and the size saved for the card when it lets go.
 
 import (
-	"math"
-
 	"github.com/egoist/mygo"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -30,6 +27,8 @@ const (
 	cardEdgeRight
 	cardEdgeTop
 	cardEdgeBottom
+
+	cardEdgesAll = cardEdgeLeft | cardEdgeRight | cardEdgeTop | cardEdgeBottom
 )
 
 // cardResizeBodyMin is the least text a resized card keeps.
@@ -38,6 +37,7 @@ const cardResizeBodyMin = 40
 // cardResize is a resize of a card in progress.
 type cardResize struct {
 	edges  uint8
+	key    string         // the card's sizeKey then: its window may show another card before the press lets go
 	from   mygo.Rectangle // the window when the press began
 	w, h   int            // the face then
 	start  mygo.Point     // the pointer on the screen then
@@ -56,7 +56,7 @@ func (a *app) resizeCardBy(c floatingCard, edges uint8, dx, dy float32) {
 	native, r := a.overlayNative(), c.resizing()
 	if r.edges == 0 {
 		window, w, h := c.face()
-		*r = cardResize{edges: edges, from: window, w: w, h: h}
+		*r = cardResize{edges: edges, key: c.sizeKey(), from: window, w: w, h: h}
 		if native {
 			r.start = overlayCursor()
 		}
@@ -92,11 +92,17 @@ func (a *app) endCardResizeOf(c floatingCard) {
 		return
 	}
 	window, w, h := c.face()
-	*r = cardResize{}
-	if key := c.sizeKey(); key != "" {
-		a.setCardFrame(key, settings.CardFrame{W: w, H: h})
+	key := r.key
+	if r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // the height of its content now, not one the user chose
+		h = a.prefs.Features.CardFrames[key].H
 	}
-	c.placed(window)
+	*r = cardResize{}
+	if key == c.sizeKey() {
+		if key != "" {
+			a.setCardFrame(key, settings.CardFrame{W: w, H: h})
+		}
+		c.placed(window)
+	}
 	c.sync()
 }
 
@@ -108,19 +114,6 @@ func (a *app) setCardFrame(key string, frame settings.CardFrame) {
 		}
 		s.Features.CardFrames[key] = frame
 	})
-}
-
-// fitFace is a saved face size kept to what the card allows on the work
-// area: at least its least size (a smaller card shares Rewrite's size), at
-// most the fill width and the area's height (a size saved on a larger
-// display). An unknown area bounds only the least size.
-func fitFace(frame settings.CardFrame, minW, minH int, area mygo.Rectangle, margin float64) (int, int) {
-	w, h := max(frame.W, minW), max(frame.H, minH)
-	if area.Width > 0 && area.Height > 0 {
-		w = min(w, layout.CardFillW(area, margin))
-		h = min(h, max(area.Height-int(math.Round(margin))-layout.Pad, minH))
-	}
-	return w, h
 }
 
 // resizedFrame keeps the edges a resize does not hold where they were

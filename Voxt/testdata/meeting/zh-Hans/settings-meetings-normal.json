@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
+        "title": "模型",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -64,22 +64,42 @@
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "翻译",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
         "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting"
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "会议",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "choice": {
@@ -242,6 +262,80 @@
         "disabled": false,
         "note": "整场会议都用一种语言时再选"
       }
+    },
+    "lab": {
+      "features": [
+        {
+          "feature": "transcribe",
+          "title": "转录",
+          "note": "需要语音识别模型"
+        },
+        {
+          "feature": "translate",
+          "title": "翻译",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "rewrite",
+          "title": "提问",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "meetings",
+          "title": "会议",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "tasks",
+          "title": "任务",
+          "note": "在 ~/Voxt Tasks 里工作"
+        }
+      ],
+      "hears": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "polishes": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "words": "无",
+      "notes": "无",
+      "about": "无",
+      "rules": "无",
+      "hints": true
+    },
+    "lab_test": {
+      "layers": [
+        {
+          "id": "rules",
+          "title": "校对规则",
+          "value": "Voxt 自带",
+          "text": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
+          "edits": "meetings.correction"
+        },
+        {
+          "id": "words",
+          "title": "词典",
+          "value": "0 个词",
+          "text": "人名和词语，按你要的写法",
+          "unsent": true
+        },
+        {
+          "id": "said",
+          "title": "转录稿",
+          "value": "每次使用",
+          "text": "嗯那个会议改到周四三点，不对，四点",
+          "fixed": true
+        }
+      ],
+      "apps": [
+        "其他任何 App"
+      ],
+      "input_label": "转录稿",
+      "can_run": false
     }
   }
 }

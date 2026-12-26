@@ -569,7 +569,7 @@ func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
 // Return until the user clicks into a text field of Voxt.
 func TestReturnGoesToAFieldClickedLater(t *testing.T) {
 	a, fs, tt := newTestApp(t)
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	snap(a, session.Snapshot{ID: "over", State: session.Recording})
 	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})

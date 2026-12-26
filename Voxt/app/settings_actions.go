@@ -18,6 +18,8 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)
+	setNotesOn(on bool)
+	setMeetingsOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 
