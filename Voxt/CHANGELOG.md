@@ -20,6 +20,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Lab → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
@@ -65,6 +66,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。

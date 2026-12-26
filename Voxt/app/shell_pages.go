@@ -136,7 +136,7 @@ func groupTitleFor(translator *i18n.Translator, id string) string {
 	case "Saved":
 		return translator.T("Saved")
 	case "Resources":
-		return translator.T("Yours")
+		return translator.T("Across features")
 	case "System":
 		return translator.T("System")
 	}
