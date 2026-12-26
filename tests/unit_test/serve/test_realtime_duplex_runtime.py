@@ -481,6 +481,120 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
 
 
 @pytest.mark.asyncio
+async def test_control_before_response_start_is_applied_before_audio_can_escape() -> (
+    None
+):
+    client = FakeSessionClient()
+    client.tentative_barge_in_effective = True
+    bridge = SessionBridge(client, PORTS)
+    capabilities = replace(
+        capabilities_of(PORTS),
+        supports_priority_output_control=True,
+        supports_tentative_barge_in=True,
+    )
+    runtime = SessionRuntime(MODEL_NAME, capabilities, lambda: bridge, RuntimeLimits())
+    audio = struct.pack("<ff", 0.25, -0.5)
+    expected_audio = struct.pack("<hh", 8191, -16383)
+
+    async with running_runtime(runtime):
+        await runtime.update(
+            {
+                "output_modalities": ["audio"],
+                "sglang": {
+                    "priority_output_control": True,
+                    "tentative_barge_in": True,
+                },
+            },
+            "open",
+        )
+        async with sending_session(runtime, set()) as (transport, _sender):
+            created = await transport.wait_for_event("session.created")
+            assert created["session"]["sglang"] == {
+                "granted": None,
+                "supports_priority_output_control": True,
+                "supports_tentative_barge_in": True,
+            }
+            updated = await transport.wait_for_event("session.updated")
+            assert updated["session"]["sglang"]["granted"]["tentative_barge_in"] is True
+            scenarios = (
+                (
+                    (YIELD_OUTPUT, RESUME_OUTPUT, YIELD_OUTPUT),
+                    ("sglang.output.pause", "sglang.output.resume"),
+                ),
+                (
+                    (YIELD_OUTPUT, RESUME_OUTPUT),
+                    (),
+                ),
+                (
+                    (YIELD_OUTPUT, INTERRUPT, RESUME_OUTPUT, YIELD_OUTPUT),
+                    ("sglang.output.stop",),
+                ),
+            )
+
+            for occurrence, (controls, expected_controls) in enumerate(scenarios, 1):
+                turn = 7 + occurrence
+                response_id = f"resp_{occurrence - 1}"
+                event_start = len(transport.response_events())
+                cancelled = "sglang.output.stop" in expected_controls
+
+                for command in controls:
+                    client.notify_output_control(command, turn=turn)
+
+                client.control(TURN_STARTED, turn=turn)
+                client.emit(AUDIO, PCM_F32, audio, turn=turn)
+
+                if "sglang.output.pause" in expected_controls:
+                    await transport.wait_for_event("sglang.output.pause")
+                    assert [
+                        event["type"]
+                        for event in transport.response_events()[event_start:]
+                    ] == ["response.created", "sglang.output.pause"]
+                    client.notify_output_control(RESUME_OUTPUT, turn=turn)
+                if cancelled:
+                    await transport.wait_for_event("sglang.output.stop")
+                else:
+                    audio_event = await transport.wait_for_event(
+                        "response.output_audio.delta", occurrence=occurrence
+                    )
+                    assert base64.b64decode(audio_event["delta"]) == expected_audio
+
+                client.control(
+                    TURN_INTERRUPTED if cancelled else TURN_DONE,
+                    turn=turn,
+                )
+                terminal = await transport.wait_for_event(
+                    "response.done", occurrence=occurrence
+                )
+                assert terminal["response"]["status"] == (
+                    "cancelled" if cancelled else "completed"
+                )
+
+                expected_types = ["response.created", *expected_controls]
+                if not cancelled:
+                    expected_types.append("response.output_audio.delta")
+                expected_types.append("response.done")
+
+                events = [
+                    event
+                    for event in transport.response_events()[event_start:]
+                    if event["type"].startswith("sglang.output.")
+                    or event["type"]
+                    in (
+                        "response.created",
+                        "response.output_audio.delta",
+                        "response.done",
+                    )
+                ]
+                assert [event["type"] for event in events] == expected_types
+                for event in events:
+                    assert (
+                        event["response"]["id"]
+                        if event["type"] in ("response.created", "response.done")
+                        else event["response_id"]
+                    ) == response_id
+
+
+@pytest.mark.asyncio
 async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_terminal() -> (
     None
 ):
