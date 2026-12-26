@@ -73,12 +73,20 @@ class Run:
     """One executor task on a mock page; replies answer in order, and draft answers any prefill."""
 
     def __init__(
-        self, replies: list, *, draft=None, moving: bool = False, tabs: int = 1
+        self,
+        replies: list,
+        *,
+        draft=None,
+        moving: bool = False,
+        tabs: int = 1,
+        loads=None,
     ) -> None:
         self.bodies: list[dict] = []
         self.methods: list[str] = []
         self.streams: list[Reply] = []
         self.replies, self.draft, self.settling = replies, draft, False
+        self.loads = iter(loads) if loads is not None else None
+        self.load_checks = self.draft_posts = 0
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
         self.page = MagicMock()
         self.page.is_closed.return_value = False
@@ -119,10 +127,15 @@ class Run:
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.methods.append(request.method)
         if request.method == "GET":
+            self.load_checks += 1
+            if self.loads is not None:
+                return httpx.Response(200, json={"loads": [next(self.loads)]})
             return httpx.Response(404)
         self.bodies.append(json.loads(request.content))
-        # The number of frames a settle sends depends on timing, so a draft is recognised by when it is sent.
-        if self.draft is not None and self.settling:
+        is_draft = self.agent.prefill and self.agent.prefill.sent > self.draft_posts
+        if is_draft:
+            self.draft_posts += 1
+        if self.draft is not None and is_draft:
             reply = self.draft
         else:
             reply = self.replies.pop(0)
@@ -163,7 +176,10 @@ def test_same_request_uses_the_draft(
     monkeypatch: pytest.MonkeyPatch, event_driven: bool
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
-    run = Run([FIRST, "done drafted"])
+    run = Run(
+        [FIRST, "done drafted"],
+        loads=[{"num_running_reqs": 1}, {"num_running_reqs": 0}],
+    )
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
         executor_requests.LINE_MAX_TOKENS,
@@ -173,6 +189,9 @@ def test_same_request_uses_the_draft(
         executor.WAIT_INSTRUCTION
     ) == int(event_driven)
     assert [event["drafted"] for event in run.events("done")] == [True]
+    assert run.load_checks == 2 and run.draft_posts == 1
+    assert [event["action"]["action"] for event in run.actions] == ["click"]
+    assert run.clicks == 1
 
 
 @pytest.mark.parametrize("drafted", [False, True])
@@ -268,8 +287,8 @@ def test_changed_frame_gets_a_fresh_reply(
     draft = Reply("done stale")
     run = Run([FIRST, "done fresh"], draft=draft, moving=True)
     assert asyncio.run(run.answer()) == "fresh"
-    assert len(run.bodies) == 2
-    assert draft not in run.streams
+    assert len(run.bodies) == 3
+    assert run.draft_posts == 1 and draft in run.streams and draft.closed
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -529,6 +548,7 @@ def test_no_draft_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "drafted" not in run.actions[0]
 
 
+@pytest.mark.parametrize("event_driven", [False, True])
 @pytest.mark.parametrize(
     ("after_click", "is_loading", "drafted", "requests"),
     [
@@ -537,13 +557,27 @@ def test_no_draft_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
         ([90, 90, 60], False, False, 3),
         ([90, 80, 70, 60], False, False, 2),
         ([90], True, False, 2),
+        ([90, 80, 70, 70], False, True, 2),
     ],
-    ids=["answered", "unchanged", "changes later", "keeps moving", "loading"],
+    ids=[
+        "answered",
+        "unchanged",
+        "changes later",
+        "keeps moving",
+        "loading",
+        "last preview",
+    ],
 )
 def test_hosted_endpoint_gets_one_draft_of_a_still_page(
-    after_click: list[int], is_loading: bool, drafted: bool, requests: int
+    monkeypatch: pytest.MonkeyPatch,
+    event_driven: bool,
+    after_click: list[int],
+    is_loading: bool,
+    drafted: bool,
+    requests: int,
 ) -> None:
     """A hosted endpoint may charge for a draft that is thrown away, so a page that has not answered yet or still moves gets none."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     run = Run([FIRST, "done drafted"], draft="done drafted" if drafted else "done old")
     if not drafted:
         run.replies[1] = "done fresh"
@@ -564,4 +598,6 @@ def test_hosted_endpoint_gets_one_draft_of_a_still_page(
     assert asyncio.run(run.answer()) == ("drafted" if drafted else "fresh")
     assert len(run.bodies) == requests
     assert [event["drafted"] for event in run.events("done")] == [drafted]
+    assert run.draft_posts <= 1
+    assert run.load_checks == 0
     assert "GET" not in run.methods

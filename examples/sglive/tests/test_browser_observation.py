@@ -65,9 +65,21 @@ def runner_for(page):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["hit", "miss", "timeout", "navigation", "permission", "opening"]
+    ("outcome", "drafted"),
+    [
+        ("hit", False),
+        ("miss", False),
+        ("timeout", False),
+        ("navigation", False),
+        ("permission", False),
+        ("opening", False),
+        ("hit", True),
+        ("opening", True),
+    ],
 )
-def test_ordinary_settle_handoff(monkeypatch, outcome):
+def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
+    monkeypatch.setattr(browser, "DRAFT_STEPS", drafted)
+
     async def run():
         html = """<style>
         body{margin:0;background:#141414}
@@ -78,6 +90,8 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
         async with browser_page(html) as page:
             runner = runner_for(page)
             captures, probes, frames, observed = [], [], [], []
+            previews, warmed, deadlines, opening_waits = [], [], [], []
+            prefill_previews = runner.prefill_previews
             screenshot = page.screenshot
             capture = browser.WaitCapture.capture
             settle = runner.observe_settle
@@ -90,6 +104,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 nonlocal opening
                 if opening:
                     opening = False
+                    opening_waits.append((time.monotonic(), seconds))
                     runner.tabs.opening.remove(destination)
                     runner.tabs.opened.append(destination)
                     await sleep(0)
@@ -108,6 +123,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
 
             async def observe(capture, origin, region, probe_at, deadline):
                 nonlocal destination, opening
+                deadlines.append(deadline)
                 sample = await settle(capture, origin, region, probe_at, deadline)
                 probes.append((sample, capture.started_at))
                 if outcome in ("navigation", "permission"):
@@ -131,6 +147,15 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                     pass
                 return sample
 
+            async def preview(*args):
+                before = len(captures)
+                last = await prefill_previews(*args)
+                previews.append(captures[before:])
+                return last
+
+            def warm(self, body):
+                warmed.append(body)
+
             def decide(self, surface, sample, **options):
                 observed.append(options["observed_at"])
                 return decision(self, surface, sample, **options)
@@ -150,6 +175,8 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
             monkeypatch.setattr(page, "screenshot", physical)
             monkeypatch.setattr(browser.WaitCapture, "capture", probe)
             monkeypatch.setattr(runner, "observe_settle", observe)
+            monkeypatch.setattr(runner, "prefill_previews", preview)
+            monkeypatch.setattr(FramePrefill, "warm", warm)
             monkeypatch.setattr(wait.WaitPace, "decision", decide)
             monkeypatch.setattr(Executor, "deltas", deltas)
             if outcome == "opening":
@@ -163,7 +190,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 assert sample is not None
                 assert frames[1] == sample.data == captures[-1]
                 assert observed[1] == started_at
-                assert len(captures) == 3  # Initial look, dispatch check, probe.
+                assert len(captures) == (5 if drafted else 3)
             elif outcome == "opening":
                 assert sample is not None and frames[1] != sample.data
                 assert runner.page is destination
@@ -172,6 +199,11 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 ).getpixel((20, 700))
                 assert blue > 220 and red < 30
                 assert observed[1] != started_at
+                assert len(opening_waits) == 1
+                started, seconds = opening_waits[0]
+                assert seconds == pytest.approx(
+                    max(0, deadlines[0] - started), abs=0.01
+                )
             elif outcome in ("navigation", "permission"):
                 assert (
                     sample is not None
@@ -185,6 +217,14 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 assert len(captures) == (4 if outcome == "miss" else 3)
                 assert observed[1] != started_at or outcome == "timeout"
             assert [metric.action["action"] for metric in runner.metrics] == ["click"]
+            assert len(previews) == int(drafted)
+            if drafted:
+                assert len(previews[0]) == 2
+                assert len(warmed) == 2
+                assert [
+                    body["messages"][1]["content"][0]["image_url"]["url"]
+                    for body in warmed
+                ] == [data_url(shot) for shot in previews[0]]
             if outcome != "navigation":
                 assert await page.evaluate("window.clicks") == 1
 

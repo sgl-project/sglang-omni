@@ -378,7 +378,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and wait_pace.action_surface
                         == (self.page, self.tabs.generation)
                         and settle_until is not None
-                        and not self.prefill
+                        and not terminal_only
                         and self.may_act.is_set()
                         and not self.stopped.is_set()
                         and not self.tabs.opened
@@ -389,6 +389,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.page, self.tabs.generation, self.may_act.generation
                         )
                         frame_scope.enter_context(capture.track())
+                        if self.prefill:
+                            await self.prefill_previews(
+                                task,
+                                screen_history,
+                                previous_shot,
+                                clicked_at,
+                                last_batch,
+                                repetitions,
+                                deadline - browser.SETTLE_S,
+                            )
                         released = await self.observe_settle(
                             capture,
                             wait_pace.action_origin,
