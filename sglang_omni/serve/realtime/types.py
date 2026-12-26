@@ -151,6 +151,7 @@ class Capabilities:
     # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
+    proactive_output: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -223,7 +224,7 @@ class Capabilities:
         granted: GrantedCapabilities = dict(
             interaction=self.interaction,
             native_full_duplex=self.interaction == "native",
-            proactive_output=False,
+            proactive_output=self.proactive_output,
             turn_control=list(self.turn_control),
             client_commit=self.supports_client_commit,
             input_modalities=list(self.input_modalities),

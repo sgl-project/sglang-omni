@@ -49,6 +49,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    TURN_WITHDRAWN,
     YIELD_OUTPUT,
     ImagePort,
     SessionPorts,
@@ -230,7 +231,8 @@ class SessionBridge(InteractionAdapter):
         self.controls: dict[str, Callable[[OutputChunk], list[OutputEvent]]] = {
             SPEECH_STARTED: self.on_speech_started,
             SPEECH_STOPPED: self.on_speech_stopped,
-            TURN_QUEUED: self.on_turn_queued,
+            TURN_QUEUED: self.on_waiting_turn,
+            TURN_WITHDRAWN: self.on_waiting_turn,
             TURN_STARTED: self.on_turn_started,
             TURN_DONE: self.on_turn_done,
             TURN_EMPTY: self.on_turn_empty,
@@ -622,7 +624,8 @@ class SessionBridge(InteractionAdapter):
         )
         return [SpeechStopped(item_id, output.payload["t_ms"])]
 
-    def on_turn_queued(self, output: OutputChunk) -> list[OutputEvent]:
+    def on_waiting_turn(self, output: OutputChunk) -> list[OutputEvent]:
+        """A turn has no response before it starts."""
         return []
 
     def on_turn_started(self, output: OutputChunk) -> list[OutputEvent]:
