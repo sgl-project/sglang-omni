@@ -1,26 +1,49 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Put visual embeddings into the prefills of the LLaVA-OneVision-2.5 language model."""
+"""Put visual embeddings into prefills, and run each step in the engine's turn on the device."""
 
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import nullcontext
 
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurn
 from sglang_omni.models.llava_onevision2_5.request_builders import (
     LlavaOnevision25RequestData,
 )
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import splice_embedding_spans
-from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.scheduling.types import (
+    ModelRunnerOutput,
+    SchedulerOutput,
+    SchedulerRequest,
+)
 
 
 class LlavaOnevision25ModelRunner(ModelRunner[LlavaOnevision25RequestData]):
+    def __init__(
+        self,
+        tp_worker: ModelWorker,
+        output_processor: SGLangOutputProcessor,
+        *,
+        device_turn: DeviceTurn | None = None,
+    ) -> None:
+        super().__init__(tp_worker, output_processor)
+        self.device_turn = device_turn
+
+    def execute(self, scheduler_output: SchedulerOutput) -> ModelRunnerOutput:
+        # note (Yanchuan): on a shared device the vision encoder gets slower with every step that runs beside it, and then all requests wait for their frames. A step reads its tokens back before it returns, so its work on the device has ended by then.
+        with nullcontext() if self.device_turn is None else self.device_turn.lock:
+            return super().execute(scheduler_output)
+
     def before_prefill(
         self,
         forward_batch: ForwardBatch | None,

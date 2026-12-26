@@ -17,6 +17,7 @@ from sglang_omni.models.llava_onevision2_5.constants import (
     DEFAULT_CONTEXT_LENGTH,
     ResolvedInputLimit,
 )
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurn
 from sglang_omni.models.llava_onevision2_5.hf_config import (
     register_llava_onevision25_hf_config,
 )
@@ -76,11 +77,13 @@ class LlavaOnevision25EngineBuilder(
             StreamOutputBuilder[LlavaOnevision25RequestData] | None
         ) = None,
         resolved_input_limit: ResolvedInputLimit | None = None,
+        device_turn: DeviceTurn | None = None,
     ) -> None:
         self.request_builder = request_builder
         self.result_adapter = result_adapter
         self.stream_output_builder = stream_output_builder
         self.resolved_input_limit = resolved_input_limit or ResolvedInputLimit()
+        self.device_turn = device_turn
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_llava_onevision25_hf_config()
@@ -123,7 +126,9 @@ class LlavaOnevision25EngineBuilder(
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
     ) -> LlavaOnevision25ModelRunner:
-        return LlavaOnevision25ModelRunner(model_worker, output_proc)
+        return LlavaOnevision25ModelRunner(
+            model_worker, output_proc, device_turn=self.device_turn
+        )
 
     def make_adapters(
         self, model: torch.nn.Module

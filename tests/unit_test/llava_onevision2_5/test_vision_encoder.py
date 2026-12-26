@@ -1,24 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The vision encoder of LLaVA-OneVision-2.5: its formula and its weights."""
+"""The vision encoder of LLaVA-OneVision-2.5: its formula, its weights, the turns it takes on a shared device, and when it stops."""
 
 from __future__ import annotations
 
+import pickle
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 from safetensors.torch import save_file
 from torch.nn import functional
 
+from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.llava_onevision2_5 import stages, vision_encoder
+from sglang_omni.models.llava_onevision2_5.config import LlavaOnevision25PipelineConfig
+from sglang_omni.models.llava_onevision2_5.device_turn import DeviceTurn, DeviceTurns
 from sglang_omni.models.llava_onevision2_5.hf_config import LlavaOnevision25Config
+from sglang_omni.models.llava_onevision2_5.language_model_runner import (
+    LlavaOnevision25ModelRunner,
+)
 from sglang_omni.models.llava_onevision2_5.vision_encoder import (
     encode_visuals,
     load_vision_encoder,
 )
 from sglang_omni.models.llava_onevision2_5.visual_inputs import FrameGrid, VisualInput
+from sglang_omni.scheduling.types import SchedulerOutput
 from tests.unit_test.fixtures.llava_onevision_model import (
     SMALL_ENCODER_CONFIG,
+    chat_payload,
+    picture,
+    run_stage,
     small_encoder,
 )
 
@@ -140,3 +154,114 @@ def test_the_vision_weights_load_whole_or_not_at_all(
         loaded = load_vision_encoder(tmp_path, **CPU)
         for name, weight in loaded.state_dict().items():
             assert torch.equal(weight, weights[name])
+
+
+@pytest.fixture
+def device_turn() -> DeviceTurn:
+    """The turn of a device that two stages have joined."""
+    device_turns = DeviceTurns()
+    assert not device_turns.join("cuda:0").is_shared
+    return device_turns.join("cuda:0")
+
+
+def test_the_encoder_leaves_the_device_between_two_turns(
+    device_turn: DeviceTurn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine waits for a turn, so one has a limit, lasts until the device is done, and starts only when its work is prepared."""
+    encoder = small_encoder()
+    events: list[tuple[str, bool]] = []
+
+    def record(name: str) -> None:
+        events.append((name, device_turn.lock.locked()))
+
+    stream = SimpleNamespace(synchronize=lambda: record("done"))
+    module = SimpleNamespace(current_stream=lambda device: stream)
+    monkeypatch.setattr(torch, "get_device_module", lambda device: module)
+    monkeypatch.setattr(vision_encoder, "has_device_streams", lambda device: True)
+    monkeypatch.setattr(vision_encoder, "MAX_PATCHES_PER_TURN", 72)
+    monkeypatch.setattr(vision_encoder, "MAX_PASSES_PER_TURN", 2)
+    encoder.merger.register_forward_pre_hook(lambda module, inputs: record("pass"))
+
+    encode_visuals(
+        encoder,
+        [[noise_video((3, 3), (3, 6), (3, 9), (6, 9))]],
+        **CPU,
+        device_turn=device_turn,
+        check_progress=lambda: record("check"),
+    )
+
+    expected: list[tuple[str, bool]] = []
+    for pass_count in (2, 1, 1):
+        passes = [("pass", True)] * pass_count
+        expected += [("check", False), ("check", True), *passes, ("done", True)]
+    assert events == [*expected, ("check", False)]
+
+
+def test_a_turn_is_held_for_the_work_and_given_back_after_an_error(
+    device_turn: DeviceTurn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encoder = small_encoder()
+    held: list[bool] = []
+
+    def fail(*arguments: torch.nn.Module | SchedulerOutput) -> None:
+        held.append(device_turn.lock.locked())
+        raise RuntimeError("out of memory")
+
+    encoder.merger.register_forward_pre_hook(fail)
+    monkeypatch.setattr(ModelRunner, "execute", fail)
+    runner = object.__new__(LlavaOnevision25ModelRunner)
+    runner.device_turn = device_turn
+    video = noise_video((6, 6))
+    for run in (
+        lambda: encode_visuals(encoder, [[video]], **CPU, device_turn=device_turn),
+        lambda: runner.execute(SchedulerOutput(requests=[], batch_data=None)),
+    ):
+        with pytest.raises(RuntimeError, match="out of memory"):
+            run()
+        assert not device_turn.lock.locked()
+    assert held == [True, True]
+
+
+def test_the_stages_of_a_process_share_their_turns_and_the_input_limit() -> None:
+    """The arguments of its stages are pickled together, and the engine writes what the others read."""
+    config = LlavaOnevision25PipelineConfig(model_path="unused")
+    names = ("preprocessing", "vision_encoder", "thinker")
+    arguments = [config.stage_factory_kwargs(name) for name in names]
+    preprocessing, vision, thinker = pickle.loads(pickle.dumps(arguments))
+
+    assert vision["device_turns"] is thinker["device_turns"]
+    assert preprocessing["resolved_input_limit"] is thinker["resolved_input_limit"]
+
+
+def test_a_request_whose_client_left_is_not_encoded_to_its_end(
+    checkpoint_directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It used to keep the device for all of its frames while the others waited."""
+    encoder = small_encoder(max_patches_per_forward=36)
+    monkeypatch.setattr(stages, "load_vision_encoder", Mock(return_value=encoder))
+    model_path = str(checkpoint_directory)
+    preprocessing = stages.create_preprocessing_scheduler(
+        model_path, max_concurrency=1, context_length=32768
+    )
+    vision = stages.create_vision_scheduler(
+        model_path, device="cpu", dtype="float32", max_batch_size=1
+    )
+    gone, live = run_stage(
+        preprocessing,
+        chat_payload([picture(96, 96)] * 5, request_id="gone"),
+        chat_payload([picture(96, 96)], request_id="live"),
+    )
+    passes: list[torch.nn.Module] = []
+
+    def leave(module: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:
+        passes.append(module)
+        vision.abort("gone")
+
+    encoder.merger.register_forward_pre_hook(leave)
+
+    [message] = run_stage(vision, gone.data, live.data, output_count=1)
+
+    assert (message.request_id, message.type) == ("live", "result")
+    assert len(passes) == 2
+    # note (Yanchuan): the scheduler holds its last messages while it waits, and the patches of a video are large.
+    assert gone.data.data is None
