@@ -196,9 +196,9 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
     func testExpandedDirectoryAndRegistryConnectorLifecycle() async throws {
         let model = makeModel(core: FakeOpenAIMCPCore(), keys: MemoryKeyStore())
 
-        XCTAssertEqual(model.builtInConnectors.count, 12)
+        XCTAssertEqual(model.builtInConnectors.count, 4)
         let builtInIDs = Set(model.builtInConnectors.map(\.id))
-        XCTAssertEqual(builtInIDs, ["notion", "feishu", "lark", "confluence", "linear", "jira", "asana", "github", "todoist", "clickup", "monday", "hubspot"])
+        XCTAssertEqual(builtInIDs, ["notion", "feishu", "lark", "linear"])
         XCTAssertFalse(builtInIDs.contains("stripe"))
         XCTAssertFalse(builtInIDs.contains("supabase"))
         XCTAssertFalse(builtInIDs.contains("slack"))
@@ -219,12 +219,12 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertEqual(custom.name, "Acme Notes")
 
         // Disconnecting a curated connector keeps it in builtInConnectors; removing a custom connector deletes it.
-        var jira = try XCTUnwrap(model.connector(id: "jira"))
-        jira.connected = true
-        model.upsertConnector(jira)
-        XCTAssertTrue(model.customConnectors.allSatisfy { $0.id != "jira" })
-        model.removeOrDisconnectConnector(id: "jira")
-        XCTAssertEqual(model.connector(id: "jira")?.connected, false)
+        var linear = try XCTUnwrap(model.connector(id: "linear"))
+        linear.connected = true
+        model.upsertConnector(linear)
+        XCTAssertTrue(model.customConnectors.allSatisfy { $0.id != "linear" })
+        model.removeOrDisconnectConnector(id: "linear")
+        XCTAssertEqual(model.connector(id: "linear")?.connected, false)
 
         model.removeOrDisconnectConnector(id: custom.id)
         XCTAssertTrue(model.customConnectors.isEmpty)

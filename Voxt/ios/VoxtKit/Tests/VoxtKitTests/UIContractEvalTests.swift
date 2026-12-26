@@ -186,4 +186,17 @@ struct UIContractEvalTests {
         #expect(appIntents.contains("intent: SendRecordingToVoxtConnectorIntent()"))
         #expect(voxtApp.contains("VoxtAppShortcutsProvider.updateAppShortcutParameters()"))
     }
+
+    @Test func historyPerformanceCardUsesPureMonochromeRowsAndShowsLLMModel() throws {
+        let history = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let cardStart = try #require(history.range(of: "private struct HistoryPerformanceCard: View"))
+        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(4500, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
+        #expect(cardSlice.contains("metrics.llmModel"))
+        #expect(cardSlice.contains("stageRow("))
+        #expect(!cardSlice.contains("Circle()"))
+        #expect(!cardSlice.contains("Color.blue"))
+        #expect(!cardSlice.contains("Color.teal"))
+        #expect(!cardSlice.contains("Color.orange"))
+        #expect(!cardSlice.contains("Color.amber"))
+    }
 }

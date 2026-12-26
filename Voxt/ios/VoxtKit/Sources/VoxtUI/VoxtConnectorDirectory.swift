@@ -66,8 +66,8 @@ public struct VoxtConnectorPreset: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Voxt's curated voice-note & meeting destination directory (7 focused apps:
-/// Notion, Feishu, Lark, Linear, Confluence, Asana, Jira) plus custom MCP URL support.
+/// Voxt's curated voice-note & meeting destination directory (4 integrated apps:
+/// Notion, Feishu, Lark, Linear) plus custom MCP URL support.
 public enum VoxtConnectorDirectory {
     public static let presets: [VoxtConnectorPreset] = [
         VoxtConnectorPreset(
@@ -113,94 +113,6 @@ public enum VoxtConnectorDirectory {
             summary: "Sync action items and notes to issues or docs",
             keywords: ["linear", "issue", "tasks", "todos", "待办", "任务"],
             preferredTools: ["save_document", "save_issue", "create_issue"]
-        ),
-        VoxtConnectorPreset(
-            id: "confluence",
-            kind: .custom,
-            name: "Confluence",
-            endpoint: "https://mcp.atlassian.com/v1/mcp",
-            glyph: "C",
-            websiteDomain: "atlassian.com",
-            summary: "Save summaries to team spaces",
-            keywords: ["confluence", "atlassian", "wiki", "docs", "团队文档"],
-            preferredTools: ["createConfluencePage", "create_page", "create-page"]
-        ),
-        VoxtConnectorPreset(
-            id: "asana",
-            kind: .custom,
-            name: "Asana",
-            endpoint: "https://mcp.asana.com/v2/mcp",
-            glyph: "A",
-            websiteDomain: "asana.com",
-            summary: "Save summaries and action items as tasks",
-            keywords: ["asana", "tasks", "project", "todo", "任务"],
-            preferredTools: ["asana_create_task", "create_task", "create-task"]
-        ),
-        VoxtConnectorPreset(
-            id: "jira",
-            kind: .custom,
-            name: "Jira",
-            endpoint: "https://mcp.atlassian.com/v1/mcp",
-            glyph: "J",
-            websiteDomain: "atlassian.com",
-            summary: "Save summaries and action items as tickets",
-            keywords: ["jira", "atlassian", "issue", "ticket", "bug", "工单"],
-            preferredTools: ["createJiraIssue", "create_issue", "create-issue"]
-        ),
-        VoxtConnectorPreset(
-            id: "github",
-            kind: .custom,
-            name: "GitHub",
-            endpoint: "https://api.githubcopilot.com/mcp/",
-            glyph: "GH",
-            websiteDomain: "github.com",
-            summary: "Save summaries as issues or PR discussions",
-            keywords: ["github", "issue", "pr", "repo", "code", "代码", "工单"],
-            preferredTools: ["create_issue", "add_issue_comment", "create-issue"]
-        ),
-        VoxtConnectorPreset(
-            id: "todoist",
-            kind: .custom,
-            name: "Todoist",
-            endpoint: "https://ai.todoist.net/mcp",
-            glyph: "Td",
-            websiteDomain: "todoist.com",
-            summary: "Turn summaries and action items into tasks",
-            keywords: ["todoist", "todo", "tasks", "checklist", "待办", "任务"],
-            preferredTools: ["add-tasks", "add_task", "create_task"]
-        ),
-        VoxtConnectorPreset(
-            id: "clickup",
-            kind: .custom,
-            name: "ClickUp",
-            endpoint: "https://mcp.clickup.com/mcp",
-            glyph: "CU",
-            websiteDomain: "clickup.com",
-            summary: "Save summaries and action items as tasks or docs",
-            keywords: ["clickup", "task", "doc", "project", "任务", "文档"],
-            preferredTools: ["clickup_create_task", "create_task", "create-task"]
-        ),
-        VoxtConnectorPreset(
-            id: "monday",
-            kind: .custom,
-            name: "monday.com",
-            endpoint: "https://mcp.monday.com/mcp",
-            glyph: "Mo",
-            websiteDomain: "monday.com",
-            summary: "Save summaries and follow-ups to boards",
-            keywords: ["monday", "board", "item", "project", "看板", "任务"],
-            preferredTools: ["create_item", "create-item", "create_update"]
-        ),
-        VoxtConnectorPreset(
-            id: "hubspot",
-            kind: .custom,
-            name: "HubSpot",
-            endpoint: "https://mcp.hubspot.com",
-            glyph: "HS",
-            websiteDomain: "hubspot.com",
-            summary: "Log call summaries and follow-ups to CRM",
-            keywords: ["hubspot", "crm", "sales", "deal", "contact", "客户", "销售"],
-            preferredTools: ["create_note", "create-note", "create_task"]
         ),
     ]
 

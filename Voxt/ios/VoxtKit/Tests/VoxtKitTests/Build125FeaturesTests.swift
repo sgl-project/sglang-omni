@@ -177,11 +177,8 @@ import Testing
         #expect(AIProviderCatalog.entry(id: "hunyuan")?.capability == .languageOnly)
         #expect(AIProviderCatalog.entry(id: "siliconflow")?.capability == .speechAndLanguage)
 
-        #expect(VoxtConnectorDirectory.preset(id: "github")?.endpoint == "https://api.githubcopilot.com/mcp/")
-        #expect(VoxtConnectorDirectory.preset(id: "todoist")?.endpoint == "https://ai.todoist.net/mcp")
-        #expect(VoxtConnectorDirectory.preset(id: "clickup")?.endpoint == "https://mcp.clickup.com/mcp")
-        #expect(VoxtConnectorDirectory.preset(id: "monday")?.endpoint == "https://mcp.monday.com/mcp")
-        #expect(VoxtConnectorDirectory.preset(id: "hubspot")?.endpoint == "https://mcp.hubspot.com")
+        #expect(VoxtConnectorDirectory.presets.map(\.id) == ["notion", "feishu", "lark", "linear"])
+        #expect(VoxtConnectorDirectory.presets.allSatisfy { $0.kind != .custom })
     }
 
     // MARK: - 3. Connector auto-send

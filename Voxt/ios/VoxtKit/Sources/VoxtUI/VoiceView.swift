@@ -332,7 +332,7 @@ struct VoiceView: View {
 
                 Spacer(minLength: 8)
 
-                if let primary = primaryConnectedApp {
+                if primaryConnectedApp != nil {
                     Button {
                         VoxtHaptics.selection()
                         sendSheetEntry = item
