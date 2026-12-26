@@ -1540,7 +1540,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
-                                        await self.execute(action)
+                                        try:
+                                            await self.execute(action)
+                                        except TextTooLong:
+                                            # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
+                                            if (
+                                                unfinished
+                                                or not await self.type_across_fields(
+                                                    action["text"],
+                                                    append=action["action"] == "append",
+                                                )
+                                            ):
+                                                raise
+                                            else:
+                                                pass
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
