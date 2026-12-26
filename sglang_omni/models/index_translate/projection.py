@@ -197,7 +197,7 @@ class SpeechProjection:
         if chinese:
             text = replace_corner_mark(replace_blank(text.replace("\n", "").strip()))
             text = remove_bracket(text.replace(".", "。").replace(" - ", "，"))
-            return re.sub(r"[，,、]+$", "。", text)
+            return re.sub(r"(?<![，,、])[，,、]+$", "。", text)
         else:
             return spell_out_number(" ".join(text.split()), self.number_reader)
 

@@ -112,6 +112,13 @@ DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
+PROTOCOL_TOKEN_SUFFIXES_BY_END: dict[str, tuple[tuple[int, list[str]], ...]] = {}
+for protocol_token in PROTOCOL_TOKENS:
+    last_character = protocol_token[-1]
+    PROTOCOL_TOKEN_SUFFIXES_BY_END[last_character] = (
+        *PROTOCOL_TOKEN_SUFFIXES_BY_END.get(last_character, ()),
+        (len(protocol_token), list(protocol_token)),
+    )
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
 BARGE_IN_VAD_THRESHOLD = 0.6
@@ -120,11 +127,30 @@ BARGE_IN_VAD_MIN_FRAMES = 8
 
 def sanitize_protocol_text(text: str) -> str:
     """Strip MiniCPM-o protocol tokens until none remain, even when nested."""
-    sanitized = text
-    while any(token in sanitized for token in PROTOCOL_TOKENS):
-        for token in PROTOCOL_TOKENS:
-            sanitized = sanitized.replace(token, "")
-    return sanitized
+    if not any(token in text for token in PROTOCOL_TOKENS):
+        return text
+    else:
+        pass
+    output_characters: list[str] = []
+    for character in text:
+        output_characters.append(character)
+        suffixes = PROTOCOL_TOKEN_SUFFIXES_BY_END.get(character)
+        if suffixes is not None:
+            output_length = len(output_characters)
+            for token_length, token_characters in suffixes:
+                if (
+                    output_length >= token_length
+                    and output_characters[output_length - token_length :]
+                    == token_characters
+                ):
+                    for _ in range(token_length):
+                        output_characters.pop()
+                    break
+                else:
+                    pass
+        else:
+            pass
+    return "".join(output_characters)
 
 
 def plan_embedding_spans(

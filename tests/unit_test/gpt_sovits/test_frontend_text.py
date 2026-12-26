@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -382,3 +383,39 @@ def test_long_english_passages_keep_whole_words() -> None:
     assert " ".join(sentences) == document
     for sentence in sentences:
         assert len(TextFrontend.prepare_target_text(sentence, "en")) <= 510
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "a. " * 3300,
+        "." * 9999 + "a",
+        '"a." ' * 2000,
+        "! " * 4999 + "a",
+        "“" * 9999 + "a",
+    ],
+    ids=[
+        "dotted_abbreviations",
+        "long_dot_run",
+        "many_quoted_sentences",
+        "many_wordless_exclamations",
+        "unclosed_asymmetric_quotes",
+    ],
+)
+def test_split_sentences_handles_adversarial_punctuation_in_linear_time(
+    document: str,
+) -> None:
+    max_elapsed_seconds = 0.25
+
+    abbreviation_sentences = split_sentences("U.S.A. is big. e.g. Dr. Lee arrived.")
+    start_seconds = time.perf_counter()
+    split_result = split_sentences(document)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert abbreviation_sentences == ["U.S.A. is big.", "e.g. Dr. Lee arrived."]
+    assert "".join(part.replace(" ", "") for part in split_result) == document.replace(
+        " ", ""
+    )
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"split_sentences took {elapsed_seconds:.3f}s on {len(document)} chars"

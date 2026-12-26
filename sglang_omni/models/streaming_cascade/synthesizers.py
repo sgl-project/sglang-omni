@@ -57,7 +57,6 @@ logger = logging.getLogger(__name__)
 NOTHING_TO_SPEAK = "no audio was produced: the text may have no words to speak"
 
 # Note (ruoyu): Qwen3-TTS reads an emoji as stray syllables or runs on for minutes and spells out a link target.
-MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 UNSPOKEN_SYMBOLS = re.compile(
     "[\U0001f000-\U0001faff\u2600-\u27bf\u2b50\u2b55\ufe0e\ufe0f\u200d\u20e3*`]"
 )
@@ -67,14 +66,179 @@ SPEECH_PREROLL_S = 0.05
 # note (Haoling Pu): Qwen3-TTS reads a heading, list or quote marker as a word, garbles a table row and can run on for 40 s or more after either, and reads a bare URL out symbol by symbol.
 LINE_MARKER = re.compile(r"(?m)^[ \t]*(?:#{1,6}|[-+\u2022>])[ \t]+")
 TABLE_EDGE_PIPE = re.compile(r"(?m)^[ \t]*\||\|[ \t]*$")
-TABLE_PIPE = re.compile(r"[ \t]*\|[ \t]*")
+TABLE_PIPE = re.compile(r"(?:(?<![ \t])[ \t]+)?\|[ \t]*")
 # note (Haoling Pu): sentences() cuts after a title such as "Dr.", but the name after it belongs to the same sentence.
 TITLE_BEFORE_NAME = re.compile(
     r"(?:^|\s)(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Col|Gen|Lt|Sgt)\.$"
 )
-BARE_URL = re.compile(
-    r"(?<![A-Za-z0-9])(?:https?://|www\.)(?:www\.)?([A-Za-z0-9.-]+)(?::[0-9]+)?(?:[/?#][!-{}~]*?)??(?=[.,!?;:)\]]*(?:[^!-~]|[|]|$))"
-)
+URL_SCHEME_PATTERN = re.compile(r"(?<![A-Za-z0-9])(?:https?://|www\.)")
+URL_TOKEN_PATTERN = re.compile(r"[!-{}~]+")
+URL_TRAILING_PUNCTUATION = ".,!?;:)]"
+
+
+def resolve_url_candidate(
+    text: str,
+    candidate_start: int,
+    host_end: int,
+    port_end: int,
+    token_end: int,
+    punctuation_start: int,
+) -> tuple[str, int] | None:
+    if host_end <= candidate_start:
+        return None
+    elif port_end >= punctuation_start:
+        return text[candidate_start:host_end], port_end
+    elif port_end < token_end and text[port_end] in "/?#":
+        return text[candidate_start:host_end], max(port_end + 1, punctuation_start)
+    else:
+        return None
+
+
+def strip_markdown_links(text: str) -> str:
+    """Replace markdown links [label](url) with label in a single linear pass."""
+    if "](" not in text or ")" not in text:
+        return text
+    else:
+        pass
+    output_parts: list[str] = []
+    cursor = 0
+    text_length = len(text)
+    while cursor < text_length:
+        open_bracket = text.find("[", cursor)
+        if open_bracket == -1:
+            output_parts.append(text[cursor:])
+            break
+        else:
+            pass
+        close_bracket = text.find("]", open_bracket + 1)
+        if close_bracket == -1:
+            output_parts.append(text[cursor:])
+            break
+        else:
+            pass
+        if text[close_bracket : close_bracket + 2] == "](":
+            close_paren = text.find(")", close_bracket + 2)
+            if close_paren == -1:
+                output_parts.append(text[cursor:])
+                break
+            else:
+                output_parts.append(text[cursor:open_bracket])
+                output_parts.append(text[open_bracket + 1 : close_bracket])
+                cursor = close_paren + 1
+        else:
+            output_parts.append(text[cursor : close_bracket + 1])
+            cursor = close_bracket + 1
+    return "".join(output_parts)
+
+
+def strip_bare_urls(text: str) -> str:
+    """Replace bare HTTP/WWW URLs with their hostnames in linear time."""
+    if "http" not in text and "www." not in text:
+        return text
+    else:
+        pass
+    output_parts: list[str] = []
+    cursor = 0
+    text_length = len(text)
+    run_end = 0
+    run_punctuation_start = 0
+    cached_host_start = 0
+    cached_host_end = 0
+    cached_port_end = 0
+    while cursor < text_length:
+        scheme_match = URL_SCHEME_PATTERN.search(text, cursor)
+        if scheme_match is None:
+            output_parts.append(text[cursor:])
+            break
+        else:
+            pass
+        prefix_start = scheme_match.start()
+        body_start = scheme_match.end()
+        if body_start >= run_end:
+            token_match = URL_TOKEN_PATTERN.match(text, body_start)
+            if token_match is None:
+                output_parts.append(text[cursor : prefix_start + 1])
+                cursor = prefix_start + 1
+                continue
+            else:
+                pass
+            run_end = token_match.end()
+            run_punctuation_start = run_end
+            while (
+                run_punctuation_start > body_start
+                and text[run_punctuation_start - 1] in URL_TRAILING_PUNCTUATION
+            ):
+                run_punctuation_start -= 1
+            cached_host_start = body_start
+            cached_host_end = body_start
+            cached_port_end = body_start
+        else:
+            pass
+        punctuation_start = max(body_start, run_punctuation_start)
+        if cached_host_start <= body_start < cached_host_end:
+            host_end = cached_host_end
+            port_end = cached_port_end
+        else:
+            host_end = body_start
+            while (
+                host_end < run_end
+                and text[host_end].isascii()
+                and (text[host_end].isalnum() or text[host_end] in ".-")
+            ):
+                host_end += 1
+            port_end = host_end
+            if (
+                host_end > body_start
+                and port_end < run_end
+                and text[port_end] == ":"
+                and port_end + 1 < run_end
+                and text[port_end + 1].isascii()
+                and text[port_end + 1].isdigit()
+            ):
+                port_end += 1
+                while (
+                    port_end < run_end
+                    and text[port_end].isascii()
+                    and text[port_end].isdigit()
+                ):
+                    port_end += 1
+            else:
+                pass
+            cached_host_start = body_start
+            cached_host_end = host_end
+            cached_port_end = port_end
+        parsed: tuple[str, int] | None = None
+        if text.startswith("www.", body_start, run_end):
+            parsed = resolve_url_candidate(
+                text,
+                body_start + 4,
+                host_end,
+                port_end,
+                run_end,
+                max(body_start + 4, punctuation_start),
+            )
+        else:
+            pass
+        if parsed is None:
+            parsed = resolve_url_candidate(
+                text,
+                body_start,
+                host_end,
+                port_end,
+                run_end,
+                punctuation_start,
+            )
+        else:
+            pass
+        if parsed is not None:
+            host, consumed_end = parsed
+            output_parts.append(text[cursor:prefix_start])
+            output_parts.append(host)
+            cursor = consumed_end
+        else:
+            output_parts.append(text[cursor : prefix_start + 1])
+            cursor = prefix_start + 1
+    return "".join(output_parts)
 
 
 def has_chinese_characters(sentence: str) -> bool:
@@ -539,10 +703,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 spoken = blank_screen_blocks(reply_text)[text_end:]
             else:
                 spoken = span
-            text = UNSPOKEN_SYMBOLS.sub("", MARKDOWN_LINK.sub(r"\1", spoken))
+            text = UNSPOKEN_SYMBOLS.sub("", strip_markdown_links(spoken))
             text = TABLE_PIPE.sub(
                 ", ",
-                TABLE_EDGE_PIPE.sub("", LINE_MARKER.sub("", BARE_URL.sub(r"\1", text))),
+                TABLE_EDGE_PIPE.sub("", LINE_MARKER.sub("", strip_bare_urls(text))),
             )
             sentence = " ".join(text.split())
             language = (

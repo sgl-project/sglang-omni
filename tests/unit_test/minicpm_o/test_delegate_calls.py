@@ -2,10 +2,15 @@
 """A task the model hands off reaches the client as a function call, which the client runs while the reply goes on."""
 
 import json
+import time
 
 import pytest
 
-from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
+from sglang_omni.models.minicpm_o.session_adapters import (
+    PROTOCOL_TOKENS,
+    OutputConverter,
+    sanitize_protocol_text,
+)
 from sglang_omni.proto.session import OutputChunk, SessionIdentity
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -154,3 +159,43 @@ def test_a_call_reaches_the_wire_as_its_finished_arguments() -> None:
         name="delegate",
         arguments=json.dumps({"task": TASK}),
     )
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_text"),
+    [
+        ("plain text", "plain text"),
+        ("<|tts_eos|>", ""),
+        ("<|<|tts_eos|>tts_eos|>", ""),
+        ("<|listen<|tts_eos|>|>hello", "hello"),
+        ("<unit><delegate>ok</delegate></unit>", "ok"),
+    ],
+)
+def test_sanitize_protocol_text_removes_nested_special_tokens(
+    raw_text: str, expected_text: str
+) -> None:
+    sanitized = sanitize_protocol_text(raw_text)
+
+    assert sanitized == expected_text
+
+
+def test_sanitize_protocol_text_handles_deeply_nested_tokens_in_linear_time() -> None:
+    nesting_depth = 4000
+    raw_text = "<|tts_" * nesting_depth + "bos|>" * nesting_depth
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    sanitized = sanitize_protocol_text(raw_text)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert all(
+        token.startswith("<")
+        and token.endswith(">")
+        and "<" not in token[1:-1]
+        and ">" not in token[1:-1]
+        for token in PROTOCOL_TOKENS
+    )
+    assert sanitized == ""
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"sanitize_protocol_text took {elapsed_seconds:.3f}s on {len(raw_text)} chars"

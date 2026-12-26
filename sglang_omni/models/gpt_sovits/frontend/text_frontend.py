@@ -32,11 +32,14 @@ CLAUSE_SPLIT_PATTERN = re.compile(
 )
 REPEATED_SPACES_PATTERN = re.compile(" {2,}")
 WORD_CHARACTER_PATTERN = re.compile(r"\w")
-SENTENCE_END = re.compile(r"""(?:[。？！!?]+|\.+(?=[\s"'”’)]|$))["'”’」』）)]*|$""")
-ABBREVIATION = re.compile(
-    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z]|(?:[a-z]\.)+[a-z])\.$", re.I | re.ASCII
+SENTENCE_END = re.compile(
+    r"""(?:[。？！!?]+|(?<!\.)\.+(?=[\s"'”’)]|$))["'”’」』）)]*|$"""
 )
-QUOTED_TEXT = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+# note (0xtoward): Dotted initials such as U.S.A. end with a single-letter boundary match, so checking the trailing window suffices in O(1).
+ABBREVIATION = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z])\.$", re.I | re.ASCII)
+ABBREVIATION_LOOKBACK_CHARACTERS = 6
+QUOTE_OPEN = re.compile(r'[“「『"]')
+QUOTE_CLOSERS = {"“": "”", "「": "」", "『": "』", '"': '"'}
 SOFT_BREAK = re.compile(r"[;；]|(?<!\d)[,，]|[,，](?!\d)")
 SPOKEN_TOKEN = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\w")
 ASCII_LETTER_PATTERN = re.compile(r"[A-Za-z]")
@@ -68,6 +71,35 @@ def speech_units(text: str) -> float:
         )
 
 
+def find_quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Find non-overlapping quoted spans in linear time without backtracking on unclosed quotes."""
+    spans: list[tuple[int, int]] = []
+    missing_closers: set[str] = set()
+    cursor = 0
+    text_length = len(text)
+    while cursor < text_length:
+        open_match = QUOTE_OPEN.search(text, cursor)
+        if open_match is None:
+            break
+        else:
+            pass
+        open_index = open_match.start()
+        closer = QUOTE_CLOSERS[open_match.group()]
+        if closer in missing_closers:
+            cursor = open_index + 1
+            continue
+        else:
+            pass
+        close_index = text.find(closer, open_index + 1)
+        if close_index == -1:
+            missing_closers.add(closer)
+            cursor = open_index + 1
+        else:
+            spans.append((open_index, close_index + 1))
+            cursor = close_index + 1
+    return spans
+
+
 def split_long_sentence(text: str) -> list[str]:
     """Prefer the natural pause nearest the midpoint that leaves two speakable parts."""
     total = speech_units(text)
@@ -76,13 +108,16 @@ def split_long_sentence(text: str) -> list[str]:
         return [text]
     else:
         pass
-    quotes = [match.span() for match in QUOTED_TEXT.finditer(text)]
+    quotes = find_quoted_spans(text)
     candidates = []
     before = 0.0
     start = 0
+    quote_index = 0
     for match in SOFT_BREAK.finditer(text):
         end = match.end()
-        if any(left < end < right for left, right in quotes):
+        while quote_index < len(quotes) and quotes[quote_index][1] <= end:
+            quote_index += 1
+        if quote_index < len(quotes) and quotes[quote_index][0] < end:
             continue
         else:
             pass
@@ -116,20 +151,45 @@ def split_sentences(text: str) -> list[str]:
         pass
     sentences = []
     for line in text.splitlines():
-        quotes = [match.span() for match in QUOTED_TEXT.finditer(line)]
+        quotes = find_quoted_spans(line)
         parts: list[str] = []
         previous = 0.0
         start = 0
+        quote_index = 0
+        word_scan_cursor = 0
+        has_word_character = False
         for match in SENTENCE_END.finditer(line):
-            part = line[start : match.end()]
-            if match.group() == "." and ABBREVIATION.search(part):
-                continue
-            elif any(left < match.end() < right for left, right in quotes):
-                continue
-            elif WORD_CHARACTER_PATTERN.search(part) is None:
+            match_end = match.end()
+            if match.group() == "." and ABBREVIATION.search(
+                line[
+                    max(start, match_end - ABBREVIATION_LOOKBACK_CHARACTERS) : match_end
+                ]
+            ):
                 continue
             else:
-                start = match.end()
+                pass
+            while quote_index < len(quotes) and quotes[quote_index][1] <= match_end:
+                quote_index += 1
+            if quote_index < len(quotes) and quotes[quote_index][0] < match_end:
+                continue
+            else:
+                pass
+            if not has_word_character:
+                has_word_character = (
+                    WORD_CHARACTER_PATTERN.search(line, word_scan_cursor, match_end)
+                    is not None
+                )
+                word_scan_cursor = match_end
+            else:
+                pass
+            if not has_word_character:
+                continue
+            else:
+                pass
+            part = line[start:match_end]
+            start = match_end
+            word_scan_cursor = start
+            has_word_character = False
             for piece in split_long_sentence(part):
                 size = speech_units(piece)
                 if (

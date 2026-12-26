@@ -2,6 +2,7 @@
 """What the talker speaks of a reply, and how the turn question is asked and read."""
 
 import math
+import time
 
 import pytest
 
@@ -100,3 +101,19 @@ def test_answer_probabilities_map_letters_back_to_options() -> None:
     assert probabilities[order[0]] == pytest.approx(2 / 3)
     assert probabilities[order[2]] == pytest.approx(1 / 3)
     assert probabilities[order[1]] == probabilities[order[3]] == 0.0
+
+
+def test_spoken_text_handles_long_unclosed_brackets_in_linear_time() -> None:
+    bracket_count = 90000
+    raw_reply = "[" * bracket_count + "a" * bracket_count
+    expected_text = "a" * bracket_count
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    cleaned = spoken_text(raw_reply, final=True)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert cleaned == expected_text
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"spoken_text took {elapsed_seconds:.3f}s on {len(raw_reply)} chars"

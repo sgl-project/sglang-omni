@@ -76,8 +76,8 @@ TURN_STATE_TOOL = {
 TURN_VERDICT = re.compile(r"\b(yes|no)\b", re.IGNORECASE)
 LATIN_FILLERS = frozenset({"um", "uh", "and", "so", "but", "because"})
 CJK_FILLERS = ("嗯", "呃", "那个", "就是", "然后", "还有")
-CLOSING_MARKS = re.compile(r"[\W_]+$")
-LAST_LATIN_WORD = re.compile(r"[A-Za-z']+$")
+CLOSING_MARKS = re.compile(r"(?<![\W_])[\W_]+$")
+LAST_LATIN_WORD = re.compile(r"(?<![A-Za-z'])[A-Za-z']+$")
 
 
 def ends_in_filler(text: str) -> bool:

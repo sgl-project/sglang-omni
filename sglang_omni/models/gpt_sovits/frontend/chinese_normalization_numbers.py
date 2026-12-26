@@ -34,27 +34,31 @@ MEASURE_WORD_TEXT = (
     "分钱两斤铢石钧锱忽寸尺丈里寻常铺程米撮勺合升斗盘碗碟叠桶笼盆盒杯斛锅簋篮罐瓶壶卮盏箩箱煲啖袋钵年月日季刻"
     "时周天秒旬纪岁世更夜春夏秋冬代伏辈丸泡粒幢堆根道面片块元亿万千百吨角毛]|微克|公分|微米|小时|美元|十吨"
 )
-NUMBER_TEXT = r"-?\d+(?:\.\d+)?|\.\d+"
-ARITHMETIC_OPERAND_TEXT = rf"-?\d+(?:\.\d+)?{SUPERSCRIPT_CLASS}*|\.\d+{SUPERSCRIPT_CLASS}*|[A-Za-z]{SUPERSCRIPT_CLASS}*"
+NUMBER_TEXT = r"-?(?<!\d)\d+(?:\.\d+)?|\.\d+"
+ARITHMETIC_OPERAND_TEXT = (
+    rf"(?:-?(?<!\d)\d+(?:\.\d+)?|\.\d+|[A-Za-z]){SUPERSCRIPT_CLASS}*"
+)
 DIGIT_OR_OPERATOR_CLASS = r"[\d+\-×÷=]"
 
-FRACTION_PATTERN = re.compile(r"(?P<sign>-?)(?P<numerator>\d+)/(?P<denominator>\d+)")
-PERCENTAGE_PATTERN = re.compile(r"(?P<sign>-?)(?P<number>\d+(?:\.\d+)?)%")
+FRACTION_PATTERN = re.compile(
+    r"(?P<sign>-?)(?<!\d)(?P<numerator>\d+)/(?P<denominator>\d+)"
+)
+PERCENTAGE_PATTERN = re.compile(r"(?P<sign>-?)(?<!\d)(?P<number>\d+(?:\.\d+)?)%")
 NEGATIVE_INTEGER_PATTERN = re.compile(r"-\d+")
 SERIAL_NUMBER_PATTERN = re.compile(r"\d{3,}")
 ARITHMETIC_PATTERN = re.compile(
     rf"(?P<left>{ARITHMETIC_OPERAND_TEXT})(?P<operator>[+\-×÷=])(?P<right>{ARITHMETIC_OPERAND_TEXT})"
 )
 SUPERSCRIPT_POWER_PATTERN = re.compile(f"{SUPERSCRIPT_CLASS}+")
-DECIMAL_NUMBER_PATTERN = re.compile(r"-?\d+\.\d+|\.\d+")
+DECIMAL_NUMBER_PATTERN = re.compile(r"-?(?<!\d)\d+\.\d+|\.\d+")
 COUNTED_NUMBER_PATTERN = re.compile(
-    rf"(?P<digits>\d+)(?P<approximation>[多余几+])?(?={MEASURE_WORD_TEXT})"
+    rf"(?<!\d)(?P<digits>\d+)(?P<approximation>[多余几+])?(?={MEASURE_WORD_TEXT})"
 )
 NUMBER_PATTERN = re.compile(NUMBER_TEXT)
 NUMBER_RANGE_PATTERN = re.compile(
     rf"(?<!{DIGIT_OR_OPERATOR_CLASS})(?P<start>-?\d+(?:\.\d+)?)[-~](?P<end>-?\d+(?:\.\d+)?)(?!{DIGIT_OR_OPERATOR_CLASS})"
 )
-VERSION_NUMBER_PATTERN = re.compile(r"\d+(?:\.\d+){2,}")
+VERSION_NUMBER_PATTERN = re.compile(r"(?<!\d)\d+(?:\.\d+){2,}")
 
 
 def verbalize_digits(digits: str, *, read_one_as_yao: bool = False) -> str:
