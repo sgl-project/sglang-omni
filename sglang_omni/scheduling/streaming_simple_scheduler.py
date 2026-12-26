@@ -129,6 +129,10 @@ class StreamingSimpleScheduler:
                 self.emit_error(request_id, exc)
                 self.abort(request_id)
 
+    def on_stream_chunk_generation(self, request_id: str, generation: int) -> None:
+        """Sees the admission generation of each stream chunk before it is handled."""
+        del request_id, generation
+
     def on_stream_done(self, request_id: str) -> list[OutgoingMessage] | None:
         """Messages that complete the stream, or None to complete it later
         through complete_stream_request."""
@@ -226,6 +230,7 @@ class StreamingSimpleScheduler:
             if self.can_batch_stream_chunks:
                 self.handle_stream_chunk_batch(self.collect_stream_chunk_batch(msg))
             else:
+                self.on_stream_chunk_generation(msg.request_id, msg.generation)
                 self.handle_stream_chunk(msg.request_id, msg.data)
             return
         else:
@@ -640,6 +645,7 @@ class StreamingSimpleScheduler:
                 continue
             else:
                 pass
+            self.on_stream_chunk_generation(msg.request_id, msg.generation)
             try:
                 item = self.validate_stream_chunk_item(msg.request_id, msg.data)
             except Exception as exc:

@@ -783,7 +783,9 @@ class Stage:
                 )
             ):
                 self.route_stream_item(
-                    request_id, self.received_stream_item(msg.from_stage, chunk)
+                    request_id,
+                    self.received_stream_item(msg.from_stage, chunk),
+                    generation=chunk.generation,
                 )
             else:
                 self.schedule_lane_task(
@@ -1306,7 +1308,7 @@ class Stage:
         else:
             pass
         if self.open_pre_payload_stream_if_allowed(request_id, generation=generation):
-            self.route_stream_item(request_id, item)
+            self.route_stream_item(request_id, item, generation=generation)
             return
         else:
             pass
@@ -1574,9 +1576,16 @@ class Stage:
         self.stream_queue.open(request_id)
         return True
 
-    def route_stream_item(self, request_id: str, item: StreamItem) -> None:
+    def route_stream_item(
+        self, request_id: str, item: StreamItem, *, generation: int
+    ) -> None:
         self.scheduler.inbox.put(
-            IncomingMessage(request_id=request_id, type="stream_chunk", data=item)
+            IncomingMessage(
+                request_id=request_id,
+                type="stream_chunk",
+                data=item,
+                generation=generation,
+            )
         )
 
     async def execute(self, payload: StagePayload) -> None:

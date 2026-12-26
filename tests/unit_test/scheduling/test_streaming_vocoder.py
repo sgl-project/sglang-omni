@@ -10,6 +10,7 @@ coalesced stepping, and subclass-named error propagation.
 
 from __future__ import annotations
 
+import asyncio
 import queue
 from dataclasses import dataclass, field
 from types import EllipsisType, SimpleNamespace
@@ -22,6 +23,7 @@ import torch
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling import streaming_vocoder
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.streaming_vocoder import (
     INITIAL_CODEC_CHUNK_FRAMES_PARAM,
     StreamingVocoderBase,
@@ -469,6 +471,43 @@ def test_late_chunk_after_completed_stream_never_recreates_state() -> None:
     scheduler.handle_streaming_new_request("r", make_payload())
     scheduler.handle_stream_chunk("r", item([3]))
     assert "r" in scheduler.stream_states
+
+
+def test_reused_request_id_streams_chunks_that_arrive_before_its_payload() -> None:
+    scheduler = FakeStreamingVocoder(threshold=1)
+    loop = asyncio.new_event_loop()
+
+    def run_request(generation: int, values: list[int]) -> list:
+        for value in values:
+            scheduler.handle_message(
+                IncomingMessage(
+                    "r", "stream_chunk", item([value]), generation=generation
+                ),
+                loop,
+            )
+        scheduler.handle_message(IncomingMessage("r", "stream_done"), loop)
+        scheduler.handle_message(
+            IncomingMessage("r", "new_request", make_payload(), generation=generation),
+            loop,
+        )
+        return drain(scheduler)
+
+    try:
+        first = run_request(1, [1, 2])
+        second = run_request(2, [3, 4])
+        scheduler.calls.clear()
+        scheduler.handle_message(
+            IncomingMessage("r", "stream_chunk", item([5]), generation=2), loop
+        )
+    finally:
+        loop.close()
+    assert [m.type for m in first] == ["stream", "stream", "result"]
+    assert [m.type for m in second] == ["stream", "stream", "result"]
+    np.testing.assert_array_equal(make_waveform(second[0].data), [3.0])
+    np.testing.assert_array_equal(make_waveform(second[1].data), [4.0])
+    assert second[2].data.data["frames"] == 2
+    assert scheduler.calls == []
+    assert scheduler.stream_states == {}
 
 
 def test_completed_stream_ids_evict_oldest_first(

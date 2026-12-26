@@ -1008,6 +1008,33 @@ def test_stage_routes_pre_payload_stream_events_for_capable_receiver() -> None:
     asyncio.run(run())
 
 
+def test_stage_routes_stream_chunks_with_their_request_generation() -> None:
+    async def run() -> None:
+        stage = make_stage(name="vocoder", can_accept_stream_before_payload=True)
+        stage.stream_queue = StreamQueue()
+        for generation in (1, 3):
+            await stage.receive_local_stream_chunks(
+                "talker",
+                [
+                    LocalStreamChunk(
+                        request_id="req",
+                        chunk_id=0,
+                        data=torch.ones(2),
+                        metadata=None,
+                        replica_bindings=None,
+                        generation=generation,
+                    )
+                ],
+            )
+            chunk_msg = stage.scheduler.inbox.get_nowait()
+            assert chunk_msg.type == "stream_chunk"
+            assert chunk_msg.generation == generation
+            stage.record_completed_request_id("req", generation)
+            stage.clear_request_state("req")
+
+    asyncio.run(run())
+
+
 def test_stage_stream_chunk_received_after_relay_materialization(monkeypatch) -> None:
     """Cross-GPU chunks emit receive only after relay data and metadata are restored."""
     order: list[str] = []
