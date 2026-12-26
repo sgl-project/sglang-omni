@@ -513,6 +513,30 @@ def test_question_input_exemption_does_not_disable_other_interrupts(
     asyncio.run(run())
 
 
+def test_cancel_during_confirmation_prompt_allows_the_next_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stopping while the front announced a confirmation blocked the next task's question."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            monkeypatch.setattr(
+                gateway.hooks,
+                "on_confirm_request",
+                AsyncMock(side_effect=asyncio.CancelledError),
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await gateway.ask_confirm({"action": "click"})
+            question = asyncio.create_task(
+                gateway.ask_user("Which draft?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "The revised one")
+            assert await question == "The revised one"
+
+    asyncio.run(run())
+
+
 def test_speech_before_a_confirmation_cannot_approve_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
