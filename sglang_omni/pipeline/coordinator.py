@@ -1198,9 +1198,9 @@ class Coordinator(SessionGraphRunner):
             await self.release_submission(request_id, future)
             raise
 
-        # Update state
+        # note (shichangs): A stage can already have failed while the send was pending and still need an abort retry.
         info = self.requests.get(request_id)
-        if info is not None:
+        if info is not None and info.state == RequestState.PENDING:
             info.state = RequestState.RUNNING
         else:
             pass
