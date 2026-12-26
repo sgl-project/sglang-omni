@@ -236,9 +236,9 @@ def test_drafted_wait_uses_adaptive_observation(
     adaptive_wait = wait.WaitPace.wait
     released_frames: list[bytes] = []
 
-    async def observe(self: wait.WaitPace, capture) -> ScreenSample:
+    async def observe(self: wait.WaitPace, capture, **options) -> ScreenSample:
         run.shades = itertools.repeat(40)
-        released = await adaptive_wait(self, capture)
+        released = await adaptive_wait(self, capture, **options)
         assert released is not None
         released_frames.append(released.data)
         run.shades = itertools.repeat(80)

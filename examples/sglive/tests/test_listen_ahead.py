@@ -350,8 +350,9 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
     released_images: list[str] = []
     request_images: list[str] = []
     anchors: list[bytes] = []
-    regions = []
+    successes = []
     settles = []
+    settle_s = executor_browser.SETTLE_S
 
     async def check(session: Session) -> None:
         await session.page.evaluate("document.body.style.background = 'black'")
@@ -366,23 +367,29 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
         action_succeeded = wait.WaitPace.action_succeeded
         settle = Executor.settle
 
-        def succeeded(self, region=None):
-            regions.append(region)
-            return action_succeeded(self, region)
+        def succeeded(self, region=None, *, origin, surface):
+            successes.append((region, origin, surface, time.monotonic()))
+            return action_succeeded(self, region, origin=origin, surface=surface)
 
         async def settled(self, *args, **kwargs):
             settles.append(self)
             return await settle(self, *args, **kwargs)
 
-        async def observe(self, capture, *, post_action_surface=None):
+        async def observe(self, capture, **options):
             assert self.action_pending
             assert self.action_region is None
-            assert post_action_surface == (
+            assert self.action_origin is None
+            assert options["post_action_surface"] == (
                 session.page,
                 session.gateway.tabs.generation,
             )
+            release_not_before = options["release_not_before"]
+            assert successes[0][3] + settle_s <= release_not_before
+            assert release_not_before <= time.monotonic() + settle_s
 
             async def change_after_anchor(deadline):
+                if anchors:
+                    assert time.monotonic() >= release_not_before
                 sample = await capture(deadline)
                 if not anchors:
                     assert sample is not None
@@ -392,9 +399,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
                     )
                 return sample
 
-            released = await adaptive_wait(
-                self, change_after_anchor, post_action_surface=post_action_surface
-            )
+            released = await adaptive_wait(self, change_after_anchor, **options)
             assert released is not None
             released_images.append(data_url(released.data))
             await session.page.evaluate("document.body.style.background = 'blue'")
@@ -403,7 +408,10 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
         monkeypatch.setattr(wait.WaitPace, "action_succeeded", succeeded)
         monkeypatch.setattr(wait.WaitPace, "wait", observe)
         monkeypatch.setattr(Executor, "settle", settled)
-        with patch.object(routing, "SPECULATE", True):
+        with (
+            patch.object(routing, "SPECULATE", True),
+            patch.object(executor_browser, "SETTLE_S", settle_s),
+        ):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
         actions = session.of("action")
@@ -412,7 +420,12 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
         ]
         assert kinds == [("click", True)] + ([("wait", None)] if same else [])
         assert await session.page.input_value("#name") == ""
-        assert regions == [None]
+        assert len(successes) == 1
+        assert successes[0][:3] == (
+            None,
+            None,
+            (session.page, session.gateway.tabs.generation),
+        )
         assert len(settles) == (0 if same else 1)
         assert len(anchors) == (1 if same else 0)
         assert len(state["requests"]) == 2

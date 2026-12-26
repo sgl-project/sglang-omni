@@ -1111,14 +1111,19 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_r
 
 @pytest.mark.parametrize(
     ("mixed_reply", "invalidation", "prefill"),
-    [(False, mode, False) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
+    [
+        (False, mode, False)
+        for mode in (None, "age", "surface", "navigation", "hold", "aged")
+    ]
     + [(True, None, False), (True, "surface", False), (True, "quiet", False)]
     + [(False, None, True), (False, "navigation", True)],
 )
 def test_releasing_frame_is_handed_to_next_decision_once(
     monkeypatch: pytest.MonkeyPatch,
     mixed_reply: bool,
-    invalidation: Literal["age", "surface", "navigation", "hold", "quiet", "aged"] | None,
+    invalidation: (
+        Literal["age", "surface", "navigation", "hold", "quiet", "aged"] | None
+    ),
     prefill: bool,
 ) -> None:
     monkeypatch.setattr(browser, "DRAFT_STEPS", prefill)

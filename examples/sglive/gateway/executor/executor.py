@@ -905,8 +905,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = done["action"] == "click"
                                 clicked_at = self.pixel(done) if needs_settle else None
                                 if wait_pace is not None:
-                                    wait_pace.action_succeeded()
+                                    wait_pace.action_succeeded(
+                                        origin=None,
+                                        surface=(self.page, self.tabs.generation),
+                                    )
                                     last_successful_click = wait_click_input(done)
+                                    if needs_settle:
+                                        settle_until = monotonic() + browser.SETTLE_S
                                 if same_action(action, done):
                                     history.append(line)
                                     results.append(f"{line}   ok")
