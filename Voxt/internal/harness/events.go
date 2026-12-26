@@ -156,14 +156,22 @@ func (s *Session) handle(p *process, m incoming) {
 
 // take adds an event to the Snapshot.
 func (s *Session) take(e event) {
-	now := s.Snapshot()
+	// Snapshot clones the full turn history. Only inspect slices under
+	// the lock here, then use the scalar fields for routing and budget.
+	s.mu.Lock()
+	now := s.snap
 	if now.State == Stopped || now.State == Stopping {
+		s.mu.Unlock()
 		return
 	}
-	data, own := e.Event.Data, e.SessionID == now.ID
+	own := e.SessionID == now.ID
 	if !own && e.SessionID != "" && !slices.Contains(now.Agents, e.SessionID) {
-		s.update(func(now *Snapshot) { now.Agents = append(now.Agents, e.SessionID) })
+		s.snap.Agents = append(s.snap.Agents, e.SessionID)
+		s.touch()
 	}
+	s.mu.Unlock()
+
+	data := e.Event.Data
 	// DSH can start another turn for a background job or accept more
 	// user input before settling. Earlier progress cannot answer it.
 	if own {
