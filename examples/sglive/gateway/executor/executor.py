@@ -202,6 +202,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
+    is_superseded: bool = field(default=False, init=False)
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
     key_variable: str = "EXECUTOR_API_KEY"
