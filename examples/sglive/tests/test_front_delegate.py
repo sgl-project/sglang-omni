@@ -325,6 +325,26 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.gateway.front_delegate_ready)
         self.assertIsNone(self.gateway.delegate_call_id)
 
+    async def test_late_send_failure_keeps_the_reconnected_front(self) -> None:
+        """A write on the old socket could disconnect a replacement and lose its task result."""
+        replacement = AsyncMock()
+
+        async def reconnect(message: str) -> None:
+            self.gateway.front = replacement
+            self.gateway.delegate_call_id = "new-call"
+            raise OSError("old connection closed")
+
+        self.gateway.front = AsyncMock()
+        self.gateway.front.send.side_effect = reconnect
+        await self.gateway.front_send({"type": "ping"})
+        await self.gateway.report_delegate_output("new-call", "Done.")
+        replacement.send.assert_awaited_once()
+        self.assertEqual(
+            json.loads(replacement.send.await_args.args[0])["item"]["call_id"],
+            "new-call",
+        )
+        self.gateway.broadcast.assert_not_awaited()
+
     async def test_typed_text_still_routes_when_front_delegate_is_ready(self) -> None:
         self.gateway.front = AsyncMock()
         self.gateway.front_delegate_ready = True
