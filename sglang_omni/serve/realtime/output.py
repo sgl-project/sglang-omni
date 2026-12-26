@@ -102,6 +102,15 @@ class TurnFailure:
 
 
 @dataclass(frozen=True)
+class InstructionUpdateRejected:
+    """A deferred instruction update could not fit when its target unit ran; the model kept its prior instructions."""
+
+    message: str
+    instructions: str
+    rejected_instructions: str
+
+
+@dataclass(frozen=True)
 class SpeechStarted:
     """Turn-based adapters report where the detector placed the utterance start."""
 
@@ -160,6 +169,7 @@ OutputEvent = (
     | FunctionCallFinished
     | ResponseFinished
     | TurnFailure
+    | InstructionUpdateRejected
     | SpeechStarted
     | SpeechStopped
     | PluginChunk

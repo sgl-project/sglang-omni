@@ -313,6 +313,16 @@ class ARSessionAdapter:
     ) -> None:
         """Commit model-owned prompt offsets once a feasible prefix replacement is accepted."""
 
+    def on_prefix_replacement_rejected(
+        self,
+        session_identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+    ) -> None:
+        """Record that a staged prefix replacement could not fit so the stage can report the rejection."""
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
@@ -816,6 +826,13 @@ class ARSessionBridge:
                 rebuilt_history_ids = candidate_ids
                 rebuilt_history_spans = candidate_spans
             else:
+                self.adapter.on_prefix_replacement_rejected(
+                    unit.session_identity,
+                    request_data,
+                    pending_replacement,
+                    len(candidate_ids),
+                    history_capacity,
+                )
                 logger.warning(
                     "Session %s: rejecting prefix replacement (%d rebuilt tokens cannot fit capacity %d); keeping existing instructions and KV",
                     session_id,

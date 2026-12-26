@@ -23,6 +23,7 @@ from sglang_omni.serve.realtime.output import (
     AudioFinished,
     FunctionCallFinished,
     InputTranscription,
+    InstructionUpdateRejected,
     OutputEvent,
     PlaybackControl,
     PluginChunk,
@@ -272,6 +273,18 @@ def project_output(
         return dict(
             type="error",
             error=dict(type=event.error_type, code=event.code, message=event.message),
+        )
+    elif isinstance(event, InstructionUpdateRejected):
+        return dict(
+            type="error",
+            sglang=dict(fatal=False),
+            error=dict(
+                type="invalid_request_error",
+                code="invalid_request",
+                message=event.message,
+                event_id=None,
+                param="session.instructions",
+            ),
         )
     elif isinstance(event, SpeechStarted):
         return dict(

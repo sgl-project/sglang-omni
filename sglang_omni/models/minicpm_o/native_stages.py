@@ -366,6 +366,7 @@ class SpeechHooks(BatchedSessionHooks):
         is_speech_cut: bool,
         eos: bool,
         is_partial_unit: bool = False,
+        instruction_update_rejection: dict[str, str] | None = None,
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]
@@ -379,26 +380,31 @@ class SpeechHooks(BatchedSessionHooks):
         else:
             pass
         duration_ms = (len(pcm) // PCM16_BYTES_PER_SAMPLE) * 1000 / OUTPUT_SAMPLE_RATE
+        voice_payload: dict[str, object] = dict(
+            text=text,
+            pcm=pcm,
+            end_of_turn=end_of_turn,
+            is_listen=(
+                None
+                if chunk.eos and chunk.duration_ms == 0
+                else talker_result["is_listen"]
+            ),
+            model_end_of_turn=end_of_turn,
+            is_speech_cut=is_speech_cut,
+            is_partial_unit=is_partial_unit,
+            delegates=delegates,
+        )
+        if instruction_update_rejection is not None:
+            voice_payload["instruction_update_rejection"] = instruction_update_rejection
+        else:
+            pass
         context.emit(
             TimedChunk(
                 "voice",
                 state.clock_ms,
                 duration_ms,
                 chunk.seq,
-                dict(
-                    text=text,
-                    pcm=pcm,
-                    end_of_turn=end_of_turn,
-                    is_listen=(
-                        None
-                        if chunk.eos and chunk.duration_ms == 0
-                        else talker_result["is_listen"]
-                    ),
-                    model_end_of_turn=end_of_turn,
-                    is_speech_cut=is_speech_cut,
-                    is_partial_unit=is_partial_unit,
-                    delegates=delegates,
-                ),
+                voice_payload,
                 eos=eos,
                 turn=state.turn,
             )
@@ -471,6 +477,9 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                instruction_update_rejection=talker_result.get(
+                    "instruction_update_rejection"
+                ),
             )
             appends[index].payload.data = None
 

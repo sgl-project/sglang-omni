@@ -9,10 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import torch
-from sglang.srt.managers.io_struct import (
-    CloseSessionReqInput,
-    OpenSessionReqInput,
-)
+from sglang.srt.managers.io_struct import CloseSessionReqInput, OpenSessionReqInput
 from sglang.srt.managers.utils import validate_input_length
 from sglang.srt.session.session_controller import SessionController
 
@@ -40,6 +37,7 @@ from sglang_omni.pipeline.sessions import CoordinatorSessions, Session
 from sglang_omni.pipeline.types import SessionControlRejectedError
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
+    OutputChunk,
     SessionIdentity,
     SessionLimits,
     SessionOperation,
@@ -62,8 +60,9 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-from sglang_omni.serve.realtime.control import Updated
+from sglang_omni.serve.realtime.control import Failure, Updated
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
+from sglang_omni.serve.realtime.projection import project_control
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import ProtocolError
@@ -219,22 +218,52 @@ def unit0_plan(
 
 
 def later_unit_plan(
-    tokenizer: DeterministicTokenizer, *, audio_len: int = 4, fill: float = 7.0
+    tokenizer: DeterministicTokenizer,
+    *,
+    audio_len: int = 4,
+    image_tokens: int = 0,
+    fill: float = 7.0,
 ) -> PerceptionStepPlan:
+    token_ids = [UNIT_ID]
+    embedding_blocks: list[torch.Tensor] = []
+    spans: list[dict[str, object]] = []
+    if image_tokens > 0:
+        # Match streaming_perception: <image>, image_tokens unk placeholders, </image>.
+        token_ids.append(60)
+        image_start = len(token_ids)
+        token_ids.extend([tokenizer.unk_token_id] * image_tokens)
+        token_ids.append(61)
+        image_embeds = torch.full((image_tokens, 4), 3.0)
+        embedding_blocks.append(image_embeds)
+        spans.append(
+            dict(
+                modality="image",
+                token_start=image_start,
+                token_end=image_start + image_tokens,
+                embedding_start=0,
+                embedding_end=image_tokens,
+            )
+        )
+    else:
+        pass
+    audio_start = len(token_ids)
+    token_ids.extend([tokenizer.unk_token_id] * audio_len)
     audio_embeds = torch.full((audio_len, 4), fill)
-    token_ids = [UNIT_ID, *([tokenizer.unk_token_id] * audio_len)]
+    audio_embed_start = sum(int(block.shape[0]) for block in embedding_blocks)
+    embedding_blocks.append(audio_embeds)
+    spans.append(
+        dict(
+            modality="audio",
+            token_start=audio_start,
+            token_end=audio_start + audio_len,
+            embedding_start=audio_embed_start,
+            embedding_end=audio_embed_start + audio_len,
+        )
+    )
     return PerceptionStepPlan(
         token_ids=token_ids,
-        input_embeds=audio_embeds,
-        embedding_spans=[
-            dict(
-                modality="audio",
-                token_start=1,
-                token_end=1 + audio_len,
-                embedding_start=0,
-                embedding_end=audio_len,
-            )
-        ],
+        input_embeds=torch.cat(embedding_blocks, dim=0),
+        embedding_spans=spans,
         silence_unit_plan=None,
     )
 
@@ -1468,3 +1497,444 @@ async def test_coordinator_sessions_control_session_raises_rejection_without_fai
         SESSION, configure_chunk("Speak French."), stages=[THINKER_STAGE]
     )
     assert runner.failed is False
+
+
+def emit_thinker_result_as_voice(
+    client: FakeSessionClient,
+    session_identity: SessionIdentity,
+    seq: int,
+    thinker_result: dict[str, object],
+) -> None:
+    voice_payload: dict[str, object] = dict(
+        text=thinker_result["text"],
+        pcm=b"",
+        end_of_turn=thinker_result["end_of_turn"],
+        is_listen=thinker_result["is_listen"],
+        model_end_of_turn=thinker_result["end_of_turn"],
+        is_speech_cut=False,
+        is_partial_unit=False,
+        delegates=thinker_result["delegates"],
+    )
+    if "instruction_update_rejection" in thinker_result:
+        voice_payload["instruction_update_rejection"] = thinker_result[
+            "instruction_update_rejection"
+        ]
+    else:
+        pass
+    client.outputs.put_nowait(
+        OutputChunk(
+            session_identity=session_identity,
+            input_seq=seq,
+            modality="voice",
+            t_start_ms=0.0,
+            duration_ms=0.0,
+            seq=seq,
+            payload=voice_payload,
+            turn=0,
+        )
+    )
+    client.done(seq)
+
+
+@pytest.mark.asyncio
+async def test_late_rejection_on_unit0_with_reference_audio_propagates_and_restores_config() -> (
+    None
+):
+    scheduler = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    thinker = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, thinker)
+    bridge_req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    thinker.open(SESSION, bridge_req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    tokenizer = thinker.tokenizer
+    old_prompt_ids = encode_system_prompt(tokenizer, "Speak English.")
+    ref_len = 20
+    audio_len = 4
+    plan0 = unit0_plan(
+        tokenizer, "Speak English.", ref_len=ref_len, audio_len=audio_len
+    )
+    tail_len = len(plan0["token_ids"]) - len(old_prompt_ids)
+    wrapper_len = len(encode_system_prompt(tokenizer, ""))
+    # Passes pre-unit-0 control check (ref_len unknown), but hits 8190 > 8189 when unit 0 runs.
+    instr_8190 = "r" * (8190 - tail_len - wrapper_len)
+    plans_by_seq: dict[int, PerceptionStepPlan] = {
+        0: plan0,
+        1: later_unit_plan(tokenizer, audio_len=audio_len, fill=8.0),
+    }
+    units_run: list[SessionUnit] = []
+
+    class FullLoopClient(FakeSessionClient):
+        def __init__(self) -> None:
+            super().__init__(auto_done=False)
+            self.identity = SESSION
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            del ready_timestamp_ns, ready_run_id
+            seq = await super().append_session(session_identity, chunk)
+            unit, request_data = run_bridge_unit(
+                bridge,
+                thinker,
+                seq,
+                plans_by_seq[seq],
+                [LISTEN_ID],
+                bridge_req,
+            )
+            units_run.append(unit)
+            emit_thinker_result_as_voice(
+                self, session_identity, seq, request_data.stage_payload.data
+            )
+            return seq
+
+        async def control_session(
+            self,
+            session_identity: SessionIdentity,
+            event: TimedChunk,
+            *,
+            stages: list[str] | None = None,
+            should_preempt: bool = False,
+            is_ordered: bool = True,
+        ) -> None:
+            del is_ordered
+            await super().control_session(
+                session_identity, event, stages=stages, should_preempt=should_preempt
+            )
+            payload = StagePayload(f"ctrl-{len(self.controlled)}", bridge_req, None)
+            op = SessionOperation(
+                operation="control",
+                session_identity=session_identity,
+                stages=(THINKER_STAGE,),
+                chunk=event,
+                should_preempt=should_preempt,
+            )
+            [reply] = bridge.apply_operation(payload, op)
+            if isinstance(reply.data, dict) and reply.data.get("controlled") is False:
+                raise SessionControlRejectedError(
+                    str(reply.data.get("error") or "session control rejected")
+                )
+            else:
+                pass
+
+    client = FullLoopClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    updated_events: list[Updated] = []
+    failure_events: list[Failure] = []
+
+    async def collect() -> None:
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Updated):
+                updated_events.append(envelope.event)
+            elif isinstance(envelope.event, Failure):
+                failure_events.append(envelope.event)
+            else:
+                pass
+
+    collector = asyncio.create_task(collect())
+    runtime.start()
+    await runtime.update(
+        {**SESSION_CONFIG, "instructions": "Speak English."}, "ev-open"
+    )
+    await runtime.update({"instructions": instr_8190}, "ev-update-0")
+    await asyncio.sleep(0)
+    assert len(client.controlled) == 1
+    assert len(updated_events) == 2
+
+    # Unit 0 with reference audio late-rejects the update at 8190 > 8189.
+    await runtime.append(
+        b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE),
+        sequence=0,
+        t_start_ms=0.0,
+        event_id="ev-audio-0",
+    )
+    for _ in range(50):
+        if len(failure_events) >= 1 and len(updated_events) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert runtime.state == "OPEN"
+    assert len(units_run) == 1
+    assert (
+        list(units_run[0].session_request.origin_input_ids[: len(old_prompt_ids)])
+        == old_prompt_ids
+    )
+    assert thinker.states[SESSION].committed_prompt_ids == old_prompt_ids
+    assert thinker.states[SESSION].committed_instructions == "Speak English."
+    assert len(failure_events) == 1
+    assert failure_events[0].is_fatal is False
+    assert failure_events[0].code == "invalid_request"
+    assert failure_events[0].param == "session.instructions"
+    assert "8189" in failure_events[0].message
+    projected_failure = project_control(failure_events[0])
+    assert projected_failure["type"] == "error"
+    assert projected_failure["sglang"]["fatal"] is False
+    assert len(updated_events) == 3
+    assert updated_events[2].config is not None
+    assert updated_events[2].config["instructions"] == "Speak English."
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter is not None
+    assert runtime.adapter.current_instructions == "Speak English."
+
+    # Retrying identical instructions must send CONFIGURE again (now rejected synchronously).
+    with pytest.raises(ProtocolError) as retry_exc:
+        await runtime.update({"instructions": instr_8190}, "ev-retry")
+    assert retry_exc.value.code == "invalid_request"
+    assert retry_exc.value.param == "session.instructions"
+    assert len(client.controlled) == 2
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter.current_instructions == "Speak English."
+
+    # A valid follow-up instruction update still succeeds cleanly on unit 1.
+    await runtime.update({"instructions": "Speak French."}, "ev-french")
+    await runtime.append(
+        b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE),
+        sequence=1,
+        t_start_ms=1000.0,
+        event_id="ev-audio-1",
+    )
+    for _ in range(50):
+        if len(units_run) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    french_ids = encode_system_prompt(tokenizer, "Speak French.")
+    assert (
+        list(units_run[1].session_request.origin_input_ids[: len(french_ids)])
+        == french_ids
+    )
+    assert thinker.states[SESSION].committed_instructions == "Speak French."
+
+    await runtime.close("client_close")
+    await collector
+
+
+@pytest.mark.asyncio
+async def test_late_rejection_on_subsequent_image_unit_propagates_and_restores_config() -> (
+    None
+):
+    scheduler = FakeBridgeScheduler(max_req_len=8191, max_req_input_len=8190)
+    thinker = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, thinker)
+    bridge_req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    thinker.open(SESSION, bridge_req)
+    bridge.sessions[SESSION.id] = BridgeSession(session_identity=SESSION)
+    assert bridge.open_streaming_session(SESSION.id)
+    tokenizer = thinker.tokenizer
+    old_prompt_ids = encode_system_prompt(tokenizer, "Speak English.")
+    audio_len = 4
+    image_tokens = 64
+    plan0 = unit0_plan(tokenizer, "Speak English.", ref_len=3, audio_len=audio_len)
+    plan1_with_image = later_unit_plan(
+        tokenizer, audio_len=audio_len, image_tokens=image_tokens, fill=7.0
+    )
+    plan2_audio_only = later_unit_plan(tokenizer, audio_len=audio_len, fill=8.0)
+    plans_by_seq: dict[int, PerceptionStepPlan] = {
+        0: plan0,
+        1: plan1_with_image,
+        2: plan2_audio_only,
+    }
+    units_run: list[SessionUnit] = []
+
+    class FullLoopClient(FakeSessionClient):
+        def __init__(self) -> None:
+            super().__init__(auto_done=False)
+            self.identity = SESSION
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            del ready_timestamp_ns, ready_run_id
+            seq = await super().append_session(session_identity, chunk)
+            unit, request_data = run_bridge_unit(
+                bridge,
+                thinker,
+                seq,
+                plans_by_seq[seq],
+                [LISTEN_ID],
+                bridge_req,
+            )
+            units_run.append(unit)
+            emit_thinker_result_as_voice(
+                self, session_identity, seq, request_data.stage_payload.data
+            )
+            return seq
+
+        async def control_session(
+            self,
+            session_identity: SessionIdentity,
+            event: TimedChunk,
+            *,
+            stages: list[str] | None = None,
+            should_preempt: bool = False,
+            is_ordered: bool = True,
+        ) -> None:
+            del is_ordered
+            await super().control_session(
+                session_identity, event, stages=stages, should_preempt=should_preempt
+            )
+            payload = StagePayload(f"ctrl-{len(self.controlled)}", bridge_req, None)
+            op = SessionOperation(
+                operation="control",
+                session_identity=session_identity,
+                stages=(THINKER_STAGE,),
+                chunk=event,
+                should_preempt=should_preempt,
+            )
+            [reply] = bridge.apply_operation(payload, op)
+            if isinstance(reply.data, dict) and reply.data.get("controlled") is False:
+                raise SessionControlRejectedError(
+                    str(reply.data.get("error") or "session control rejected")
+                )
+            else:
+                pass
+
+    client = FullLoopClient()
+    deployment = build_realtime_deployment(
+        client, MiniCPMODuplexPipelineConfig(model_path="test")
+    )
+    runtime = SessionRuntime(
+        model="minicpm-o",
+        capabilities=deployment.capabilities,
+        adapter_factory=deployment.adapter_factory,
+        limits=deployment.limits,
+    )
+    updated_events: list[Updated] = []
+    failure_events: list[Failure] = []
+
+    async def collect() -> None:
+        async for envelope in runtime.outputs():
+            if isinstance(envelope.event, Updated):
+                updated_events.append(envelope.event)
+            elif isinstance(envelope.event, Failure):
+                failure_events.append(envelope.event)
+            else:
+                pass
+
+    collector = asyncio.create_task(collect())
+    runtime.start()
+    await runtime.update(
+        {**SESSION_CONFIG, "instructions": "Speak English."}, "ev-open"
+    )
+    await runtime.append(
+        b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE),
+        sequence=0,
+        t_start_ms=0.0,
+        event_id="ev-audio-0",
+    )
+    for _ in range(50):
+        if len(units_run) >= 1:
+            break
+        await asyncio.sleep(0.01)
+
+    native_session = scheduler.session_controller.get(SESSION.id)
+    [last_req] = native_session.turns.values()
+    non_prompt_history_len = (
+        native_session.committed_origin_len
+        + len(last_req.output_ids)
+        - len(old_prompt_ids)
+    )
+    # Unit 1 carries unit_end (1) + plan1_with_image (1 + 66 image + 4 audio = 71) = 72 tokens.
+    unit1_with_image_len = 1 + len(plan1_with_image["token_ids"])
+    wrapper_len = len(encode_system_prompt(tokenizer, ""))
+    # Fits an audio-only unit (8124 <= 8189), but hits 8190 > 8189 on the image-bearing unit 1.
+    instr_fits_audio = "m" * (
+        8190 - non_prompt_history_len - unit1_with_image_len - wrapper_len
+    )
+
+    await runtime.update({"instructions": instr_fits_audio}, "ev-update-1")
+    await asyncio.sleep(0)
+    assert len(client.controlled) == 1
+    assert len(updated_events) == 2
+
+    # Unit 1 with image late-rejects without releasing KV and restores advertised instructions.
+    await runtime.append(
+        b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE),
+        sequence=1,
+        t_start_ms=1000.0,
+        event_id="ev-audio-1",
+    )
+    for _ in range(50):
+        if len(failure_events) >= 1 and len(updated_events) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert runtime.state == "OPEN"
+    assert len(scheduler.closed_sessions) == 0
+    assert (
+        list(units_run[1].session_request.origin_input_ids[: len(old_prompt_ids)])
+        == old_prompt_ids
+    )
+    assert thinker.states[SESSION].committed_prompt_ids == old_prompt_ids
+    assert thinker.states[SESSION].committed_instructions == "Speak English."
+    assert len(failure_events) == 1
+    assert failure_events[0].is_fatal is False
+    assert failure_events[0].code == "invalid_request"
+    assert failure_events[0].param == "session.instructions"
+    assert len(updated_events) == 3
+    assert updated_events[2].config is not None
+    assert updated_events[2].config["instructions"] == "Speak English."
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter is not None
+    assert runtime.adapter.current_instructions == "Speak English."
+
+    # Retrying identical instructions must send CONFIGURE again (now rejected synchronously since unit 1 grew history).
+    with pytest.raises(ProtocolError) as retry_exc:
+        await runtime.update({"instructions": instr_fits_audio}, "ev-retry-audio")
+    assert retry_exc.value.code == "invalid_request"
+    assert retry_exc.value.param == "session.instructions"
+    assert len(client.controlled) == 2
+    assert runtime.config["instructions"] == "Speak English."
+    assert runtime.adapter.current_instructions == "Speak English."
+
+    # A valid follow-up update on the same live session succeeds and rebuilds KV cleanly on unit 2.
+    await runtime.update({"instructions": "Speak French."}, "ev-valid-audio")
+    assert len(client.controlled) == 3
+    await runtime.append(
+        b"\0" * (UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE),
+        sequence=2,
+        t_start_ms=2000.0,
+        event_id="ev-audio-2",
+    )
+    for _ in range(50):
+        if len(units_run) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    expected_ids = encode_system_prompt(tokenizer, "Speak French.")
+    assert len(scheduler.closed_sessions) == 1
+    assert (
+        list(units_run[2].session_request.origin_input_ids[: len(expected_ids)])
+        == expected_ids
+    )
+    assert (
+        validate_input_length(
+            units_run[2].session_request,
+            scheduler.max_req_input_len,
+            allow_auto_truncate=False,
+        )
+        is None
+    )
+    assert thinker.states[SESSION].committed_instructions == "Speak French."
+    assert runtime.config["instructions"] == "Speak French."
+    assert runtime.adapter.current_instructions == "Speak French."
+
+    await runtime.close("client_close")
+    await collector

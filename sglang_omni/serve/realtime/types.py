@@ -380,6 +380,13 @@ class InteractionAdapter:
         """A hot update arriving after accepted_samples of input; an adapter that applies updates at an input position overrides this."""
         await self.update(config)
 
+    def restore_instructions(
+        self, instructions: str, *, rejected_instructions: str
+    ) -> bool:
+        """Restore adapter-tracked instructions after a deferred update is rejected; return whether it matched the active update."""
+        del instructions, rejected_instructions
+        return False
+
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Finish a native reply after the client's final input unit."""
         raise ProtocolError("not_supported", "natural finish is unavailable")

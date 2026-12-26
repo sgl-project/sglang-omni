@@ -43,6 +43,7 @@ from sglang_omni.models.minicpm_o.special_tokens import (
 from sglang_omni.models.minicpm_o.thinker_state import (
     DuplexUnitRequestData,
     MiniCPMOThinkerSessionState,
+    PendingPromptUpdate,
     ReplyUnit,
 )
 from sglang_omni.pipeline.types import SessionControlRejectedError
@@ -80,6 +81,7 @@ from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     FunctionCallFinished,
+    InstructionUpdateRejected,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
@@ -173,6 +175,11 @@ class ThinkerAdapter(ARSessionAdapter):
             if isinstance(initial_instructions, str)
             else None
         )
+        committed_instructions = (
+            initial_instructions or DEFAULT_INSTRUCTIONS
+            if isinstance(initial_instructions, str)
+            else DEFAULT_INSTRUCTIONS
+        )
         self.states[session_identity] = MiniCPMOThinkerSessionState(
             sampling=MiniCPMODuplexSampling.model_validate(
                 {
@@ -192,6 +199,7 @@ class ThinkerAdapter(ARSessionAdapter):
                 else None
             ),
             committed_prompt_ids=committed_prompt_ids,
+            committed_instructions=committed_instructions,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
@@ -368,10 +376,12 @@ class ThinkerAdapter(ARSessionAdapter):
                     state.committed_prompt_ids = encode_system_prompt(
                         self.tokenizer, DEFAULT_INSTRUCTIONS
                     )
+                    state.committed_instructions = DEFAULT_INSTRUCTIONS
                 else:
                     pass
+                effective_instructions = instructions or DEFAULT_INSTRUCTIONS
                 prompt_ids = encode_system_prompt(
-                    self.tokenizer, instructions or DEFAULT_INSTRUCTIONS
+                    self.tokenizer, effective_instructions
                 )
                 raw_apply_from = event.payload.get(APPLY_FROM_MS, 0.0)
                 apply_from_ms = (
@@ -381,11 +391,17 @@ class ThinkerAdapter(ARSessionAdapter):
                 )
                 state.draft_token_ids = []
                 state.pending_prompt_updates = [
-                    (queued_ms, queued_ids)
-                    for queued_ms, queued_ids in state.pending_prompt_updates
-                    if queued_ms < apply_from_ms
+                    queued
+                    for queued in state.pending_prompt_updates
+                    if queued.apply_from_ms < apply_from_ms
                 ]
-                state.pending_prompt_updates.append((apply_from_ms, prompt_ids))
+                state.pending_prompt_updates.append(
+                    PendingPromptUpdate(
+                        apply_from_ms=apply_from_ms,
+                        prompt_ids=tuple(prompt_ids),
+                        instructions=effective_instructions,
+                    )
+                )
             else:
                 pass
         elif event.format == TOOL_RESPONSE:
@@ -462,20 +478,23 @@ class ThinkerAdapter(ARSessionAdapter):
 
     def take_pending_prompt(
         self, state: MiniCPMOThinkerSessionState, unit_start_ms: float
-    ) -> list[int] | None:
-        """Consume all queued instruction updates due by unit_start_ms and return the latest distinct prompt ids."""
-        latest_prompt_ids: list[int] | None = None
-        remaining: list[tuple[float, list[int]]] = []
-        for apply_from_ms, prompt_ids in state.pending_prompt_updates:
-            if apply_from_ms <= unit_start_ms:
-                latest_prompt_ids = prompt_ids
+    ) -> PendingPromptUpdate | None:
+        """Consume all queued instruction updates due by unit_start_ms and return the latest distinct update."""
+        latest_update: PendingPromptUpdate | None = None
+        remaining: list[PendingPromptUpdate] = []
+        for queued in state.pending_prompt_updates:
+            if queued.apply_from_ms <= unit_start_ms:
+                latest_update = queued
             else:
-                remaining.append((apply_from_ms, prompt_ids))
+                remaining.append(queued)
         state.pending_prompt_updates = remaining
-        if latest_prompt_ids is None or latest_prompt_ids == state.committed_prompt_ids:
+        if (
+            latest_update is None
+            or list(latest_update.prompt_ids) == state.committed_prompt_ids
+        ):
             return None
         else:
-            return latest_prompt_ids
+            return latest_update
 
     def prepare_unit(
         self,
@@ -488,6 +507,7 @@ class ThinkerAdapter(ARSessionAdapter):
         else:
             pass
         state = self.states[session_identity]
+        state.pending_replacement_instructions = None
         kept_token_count = state.kept_token_count
         state.kept_token_count = None
         if kept_token_count is not None:
@@ -498,13 +518,14 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         prefix_replacement: PrefixReplacement | None = None
         if not state.is_prefix_pending and state.pending_prompt_updates:
-            new_prompt_ids = self.take_pending_prompt(state, chunk.t_start_ms)
-            if new_prompt_ids is not None:
+            pending_update = self.take_pending_prompt(state, chunk.t_start_ms)
+            if pending_update is not None:
                 assert state.committed_prompt_ids is not None
                 prefix_replacement = PrefixReplacement(
                     old_length=len(state.committed_prompt_ids),
-                    new_token_ids=tuple(new_prompt_ids),
+                    new_token_ids=pending_update.prompt_ids,
                 )
+                state.pending_replacement_instructions = pending_update.instructions
             else:
                 pass
         else:
@@ -542,9 +563,51 @@ class ThinkerAdapter(ARSessionAdapter):
         state = self.states[session_identity]
         delta = len(replacement.new_token_ids) - replacement.old_length
         state.committed_prompt_ids = list(replacement.new_token_ids)
+        if state.pending_replacement_instructions is not None:
+            state.committed_instructions = state.pending_replacement_instructions
+            state.pending_replacement_instructions = None
+        else:
+            pass
         state.unit_starts = [start + delta for start in state.unit_starts]
         for reply_unit in state.reply_units:
             reply_unit.kept_token_count += delta
+
+    def on_prefix_replacement_rejected(
+        self,
+        session_identity: SessionIdentity,
+        request_data: DuplexUnitRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+    ) -> None:
+        del replacement
+        state = self.states[session_identity]
+        rejected_instructions = state.pending_replacement_instructions
+        state.pending_replacement_instructions = None
+        unit_tokens = len(request_data.req.origin_input_ids)
+        max_allowed_tokens = history_capacity + unit_tokens
+        if self.window.sliding_window_mode == "off":
+            required_tokens = rebuilt_history_length + unit_tokens
+            reason = (
+                f"instructions require {required_tokens} input tokens, "
+                f"exceeding maximum allowed input length ({max_allowed_tokens} tokens)"
+            )
+        else:
+            droppable_tokens = (
+                state.unit_starts[-1] - state.unit_starts[0]
+                if len(state.unit_starts) >= 2
+                else 0
+            )
+            min_required = rebuilt_history_length - droppable_tokens + unit_tokens
+            reason = (
+                f"instructions require at least {min_required} input tokens after history trimming, "
+                f"exceeding maximum allowed input length ({max_allowed_tokens} tokens)"
+            )
+        request_data.instruction_update_rejection = {
+            "reason": reason,
+            "instructions": state.committed_instructions,
+            "rejected_instructions": rejected_instructions or "",
+        }
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
@@ -637,12 +700,14 @@ class ThinkerAdapter(ARSessionAdapter):
             state.backend_token_ids = []
         else:
             backend_token_ids = []
+        instruction_update_rejection: dict[str, str] | None = None
         if state.is_prefix_pending and state.pending_prompt_updates:
-            new_prompt_ids = self.take_pending_prompt(state, chunk.t_start_ms)
+            pending_update = self.take_pending_prompt(state, chunk.t_start_ms)
         else:
-            new_prompt_ids = None
-        if new_prompt_ids is not None:
+            pending_update = None
+        if pending_update is not None:
             assert state.committed_prompt_ids is not None
+            new_prompt_ids = list(pending_update.prompt_ids)
             old_length = len(state.committed_prompt_ids)
             rebuilt_input_tokens = (
                 len(new_prompt_ids)
@@ -656,12 +721,20 @@ class ThinkerAdapter(ARSessionAdapter):
                 speculative_reserve_tokens=state.speculative_reserve_tokens,
             )
             if rebuilt_input_tokens > max_unit0_input_tokens:
-                logger.warning(
-                    "Session %s: rejecting pre-unit-0 instruction update (%d input tokens exceeds limit %d); keeping existing instructions",
-                    session_identity.id,
-                    rebuilt_input_tokens,
-                    max_unit0_input_tokens,
+                reason = (
+                    f"instructions require {rebuilt_input_tokens} input tokens, "
+                    f"exceeding maximum allowed input length ({max_unit0_input_tokens} tokens)"
                 )
+                logger.warning(
+                    "Session %s: rejecting pre-unit-0 instruction update (%s); keeping existing instructions",
+                    session_identity.id,
+                    reason,
+                )
+                instruction_update_rejection = {
+                    "reason": reason,
+                    "instructions": state.committed_instructions,
+                    "rejected_instructions": pending_update.instructions,
+                }
                 plan_token_ids = plan["token_ids"]
                 plan_spans_at_zero = plan_embedding_spans(plan, 0)
             else:
@@ -675,7 +748,8 @@ class ThinkerAdapter(ARSessionAdapter):
                     )
                     for span in plan_embedding_spans(plan, 0)
                 ]
-                state.committed_prompt_ids = list(new_prompt_ids)
+                state.committed_prompt_ids = new_prompt_ids
+                state.committed_instructions = pending_update.instructions
         else:
             plan_token_ids = plan["token_ids"]
             plan_spans_at_zero = plan_embedding_spans(plan, 0)
@@ -729,6 +803,7 @@ class ThinkerAdapter(ARSessionAdapter):
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=draft_token_ids,
+            instruction_update_rejection=instruction_update_rejection,
         )
 
     def build_draft(
@@ -939,7 +1014,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.is_latest_reply_ended = True
         else:
             pass
-        data.stage_payload.data = dict(
+        result_payload: dict[str, object] = dict(
             # note (cuzmi): The talker conditions pair one to one, in order, with the generated ids.
             talker_conditions=list(compress(data.talker_conditions, is_spoken)),
             text=self.tokenizer.decode(
@@ -954,6 +1029,13 @@ class ThinkerAdapter(ARSessionAdapter):
             hears_user=data.hears_user,
             delegates=tasks,
         )
+        if data.instruction_update_rejection is not None:
+            result_payload["instruction_update_rejection"] = (
+                data.instruction_update_rejection
+            )
+        else:
+            pass
+        data.stage_payload.data = result_payload
         return data.stage_payload
 
     def split_delegates(
@@ -1229,6 +1311,17 @@ class OutputConverter:
             )
         else:
             pass
+        rejection = value.get("instruction_update_rejection")
+        if not is_partial and isinstance(rejection, dict):
+            events.append(
+                InstructionUpdateRejected(
+                    message=str(rejection["reason"]),
+                    instructions=str(rejection["instructions"]),
+                    rejected_instructions=str(rejection["rejected_instructions"]),
+                )
+            )
+        else:
+            pass
         return events
 
 
@@ -1276,6 +1369,16 @@ class RealtimeAdapter(CoordinatorAdapter):
             self.current_instructions = instructions
         else:
             pass
+
+    def restore_instructions(
+        self, instructions: str, *, rejected_instructions: str
+    ) -> bool:
+        """Restore tracked instructions if a late-rejected update is still the active one."""
+        if self.current_instructions == rejected_instructions:
+            self.current_instructions = instructions
+            return True
+        else:
+            return False
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""

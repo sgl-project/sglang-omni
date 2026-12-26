@@ -46,6 +46,7 @@ from sglang_omni.serve.realtime.control import (
 )
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
+    InstructionUpdateRejected,
     OutputEvent,
     PlaybackControl,
     ResponseStatus,
@@ -94,6 +95,27 @@ class PendingCallOutput:
             self.completion.set_exception(error)
         else:
             self.completion.set_result(None)
+
+
+def public_session_config(config: SessionConfiguration) -> SessionConfiguration:
+    """Return a client-visible session configuration without binary audio or avatar payloads."""
+    public_config: SessionConfiguration = {
+        **config,
+        "sglang": {
+            key: value
+            for key, value in config.get("sglang", {}).items()
+            if key not in ("reference_audio", "tts_reference_audio")
+        },
+    }
+    if "avatar" in public_config["sglang"]:
+        public_config["sglang"]["avatar"] = {
+            key: value
+            for key, value in public_config["sglang"]["avatar"].items()
+            if key != "image"
+        }
+    else:
+        pass
+    return public_config
 
 
 class SessionRuntime:
@@ -237,6 +259,8 @@ class SessionRuntime:
             return
         elif isinstance(event, TurnFailure):
             self.fail(event.message, event.code)
+        elif isinstance(event, InstructionUpdateRejected):
+            self.handle_instruction_update_rejected(event)
         else:
             producing_unit = unit or self.processing_unit.get()
             modalities = (
@@ -248,6 +272,36 @@ class SessionRuntime:
             )
             self.output_buffer.emit(event, producing_unit, modalities)
             self.mark_activity()
+
+    def handle_instruction_update_rejected(
+        self, event: InstructionUpdateRejected
+    ) -> None:
+        """Report a deferred instruction rejection and restore advertised config if no newer update superseded it."""
+        self.notify(
+            Failure(
+                code="invalid_request",
+                message=event.message,
+                is_fatal=False,
+                param="session.instructions",
+            )
+        )
+        if self.adapter is not None and self.adapter.restore_instructions(
+            event.instructions,
+            rejected_instructions=event.rejected_instructions,
+        ):
+            self.config = {**self.config, "instructions": event.instructions}
+            self.notify(
+                Updated(
+                    self.session_id,
+                    self.model,
+                    self.config["type"],
+                    self.granted,
+                    "",
+                    copy.deepcopy(public_session_config(self.config)),
+                )
+            )
+        else:
+            pass
 
     def enqueue_playback_control(self, event: PlaybackControl) -> None:
         if self.state != "OPEN" or self.close_task is not None:
@@ -325,22 +379,6 @@ class SessionRuntime:
                 )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
-            public_config = {
-                **candidate,
-                "sglang": {
-                    key: value
-                    for key, value in candidate.get("sglang", {}).items()
-                    if key not in ("reference_audio", "tts_reference_audio")
-                },
-            }
-            if "avatar" in public_config["sglang"]:
-                public_config["sglang"]["avatar"] = {
-                    key: value
-                    for key, value in public_config["sglang"]["avatar"].items()
-                    if key != "image"
-                }
-            else:
-                pass
             self.notify(
                 Updated(
                     self.session_id,
@@ -348,7 +386,7 @@ class SessionRuntime:
                     candidate["type"],
                     granted,
                     event_id,
-                    copy.deepcopy(public_config),
+                    copy.deepcopy(public_session_config(candidate)),
                 )
             )
             if is_opening:
