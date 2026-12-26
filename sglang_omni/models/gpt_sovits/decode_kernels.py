@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import torch
 from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
@@ -22,10 +23,33 @@ MAX_FUSED_PROJECTION_ROWS = 64
 MAX_GDC_ROWS = 64
 SPLITK_OUT_SPLITS = 4
 SPLITK_DOWN_SPLITS = 8
-# note (XXXXRT666): Buffers cover the largest burst. Small batches use fewer steps to limit work past EOS.
-DECODE_BURST_STEPS = 6
 # note (XXXXRT666): num_warps=4 already runs 128 threads per CTA, so flooring BLOCK at 128 compiles one binary for all batch sizes up to 128.
 BURST_BLOCK_MIN = 128
+
+
+@dataclass(frozen=True, kw_only=True)
+class BurstPlan:
+    """Lengths of a decode burst in ascending order, each captured as one graph. A longer burst saves host rounds and wastes more steps past EOS."""
+
+    lengths: tuple[int, ...]
+    long_burst_min_rows: int
+
+    def steps(self, rows: int, room: int) -> int:
+        """The longest length for this many rows that fits in the room for new tokens, or a single step."""
+        wanted = self.lengths[-1 if rows >= self.long_burst_min_rows else -2]
+        return next(
+            (
+                length
+                for length in reversed(self.lengths)
+                if length <= min(wanted, room)
+            ),
+            1,
+        )
+
+
+TRITON_BURSTS = BurstPlan(lengths=(3, 6), long_burst_min_rows=12)
+# note (XXXXRT666): Buffers cover the largest burst.
+DECODE_BURST_STEPS = TRITON_BURSTS.lengths[-1]
 
 if current_platform.is_cuda():
     import triton
