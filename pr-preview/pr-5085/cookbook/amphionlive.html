@@ -54,7 +54,7 @@
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5085 at commit 0dc3382a8cb6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5085 at commit ea1ab5f05376. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -331,6 +332,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -724,6 +726,7 @@ speech:                                                  +-&gt; talker -&gt; voc
 <section id="installation-and-model-bundle-export">
 <h3>Installation and model bundle export<a class="headerlink" href="#installation-and-model-bundle-export" title="Link to this heading">#</a></h3>
 <p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a> on Linux with NVIDIA CUDA GPUs. Run the commands below from the repository root.</p>
+<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus"><span class="std std-ref">AmphionLive XPU recipe</span></a>: the 1.7B checkpoint runs on two 24 GB cards.</p>
 <p>Assemble and verify a serving bundle directly from the published Hugging Face repositories (<code class="docutils literal notranslate"><span class="pre">AmphionLive/AmphionLive-1.0-{9B,9B-FP8,4B,1.7B}</span></code>, <code class="docutils literal notranslate"><span class="pre">AmphionLive/AmphionLive-1.0-Talker</span></code>, and <code class="docutils literal notranslate"><span class="pre">nvidia/nemotron-3.5-asr-streaming-0.6b</span></code>). The script accepts either Hugging Face repo IDs (downloaded automatically via <code class="docutils literal notranslate"><span class="pre">huggingface_hub</span></code>) or local directories, bundles the default v5.1 frontend contract, merges <code class="docutils literal notranslate"><span class="pre">heads.safetensors</span></code> + <code class="docutils literal notranslate"><span class="pre">audio_proj.safetensors</span></code> into <code class="docutils literal notranslate"><span class="pre">duplex_heads.safetensors</span></code>, writes the standard dots.tts layout under <code class="docutils literal notranslate"><span class="pre">talker/</span></code>, and verifies the bundle:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker<span class="w"> </span>AmphionLive/AmphionLive-1.0-9B<span class="w"> </span><span class="se">\</span>
@@ -831,6 +834,8 @@ python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </sp
 <li><p><strong>Realtime-only endpoint.</strong> AmphionLive supports <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> only; <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> are not supported.</p></li>
 <li><p><strong>Exported bundle layout.</strong> The pipeline expects a verified export bundle containing <code class="docutils literal notranslate"><span class="pre">amphionlive.json</span></code>, <code class="docutils literal notranslate"><span class="pre">duplex_heads.safetensors</span></code> and <code class="docutils literal notranslate"><span class="pre">talker/</span></code> produced by <code class="docutils literal notranslate"><span class="pre">scripts/export_amphionlive.py</span></code>.</p></li>
 <li><p><strong>Session length and KV budget.</strong> The Thinker allocates <code class="docutils literal notranslate"><span class="pre">max(16384,</span> <span class="pre">max_sessions</span> <span class="pre">*</span> <span class="pre">4096)</span></code> KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set <code class="docutils literal notranslate"><span class="pre">--thinker.engine.context_length</span></code> to increase the token limit per call and <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code> to size the shared KV pool across concurrent sessions.</p></li>
+<li><p><strong>Long calls on 9B.</strong> Pass <code class="docutils literal notranslate"><span class="pre">--window.sliding_window_mode</span> <span class="pre">basic</span></code> to keep the system prompt and recent complete frames. The window is off by default. When the next prompt would exceed <code class="docutils literal notranslate"><span class="pre">--window.window_high_tokens</span></code> (12,288), the Thinker drops the oldest complete frames toward <code class="docutils literal notranslate"><span class="pre">--window.window_low_tokens</span></code> (8,192), retaining at least the latest frame. Full attention loses direct access to dropped frames. The hybrid recurrent state continues across the cut. A tool output that cannot fit after reclamation is rejected.</p></li>
+<li><p><strong>Window capacity.</strong> With the window on, the Thinker budgets the high watermark plus a full decode burst and three admission slots per session. Keep the default single-token pages and unchunked prefill. Lower the watermarks or <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> if the KV pool cannot hold that many tokens. Tool outputs must fit alongside the system prompt and a full decode burst so that the next frame can still run. A very small window can reject every tool output. The 4B and 1.7B checkpoints do not support this mode.</p></li>
 <li><p><strong>Vocoder tail.</strong> At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.</p></li>
 <li><p><strong>CUDA backend.</strong> The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.</p></li>
 </ul>
@@ -1093,7 +1098,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>

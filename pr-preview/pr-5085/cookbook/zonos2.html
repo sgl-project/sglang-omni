@@ -54,7 +54,7 @@
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 26, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5085 at commit 0dc3382a8cb6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5085 at commit ea1ab5f05376. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -331,6 +332,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -660,6 +662,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice Cloning</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reference-audio-sources">Reference Audio Sources</a></li>
@@ -702,7 +705,8 @@ SGLang-Omni it runs as a <code class="docutils literal notranslate"><span class=
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
 <p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>.
-On Ascend NPU, follow <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">Ascend NPU installation</span></a> and use the override command below in place of the default one.</p>
+On Ascend NPU, follow <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">Ascend NPU installation</span></a> and use the override command below in place of the default one.
+On Intel CPU, follow <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation</span></a> and use the same override command.</p>
 <p>Zonos2 uses the Descript DAC codec, which is not included in the base
 <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> package. From the SGLang-Omni repository root, install its
 model-specific dependencies:</p>
@@ -711,7 +715,8 @@ model-specific dependencies:</p>
 <span class="w">  </span><span class="s2">"descript-audio-codec==1.0.0"</span>
 </pre></div>
 </div>
-<p><strong>Ascend NPU:</strong> run this command instead of the one above, so the image’s <code class="docutils literal notranslate"><span class="pre">protobuf</span></code>, <code class="docutils literal notranslate"><span class="pre">torch</span></code>, and <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code> stay as installed.
+<p><strong>Ascend NPU and Intel CPU:</strong> run this command instead of the one above, so the installed <code class="docutils literal notranslate"><span class="pre">protobuf</span></code>, <code class="docutils literal notranslate"><span class="pre">torch</span></code>, and <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code> are kept.
+Without the override, <code class="docutils literal notranslate"><span class="pre">descript-audiotools</span></code> replaces <code class="docutils literal notranslate"><span class="pre">protobuf</span></code> with 3.19.6.
 Let <code class="docutils literal notranslate"><span class="pre">uv</span></code> resolve the rest of the dependency tree:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">echo</span><span class="w"> </span><span class="s2">"protobuf"</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/dac-overrides.txt
 uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--overrides<span class="w"> </span>/tmp/dac-overrides.txt<span class="w"> </span><span class="se">\</span>
@@ -739,6 +744,53 @@ server’s <code class="docutils literal notranslate"><span class="pre">PATH</sp
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install as in <a class="reference internal" href="#prerequisites"><span class="std std-ref">Prerequisites</span></a>, with the <code class="docutils literal notranslate"><span class="pre">protobuf</span></code> override. <code class="docutils literal notranslate"><span class="pre">pyproject_cpu.toml</span></code> does not install <code class="docutils literal notranslate"><span class="pre">nemo_text_processing</span></code>, so on CPU <code class="docutils literal notranslate"><span class="pre">language</span></code> leaves the text unchanged. Until <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">#4733</a> lands, SGLang’s <code class="docutils literal notranslate"><span class="pre">init_cpu_threads_env</span></code> binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so without the workaround below a first request had not reached prefill after 10 minutes. Start the server with the CPU engine in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine’s memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Zyphra/zonos2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="nv">SERVER_PID</span><span class="o">=</span><span class="nv">$!</span>
+<span class="nv">NODE0_CPUS</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/devices/system/node/node0/cpulist<span class="k">)</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">kill</span><span class="w"> </span>-0<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span>pid<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="k">$(</span>pgrep<span class="w"> </span>-P<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span>task<span class="w"> </span><span class="k">in</span><span class="w"> </span>/proc/<span class="s2">"</span><span class="nv">$pid</span><span class="s2">"</span>/task/*<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">      </span>grep<span class="w"> </span>-qx<span class="w"> </span><span class="s1">$'Cpus_allowed_list:\t0'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$task</span><span class="s2">/status"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">        </span>taskset<span class="w"> </span>-cp<span class="w"> </span><span class="s2">"</span><span class="nv">$NODE0_CPUS</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">task</span><span class="p">##*/</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>/dev/null
+<span class="w">    </span><span class="k">done</span>
+<span class="w">  </span><span class="k">done</span>
+<span class="w">  </span>sleep<span class="w"> </span><span class="m">2</span>
+<span class="k">done</span>
+</pre></div>
+</div>
+<p>All four stages run on CPU in one process. The backbone decodes eagerly in bf16 on the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend and SGLang’s AMX MoE kernel, without decode graphs or backbone <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>; only the sampler is compiled, during the first request. fp8 experts need SGLang’s Triton fused-MoE kernel, so CPU serves bf16 experts. The speaker encoder and DAC run in fp32.</p>
+<p>On CPU the engine caps its KV pool at <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> × 6,144 tokens, which is 98,304 tokens or 5.25 GiB by default. Without the cap the CPU engine sizes the pool from free host RAM: 4,045,214 tokens or 216 GiB on a Xeon 6980P with 1 TiB of RAM. An explicit <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_bytes</span></code> takes precedence over the cap.</p>
+<p>The <a class="reference internal" href="#voice-cloning"><span class="std std-ref">voice cloning</span></a>, <a class="reference internal" href="#streaming"><span class="std std-ref">streaming</span></a> and <a class="reference internal" href="#language"><span class="std std-ref">language</span></a> requests below work unchanged against the CPU server. Speech has been validated on CPU in English, Chinese, Japanese, German and Polish.</p>
+<p>Measured one request at a time on one NUMA node (128 cores) of an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>Value</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Server ready</p></td>
+<td class="text-right"><p>31-42 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>RTF, voice cloning</p></td>
+<td class="text-right"><p>4.5-8.0</p></td>
+</tr>
+<tr class="row-even"><td><p>Time to first audio, streaming voice cloning</p></td>
+<td class="text-right"><p>3.3-3.9 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Peak resident memory of the pipeline process</p></td>
+<td class="text-right"><p>29.6 GiB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Generation runs four to eight times slower than real time: the backbone decodes 20-23 frames per second, against the 86 frames per second of 44.1 kHz audio. The first request also compiles the sampler, which adds about 7 s.</p>
 </section>
 <section id="synthesizing-speech">
 <h2>Synthesizing Speech<a class="headerlink" href="#synthesizing-speech" title="Link to this heading">#</a></h2>
@@ -1051,6 +1103,7 @@ Decode graphs stay enabled by default over batch sizes <code class="docutils lit
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice Cloning</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reference-audio-sources">Reference Audio Sources</a></li>
@@ -1103,7 +1156,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 26, 2026.
   <br/>
 </p>
   </div>
