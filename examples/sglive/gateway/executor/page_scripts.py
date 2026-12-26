@@ -17,18 +17,21 @@ ROW_TEXT = (
 )
 CONTROL_TEXT = (
     "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
-    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
+    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean)"
+    # Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in). A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
+    ".map(t=>c.matches('label')?t:String(t).replace(/^([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])$/,'$1$2')).join(' ')"
 )
 DESCRIBE_JS = (
     f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
     f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
+    f"holds_control:!!c.querySelector('{CONTROLS}'),"
     f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
 )
 SNAP_JS = (
-    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
+    f"([x,y,words,radius,kind,label])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
     "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
     f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
-    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    "if(label?!new RegExp(label).test(t):!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
     "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
     "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
     # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.

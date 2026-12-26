@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from typing import Awaitable
 
@@ -39,6 +40,7 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from gateway.executor.targets import (
+    KINDS,
     changed_under,
     control_key,
     hits_named,
@@ -51,6 +53,12 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
 
 SNAP_RADIUS_PX = 80
+# Note (if212): Chinese has no space before a role word, so 下一步按钮 (Next button) is one word that no label has. Words for a text field stay out, or a click on 搜索框 (search box) would move to the button 搜索 beside it.
+CHINESE_ROLE = re.compile(
+    r"\W*(\w.*?)\W*(?:(?P<button>按钮|按鈕)|(?P<link>链接|連結)|(?P<checkbox>复选框|核取方塊)"
+    r"|(?P<radio>单选框|单选按钮|單選按鈕)|(?P<dropdown>下拉框|下拉菜单|下拉選單))\W*"
+)
+WORD_CHARACTER = r"[a-z0-9\u4e00-\u9fff]"
 
 
 class Unanswered(PlaywrightError):
@@ -114,6 +122,39 @@ class PageChecks:
                 centre = await self.page.evaluate(
                     SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
                 )
+            described = CHINESE_ROLE.fullmatch(action["element"].lower())
+            # The space beside a Latin word does not count, as 下载 PDF (Download PDF) is also written 下载PDF. One inside Chinese does, as RISKY does not know 删 除 (Delete).
+            parts = re.findall(
+                r"[a-z0-9]+|[\u4e00-\u9fff\s]+|\S", described[1] if described else ""
+            )
+            label = r"\s*".join(re.escape(part.strip()) for part in parts)
+            # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. The click stays on anything that has the label itself, as any element can be drawn as a button, and on an icon that has only an English id or a count, such as 1.2 万 (12,000).
+            if (
+                centre is None
+                and label
+                and (
+                    target["holds_control"]
+                    or not re.search(label, target["text"].lower())
+                )
+                and (
+                    label.isascii()
+                    or re.search(r"(?<![\d\s])[\u4e00-\u9fff]", target["text"])
+                )
+            ):
+                # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
+                kind = (
+                    BUTTONS
+                    if described["button"] and not target["control"]
+                    else KINDS[described.lastgroup]
+                )
+                # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow).
+                whole = f"(?<!{WORD_CHARACTER}){label}(?!{WORD_CHARACTER})"
+                centre = await self.page.evaluate(
+                    SNAP_JS,
+                    [x, y, name_words(described[1]), SNAP_RADIUS_PX, kind, whole],
+                )
+            else:
+                pass
         except PlaywrightError:
             return
         if centre:

@@ -525,6 +525,141 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
     assert snapped(html, action) == "input mom"
 
 
+@pytest.mark.parametrize(
+    "html,name,dy,found",
+    [
+        # The link says only 下一步 (Next), so no control had this name and the click stayed below the link.
+        ('<a id="mom" href="#next">下一步</a>', "下一步按钮", 25, "a mom"),
+        # On an English page only the role word is Chinese, and the nearer button has a word more.
+        (
+            '<button>Call mom later</button><button id="mom" style="position:fixed;left:8px;top:70px">Call mom</button>',
+            "Call mom按钮",
+            -45,
+            "button mom",
+        ),
+        # The click is on 确定 (OK) and meant for 取消 (Cancel), which is drawn with a space more than the name has.
+        (
+            '<button>确定</button><button id="mom" style="position:fixed;left:8px;top:48px">取消 (Esc)</button>',
+            "取消(Esc)按钮",
+            -40,
+            "button mom",
+        ),
+        # The click is on a button already, and 更多 (More) is a link.
+        (
+            '<button id="mom">详情</button><a href="#all">更多</a>',
+            "更多按钮",
+            0,
+            "button mom",
+        ),
+        # This icon has an English id and counts, 30,000 and 12,000, which do not show that the click missed 点赞 (Like).
+        (
+            '<button id="mom">👁 3 万 👍 1.2万</button><button>点赞</button>',
+            "点赞按钮",
+            0,
+            "button mom",
+        ),
+        # 立即登录 (Log in now) is what the click is on, though another button says only 登录 (Log in).
+        (
+            '<button id="mom">立即登录</button><button>登录</button>',
+            "登录按钮",
+            0,
+            "button mom",
+        ),
+        # The click is on 下载PDF (Download PDF) already, a button drawn with a div and without the space of the name.
+        (
+            '<div id="mom" style="display:inline-block">下载PDF</div><button>下载 PDF 手册</button>',
+            "下载 PDF按钮",
+            0,
+            "div mom",
+        ),
+        # None of these is the button 2T: 起 means from.
+        (
+            '<b id="mom">套餐</b><br><button>12T</button><br><button>2TB</button><br><button>2T起</button>',
+            "2T按钮",
+            0,
+            "b mom",
+        ),
+        # RISKY does not know 删除 (Delete) with a space in it, so this move would delete without a question.
+        ('<button id="mom">删 除</button>', "删 除按钮", 25, "body undefined"),
+        # The arrow under the click is another character, and a symbol alone is no label to look for.
+        (
+            '<button id="mom">›</button><button>更多 ></button>',
+            ">按钮",
+            0,
+            "button mom",
+        ),
+        # 复制链接 (Copy link) is the whole label here, and not a link named 复制 like the nearer one.
+        (
+            '<a href="#copy">复制</a><a id="mom" href="#link" style="position:fixed;left:8px;top:70px">复制链接</a>',
+            "复制链接",
+            -40,
+            "a mom",
+        ),
+        # The click is in the search box already, and not meant for the Search button beside it.
+        (
+            '<input id="mom" placeholder="热搜"><button>搜索</button>',
+            "搜索框",
+            0,
+            "input mom",
+        ),
+        # Ant Design's 登 录 (Log in) did not count as 登录, so the click on it moved to 自动登录 (Log in automatically).
+        (
+            '<label><input type="checkbox">自动登录</label><button id="mom">登 录</button>',
+            "登录",
+            0,
+            "button mom",
+        ),
+        # Forms space 密 码 (Password) out too, and the click is in the field already.
+        (
+            '<label>密 码</label><br><input id="mom" type="password" name="pwd">',
+            "密码",
+            0,
+            "input mom",
+        ),
+        # The value of a list item is a number and not text.
+        (
+            '<li role="button" value="2">第二页</li><button id="mom">登录</button>',
+            "登录",
+            25,
+            "button mom",
+        ),
+    ],
+)
+def test_a_chinese_name_finds_its_control(
+    html: str, name: str, dy: int, found: str
+) -> None:
+    action = {"action": "click", "element": name, "dx": 0, "dy": dy}
+    assert snapped(html, action) == found
+
+
+@pytest.mark.parametrize(
+    "name,found",
+    [
+        ("“下一步按钮”", "button next"),
+        ("“下一步”按鈕", "button next"),
+        ("下一步链接", "a next"),
+        ("下一步連結", "a next"),
+        ("下一步复选框", "input checkbox"),
+        ("下一步核取方塊", "input checkbox"),
+        ("下一步单选框", "input radio"),
+        ("下一步单选按钮", "input radio"),
+        ("下一步單選按鈕", "input radio"),
+        ("下一步下拉框", "select next"),
+        ("下一步下拉菜单", "select next"),
+        ("下一步下拉選單", "select next"),
+    ],
+)
+def test_a_chinese_role_word_picks_the_kind_of_control(name: str, found: str) -> None:
+    html = (
+        '<p id="mom" style="display:inline-block">第一页</p><br><button id="next">下一步</button>'
+        '<br><a id="next" href="#next">下一步</a><br><select id="next" aria-label="下一步"></select>'
+        '<input type="checkbox" id="checkbox" aria-label="下一步">'
+        '<input type="radio" id="radio" aria-label="下一步">'
+    )
+    action = {"action": "click", "element": name, "dx": 0, "dy": 0}
+    assert snapped(html, action) == found
+
+
 def test_a_copied_name_placeholder_does_not_move_the_click() -> None:
     # The model copies NAME from the prompt's action forms; as a label it moved this click onto the field called Full name.
     html = '<input id="full" aria-label="Full name"><br><input id="mom" aria-label="Email">'
