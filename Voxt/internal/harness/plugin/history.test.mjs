@@ -93,3 +93,33 @@ test('remove only attested, matching host suffixes from previous turns of this s
   history.begin('main', null);
   assert.equal(history.project({ sessionId: 'main', messages }).messages, messages);
 });
+
+test('limit earlier file and page results by UTF-8 bytes while keeping the current turn and transcript', () => {
+  const followup = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'continue' }] };
+  const failed = read('failed', 'error'.repeat(10000));
+  failed[1].isError = true;
+  const messages = [
+    ...page('large', 'old page'.repeat(25000)),
+    ...read('old', '旧'.repeat(10000)),
+    ...page('recent', '新'.repeat(10000)),
+    ...failed,
+    ...read('write', doc, { file_path: '/work/doc' }, 'write'),
+    followup,
+    ...read('current', 'x'.repeat(200000)),
+    ...page('live', 'y'.repeat(200000)),
+  ];
+  const request = Object.freeze({ messages: Object.freeze(messages), sessionId: 'root' });
+  const original = structuredClone(request);
+  const result = compactReads(request);
+  assert.deepEqual(request, original);
+  assert.equal(result.messages.length, messages.length);
+  messages.forEach((msg, i) => {
+    if (i === 1 || i === 3) {
+      assert.equal(result.messages[i].toolCallId, msg.toolCallId);
+      assert.match(result.messages[i].content[0].text, /Earlier read omitted/);
+    } else {
+      assert.equal(result.messages[i], msg);
+    }
+  });
+  assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
+});

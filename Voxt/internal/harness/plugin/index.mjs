@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -61,22 +61,39 @@ export function protect(ctx, roots, cwd, pluginDir) {
   const inside = path => dataPath(path) === root || dataPath(path).startsWith(root + '/');
   const grants = new WeakMap();
   const dispatch = new AsyncLocalStorage();
-  // SDK reads normally bypass both write presets. Ask for the precise
-  // file, never a broader grant to its parent or to sibling calls.
-  ctx.on('tools/pre-execute', async function (exec, next) {
-    if (exec.name !== 'read') return next();
-    let path;
+  // Only direct, absolute invocations of a single installed tool qualify.
+  // Never make the containing directory or a symlink target readable.
+  const home = realpathSync.native(homedir());
+  const toolDirs = [resolve(home, 'bin'), resolve(home, '.local/bin')];
+  function executable(command) {
+    if (typeof command !== 'string' || !/^\/[\w./+-]+(?: +[\w./+=:@-]+)*$/.test(command)) return;
+    const path = command.split(' ', 1)[0];
+    if (!toolDirs.includes(dirname(path)) || inside(path)) return;
     try {
-      const target = await fs.resolve(exec.arguments.file_path, { signal: exec.signal });
-      path = checkPath(fs.processPath(target));
-    } catch {
-      return { kind: 'deny', reason: 'File unavailable to tasks.' };
+      if (checkPath(path) !== path) return;
+      const info = lstatSync(path, { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || info.uid !== BigInt(process.getuid()) ||
+          !(info.mode & 0o100n) || (info.mode & 0o6022n)) return;
+      return { path, version: [info.dev, info.ino, info.ctimeNs].join(':') };
+    } catch { return; }
+  }
+  ctx.on('tools/pre-execute', async function (exec, next) {
+    const tool = exec.name === 'bash' && executable(exec.arguments.command);
+    if (!tool && exec.name !== 'read') return next();
+    let path;
+    if (!tool) {
+      try {
+        const target = await fs.resolve(exec.arguments.file_path, { signal: exec.signal });
+        path = checkPath(fs.processPath(target));
+      } catch {
+        return { kind: 'deny', reason: 'File unavailable to tasks.' };
+      }
     }
     const gate = await next();
-    if (inside(path) || gate.kind === 'deny' || gate.kind === 'cancel') return gate;
-    if (!exec.agent || exec.parent || exec.agent.session.header.parentSession ||
-        !exec.callId || path !== exec.arguments.file_path || /[\x00-\x1f\x7f]/.test(path)) {
-      return { kind: 'deny', reason: 'Read outside the task folder from the main task using an exact absolute path.' };
+    if ((!tool && inside(path)) || gate.kind === 'deny' || gate.kind === 'cancel') return gate;
+    if (!exec.agent || exec.parent || exec.agent.session.header.parentSession || !exec.callId ||
+        (!tool && (path !== exec.arguments.file_path || /[\x00-\x1f\x7f]/.test(path)))) {
+      return { kind: 'deny', reason: 'Use an exact absolute path in the main task.' };
     }
     // The unrestricted preset rejects ordinary SDK asks before they
     // reach Voxt. Route through this call's scoped approval channel.
@@ -90,23 +107,23 @@ export function protect(ctx, roots, cwd, pluginDir) {
       });
       try {
         const approval = ctx.waterfall(this, 'approval/request', {
-          agent, signal, callId, toolName: 'read', reason: 'voxt-outside-read',
+          agent, signal, callId, toolName: exec.name, reason: tool ? 'voxt-home-tool' : 'voxt-outside-read',
         }, () => Promise.resolve('unavailable'));
         const result = await Promise.race([approval, interrupted]);
         if (signal.aborted) return { kind: 'cancel' };
-        if (result !== 'allowed-once') return { kind: 'deny', reason: 'Read declined. Stop.' };
+        if (result !== 'allowed-once') return { kind: 'deny', reason: 'Access declined. Stop.' };
       } finally {
         signal.removeEventListener('abort', cancel);
       }
-    } else if (gate.kind !== 'ask') return { kind: 'deny', reason: 'Read unavailable.' };
-    grants.set(exec.token, path);
+    } else if (gate.kind !== 'ask') return { kind: 'deny', reason: 'Access unavailable.' };
+    grants.set(exec.token, { path, tool });
     return gate;
   }, { prepend: true });
   ctx.on('tools/execute', (exec, next) => {
     // This waterfall runs only after the SDK has approved the call.
-    const path = grants.get(exec.token);
+    const grant = grants.get(exec.token);
     grants.delete(exec.token);
-    return dispatch.run({ path }, next);
+    return dispatch.run(grant ?? {}, next);
   }, { prepend: true });
   const checkRead = path => {
     const real = checkPath(path);
@@ -153,9 +170,9 @@ exec /usr/bin/mktemp "$@"
   // Pass paths as data, never as Seatbelt source.
   const params = roots.flatMap((root, i) => ['-D', 'VOXT_PRIVATE_' + i + '=' + root]);
   const paths = roots.map((_, i) => '(subpath (param "VOXT_PRIVATE_' + i + '"))').join(' ');
-  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + realpathSync.native(homedir()), '-D', 'VOXT_MKTEMP=' + mktemp);
-  const rules = ' (deny file-read-data file-write* ' + paths + ')' +
-    ' (deny file-read-data file-write-unlink (require-all (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
+  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + home, '-D', 'VOXT_MKTEMP=' + mktemp);
+  const rules = exception => ' (deny file-read-data file-write* ' + paths + ')' +
+    ' (deny file-read-data file-write-unlink (require-all ' + exception + ' (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
     ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
     ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {
@@ -170,7 +187,16 @@ exec /usr/bin/mktemp "$@"
         profile = argv[2];
         argv = argv.slice(argv[3] === '--' ? 4 : 3);
       }
-      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...params, '-p', profile + rules,
+      const grant = dispatch.getStore()?.tool;
+      let exception = '';
+      const bindings = [...params];
+      if (grant) {
+        if (executable(grant.path)?.version !== grant.version) throw Error('The approved tool changed.');
+        bindings.push('-D', 'VOXT_TOOL=' + grant.path);
+        exception = '(require-not (literal (param "VOXT_TOOL")))';
+        profile += ' (deny file-write* (literal (param "VOXT_TOOL")))';
+      }
+      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...bindings, '-p', profile + rules(exception),
         // Never expose personal Git credentials or global configuration to a task.
         '/usr/bin/env', 'GIT_CONFIG_GLOBAL=/dev/null', 'XDG_CONFIG_HOME=/dev/null', 'TMPDIR=' + workspace + '/',
         'PATH=' + bin + ':' + (options.env?.PATH ?? process.env.PATH), ...argv] }, ...rest);
@@ -282,9 +308,27 @@ export function compactReads(request) {
     if (text.length >= 512) reads.push({ index, browser, target, text });
   }
   let projected, pages = 0, files = 0;
+  function replace(index, replacement) {
+    const original = messages[index];
+    const block = Object.freeze({ ...original.content[0], text: replacement });
+    projected ??= messages.slice();
+    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+  }
+  // Keep recent reads from completed turns within a shared UTF-8 budget.
+  // The current task can still use its full results under the turn limit.
+  const current = messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
+  let remaining = 48 * 1024;
   const seen = new Map();
   for (let i = reads.length - 1; i >= 0; i--) {
     const { index, browser, target, text } = reads[i];
+    if (index < current) {
+      const size = Buffer.byteLength(text);
+      if (size > remaining) {
+        replace(index, '[Earlier read omitted to limit context. Read again if needed.]');
+        continue;
+      }
+      remaining -= size;
+    }
     const key = JSON.stringify([browser, target, text]);
     const later = seen.get(key);
     if (later === undefined) seen.set(key, index);
@@ -304,10 +348,7 @@ export function compactReads(request) {
       replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
     }
     if (!replacement || replacement.length >= text.length) continue;
-    const original = messages[index];
-    const block = Object.freeze({ ...original.content[0], text: replacement });
-    projected ??= messages.slice();
-    projected[index] = Object.freeze({ ...original, content: Object.freeze([block]) });
+    replace(index, replacement);
   }
   return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
 }

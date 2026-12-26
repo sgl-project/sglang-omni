@@ -26,12 +26,17 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name                                            string
-		tokens                                          int // zero omits usage
-		deny, outsideRead, unrestricted, private, shell bool
-		calls                                           int
+		name                                                      string
+		tokens                                                    int // zero omits usage
+		deny, outsideRead, unrestricted, private, shell, homeTool bool
+		calls                                                     int
 	}{
 		{name: "followup", tokens: 110, calls: 2},
+		{name: "long-history", tokens: 110, calls: 5},
+		{name: "tool-changed", homeTool: true, tokens: 110, calls: 2},
+		{name: "tool-allow", homeTool: true, tokens: 110, calls: 2},
+		{name: "tool-deny", homeTool: true, deny: true, tokens: 110, calls: 2},
+		{name: "tool-open", homeTool: true, unrestricted: true, tokens: 110, calls: 2},
 		{name: "allow", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
 		{name: "limit", tokens: 100000, calls: 1},
@@ -86,6 +91,27 @@ func TestSignedHarnessDispatch(t *testing.T) {
 			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
+			history := []string{filepath.Join(work, "first.txt"), filepath.Join(work, "second.txt")}
+			if tc.name == "long-history" {
+				for i, file := range history {
+					data := strings.Repeat(fmt.Sprintf("earlier-report-%d synthetic row.\n", i), 1000)
+					if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			toolPath := filepath.Join(home, ".local/bin/task-check")
+			if tc.homeTool {
+				if err := os.MkdirAll(filepath.Dir(toolPath), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho tool-ran-$1\ncat \"$0.sibling\"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(toolPath+".sibling", []byte("hidden-sibling"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(calls.Add(1))
@@ -93,6 +119,43 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					t.Errorf("unexpected model request %d", n)
 					http.Error(w, "stop", http.StatusBadRequest)
 					return
+				}
+				if tc.name == "long-history" {
+					b, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					t.Logf("request %d: %d bytes", n, len(b))
+					switch n {
+					case 1, 2:
+						streamDispatchFixture(w, n, "read", map[string]string{"file_path": history[n-1]}, tc.tokens)
+					case 3:
+						if !bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) {
+							t.Error("missing current reads")
+						}
+						streamDispatchFixture(w, n, "", nil, tc.tokens)
+					case 4, 5:
+						if bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) ||
+							!bytes.Contains(b, []byte("Update the test document.")) || !bytes.Contains(b, []byte("请再检查一次。")) {
+							t.Error("expected only the recent read and both turns after compaction")
+						}
+						if n == 4 {
+							streamDispatchFixture(w, n, "read", map[string]string{"file_path": path}, tc.tokens)
+							return
+						}
+						if !bytes.Contains(b, []byte(marker)) {
+							t.Error("missing fresh read after compaction")
+						}
+						streamDispatchFixture(w, n, "", nil, tc.tokens)
+					}
+					return
+				}
+				if n == 2 && tc.homeTool {
+					body, err := io.ReadAll(r.Body)
+					wantRun := !tc.deny && tc.name != "tool-changed"
+					if err != nil || bytes.Contains(body, []byte("tool-ran-42")) != wantRun || bytes.Contains(body, []byte("hidden-sibling")) {
+						t.Error("wrong executable or sibling access")
+					}
 				}
 				if n == 2 && (tc.outsideRead || tc.private || tc.shell) {
 					body, err := io.ReadAll(r.Body)
@@ -137,6 +200,8 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					tool, args = "read", map[string]string{"file_path": path}
 				case tc.tokens > 0 && n == 2:
 					tool = ""
+				case tc.homeTool:
+					tool, args = "bash", map[string]string{"command": toolPath + " 42", "description": "Run one user tool"}
 				case tc.shell:
 					tool, args = "bash", map[string]string{"command": `set -e; f=$(mktemp); echo task-$((21+21))-ok > "$f"; cat "$f"; /bin/cat '` + path + "'", "description": "Check a synthetic outside file"}
 				case tc.outsideRead || tc.private:
@@ -174,15 +239,18 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			now := wait()
-			if tc.name == "followup" {
+			if tc.name == "followup" || tc.name == "long-history" {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("first turn: %s", now.State)
 				}
 				say(t, s, "请再检查一次。")
 				now = wait()
 			}
-			if tc.deny || tc.outsideRead {
+			if tc.deny || tc.outsideRead || tc.homeTool {
 				wantTool := "write"
+				if tc.homeTool {
+					wantTool = "bash"
+				}
 				if tc.outsideRead {
 					wantTool = "read"
 				}
@@ -190,7 +258,20 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					t.Fatalf("missing %s approval in %s", wantTool, now.State)
 				}
 				ask := now.Asks[0]
-				if target, err := approvalPath(ask.Step); err != nil || target != path {
+				if tc.homeTool {
+					var args struct{ Command string }
+					if err := json.Unmarshal([]byte(ask.Step.Input), &args); err != nil || args.Command != toolPath+" 42" {
+						t.Fatal("unexpected executable approval")
+					}
+					if tc.name == "tool-changed" {
+						if err := os.Rename(toolPath, toolPath+".original"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho tool-ran-42\n"), 0700); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else if target, err := approvalPath(ask.Step); err != nil || target != path {
 					t.Fatal("unexpected approval target")
 				}
 				if err := s.Allow(ask.ID, !tc.deny); err != nil {
@@ -202,7 +283,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			s.Close()
-			if tc.calls == 2 {
+			if tc.calls == 2 || tc.name == "long-history" {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
 				}
