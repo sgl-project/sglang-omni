@@ -26,7 +26,7 @@ import json
 import logging
 import time
 import uuid
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from dataclasses import asdict, replace
 from enum import Enum
 from typing import AsyncGenerator, AsyncIterator, Literal
@@ -2213,12 +2213,12 @@ async def create_speech_batch_with_disconnect_watch(
         if batch_task in done:
             return await batch_task
         else:
-            pass
-
+            raise asyncio.CancelledError
+    except asyncio.CancelledError:
+        # note (shichangs): Cancelling the HTTP handler during asyncio.wait leaves the batch running unless we cancel it too.
         batch_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await batch_task
-        raise asyncio.CancelledError
+        await asyncio.gather(batch_task, return_exceptions=True)
+        raise
     finally:
         if not disconnect_task.done():
             await cancel_task_bounded(disconnect_task)

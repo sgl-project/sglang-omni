@@ -7,7 +7,7 @@ import base64
 import logging
 import struct
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -698,6 +698,35 @@ def test_batch_speech_logs_abort_failures(caplog: pytest.LogCaptureFixture) -> N
 
         assert client_impl.aborted == ["batch-0"]
         assert "Failed to abort speech batch item request batch-0" in caplog.text
+
+    asyncio.run(run())
+
+
+def test_batch_speech_handler_cancellation_aborts_started_items() -> None:
+    """Cancelling the HTTP handler left synthesis running on a connected request."""
+
+    async def run() -> None:
+        service = SpeechRequestValidator(default_model="tts")
+        batch = service.parse_batch_request(
+            {"model": "tts", "voice": "default", "items": [{"input": "one"}]}
+        )
+        client_impl = BlockingBatchSpeechClient()
+        request = Mock(is_disconnected=AsyncMock(return_value=False))
+        handler = asyncio.create_task(
+            create_speech_batch_with_disconnect_watch(
+                request,
+                client=client_impl,
+                speech_service=service,
+                batch=batch,
+                request_id="batch",
+            )
+        )
+        await client_impl.started.wait()
+        handler.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await handler
+
+        assert client_impl.aborted == ["batch-0"]
 
     asyncio.run(run())
 
