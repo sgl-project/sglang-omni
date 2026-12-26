@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from starlette.types import Message
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.client import GenerateChunk
@@ -1012,6 +1013,31 @@ def test_speech_websocket_send_failure_aborts_active_stream() -> None:
     asyncio.run(run())
 
 
+def test_speech_websocket_reports_a_fault_while_sending_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server fault while sending audio must not pass for a client that left."""
+
+    async def run() -> None:
+        client_impl = TwoChunkStreamingSpeechClient()
+        websocket = RecordingWebSocket()
+        monkeypatch.setattr(websocket, "send_bytes", Mock(side_effect=TypeError))
+        session = SpeechWebSocketSession(
+            websocket,
+            client=client_impl,
+            speech_service=SpeechRequestValidator(default_model="tts"),
+        )
+        session.config = SpeechStreamSessionConfig(stream_audio=True)
+
+        await session.generate_sentence("Hello.")
+
+        assert client_impl.aborted == [f"{session.session_id}-0"]
+        assert websocket.sent_text[-2]["type"] == "error"
+        assert websocket.sent_text[-1]["error"] is True
+
+    asyncio.run(run())
+
+
 def test_speech_websocket_stream_exception_aborts_active_request() -> None:
     async def run() -> None:
         client_impl = InvalidAudioStreamingSpeechClient()
@@ -1078,6 +1104,68 @@ def test_speech_websocket_client_disconnect_skips_error_and_done_sends() -> None
         assert session.active_request_id is None
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("last_frame", "failing_event_type", "send_error", "aborted_request_count"),
+    [
+        ({"type": "input.text", "text": "Hello. "}, None, OSError, 1),
+        ({"type": "input.done"}, "websocket.close", OSError, 0),
+        ({"type": "input.done"}, "session.done", RuntimeError, 0),
+    ],
+    ids=["leaves_mid_sentence", "vanishes_during_close", "stopped_answering_pings"],
+)
+async def test_speech_route_ends_normally_when_the_client_leaves(
+    last_frame: dict[str, str],
+    failing_event_type: str | None,
+    send_error: type[Exception],
+    aborted_request_count: int,
+) -> None:
+    """A client that left was reported as an exception in the ASGI application."""
+    client_impl = PausingStreamingSpeechClient()
+    app = create_app(client_impl, model_name="tts")
+    audio_sent = asyncio.Event()
+    is_socket_gone = False
+    incoming_messages: list[Message] = [
+        {"type": "websocket.connect"},
+        *(
+            {"type": "websocket.receive", "text": json.dumps(frame)}
+            for frame in (session_config(stream_audio=True), last_frame)
+        ),
+    ]
+
+    async def receive() -> Message:
+        if incoming_messages:
+            return incoming_messages.pop(0)
+        else:
+            await audio_sent.wait()
+            return {"type": "websocket.disconnect", "code": 1006}
+
+    async def send(message: Message) -> None:
+        nonlocal is_socket_gone
+        if "text" in message:
+            event_type = json.loads(message["text"])["type"]
+        else:
+            event_type = message["type"]
+        is_socket_gone = is_socket_gone or event_type == failing_event_type
+        if is_socket_gone:
+            raise send_error("the socket is gone")
+        elif "bytes" in message:
+            audio_sent.set()
+        else:
+            pass
+
+    scope = {
+        "type": "websocket",
+        "path": "/v1/audio/speech/stream",
+        "query_string": b"",
+        "headers": [],
+        "subprotocols": [],
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+
+    assert len(client_impl.aborted) == aborted_request_count
 
 
 def test_speech_websocket_completed_send_failure_does_not_abort() -> None:
