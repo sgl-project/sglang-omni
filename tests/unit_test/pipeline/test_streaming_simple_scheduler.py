@@ -249,7 +249,9 @@ def test_abort_before_stream_handler_keeps_state_released(message: str) -> None:
     assert list(scheduler.stream_payloads) == ["live"]
     assert not scheduler.pending_done
     scheduler.handle_stream_done("live")
-    assert [msg.request_id for msg in drain_results(scheduler)] == ["live"]
+    assert [
+        outgoing_message.request_id for outgoing_message in drain_results(scheduler)
+    ] == ["live"]
 
 
 def test_streaming_simple_scheduler_keeps_queued_control_message_out_of_batch() -> None:
