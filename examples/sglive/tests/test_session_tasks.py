@@ -30,7 +30,7 @@ from gateway.session import gateway as session_gateway
 from gateway.session import options, phrases, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
-from patching import patch_all
+from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -142,6 +142,7 @@ def script_models(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(routing, "route_request", route_request)
+    monkeypatch.setattr(routing, "judge_for_task", judge_by(route_request))
 
 
 async def ask(gateway: Gateway, text: str) -> None:
@@ -224,7 +225,7 @@ def test_an_order_is_sent_once_across_a_reconnect(
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
-    """Only an active screen task can offer the router a progress tool."""
+    """A question about the running task is answered and the task goes on, with or without --task-progress."""
     options = config.from_command_line(["--task-progress"] if enabled else [])
     patch_all(monkeypatch, "session", "settings", options)
     monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
@@ -256,8 +257,13 @@ def test_progress_between_two_clicks(
             gateway.transcribe = AsyncMock(return_value=question)
             script_models(monkeypatch, reply)
             monkeypatch.setattr(routing, "route_request", router.route_request)
-            follow_up = route("progress" if enabled else "look")
-            post = AsyncMock(side_effect=[route("look"), follow_up, route("ignore")])
+            monkeypatch.setattr(routing, "judge_for_task", router.judge_for_task)
+            verdict = httpx.Response(
+                200,
+                request=httpx.Request("POST", options.executor_base_url),
+                json={"choices": [{"message": {"content": "progress"}}]},
+            )
+            post = AsyncMock(side_effect=[route("look"), verdict, route("ignore")])
             monkeypatch.setattr(gateway.http, "post", post)
             gateway.start_text("press first, then second", 0)
             original = gateway.pending
@@ -266,22 +272,16 @@ def test_progress_between_two_clicks(
                 await asyncio.wait_for(gateway.pending, timeout=10)
             else:
                 await asyncio.wait_for(gateway.task, timeout=10)
-            assert await page.evaluate("clicks") == (
-                ["First", "Second"] if enabled else ["First"]
-            )
-            assert (gateway.task is original) == enabled
-            if enabled:
-                (answer,) = client.of("assistant_message")
-                assert answer["kind"] == "progress" and answer["requested"]
-                assert "First" in answer["text"] and not client.of("stopped")
-            else:
-                assert client.of("stopped")[0]["reason"] == "superseded"
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert gateway.task is original
+            (answer,) = client.of("assistant_message")
+            assert answer["kind"] == "progress" and answer["requested"]
+            assert "First" in answer["text"] and not client.of("stopped")
             await ask(gateway, question)
-            tools = [
-                {tool["function"]["name"] for tool in call.kwargs["json"]["tools"]}
-                for call in post.await_args_list
+            with_tools = [
+                "tools" in call.kwargs["json"] for call in post.await_args_list
             ]
-            assert ["progress" in names for names in tools] == [False, enabled, False]
+            assert with_tools == [True, False, True]
 
     asyncio.run(run())
 
@@ -1991,6 +1991,51 @@ def test_browser_dictation_waits_for_delayed_focus() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("answer", ["确认", "不用了"])
+def test_an_unrelated_request_waits_for_the_task(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """It ended the running task. Now the task finishes first, and then the user is asked."""
+    unrelated = "放首歌"
+    prompts: list[str] = []
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                prompts.append(prompt)
+                if f'now says: "{unrelated}"' in prompt:
+                    return "done playing"
+                elif step == 2:
+                    await hear(gateway)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done both"
+                )
+
+            gateway.transcribe = AsyncMock(return_value=unrelated)
+            script_models(monkeypatch, reply, {"不用了": "ignore"})
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "press first, then second")
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert not client.of("stopped")
+            first = client.of("done")[-1]["answer"]
+            assert first.startswith("both") and unrelated in first
+            assert not any(unrelated in line for line in gateway.memory.lines())
+            await ask(gateway, answer)
+            assert len(client.of("done")) == (2 if answer == "确认" else 1)
+            assert client.of("task")[-1]["text"] == (
+                unrelated if answer == "确认" else "press first, then second"
+            )
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] != unrelated or answer == "确认"
+
+    asyncio.run(run())
+
+
 def test_browser_dictation_retries_focus_after_navigation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2012,5 +2057,153 @@ def test_browser_dictation_retries_focus_after_navigation(
             assert checks == 2
             assert await page.locator("input").input_value() == "Hello"
             assert client.of("done")
+
+    asyncio.run(run())
+
+
+def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the first one used to drop the others."""
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "press"' in prompt and step == 1:
+                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                else:
+                    pass
+                return "done ok"
+
+            script_models(monkeypatch, reply, {"不用了": "ignore"})
+            await ask(gateway, "press")
+            assert "放首歌" in client.of("done")[-1]["answer"]
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "放首歌"
+            assert "截个屏" in client.of("done")[-1]["answer"]
+            await ask(gateway, "不用了")
+            asked = client.of("assistant_message")[-1]
+            assert asked["offer"] and "查天气" in asked["text"]
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "查天气"
+
+    asyncio.run(run())
+
+
+def test_a_yes_said_before_the_question_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(
+                monkeypatch, AsyncMock(return_value="done ok"), {"好的": "ignore"}
+            )
+            asked = asyncio.Event()
+
+            async def transcribe(audio: bytes) -> str:
+                await asked.wait()
+                return "好的"
+
+            gateway.transcribe = transcribe
+            gateway.waiting.append("放首歌")
+            await hear(gateway)
+            gateway.with_offer("Done.")
+            asked.set()
+            await asyncio.wait_for(gateway.pending, timeout=30)
+            assert not client.of("task")
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "放首歌"
+
+    asyncio.run(run())
+
+
+def test_a_change_the_executor_ignores_leaves_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The change had already ended the task, so nothing was running afterwards."""
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            heard = iter(["今天好累"])
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "今天好累"' in prompt:
+                    return "ignore"
+                elif (words := next(heard, None)) is not None:
+                    gateway.start_text(words, 0)
+                    await asyncio.sleep(30)
+                else:
+                    pass
+                return "done both"
+
+            script_models(monkeypatch, reply)
+            gateway.start_text("press first", 0)
+            for _ in range(200):
+                if client.of("done"):
+                    break
+                await asyncio.sleep(0.05)
+            assert client.of("task")[-1]["text"] == "press first"
+            assert client.of("done")[-1]["answer"] == "both"
+            assert not client.of("ignored")
+            assert not any("今天好累" in line for line in gateway.memory.lines())
+
+    asyncio.run(run())
+
+
+def test_a_new_task_starts_without_the_steps_of_the_last_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                return "click 300 300 First" if step == 1 else "done ok"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "press first")
+            await ask(gateway, "press first again")
+            assert len(gateway.task_actions) <= 1
+            assert gateway.task_words == ["press first again"]
+
+    asyncio.run(run())
+
+
+def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a second change the prompt named the first change only."""
+    prompts: list[str] = []
+    changes = ["改成周六的", "只要直飞的"]
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1 and changes:
+                    gateway.start_text(changes.pop(0), 0)
+                    await asyncio.sleep(30)
+                prompts.append(prompt)
+                return "done"
+
+            script_models(monkeypatch, reply)
+            gateway.start_text("查周五的机票", 0)
+            for _ in range(200):
+                if client.of("done"):
+                    break
+                await asyncio.sleep(0.05)
+            assert '"查周五的机票"; "改成周六的"' in prompts[-1]
+            assert 'now says: "只要直飞的"' in prompts[-1]
+            assert len(client.of("task")) == 3
+
+    asyncio.run(run())
+
+
+def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            gateway.waiting.append("放首歌")
+            assert "放首歌" in gateway.with_offer("Done.")
+            gateway.waiting.append("截个屏")
+            gateway.speech_offer = gateway.offer
+            assert gateway.accepted_offer("确认") == "放首歌"
+            await gateway.stop("voice")
+            assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
     asyncio.run(run())

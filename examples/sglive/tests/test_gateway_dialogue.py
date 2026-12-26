@@ -8,16 +8,17 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import server
+from gateway import config, server
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
 from gateway.session.progress import TaskProgress
 from gateway.session.tts import speech_text_for_event
-from patching import patch_all
+from patching import judge_by, patch_all
 
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
+TRACKED = config.from_command_line(["--task-progress"])
 
 
 @asynccontextmanager
@@ -72,10 +73,13 @@ async def submit_reply(gateway: Gateway, source: str, text: str) -> None:
 async def progress_dialogue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[Gateway, AsyncMock]]:
+    patch_all(monkeypatch, "session", "settings", TRACKED)
     async with dialogue(monkeypatch) as gateway:
         gateway.tabs = Mock(describe=AsyncMock(return_value="Report"))
         gateway.task_progress = TaskProgress()
+        gateway.task_words = [gateway.task_text]
         router = AsyncMock(return_value={"action": "progress"})
+        monkeypatch.setattr(routing, "judge_for_task", judge_by(router))
         monkeypatch.setattr(routing, "route_request", router)
         yield gateway, router
 
@@ -126,7 +130,6 @@ def test_asking_for_progress_keeps_the_task(
             assert gateway.memory.lines() == history
             router.assert_awaited_once()
             assert router.await_args.args[3] == words
-            assert router.await_args.kwargs["allow_progress"] is True
 
     asyncio.run(run())
 
@@ -150,7 +153,6 @@ def test_the_router_can_stop_the_task(
             await asyncio.wait_for(submit_reply(gateway, source, "剩下的我自己来"), 1)
             assert task.cancelled() and gateway.task is None
             assert executor.stopped.is_set()
-            assert router.await_args.kwargs["allow_stop"] is True
             events = [
                 call.args[0]["type"] for call in gateway.broadcast.await_args_list
             ]
@@ -223,6 +225,7 @@ def test_listen_ahead_does_not_plan_a_progress_question(
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "settings", TRACKED)
             gateway.task_progress = TaskProgress()
             gateway.hold()
             ahead = listen_ahead.ListenAhead(gateway)
