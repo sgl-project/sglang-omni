@@ -7,6 +7,7 @@ import dataclasses
 import logging
 import queue
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import torch
@@ -78,8 +79,9 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
         self.waiting: deque[ChunkJob] = deque()
         # note (XXXXRT666): generation and decoding run on their own streams so decoder kernels fill the gaps between sampler launches
         self.stream = torch.cuda.Stream(device) if device.type == "cuda" else None
-        self.running: dict[str, ChunkJob] = {}
+        self.running_jobs: dict[str, ChunkJob] = {}
         self.utterances: dict[str, UtteranceState] = {}
+        self.stopped: bool = False
 
     @staticmethod
     def reject_direct_call(payload: StagePayload) -> StagePayload:
@@ -89,11 +91,15 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
     def receive(self, block: bool) -> None:
         """Move inbox messages to the waiting queue; block only while nothing is running."""
-        while True:
+        while not self.stopped:
             try:
                 message = self.inbox.get(block=block)
             except queue.Empty:
                 return
+            if self.stopped:
+                return
+            else:
+                pass
             block = False
             self.accept(message)
 
@@ -136,13 +142,13 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
         """Drop the requests' running and waiting chunks and their state."""
         flows = {
             flow_id
-            for flow_id, job in self.running.items()
+            for flow_id, job in self.running_jobs.items()
             if job.request_id in request_ids
         }
         if flows:
             self.batcher.remove(flows)
             for flow_id in flows:
-                del self.running[flow_id]
+                self.running_jobs.pop(flow_id, None)
         else:
             pass
         self.waiting = deque(
@@ -175,7 +181,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.stream is not None
             and torch.version.cuda is not None
             and self.batcher.is_meanflow
-            and bool(self.running)
+            and bool(self.running_jobs)
         )
         try:
             prepared = self.generator.prepare(
@@ -204,11 +210,11 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.run_chunks(job.request_id)
             else:
                 job.prepared = item
-                self.running[job.flow_id] = job
+                self.running_jobs[job.flow_id] = job
 
     def step(self) -> None:
         for finished in self.batcher.step():
-            job = self.running[finished.request.request_id]
+            job = self.running_jobs[finished.request.request_id]
             state = self.utterances[job.request_id]
             assert job.prepared is not None
             state.clips[job.index] = GeneratedLatents(
@@ -223,7 +229,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             else:
                 pass
             # note (XXXXRT666): keep the job visible to fail_running until the voice handoff succeeds.
-            self.running.pop(finished.request.request_id)
+            self.running_jobs.pop(finished.request.request_id)
             if all(clip is not None for clip in state.clips):
                 del self.utterances[job.request_id]
                 state.payload.data = GeneratedSpeech(
@@ -268,7 +274,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             return event
 
     def fail_running(self, error: Exception) -> None:
-        failed = {job.request_id for job in self.running.values()}
+        failed = {job.request_id for job in self.running_jobs.values()}
         for request_id in failed:
             self.emit_error(request_id, error, self.outbox)
         self.forget(failed)
@@ -281,20 +287,53 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.fail_running(error)
 
     def start(self) -> None:
-        self.running_loop = True
-        with device_guard(self.device), torch.cuda.stream(self.stream):
-            while self.running_loop:
-                self.receive(block=not self.running and not self.waiting)
-                self.drop_aborted()
-                self.admit()
-                if self.running:
-                    self.advance_running()
-                else:
-                    pass
+        with self.shutdown_lock:
+            if self.stopped:
+                return
+            else:
+                self.running = True
+        try:
+            stream_context = (
+                torch.cuda.stream(self.stream)
+                if self.stream is not None
+                else nullcontext()
+            )
+            with device_guard(self.device), stream_context:
+                while self.running:
+                    self.receive(block=not self.running_jobs and not self.waiting)
+                    if not self.running:
+                        break
+                    else:
+                        pass
+                    self.drop_aborted()
+                    if not self.running:
+                        break
+                    else:
+                        pass
+                    self.admit()
+                    if not self.running:
+                        break
+                    else:
+                        pass
+                    if self.running_jobs:
+                        self.advance_running()
+                    else:
+                        pass
+        finally:
+            with self.shutdown_lock:
+                self.running = False
 
     def stop(self) -> None:
-        self.running_loop = False
-        super().stop()
+        with self.shutdown_lock:
+            self.stopped = True
+            self.running = False
+            callback = self.shutdown_callback
+            self.shutdown_callback = None
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
+        if callback is not None:
+            callback()
+        else:
+            pass
 
     def has_pending_cache_writes(self) -> bool:
-        return bool(self.running)
+        return bool(self.running_jobs)
