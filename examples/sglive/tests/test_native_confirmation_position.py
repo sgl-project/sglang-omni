@@ -932,6 +932,10 @@ class NativeBox:
             NSTrackingArea=AppKit.NSTrackingArea,
         )
         monkeypatch.setattr(bar_box, "AppKit", appkit)
+        monkeypatch.setattr(
+            "gateway.bar.confirmation.scroller_style",
+            lambda: AppKit.NSScrollerStyleOverlay,
+        )
         monkeypatch.setattr(bar_box, "BoxPanel", factory)
         white = AppKit.NSColor.whiteColor()
         glass = Mock(wraps=AppKit.NSView.alloc().initWithFrame_(((0, 0), (1, 1))))

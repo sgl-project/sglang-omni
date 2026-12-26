@@ -55,6 +55,28 @@ def test_complete_action_wraps_below_separate_reply_guidance(
     assert guidance.origin.y + guidance.size.height <= height
 
 
+def test_a_scroller_that_takes_room_covers_no_text(
+    content: ConfirmationContent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a mouse the scroller is beside the text, and it cut the last character of each line in half."""
+    styles = [AppKit.NSScrollerStyleOverlay]
+    monkeypatch.setattr("gateway.bar.confirmation.scroller_style", lambda: styles[0])
+    action = "很长的回复 a long reply " * 100
+    for styles[0] in (AppKit.NSScrollerStyleOverlay, AppKit.NSScrollerStyleLegacy):
+        content.layout(action, 340, 180, GUIDANCE)
+        content.scroll_view.tile()
+        room = content.scroll_view.contentSize().width
+        container = content.action_view.textContainer()
+        used = content.action_view.layoutManager().usedRectForTextContainer_(container)
+        assert content.action_view.frame().size.width == room
+        assert container.containerSize().width == room
+        assert used.origin.x + used.size.width <= room
+    assert room < 340 - 28
+    # A text that needs no scroller keeps the whole width.
+    content.layout("Click Send", 340, 180, GUIDANCE)
+    assert content.action_view.frame().size.width == 340 - 28
+
+
 def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
     content: ConfirmationContent,
 ) -> None:
