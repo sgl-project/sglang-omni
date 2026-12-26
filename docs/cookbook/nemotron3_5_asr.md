@@ -256,6 +256,7 @@ Tune the ASR stage with `--asr.factory.*` flags:
 | `num_lookahead_tokens` | `3` | Encoder right context; the checkpoint supports `0`, `3`, `6`, and `13` |
 | `max_batch_size` | `8` | Maximum number of requests in a scheduler batch |
 | `max_batch_wait_ms` | `2.0` | Maximum wait to form a batch, in milliseconds |
+| `max_batch_audio_s` | `960` | Maximum audio in a complete-file batch, in seconds, with each clip counted at the length of the longest |
 | `enable_encoder_cuda_graph` | `true` | Capture steady-state streaming encoder batches at startup |
 | `encoder_graph_max_batch_size` | `16` | Maximum captured batch size, capped by `max_batch_size` and pool capacity |
 | `session_max_concurrency` | `max(4, max_batch_size)` | Concurrent hooks/ordinary requests per ASR replica |
