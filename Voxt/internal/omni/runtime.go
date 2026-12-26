@@ -64,6 +64,10 @@ type Config struct {
 	// family's memory budget makes room); it may block a little. nil:
 	// nothing.
 	BeforeLoad func(ctx context.Context, id string)
+	// WarmDecode runs one short warm-up recognition when a Qwen3-ASR
+	// server becomes ready, so a user's first session does not pay the
+	// decoder's first-use cost. Off: servers only load (the tests').
+	WarmDecode bool
 }
 
 // beforeLoadTimeout bounds Config.BeforeLoad.

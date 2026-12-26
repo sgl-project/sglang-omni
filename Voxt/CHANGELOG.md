@@ -21,6 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Faster first dictation after the speech model loads**: a local Qwen3-ASR server now runs one silent one-second warm-up recognition in the background as soon as it is ready, so the first dictation after the app opens or the model changes no longer waits for the decoder to warm up (about 1.9 s → 0.7 s to the first text on a MacBook Air M1; recognition results are unchanged).
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
 - **Resize the recording bar**: with live text in lines, drag its edges or corners to change its size, as with the answer card. Voxt keeps the size for the next recording.

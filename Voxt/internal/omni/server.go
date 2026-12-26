@@ -152,6 +152,9 @@ func (s *server) launch(op *startOp) {
 	} else {
 		s.rt.logf("info", "%s ready on %s:%d after %v (pid %d)", s.spec.ID, p.ep.host, p.ep.port, time.Since(started).Round(time.Millisecond), p.ep.pid)
 		go s.watch(p)
+		if s.rt.cfg.WarmDecode {
+			go s.warmDecode(p)
+		}
 	}
 	close(op.done)
 }
