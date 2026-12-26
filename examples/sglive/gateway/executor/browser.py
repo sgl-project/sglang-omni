@@ -7,7 +7,7 @@ import os
 import re
 import time
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
@@ -501,7 +501,9 @@ class BrowserActions:
                 )
             await select.select_option(label=match)
             if picker_open:
-                await select.evaluate(close_picker)
+                # The option can open another page, and then there is no picker left to close.
+                with suppress(PlaywrightError):
+                    await select.evaluate(close_picker)
             else:
                 pass
         elif kind == "scroll":

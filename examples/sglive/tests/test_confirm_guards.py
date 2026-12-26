@@ -563,6 +563,34 @@ def test_select_in_a_popup_that_closes_when_the_focus_leaves(closes: str) -> Non
     )
 
 
+def test_select_of_an_option_that_opens_another_page() -> None:
+    """The page that had the picker is gone by then, and there is nothing left to close."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        await page.route(
+            "http://jump.test/*",
+            lambda route: route.fulfill(
+                content_type="text/html", body="<title>there</title>"
+            ),
+        )
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        await page.wait_for_url("http://jump.test/b")
+
+    run_on_page(
+        f'<select style="{PLACE}" onchange="location=this.value">'
+        "<option value=http://jump.test/a>A<option value=http://jump.test/b>B</select>",
+        check,
+    )
+
+
 def test_select_leaves_a_closed_picker_alone() -> None:
     async def check(page) -> None:
         await page.focus("select")
