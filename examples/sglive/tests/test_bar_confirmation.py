@@ -164,11 +164,6 @@ def test_native_confirmation_stays_expanded_until_answer_and_editing_end() -> No
         bar_macos.capsule_width(prompt, False),
         bar_macos.capsule_width(resolved, True),
         bar_macos.capsule_width(resolved, False),
-    ] == [220, 340, 340, 340, 340, 340, 220]
-    font = bar_macos.AppKit.NSFont.systemFontOfSize_weight_(
-        12, bar_macos.AppKit.NSFontWeightMedium
-    )
-    text = bar_macos.AppKit.NSAttributedString.alloc().initWithString_attributes_(
-        prompt.status, {bar_macos.AppKit.NSFontAttributeName: font}
-    )
-    assert text.size().width < bar_macos.capsule_width(prompt, False) - 28 - 34
+    ] == [bar_macos.WIDTH, *[bar_macos.WIDE_WIDTH] * 5, bar_macos.WIDTH]
+    room = bar_macos.WIDE_WIDTH - 3 * bar_macos.ACTION_SIZE - 4 * bar_macos.EDGE
+    assert bar_macos.text_width(prompt.status) < room
