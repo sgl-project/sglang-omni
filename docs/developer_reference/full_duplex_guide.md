@@ -10,6 +10,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 | Turn-based | ATD detects turns, the Thinker answers from audio, and S2-Pro speaks | Fish Realtime1-Mini | 2 H200 | [Fish Realtime1-Mini](#turn-based-fish-realtime1-mini) | — | — |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
+| Cascaded | ASR hears the questions, a video-text model inside the server watches a camera, answers them or speaks up by itself, and TTS speaks | Qwen3-ASR-1.7B, LLaVA-OneVision-2.5 and Qwen3-TTS-12Hz-1.7B-Base | 1 | [LLaVA-OneVision-2.5](#cascaded-llava-onevision) | — | — |
 
 All three run as a [Session](#session-graph) on the server and speak the same realtime protocol, so one browser demo, one client and one benchmark cover them all. `GET /v1/realtime/capabilities` says which strategy a server runs: a native server answers `"native_full_duplex":true`, a turn-based server or cascade `"interaction":"turn_based"`.
 
@@ -29,6 +30,7 @@ Then add what the strategy needs:
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
+| Cascaded: LLaVA-OneVision-2.5 | The dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md) | `hf download lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct` (or `9B`), `Qwen/Qwen3-ASR-1.7B` and `Qwen/Qwen3-TTS-12Hz-1.7B-Base`, and `hf download pipecat-ai/smart-turn-v3 smart-turn-v3.2-gpu.onnx` |
 
 The benchmark installs its own models, datasets and scoring venv with `python -m benchmarks.duplex.fdb setup`; see [Setup](#setup). Its serving venv gets only the `minicpm-o` extra, so the Cascaded row above is still required before benchmarking the cascade.
 
@@ -42,7 +44,7 @@ curl --fail http://localhost:8000/v1/realtime/capabilities
 
 A session server accepts only realtime sessions; serve the model's default pipeline for chat completions, `/generate` or offline recordings.
 
-The `session` variant of [LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md#streaming-sessions) is not a voice strategy of this page: it takes video frames and text, has no audio, and is served on `/v1/session` only.
+The `session` variant of [LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md#streaming-sessions) is not a voice strategy of this page: it takes video frames and text, has no audio, and is served on `/v1/session` only. Its voice assistant is under [Cascaded: LLaVA-OneVision](#cascaded-llava-onevision).
 
 ### Native Full Duplex: MiniCPM-o
 
@@ -345,6 +347,24 @@ Its `session.update` takes `modalities: ["text", "audio"]`, `input_audio_format`
 
 With audio output, speech that the detector hears during a reply cancels it with reason `turn_detected`; `turn_detection.interrupt_response: false` turns that off, and `response.cancel` cancels with `client_cancelled`. The client must stop its playback on `input_audio_buffer.speech_started` and drop every later `response.audio.delta` of that response; if playback had begun, it sends `conversation.item.truncate` with the assistant `item_id` from `response.audio.delta`, `content_index: 0` and the played `audio_end_ms`, and the server removes the whole assistant item from the history. Both fields are required, and `content_index` must be 0 although the audio delta carries 1. The browser example is `playground/qwen-omni/realtime`; [its README](https://github.com/sgl-project/sglang-omni/blob/main/playground/qwen-omni/realtime/README.md) gives the rest of the client contract, such as checking `turn_detection` in the capabilities before asking for `semantic_vad` and dropping a response that an interruption already ended. The benchmark records this protocol with the profile `qwen3-omni-half-duplex` (see {ref}`Turn-based recordings <turn-based-recordings>`).
 
+### Cascaded: LLaVA-OneVision
+
+[LLaVA-OneVision-2.5](../cookbook/llava_onevision2_5.md#voice-assistant) is served as a voice assistant that watches a camera. The model runs inside the server as a stage route of the Session graph; Qwen3-ASR and Qwen3-TTS are services that the launch file starts on the same GPU. The cookbook covers the 9B model, the options, a Python client, the events and the limits.
+
+From the repository root:
+
+```bash
+sgl-omni serve --config examples/llava_onevision2_5/voice.yaml --enable-realtime --port 8000
+```
+
+- `turn_detection` finds the user's speech, whose start stops a reply that is playing, and decides with Smart Turn whether a pause ends it, as described under {ref}`Turn Detection <turn-detection>`.
+- `asr` turns each utterance into a question.
+- `voice` gives the model one picture a second and every question, and decides which answer is spoken. Answers to questions go before remarks the model makes by itself, and of those only the newest waits. `--session_nodes.voice.is_proactive false` turns the remarks off.
+- `model` holds the session stages of LLaVA-OneVision-2.5.
+- `tts` speaks one reply at a time. A speech that fails ends its reply and not the session.
+
+The server is ready when the capabilities contain `"interaction":"turn_based"` and `"input_modalities":["audio","image"]`. A client changes `turn_detection` only between utterances, after the transcript of the last one has arrived.
+
 ### Streaming Cascade
 
 The cascade composes independent speech recognition, language model and speech synthesis services into a turn-based conversation; the server adds voice activity detection, the conversation history, turn taking and interruption. A profile, a `launch.yaml` under `examples/streaming_cascade/profiles/`, names the services and the nodes that call them, and one command starts both.
@@ -587,6 +607,7 @@ These server events do not replace `response.done`. They cannot recall bytes alr
 | --- | --- |
 | Session graphs for native models, Fish Realtime1-Mini and Qwen3-Omni | `python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080` |
 | Streaming cascade | `python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090` |
+| LLaVA-OneVision-2.5 voice assistant | `python playground/cascade/app.py --api-base http://127.0.0.1:8000 --port 8090` |
 | Qwen3-Omni speech pipeline | `playground/qwen-omni/realtime` |
 
 Thanks to the OpenMoss team for the demo page.
@@ -1603,7 +1624,7 @@ The browser does not interpolate a caption through a stretch whose end is marked
 
 To end turns yourself instead of by silence, set `"turn_detection": null` in the first `session.update`; `input_audio_buffer.commit` then ends the utterance after the audio sent before it.
 
-Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_unit`) can change with a later `session.update` and apply from the next reply; a reply in progress keeps the settings it started with. Turn detection can change the same way and applies from the next audio unit. `session.updated` reports `supports_instruction_updates` and `supports_sampling_updates`, false in a profile whose nodes have no `system_prompt` or no `temperature` and `max_tokens`, respectively. {ref}`Session settings <session-settings>` lists every field.
+Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_unit`) can change with a later `session.update` and apply from the next reply; a reply in progress keeps the settings it started with. Turn detection can change the same way and applies from the next audio unit. Change it only after the transcript of the last utterance has arrived, because it can take effect before audio and commits that were sent ahead of it. `session.updated` reports `supports_instruction_updates` and `supports_sampling_updates`, false in a profile whose nodes have no `system_prompt` or no `temperature` and `max_tokens`, respectively. {ref}`Session settings <session-settings>` lists every field.
 
 (turn-detection)=
 
@@ -1861,7 +1882,8 @@ What needs a restart and what does not:
 | Default node options and VAD defaults | Restart, or per session as above. |
 | Node options through `nodes` | When a `/v1/session` session opens, and later through `configure` for nodes that read `input`. |
 | `sglang.sampling` | When a realtime session opens. |
-| `instructions`, `turn_detection`, `output_modalities` | Any time in a realtime session. |
+| `instructions`, `output_modalities` | Any time in a realtime session. |
+| `turn_detection` | In a realtime session, between utterances, once the transcript of the last one has arrived. |
 
 (node-reference)=
 
@@ -2419,7 +2441,7 @@ The Session opens its nodes upstream first and closes them downstream first. A c
 | `tool_response` | `tool` | `{"responses": [{"id", "name", "response"}, ...]}`; one response per call, in call order |
 | `session` | `control` | `{"type", ...}` |
 
-Control types sent into a Session are `commit` (the utterance ends here), `configure` (settings change) and `truncate` (the listener heard the reply of the chunk's turn up to `t_ms`; without a turn, the latest reply). Control types a Session emits are `speech.started` and `speech.stopped` with `t_ms` on the input timeline, `turn.queued` when an utterance waits for its reply, `turn.started` when the reply begins, `turn.done` after the reply's audio, `turn.empty` for an utterance without words or a prompt that led to no speech, `reply.heard` with `text_end` when a truncate cuts the reply the history keeps, and `configured` with `{"nodes": {name: kind}}`. Every chunk of a reply carries its turn number in the chunk's `turn` field, numbered from 1 per Session in utterance order, with [a prompt after a speech](#speaking-through-a-tool) taking a number of its own that the client only hears of if the model speaks: the turn controls, the `messages`, `text_delta`, `tool_call` and `tool_response` chunks and the reply audio; every turn opens with `turn.queued` and closes with `turn.done` or `turn.empty`.
+Control types sent into a Session are `commit` (the utterance ends here), `configure` (settings change) and `truncate` (the listener heard the reply of the chunk's turn up to `t_ms`; without a turn, the latest reply). Control types a Session emits are `speech.started` and `speech.stopped` with `t_ms` on the input timeline, `turn.queued` when an utterance waits for its reply, `turn.started` when the reply begins, `turn.done` after the reply's audio, `turn.empty` for an utterance without words or a prompt that led to no speech, `turn.interrupted` for a reply that stopped before its end, `turn.withdrawn` for a queued turn that comes to nothing before it starts, `reply.heard` with `text_end` when a truncate cuts the reply the history keeps, and `configured` with `{"nodes": {name: kind}}`. Every chunk of a reply carries its turn number in the chunk's `turn` field, numbered from 1 per Session in the order the turns are queued, with [a prompt after a speech](#speaking-through-a-tool) taking a number of its own that the client only hears of if the model speaks: the turn controls, the `messages`, `text_delta`, `tool_call` and `tool_response` chunks and the reply audio; every turn opens with `turn.queued` and closes with `turn.done`, `turn.empty`, `turn.interrupted` or `turn.withdrawn`. A reply can start before one with a lower number.
 
 (vad-node)=
 
