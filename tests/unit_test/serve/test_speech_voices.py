@@ -204,6 +204,29 @@ def test_voice_store_restores_overwrites_and_invalidates_cache(tmp_path: Path) -
     ]
 
 
+def test_voice_stores_resolve_their_own_audio_for_same_second_uploads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two stores sharing the cache could return the first store's recording for the same name."""
+    monkeypatch.setattr(SpeakerSampleStore, "next_upload_timestamp", lambda self: 100)
+    cache = SpeakerArtifactCache()
+    for frequency in (220, 330):
+        store = SpeakerSampleStore(root_dir=tmp_path / str(frequency), cache=cache)
+        store.upload(
+            name="Guide",
+            consent="consent",
+            audio_bytes=reference_wav(frequency=frequency),
+            filename="guide.wav",
+            content_type="audio/wav",
+        )
+        reference = store.resolve_reference("guide")
+        assert reference is not None
+        samples, sample_rate = store.load_samples(reference.voice)
+        assert base64.b64decode(reference.ref_audio.split(",")[1]) == encode_wav(
+            samples, sample_rate
+        )
+
+
 def test_voice_store_enforces_upload_contracts(tmp_path: Path) -> None:
     store = SpeakerSampleStore(root_dir=tmp_path, max_uploaded=1)
 

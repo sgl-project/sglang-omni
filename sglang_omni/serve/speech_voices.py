@@ -587,7 +587,7 @@ def voice_data_url_cache_key(voice: UploadedVoice) -> SpeakerCacheKey:
         model_type="serve",
         voice_name=voice.normalized_name,
         voice_version=voice.created_at,
-        artifact_kind="wav_data_url",
+        artifact_kind=f"wav_data_url:{voice.fingerprint or voice.file_path}",
     )
 
 
