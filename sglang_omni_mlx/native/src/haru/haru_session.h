@@ -3,6 +3,7 @@
 // frame out.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,8 @@ private:
   VibeVoiceCodec::State decoder_state_;
   mx::array token_, latent_;
   mx::array key_;
+  std::function<std::vector<mx::array>(const std::vector<mx::array> &)>
+      head_step_; // compiled MeanFlow sampler
   int index_ = 0;
   int force_text_ = 0;
   std::vector<int> history_;     // DRY text-stream history

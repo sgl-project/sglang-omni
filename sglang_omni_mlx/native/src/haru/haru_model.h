@@ -5,6 +5,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -79,6 +80,21 @@ private:
                      float eps) const;
   mx::array GatedDeltaLayer(const mx::array &x, const std::string &prefix,
                             LayerCache &cache) const;
+  // The Gated DeltaNet sublayer with its state as explicit inputs and outputs.
+  std::vector<mx::array>
+  GatedDeltaForward(const mx::array &x, const std::string &prefix,
+                    const mx::array &convolution_state,
+                    const mx::array &recurrent_state) const;
+  // The compiled single-position block: input norm, recurrence and MLP.
+  std::vector<mx::array> GatedDeltaStep(const std::vector<mx::array> &inputs,
+                                        const std::string &prefix) const;
+  // Normalised input -> q, k, v (heads first) and the output gate.
+  std::vector<mx::array> AttentionProject(const mx::array &x,
+                                          const std::string &prefix) const;
+  // The rest of the attention layer: output gate, residual and MLP.
+  mx::array AttentionFinish(const mx::array &x, const mx::array &attended,
+                            const mx::array &gate,
+                            const std::string &prefix) const;
   mx::array AttentionLayer(const mx::array &x, const std::string &prefix,
                            omni_common::KVCache &cache) const;
   // Dense SwiGLU feed-forward.
@@ -91,6 +107,15 @@ private:
   omni_common::Checkpoint checkpoint_;
   int layer_count_;
   std::vector<bool> linear_layers_; // per layer: Gated DeltaNet or attention
+  std::vector<
+      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
+      linear_steps_; // compiled Gated DeltaNet blocks
+  std::vector<
+      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
+      attention_projects_; // compiled attention projections
+  std::vector<
+      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
+      attention_finishes_; // compiled attention output gates and MLPs
   int rotary_dims_;
   mx::array latent_scale_;
   mx::array latent_bias_;

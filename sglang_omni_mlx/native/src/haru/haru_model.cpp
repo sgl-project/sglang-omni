@@ -255,6 +255,31 @@ HaruModel::HaruModel(const std::filesystem::path &model_directory,
   for (const std::string &kind : config_.lm.layer_types) {
     linear_layers_.push_back(kind == kLinear);
   }
+  for (int layer = 0; layer < layer_count_; ++layer) {
+    const std::string prefix = "lm.layers." + std::to_string(layer);
+    if (linear_layers_[layer]) {
+      linear_steps_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            return GatedDeltaStep(inputs, prefix);
+          }));
+      attention_projects_.emplace_back();
+      attention_finishes_.emplace_back();
+    } else {
+      linear_steps_.emplace_back();
+      attention_projects_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            const mx::array normed =
+                Fp32Norm(inputs[0], prefix + ".input_layernorm",
+                         config_.lm.rms_norm_eps);
+            return AttentionProject(normed, prefix + ".self_attn");
+          }));
+      attention_finishes_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            return std::vector<mx::array>{
+                AttentionFinish(inputs[0], inputs[1], inputs[2], prefix)};
+          }));
+    }
+  }
 }
 
 std::vector<LayerCache> HaruModel::NewCaches() const {
@@ -326,9 +351,10 @@ mx::array HaruModel::Embed(const mx::array &tokens,
   return x;
 }
 
-mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
-                                     const std::string &prefix,
-                                     LayerCache &cache) const {
+std::vector<mx::array>
+HaruModel::GatedDeltaForward(const mx::array &x, const std::string &prefix,
+                             const mx::array &convolution_state,
+                             const mx::array &recurrent_state) const {
   const int batch = x.shape(0);
   const int time = x.shape(1);
   const int key_dim = config_.lm.key_dim();
@@ -350,14 +376,10 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
       SliceLast(projections, convolution_dim + value_dim + value_heads,
                 convolution_dim + value_dim + 2 * value_heads);
 
-  const mx::array convolution_state =
-      cache.convolution_state.has_value()
-          ? *cache.convolution_state
-          : mx::zeros({batch, kernel - 1, convolution_dim}, x.dtype());
   const mx::array convolution_input =
       mx::concatenate({convolution_state, qkv}, 1);
   const int kept = kernel - 1;
-  cache.convolution_state = mx::contiguous(
+  const mx::array next_convolution_state = mx::contiguous(
       SliceAxis(convolution_input, 1, convolution_input.shape(1) - kept,
                 convolution_input.shape(1)));
   const mx::array convolved = omni_common::Silu(checkpoint_.Conv1d(
@@ -383,11 +405,7 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
   const mx::array beta = mx::sigmoid(b);
   const mx::array decay = Decay(checkpoint_.Weight(prefix + ".A_log"), a,
                                 checkpoint_.Weight(prefix + ".dt_bias"));
-  const mx::array state =
-      cache.recurrent_state.has_value()
-          ? *cache.recurrent_state
-          : mx::zeros({batch, value_heads, value_head_dim, key_head_dim},
-                      mx::float32);
+  const mx::array state = recurrent_state;
   std::vector<mx::array> updated;
   if (mx::is_available(mx::Device(mx::Device::gpu))) {
     updated = GatedDeltaKernel()(
@@ -407,19 +425,58 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
   } else {
     updated = mx::fast::gated_delta_update(q, k, v, decay, beta, state);
   }
-  cache.recurrent_state = updated[1];
-
   const mx::array normed = mx::fast::rms_norm(
       updated[0], checkpoint_.Weight(prefix + ".norm.weight"),
       config_.lm.rms_norm_eps);
   const mx::array gated = PreciseSwiglu(updated[0], z, normed);
-  return checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
-                            prefix + ".out_proj");
+  return {checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
+                             prefix + ".out_proj"),
+          next_convolution_state, updated[1]};
 }
 
-mx::array HaruModel::AttentionLayer(const mx::array &x,
-                                    const std::string &prefix,
-                                    omni_common::KVCache &cache) const {
+mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
+                                     const std::string &prefix,
+                                     LayerCache &cache) const {
+  const int batch = x.shape(0);
+  const int value_heads = config_.lm.linear_num_value_heads;
+  const int value_head_dim = config_.lm.linear_value_head_dim;
+  const int key_head_dim = config_.lm.linear_key_head_dim;
+  const int kernel = config_.lm.linear_conv_kernel_dim;
+  const mx::array convolution_state =
+      cache.convolution_state.has_value()
+          ? *cache.convolution_state
+          : mx::zeros({batch, kernel - 1, config_.lm.conv_dim()}, x.dtype());
+  const mx::array recurrent_state =
+      cache.recurrent_state.has_value()
+          ? *cache.recurrent_state
+          : mx::zeros({batch, value_heads, value_head_dim, key_head_dim},
+                      mx::float32);
+  std::vector<mx::array> out =
+      GatedDeltaForward(x, prefix, convolution_state, recurrent_state);
+  cache.convolution_state = out[1];
+  cache.recurrent_state = out[2];
+  return out[0];
+}
+
+std::vector<mx::array>
+HaruModel::GatedDeltaStep(const std::vector<mx::array> &inputs,
+                          const std::string &prefix) const {
+  const mx::array &hidden = inputs[0];
+  const mx::array normed =
+      Fp32Norm(hidden, prefix + ".input_layernorm", config_.lm.rms_norm_eps);
+  std::vector<mx::array> mixed =
+      GatedDeltaForward(normed, prefix + ".linear_attn", inputs[1], inputs[2]);
+  const mx::array residual = mx::add(hidden, mixed[0]);
+  return {mx::add(residual,
+                  MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                               config_.lm.rms_norm_eps),
+                      prefix + ".mlp")),
+          mixed[1], mixed[2]};
+}
+
+std::vector<mx::array>
+HaruModel::AttentionProject(const mx::array &x,
+                            const std::string &prefix) const {
   const int batch = x.shape(0);
   const int time = x.shape(1);
   const int heads = config_.lm.num_attention_heads;
@@ -448,6 +505,20 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
                             2 * query_width + 2 * key_value_width),
                   {batch, time, kv_heads, head_dim}),
       {0, 2, 1, 3});
+  return {queries, keys, values, gate};
+}
+
+mx::array HaruModel::AttentionLayer(const mx::array &x,
+                                    const std::string &prefix,
+                                    omni_common::KVCache &cache) const {
+  const int batch = x.shape(0);
+  const int time = x.shape(1);
+  const int head_dim = config_.lm.head_dim;
+  std::vector<mx::array> projected = AttentionProject(x, prefix);
+  mx::array queries = projected[0];
+  mx::array keys = projected[1];
+  const mx::array &values = projected[2];
+  const mx::array &gate = projected[3];
   queries = mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
                            1.0f, cache.offset());
   keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta, 1.0f,
@@ -463,6 +534,23 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
                             prefix + ".o_proj");
 }
 
+mx::array HaruModel::AttentionFinish(const mx::array &x,
+                                     const mx::array &attended,
+                                     const mx::array &gate,
+                                     const std::string &prefix) const {
+  const int batch = x.shape(0);
+  const int time = x.shape(1);
+  const mx::array output =
+      mx::reshape(mx::transpose(attended, {0, 2, 1, 3}), {batch, time, -1});
+  const mx::array residual =
+      mx::add(x, checkpoint_.Linear(mx::multiply(output, mx::sigmoid(gate)),
+                                    prefix + ".self_attn.o_proj"));
+  return mx::add(residual,
+                 MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                              config_.lm.rms_norm_eps),
+                     prefix + ".mlp"));
+}
+
 mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
   const int intermediate = config_.lm.intermediate_size;
   const mx::array gate_up = checkpoint_.Linear(x, prefix + ".gate_up");
@@ -475,20 +563,62 @@ mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
 mx::array HaruModel::Backbone(const mx::array &embeddings,
                               std::vector<LayerCache> &caches) const {
   mx::array hidden = embeddings;
+  const bool single = embeddings.shape(1) == 1;
   for (int layer = 0; layer < layer_count_; ++layer) {
     const std::string prefix = "lm.layers." + std::to_string(layer);
-    const mx::array normed =
-        Fp32Norm(hidden, prefix + ".input_layernorm", config_.lm.rms_norm_eps);
-    const mx::array mixed =
-        linear_layers_[layer]
-            ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer])
-            : AttentionLayer(normed, prefix + ".self_attn",
-                             caches[layer].attention);
-    const mx::array residual = mx::add(hidden, mixed);
-    hidden = mx::add(
-        residual, MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
-                               config_.lm.rms_norm_eps),
-                      prefix + ".mlp"));
+    if (linear_layers_[layer]) {
+      if (single) {
+        std::vector<mx::array> out =
+            linear_steps_[layer]({hidden, *caches[layer].convolution_state,
+                                  *caches[layer].recurrent_state});
+        hidden = out[0];
+        caches[layer].convolution_state = out[1];
+        caches[layer].recurrent_state = out[2];
+      } else {
+        const mx::array normed = Fp32Norm(hidden, prefix + ".input_layernorm",
+                                          config_.lm.rms_norm_eps);
+        const mx::array mixed =
+            GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer]);
+        const mx::array residual = mx::add(hidden, mixed);
+        hidden =
+            mx::add(residual,
+                    MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                                 config_.lm.rms_norm_eps),
+                        prefix + ".mlp"));
+      }
+    } else {
+      if (single) {
+        std::vector<mx::array> projected = attention_projects_[layer]({hidden});
+        mx::array queries = projected[0];
+        mx::array keys = projected[1];
+        const mx::array &values = projected[2];
+        const mx::array &gate = projected[3];
+        queries =
+            mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
+                           1.0f, caches[layer].attention.offset());
+        keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta,
+                              1.0f, caches[layer].attention.offset());
+        const auto [cached_keys, cached_values] =
+            caches[layer].attention.UpdateAndFetch(keys, values);
+        const mx::array attended = mx::fast::scaled_dot_product_attention(
+            queries, cached_keys, cached_values,
+            static_cast<float>(
+                std::pow(static_cast<double>(config_.lm.head_dim), -0.5)),
+            /*window_size=*/-1, "");
+        hidden = attention_finishes_[layer]({hidden, attended, gate})[0];
+      } else {
+        const mx::array normed = Fp32Norm(hidden, prefix + ".input_layernorm",
+                                          config_.lm.rms_norm_eps);
+        const mx::array mixed = AttentionLayer(normed, prefix + ".self_attn",
+                                               caches[layer].attention);
+        const mx::array residual = mx::add(hidden, mixed);
+        hidden =
+            mx::add(residual,
+                    MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                                 config_.lm.rms_norm_eps),
+                        prefix + ".mlp"));
+      }
+    }
   }
   return Fp32Norm(hidden, "lm.norm", config_.lm.rms_norm_eps);
 }

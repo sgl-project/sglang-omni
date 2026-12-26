@@ -83,7 +83,12 @@ DuplexSession::DuplexSession(const HaruModel &model,
       token_(mx::array(0, mx::int32)),
       latent_(mx::zeros(mx::Shape{1, model.config().latent_dim}, mx::float32)),
       key_(mx::random::key(config.seed >= 0 ? static_cast<uint64_t>(config.seed)
-                                            : std::random_device{}())) {}
+                                            : std::random_device{}())) {
+  head_step_ = mx::compile([this](const std::vector<mx::array> &inputs) {
+    return std::vector<mx::array>{
+        head_.Sample(inputs[0], inputs[1], config_.guidance_scale)};
+  });
+}
 
 mx::array DuplexSession::NextKey() {
   auto [key1, key2] = mx::random::split(key_);
@@ -251,15 +256,6 @@ void DuplexSession::Feed(const std::vector<float> &user_audio) {
     hops -= size;
   }
   encoder_pending_samples_.assign(audio.begin() + start, audio.end());
-  // CodecStream.feed() evaluates its state after every incoming chunk, so
-  // the front work is already on the device when a frame is stepped.
-  std::vector<mx::array> to_eval = encoder_front_state_;
-  to_eval.insert(to_eval.end(), encoder_back_state_.begin(),
-                 encoder_back_state_.end());
-  to_eval.insert(to_eval.end(), decoder_state_.begin(), decoder_state_.end());
-  to_eval.insert(to_eval.end(), encoder_front_outputs_.begin(),
-                 encoder_front_outputs_.end());
-  mx::eval(to_eval);
 }
 
 Frame DuplexSession::Step() {
@@ -293,7 +289,6 @@ Frame DuplexSession::Step() {
                    mx::full(mx::Shape{1, 1}, 1.0f, mx::float32),
                    mx::full(mx::Shape{1, 1}, 1.0f, mx::float32));
   mx::array hidden = model_.Backbone(embeddings, caches_);
-  mx::eval(hidden);
   Frame frame = Emit(hidden);
   return frame;
 }
@@ -408,8 +403,8 @@ Frame DuplexSession::Emit(const mx::array &hidden) {
   const mx::array token = SampleToken(PreparedLogits(last_hidden));
   const mx::array noise =
       mx::random::normal({1, config.latent_dim}, mx::float32, NextKey());
-  const mx::array latent = model_.UnscaleLatents(
-      head_.Sample(last_hidden, noise, config_.guidance_scale));
+  const mx::array latent =
+      model_.UnscaleLatents(head_step_({last_hidden, noise})[0]);
   const mx::array audio = codec_.Decode(
       mx::reshape(latent, {1, config.latent_dim}), decoder_state_);
   mx::eval({token, latent, audio});
