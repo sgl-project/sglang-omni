@@ -591,6 +591,32 @@ def test_append_uses_the_logical_end_of_the_field(
     run_script(monkeypatch, [command, "done"], check, content)
 
 
+@pytest.mark.parametrize(
+    "root", ["document.body", 'document.body.attachShadow({mode:"open"})']
+)
+def test_append_follows_the_last_paragraph_in_a_rich_text_editor(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """ArrowRight put the new text before the first right-to-left paragraph."""
+    content = f"""<body><script>
+    const note = document.createElement("div");
+    note.contentEditable = "true";
+    note.dir = "rtl";
+    note.innerHTML = "<p>שלום</p><p><b>مرحبا</b></p>";
+    {root}.append(note);
+    note.focus();
+    note.oninput = () => window.edited = note.textContent;
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("p").all_text_contents() == ["שלום", "مرحبا!"]
+        assert await page.evaluate("window.edited") == "שלוםمرحبا!"
+
+    run_script(monkeypatch, ["append !", "done"], check, content)
+
+
 def test_role_words_name_a_kind() -> None:
     assert targets.name_kind("Pro Plan radio button") == targets.KINDS["radio"]
     assert targets.name_kind("Call mom checkbox") == targets.KINDS["checkbox"]

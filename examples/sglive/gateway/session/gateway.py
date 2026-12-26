@@ -194,6 +194,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.loading_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
+        self.speculation = collections.Counter()
         self.samples: dict[str, list[float]] = {
             "speech_end_to_first_action_ms": [],
             "delegate_to_first_action_ms": [],

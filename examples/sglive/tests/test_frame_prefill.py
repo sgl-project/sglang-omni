@@ -202,6 +202,30 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
             self.assertTrue(task.cancelled())
 
+    async def test_replaced_frame_cannot_hand_out_a_cancelled_draft(self) -> None:
+        """Returning to an earlier frame could leave the step reading a draft whose writer never started."""
+        client = AsyncMock(spec=httpx.AsyncClient)
+        prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+        first = body(10)
+        prefill.warm(first)
+        prefill.warm(body(20))
+        self.assertFalse(await prefill.claim(first))
+        self.assertIsNone(prefill.take(first))
+
+    async def test_close_before_send_releases_a_waiting_step(self) -> None:
+        """A step waiting for the first text could hang if the writer was cancelled before its first turn."""
+        client = AsyncMock(spec=httpx.AsyncClient)
+        prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+        frame = body(10)
+        step = asyncio.create_task(prefill.claim(frame))
+        asyncio.get_running_loop().call_soon(prefill.close)
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
+        self.assertTrue(step.done())
+        self.assertFalse(step.result())
+
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()
 

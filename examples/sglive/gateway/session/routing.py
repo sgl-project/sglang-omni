@@ -16,6 +16,7 @@ from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers
+from gateway.executor.speculation import Speculation
 from gateway.executor.tick_executor import TickExecutor
 from gateway.remote import client_result
 from gateway.router import (
@@ -783,6 +784,7 @@ class Routing:
             is_same_window = self.is_typed_window()
             is_busy = self.task is not None and not self.task.done()
             executor = run = None
+            speculation = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
             if (
@@ -807,7 +809,10 @@ class Routing:
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
+                speculation = executor.speculation = Speculation(self.speculation)
                 run = asyncio.create_task(executor.run(self.look_task(text)))
+                self.speculation["started"] += 1
+                run.add_done_callback(speculation.task_done)
             try:
                 if STYLE == "tick" and QUESTION_FILLER.fullmatch(in_simplified(text)):
                     routing = known_route("ignore")
@@ -964,6 +969,7 @@ class Routing:
                     else:
                         pass
                     if run:
+                        speculation.decide("adopted")
                         adopted.set()
                         if executor.drafted:
                             executor.drafted.set_result(
@@ -996,6 +1002,8 @@ class Routing:
                 else:
                     await self.fast(route, route_ms)
             finally:
+                if speculation is not None:
+                    speculation.decide("discarded")
                 if run:
                     if not run.done():
                         executor.stopped.set()
@@ -1237,6 +1245,25 @@ class Routing:
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
+                if not DESKTOP:
+                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                    try:
+                        async with asyncio.timeout(0.6):
+                            while self.executor.may_act.is_set():
+                                try:
+                                    focused = await self.executor.read_pressed(
+                                        "e=>[!!e&&!e.matches('body,html')]"
+                                    )
+                                except PlaywrightError:
+                                    focused = []
+                                if focused == [True]:
+                                    break
+                                else:
+                                    await asyncio.sleep(0.02)
+                    except TimeoutError:
+                        pass
+                    if self.executor.stopped.is_set():
+                        return
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
