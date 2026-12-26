@@ -115,7 +115,9 @@ func sessionOverlayView(
 	onReveal func(),
 ) {
 	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
-	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
+	if state.Mode == ovAnswer {
+		theme.Scrollbar = ui.Transparent // long answers fade at the foot (cardFade)
+	}
 	context.SetTheme(theme)
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)

@@ -95,7 +95,7 @@ const (
 	LinesTextW = 480
 	LinesW     = LinesTextW + 2*LivePadX
 	LinesMinW  = 330
-	LinesMax   = 10
+	LinesMax   = 8
 	// After the waveform in the row, Gap before the matched group's name
 	// (SceneSize, at most SceneMaxW wide).
 	SceneSize = 11

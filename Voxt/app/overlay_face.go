@@ -69,7 +69,7 @@ type pillLook struct {
 	linesW, linesH float32
 }
 
-// linesRoom is that room in a face of w by h: ten lines, or the whole lines
+// linesRoom is that room in a face of w by h: eight lines, or the whole lines
 // that the size the user dragged the bar to leaves.
 func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 	lines := layout.LinesMax
@@ -221,7 +221,10 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, loo
 	if l.follow {
 		l.st.Y = math.MaxFloat32 // the end, wherever the new words put it
 	}
-	ui.Scroll(c).Width(look.linesW).MaxHeight(look.linesH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
+	// Keep the thumb in the right padding, clear of the text and resize edge.
+	const gutter = layout.LivePadX - cardEdgeBand + 2
+	ui.Scroll(c).Width(look.linesW+gutter).MaxHeight(look.linesH).Shrink(0).
+		Margin(0, -gutter, 0, 0).Padding(0, gutter, 0, 0).TrackScroll(&l.st).Label(text).Children(func() {
 		color := ovInk(c, ovLiveAlpha)
 		if preview {
 			color = ovInk(c, ovPreviewAlpha)

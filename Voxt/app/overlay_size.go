@@ -57,7 +57,7 @@ func linesWrap(pill *sessionPillViewState, w int) float32 {
 }
 
 // linesFace is the bar's size with text in lines, its row rowW wide: as
-// high as the text, up to ten whole lines or the size the user dragged it
+// high as the text, up to eight whole lines or the size the user dragged it
 // to.
 func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
