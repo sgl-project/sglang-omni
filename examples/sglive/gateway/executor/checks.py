@@ -350,6 +350,7 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
+        dictating: bool = False,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
@@ -365,6 +366,10 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        # A dictated newline bypasses the model. It is not a request to submit the focused form.
+        if dictating and presses_enter(action):
+            label = hit[1] if hit else str(action.get("target") or "")
+            risky = risky or bool(RISKY.search(label))
         switch = None
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)

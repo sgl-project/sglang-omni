@@ -353,11 +353,11 @@ TRANSACTION = re.compile(
     r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|order now|"
     r"book now|reserve|confirm (?:booking|reservation)|place (?:a )?bid|donate|top[ -]up|withdraw|renew|"
     r"send (?:money|funds)|(?:delete|erase|remove) (?:.* )?(?:forever|permanently)|permanently (?:delete|erase|remove)|"
-    r"empty (?:the )?(?:trash|recycle bin)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
+    r"(?:delete|erase|wipe) (?:all (?:files|data)|everything)|empty (?:the )?(?:trash|recycle bin)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
     r"(?:complete|confirm|make) (?:your |a )?payment|payment now|^(?:payment|order|book)$|"
     r"支付|付款|转账|轉帳|轉賬|下单|下單|(?:提交|确认|確認)(?:订单|訂單)|购买|購買|买入|買入|卖出|賣出|出售|交易|"
     r"充值|续费|續費|预订|預訂|预定|转出|轉出|提现|提現|打赏|捐款|出价|竞拍|(?:永久|彻底|徹底)(?:删除|刪除)|"
-    r"(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
+    r"(?:删除|清除)(?:全部|所有)(?:文件|数据)|(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
     re.I,
 )
 PRICE = re.compile(
