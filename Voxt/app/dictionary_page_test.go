@@ -134,7 +134,7 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 // goes, in both languages, with the numbers the composer uses.
 func TestDictionarySettingsTips(t *testing.T) {
 	_, tt := dictTester(t)
-	if has(tt, "Speech hints") {
+	if has(tt, "Let speech recognition use your dictionary terms") {
 		t.Fatalf("the switches show on the page: %q", firstTexts(tt))
 	}
 	chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
@@ -198,7 +198,7 @@ func TestDictionaryControlExplanations(t *testing.T) {
 				}
 			}
 			if helpLabel == "" {
-				t.Fatalf("no Speech hints help in %q", tt.AccessLabels())
+				t.Fatalf("no help for the speech recognition row in %q", tt.AccessLabels())
 			}
 			for _, want := range test.want {
 				if !has(tt, want) {
@@ -229,7 +229,7 @@ func TestDictionarySearchAndSwitches(t *testing.T) {
 		t.Errorf("no empty search state %q", firstTexts(tt))
 	}
 	chooseDictionaryMenuItem(t, tt, "Dictionary settings…")
-	for _, label := range []string{"Speech hints", "Glossary for the language model"} {
+	for _, label := range []string{"Let speech recognition use your dictionary terms", "Glossary for the language model"} {
 		clickControl(t, tt, label)
 	}
 	if d := a.lib.settings.Get().Dictionary; d.ASRHints || d.Glossary || !d.Enabled {
