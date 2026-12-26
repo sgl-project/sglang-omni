@@ -84,6 +84,31 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         ):
             await server.client_socket(socket)
 
+    async def test_only_the_last_browser_leaving_drops_quiet_audio(self) -> None:
+        """The next browser's first transcription included quiet audio from the previous visitor."""
+        gateway = self.gateway
+        first, last = AsyncMock(headers={}), AsyncMock(headers={})
+        gateway.clients.add(last)
+        quiet = array("h", [100] * 2048).tobytes()
+        loud = array("h", [2000] * 2048).tobytes()
+        transcribe = AsyncMock(return_value="")
+        with (
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
+            patch.object(server, "gateway", gateway),
+            patch.object(gateway, "transcribe", transcribe),
+        ):
+            for client, prefix in ((first, quiet + loud), (last, loud)):
+                await gateway.on_mic(quiet)
+                client.receive.return_value = {"type": "websocket.disconnect"}
+                await server.client_socket(client)
+                await gateway.on_mic(loud)
+                for _ in range(5):
+                    await gateway.on_mic(bytes(4096))
+                await gateway.pending
+                self.assertTrue(transcribe.await_args.args[0].startswith(prefix))
+                transcribe.reset_mock()
+
     async def test_only_the_last_browser_client_leaving_ends_dictation(self) -> None:
         """A new browser client's first command could be typed into the page."""
         gateway = self.gateway
