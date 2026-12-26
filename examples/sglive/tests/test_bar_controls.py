@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway.bar import state as bar
 from gateway.bar.state import MAX_TEXT_CHARACTERS, BarProcess
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.session.progress import TaskProgress
@@ -241,7 +241,7 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
         gateway.pending = pending
         gateway.utterance_final = final
         gateway.task = active
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
@@ -427,7 +427,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         gateway.task = asyncio.create_task(asyncio.Event().wait())
         gateway.pending_confirm = asyncio.get_running_loop().create_future()
@@ -941,7 +941,7 @@ def test_rejected_bar_submissions_release_composing_and_executor_gate(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         monitor = SimpleNamespace(composing=False)
         gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])

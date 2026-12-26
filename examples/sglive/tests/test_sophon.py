@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from unittest.mock import AsyncMock, patch
 
 from gateway import front_hooks, server, sophon
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front, routing
 
@@ -29,7 +30,8 @@ class FakeExecutor:
 
     def __init__(self, url, model, tabs, emit, confirm, http=None, **options) -> None:
         self.emit, self.confirm = emit, confirm
-        self.stopped, self.may_act = asyncio.Event(), asyncio.Event()
+        self.stopped, self.may_act = asyncio.Event(), ActionPermission()
+        self.cut_off_action = None
 
     async def allowed(self, *args, **_) -> bool:
         return True
