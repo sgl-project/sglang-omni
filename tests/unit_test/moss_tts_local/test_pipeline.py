@@ -9,7 +9,9 @@ import os
 import pickle
 import struct
 import sys
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -1289,6 +1291,54 @@ def test_prepared_request_survives_stage_transport() -> None:
         torch.testing.assert_close(restored.prompt_rows, prepared.prompt_rows)
         assert restored.req.origin_input_ids == prepared.req.origin_input_ids
         assert restored.state == prepared.state
+    finally:
+        clear_moss_tts_local_preprocessing_context()
+
+
+@pytest.mark.parametrize("old_request_fails", [False, True])
+def test_reload_preserves_new_preprocessing_with_reused_request_id(
+    old_request_fails: bool,
+) -> None:
+    """Completing old work after a context reload must not consume the new handoff."""
+    old_started = threading.Event()
+    new_started = threading.Event()
+
+    class OldProcessor(FakeProcessor):
+        def __call__(
+            self, conversations: list[list[dict[str, str]]], mode: str
+        ) -> dict[str, torch.Tensor]:
+            old_started.set()
+            assert new_started.wait(timeout=5)
+            if old_request_fails:
+                raise ValueError("old processor failed")
+            else:
+                return super().__call__(conversations, mode)
+
+    class NewProcessor(FakeProcessor):
+        def __call__(
+            self, conversations: list[list[dict[str, str]]], mode: str
+        ) -> dict[str, torch.Tensor]:
+            new_started.set()
+            if old_request_fails:
+                with pytest.raises(ValueError, match="old processor failed"):
+                    old_result.result(timeout=5)
+            else:
+                old_result.result(timeout=5)
+            return super().__call__(conversations, mode)
+
+    set_moss_tts_local_preprocessing_context(processor=OldProcessor())
+    try:
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            old_result = worker.submit(
+                preprocess_moss_tts_local_payload, make_payload("old")
+            )
+            assert old_started.wait(timeout=5)
+            set_moss_tts_local_preprocessing_context(processor=NewProcessor())
+            payload = preprocess_moss_tts_local_payload(make_payload("new text"))
+        request = build_sglang_moss_tts_local_request(
+            payload, model=types.SimpleNamespace(config=FakeProcessor.model_config)
+        )
+        assert request.state.text == "new text"
     finally:
         clear_moss_tts_local_preprocessing_context()
 

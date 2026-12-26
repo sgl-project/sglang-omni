@@ -587,12 +587,12 @@ def preprocess_moss_tts_payload(payload: StagePayload) -> StagePayload:
             reference_encoder=context.reference_encoder,
         )
     except BaseException:
-        _QUEUE.fail_inflight(rid)
+        _QUEUE.fail_inflight(rid, context=context)
         raise
     # note (Yue Yin): publish fails closed; when it drops the handoff (aborted
     # mid-flight or context reset) skip the marker, so the AR stage never pops a
     # marker whose prepared state no longer exists.
-    published = _QUEUE.publish(rid, prepared)
+    published = _QUEUE.publish(rid, prepared, context=context)
 
     data = prepared.state.to_dict()
     if published:
