@@ -18,5 +18,7 @@ stages:
       cuda_graph_max_bs_prefill: 2048
   talker_ar:
     gpu_memory_fraction: 0.10
+    factory:
+      enable_async_decode: true
   code2wav:
     gpu_memory_fraction: 0.02

@@ -281,8 +281,13 @@ def create_talker_scheduler(
     codec_coalesce_first_frames: int = 0,
     codec_coalesce_early_frames: int = 0,
     continuation_aware_admission: bool = True,
+    enable_async_decode: bool = False,
 ) -> "QwenTalkerScheduler":
-    """Create the Qwen talker scheduler."""
+    """Create the Qwen talker scheduler.
+
+    With enable_async_decode, a decode step launches before the previous one
+    resolves, so the host work of one step overlaps the device work of the next.
+    """
     del speech_enabled
     from sglang_omni.models.qwen3_omni.request_builders import (
         make_talker_scheduler_adapters,
@@ -432,6 +437,7 @@ def create_talker_scheduler(
         partial_start_min_chunks=partial_start_min_chunks,
         im_end_token_id=root_config.im_end_token_id,
         continuation_aware_admission=continuation_aware_admission,
+        enable_async_decode=enable_async_decode,
     )
 
     if session_adapter is not None:
