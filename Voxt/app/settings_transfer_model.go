@@ -94,6 +94,9 @@ func transferActionLabel(action string) string {
 	return ""
 }
 
+// transferAppLabel is an app in the menu that matches one from another device.
+func transferAppLabel(name, id string) string { return i18n.T("%s (%s)", name, id) }
+
 func transferReason(s string) string {
 	name, rest, _ := strings.Cut(s, " ")
 	switch name {
@@ -108,7 +111,7 @@ func transferReason(s string) string {
 	case "model-mapped":
 		return i18n.T("Matched to %s", rest)
 	case "map-apps":
-		return i18n.T("Waiting for a local app match · %s", rest)
+		return i18n.T("Waiting for a local app match: %s", strings.ReplaceAll(rest, " · ", i18n.T(", ")))
 	case "local-auto-key":
 		return i18n.T("This rule sends a key automatically. Review it on this device first.")
 	case "credential-bound", "check-endpoint-on-restore":
@@ -120,7 +123,7 @@ func transferReason(s string) string {
 	case "shortcut-conflict", "invalid-shortcuts":
 		return i18n.T("The shortcuts conflict or are reserved. Existing bindings were kept.")
 	case "keys-kept":
-		return i18n.T("Rebind unsupported shortcuts on this device · %s", rest)
+		return i18n.T("Rebind unsupported shortcuts on this device: %s", rest)
 	case "alias-limit":
 		return i18n.T("Too many aliases to merge without dropping one.")
 	case "delete-vs-edit":
@@ -146,7 +149,7 @@ func transferReason(s string) string {
 func transferLabel(c transfer.Change) string {
 	switch c.Label {
 	case "features.rewrite.prompt":
-		return i18n.T("Rewrite prompt")
+		return i18n.T("Ask prompt")
 	case "features.transcribe.prompt":
 		return i18n.T("Transcription prompt")
 	case "features.translate.prompt":
@@ -192,10 +195,10 @@ func (a *app) transferViewState() *settingsTransferViewState {
 		s.History = append(s.History, transferToggleView{Key: v.ID, Title: v.Created.Local().Format("2006-01-02 15:04:05")})
 	}
 	if x.device != "" {
-		s.Device = i18n.T("This device · %.8s", x.device)
+		s.Device = i18n.T("This device: %.8s", x.device)
 	}
 	for _, d := range x.devices {
-		s.Devices = append(s.Devices, transferToggleView{d.ID, i18n.T("%s · %.8s · revision %d", d.Platform, d.ID, d.Revision), !slices.Contains(x.config.Ignored, d.ID)})
+		s.Devices = append(s.Devices, transferToggleView{d.ID, i18n.T("%s %.8s, revision %d", d.Platform, d.ID, d.Revision), !slices.Contains(x.config.Ignored, d.ID)})
 	}
 	if x.draft == nil {
 		return s
@@ -210,14 +213,14 @@ func (a *app) transferViewState() *settingsTransferViewState {
 		s.Source = s.Confirm
 		for _, point := range s.History {
 			if point.Key == d.id {
-				s.Source = i18n.T("Undo selected changes · %s", point.Title)
+				s.Source = i18n.T("Undo selected changes from %s", point.Title)
 				break
 			}
 		}
 	case "import":
-		s.Source = i18n.T("%s · %s · settings v%d · database v%d", d.file, d.document.SourcePlatform, d.document.SettingsVersion, d.document.DatabaseVersion)
+		s.Source = i18n.T("%s from %s, settings v%d, database v%d", d.file, d.document.SourcePlatform, d.document.SettingsVersion, d.document.DatabaseVersion)
 		if d.unencrypted {
-			s.Source = i18n.T("Unencrypted file · %s", s.Source)
+			s.Source = i18n.T("Unencrypted file: %s", s.Source)
 		}
 		if slices.Contains(d.options.Sections, transfer.Dictionary) {
 			s.Profiles = append([]string{i18n.T("All dictionaries")}, d.document.ProfileNames()...)
@@ -228,7 +231,7 @@ func (a *app) transferViewState() *settingsTransferViewState {
 		}
 	case "sync", "enable":
 		s.IsSync = true
-		s.Source = s.Mode + " · " + s.Folder
+		s.Source = i18n.T("%s: %s", s.Mode, s.Folder)
 		s.Confirm = i18n.T("Sync now")
 		if d.kind == "enable" {
 			s.Confirm = i18n.T("Turn on sync")
@@ -236,15 +239,15 @@ func (a *app) transferViewState() *settingsTransferViewState {
 	}
 	for _, info := range a.aeCatalog.apps {
 		if info.BundleID != "" && info.Name != "" {
-			s.Apps = append(s.Apps, info.Name+" · "+info.BundleID)
+			s.Apps = append(s.Apps, transferAppLabel(info.Name, info.BundleID))
 		}
 	}
 	slices.Sort(s.Apps)
 	p := d.plan
-	s.Summary = i18n.T("Add %d · update %d · merge %d · delete %d · skip %d · conflicts %d", p.Count(transfer.Add), p.Count(transfer.Update), p.Count(transfer.Merge), p.Count(transfer.Remove), p.Count(transfer.Skip), p.Count(transfer.Conflict))
+	s.Summary = i18n.T("Add %d, update %d, merge %d, delete %d, skip %d, conflicts %d", p.Count(transfer.Add), p.Count(transfer.Update), p.Count(transfer.Merge), p.Count(transfer.Remove), p.Count(transfer.Skip), p.Count(transfer.Conflict))
 	s.Bulk = p.Count(transfer.Conflict) > 1
 	if s.IsSync && x.config.Mode != transfer.Receive {
-		s.Shared = i18n.T("Shared snapshot · %d items · %d deletion markers", d.sync.Shared, d.sync.Deletions)
+		s.Shared = i18n.T("Shared snapshot: %d items, %d deletion markers", d.sync.Shared, d.sync.Deletions)
 	} else if d.kind == "import" && d.document.ExcludedServices > 0 {
 		s.Shared = i18n.T("%d services stayed on the source device.", d.document.ExcludedServices)
 	}
@@ -256,7 +259,7 @@ func (a *app) transferViewState() *settingsTransferViewState {
 	s.Previous = page > 0
 	s.Next = stop < total
 	for _, c := range p.Changes[start:stop] {
-		v := transferChangeView{Key: c.Key, Title: transferLabel(c), Status: transferSection(c.Section) + " · " + transferActionLabel(c.Action),
+		v := transferChangeView{Key: c.Key, Title: transferLabel(c), Status: i18n.T("%s: %s", transferSection(c.Section), transferActionLabel(c.Action)),
 			Note: transferReason(c.Reason), Current: c.Current, Incoming: c.Incoming, Choice: d.options.Choices[c.Key], Conflict: c.Action == transfer.Conflict,
 			Approve: c.Reason == "confirm-endpoint", Endpoint: c.Endpoint}
 		if _, names, ok := strings.Cut(c.Reason, "map-apps "); ok {

@@ -7,29 +7,14 @@
     "shown_path": "/settings/tasks",
     "sections": [
       {
+        "id": "models",
+        "title": "模型",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "通用",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "语音识别模型",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "语言模型",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "权限",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "音频",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,14 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
-        "id": "tasks",
-        "title": "任务",
-        "english": "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"
+        "id": "languages",
+        "title": "语言",
+        "english": "Languages language Chinese English"
       },
       {
         "id": "appearance",
         "title": "外观",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "麦克风与声音",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -53,99 +43,134 @@
       },
       {
         "id": "storage",
-        "title": "存储",
+        "title": "历史与存储",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "实验功能",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI 服务",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "转录",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+      },
+      {
+        "id": "translate",
+        "title": "翻译",
+        "english": "Translate shortcut target language review before inserting instructions rules test"
+      },
+      {
+        "id": "rewrite",
+        "title": "提问",
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+      },
+      {
+        "id": "meetings",
+        "title": "会议",
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
+    "lab": {
+      "features": [
+        {
+          "feature": "transcribe",
+          "title": "转录",
+          "note": "需要语音识别模型"
+        },
+        {
+          "feature": "translate",
+          "title": "翻译",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "rewrite",
+          "title": "提问",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "meetings",
+          "title": "会议",
+          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+        },
+        {
+          "feature": "tasks",
+          "title": "任务",
+          "note": "在 ~/Voxt Tasks 里工作"
+        }
+      ],
+      "hears": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "polishes": [
+        {
+          "name": "未设置"
+        }
+      ],
+      "words": "无",
+      "notes": "无",
+      "about": "无",
+      "rules": "无",
+      "hints": true
+    },
     "tasks": {
-      "model": "deepseek-flash",
+      "model": "DeepSeek",
       "models": [
         {
           "code": "",
-          "label": "deepseek-flash"
+          "label": "DeepSeek"
         }
       ],
-      "keys": "已关闭",
-      "recorder": {
-        "helper_records_keys": false,
-        "displayed_keys": "",
-        "typed": {
-          "valid": false,
-          "canonical_keys": "",
-          "formatted_keys": "",
-          "error_text": "请输入按键，例如 Control+Option+Space。"
-        },
-        "raw_keys": "",
-        "custom": false,
-        "typing": false,
-        "edited": false,
-        "unknown": false,
-        "record_denied": false,
-        "focused": false
-      },
-      "key_options": [
-        {
-          "label": "已关闭",
-          "keys": ""
-        },
-        {
-          "label": "右 ⌥",
-          "keys": "RightOption"
-        },
-        {
-          "label": "右 ⌥ ⇧",
-          "keys": "RightOption+Shift"
-        },
-        {
-          "label": "⌃ 右 ⌥",
-          "keys": "Control+RightOption"
-        },
-        {
-          "label": "右 ⌘",
-          "keys": "RightCommand"
-        },
-        {
-          "label": "右 ⇧",
-          "keys": "RightShift"
-        },
-        {
-          "label": "fn",
-          "keys": "Fn"
-        },
-        {
-          "label": "fn ⇧",
-          "keys": "Fn+Shift"
-        },
-        {
-          "label": "fn ⌃",
-          "keys": "Fn+Control"
-        },
-        {
-          "label": "⌥空格",
-          "keys": "Option+Space"
-        },
-        {
-          "label": "⌃⌥空格",
-          "keys": "Control+Option+Space"
-        },
-        {
-          "label": "自定义…",
-          "keys": ""
-        }
-      ],
-      "problems": null,
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "每次更改前询问",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "每次更改前询问"
+        },
+        {
+          "code": "critical",
+          "label": "覆盖已有文档前询问"
+        },
+        {
+          "code": "all",
+          "label": "允许更改文档"
+        }
+      ],
+      "permission_note": "修改任务文件夹和临时文件夹以外的文件前先问"
     }
   }
 }

@@ -2,18 +2,18 @@ package settings
 
 import "encoding/json"
 
-// migrateShowCard reads the answer card switch that was one for the three
-// features (features.showCard, 2.0.3 betas): on, it turns each feature's
-// own switch on, so who had the card keeps it everywhere. Off was not
-// written, so the features keep theirs (Rewrite's on by default).
-// Translate's own switch (features.translate.showCard) is read as it is.
+// migrateShowCard puts the features' card switches back to the default in a
+// document of before Panel. They left the settings window: where a result
+// goes follows the selection and the cursor, and a switch turned on there
+// would show a card each time. One written since is the settings file's and
+// stays.
 func migrateShowCard(data []byte, f *Features) {
 	var doc struct {
-		Features struct {
-			ShowCard bool `json:"showCard"`
-		} `json:"features"`
+		Panel json.RawMessage `json:"panel"`
 	}
-	if json.Unmarshal(data, &doc) == nil && doc.Features.ShowCard {
-		f.Transcribe.ShowCard, f.Translate.ShowCard, f.Rewrite.ShowCard = true, true, true
+	if json.Unmarshal(data, &doc) != nil || doc.Panel != nil {
+		return
 	}
+	d := Defaults().Features
+	f.Transcribe.ShowCard, f.Translate.ShowCard, f.Rewrite.ShowCard = d.Transcribe.ShowCard, d.Translate.ShowCard, d.Rewrite.ShowCard
 }

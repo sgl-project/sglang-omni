@@ -39,6 +39,8 @@ const (
 	ModeNormal = ""
 	// ModeFail reports {"event":"failed"} instead of ready.
 	ModeFail = "fail"
+	// ModeNoGPU fails as a server on a computer without a GPU it runs on.
+	ModeNoGPU = "no-gpu"
 	// ModeHang never reports, never stops on stdin (only a kill ends it).
 	ModeHang = "hang"
 	// ModeStall answers a Final's headers, then nothing (no heartbeat).

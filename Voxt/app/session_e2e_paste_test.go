@@ -46,8 +46,8 @@ func TestSessionPasteChecked(t *testing.T) {
 				}
 				return
 			}
-			// The card is off: no card, the notice says the clipboard has it.
-			if end.Inserted || end.Card || end.Delivery != tc.reason || a.answer.open || a.notice == nil || a.notice.text != copiedNotice {
+			// It went nowhere: the card has it, copied.
+			if end.Inserted || !end.Card || end.Delivery != tc.reason || !a.answer.open || !a.answer.copied || a.notice != nil {
 				t.Fatalf("end %+v, card %v, notice %+v", end, a.answer.open, a.notice)
 			}
 		})

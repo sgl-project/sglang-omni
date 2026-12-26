@@ -31,19 +31,17 @@ type notesView struct {
 }
 
 type notesViewCacheKey struct {
-	seq           int
-	locale        string
-	loading       bool
-	problems      string
-	minute        int64
-	location      string
-	zoneOffset    int
-	keys          string
-	helperRecords bool
-	editing       notesShortcutStateInput
-	usedBy        string
-	edit          notesEditViewState
-	readingFont   string
+	seq         int
+	locale      string
+	loading     bool
+	problems    string
+	minute      int64
+	location    string
+	zoneOffset  int
+	keys        string
+	recording   keyRecording
+	edit        notesEditViewState
+	readingFont string
 }
 
 func (a *app) loadNotes() {
@@ -75,37 +73,24 @@ func (a *app) prepareNotesPage() {
 	if !a.nv.read && !a.nv.loading {
 		a.loadNotes()
 	}
-	current := a.prefs.Features.Note.Keys
-	if seen := current + "\x00" + i18n.Locale(); seen != a.nvUI.keysFor {
-		a.nvUI.keysFor = seen
-		a.nvUI.keys = keyRow{sel: chordLabel(current), text: current}
-		if current == "" {
-			a.nvUI.keys.sel = i18n.T("Off")
-		}
-	}
 }
 
 func (a *app) notesPageModel(now time.Time) notesViewState {
 	local := &a.nvUI
 	current := a.prefs.Features.Note.Keys
-	usedBy := a.usedByLines(recordedKeys(local.keys, current))
 	_, zoneOffset := now.Zone()
-	editing := notesShortcutStateInput{
-		Selection: local.keys.sel, Custom: local.keys.custom, Typing: local.keys.typing,
-		Edited: local.keys.edited, Text: local.keys.text, RecordDenied: local.keys.recordDenied, Unknown: local.keys.unknown,
-	}
 	problems := uitext.HotkeyProblemsFor(i18n.CurrentTranslator(), a.prefs.Features, hotkey.Note)[0]
 	font := settings.ResolveFont(a.prefs.Appearance.Font)
 	key := notesViewCacheKey{
 		seq: a.nv.seq, locale: i18n.Locale(), loading: a.nv.loading, problems: strings.Join(problems, "\x00"),
 		minute: now.Unix() / 60, location: now.Location().String(), zoneOffset: zoneOffset,
-		keys: current, helperRecords: a.helperRecordsKeys(), editing: editing, usedBy: strings.Join(usedBy, "\x00"),
+		keys: current, recording: a.keyRec.keyRecording,
 		edit: notesEditViewState{ID: local.editID, Draft: local.draft, Saving: local.saving}, readingFont: font,
 	}
 	if key != a.nv.viewKey {
 		a.nv.view = buildNotesViewState(i18n.CurrentTranslator(), notesViewStateInput{
 			Notes: a.nv.list, Read: a.nv.read, Loading: a.nv.loading, Error: a.nv.err,
-			Features: a.prefs.Features, ReadingFont: font, Now: now, HelperRecords: key.helperRecords, UsedBy: usedBy, Editing: editing, Edit: key.edit,
+			Features: a.prefs.Features, ReadingFont: font, Now: now, Recording: key.recording, Edit: key.edit,
 		})
 		a.nv.viewKey = key
 	}
@@ -113,6 +98,28 @@ func (a *app) notesPageModel(now time.Time) notesViewState {
 }
 
 func (a *app) copyNote(text string) { a.copyFeatureText(text) }
+
+func (a *app) saveAnswerNote() {
+	if !a.answer.open || strings.TrimSpace(a.answer.text) == "" {
+		return
+	}
+	now := time.Now()
+	note := store.Note{ID: core.NewID(now), Text: a.answer.text, CreatedAt: now, AppName: a.answer.target.Name}
+	repo := a.lib.store.Notes()
+	a.async(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := repo.Put(ctx, note)
+		a.post(func() {
+			if err != nil {
+				a.toast(i18n.T("Could not save the note: %v", err))
+				return
+			}
+			a.loadNotes()
+			a.toast(i18n.T("Saved to Notes"))
+		})
+	})
+}
 
 // saveNoteEdit saves text as the note id, keeping its time and source app.
 func (a *app) saveNoteEdit(id, text string) {
@@ -163,38 +170,3 @@ func (a *app) deleteNote(note store.Note) {
 		})
 	})
 }
-
-func (a *app) setNoteKeys(keys string) {
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Note = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
-	})
-	a.nvUI.keysFor = keys + "\x00" + i18n.Locale()
-}
-
-func (a *app) recordNoteKeys(keys string) notesShortcutViewState {
-	chord, err := hotkey.Parse(keys)
-	a.nvUI.keys.unknown = err != nil
-	if err == nil {
-		a.nvUI.keys.text, a.nvUI.keys.edited = chord.String(), false
-		a.setNoteKeys(chord.String())
-	}
-	return a.notesPageModel(time.Now()).Shortcut
-}
-
-func (a *app) updateNoteKeysDraft(text string) notesShortcutViewState {
-	a.nvUI.keys.text, a.nvUI.keys.edited = text, true
-	return a.notesPageModel(time.Now()).Shortcut
-}
-
-func (a *app) setNoteHotkeyFocus(focused bool) {
-	if focused {
-		a.keysHeard = true
-		if !a.nvUI.keys.recFocused {
-			a.beginHotkeyRecord(&a.nvUI.keys, a.setNoteKeys)
-		}
-	} else if a.nvUI.keys.recFocused {
-		a.cancelHotkeyRecord()
-	}
-}
-
-func (a *app) openNotePermissions() { a.navigate("/settings/permissions") }

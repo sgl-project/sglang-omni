@@ -1,4 +1,4 @@
-"""Clarification replies resume one owner and never become unrelated actions."""
+"""Dialogue during a task stays with its owner."""
 
 import asyncio
 from array import array
@@ -6,15 +6,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
-from gateway import server
+from gateway import config, server
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
-from patching import patch_all
+from gateway.session.progress import TaskProgress
+from gateway.session.tts import speech_text_for_event
+from patching import judge_by, patch_all
+from playwright.async_api import CDPSession, Page
 
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
+TRACKED = config.from_command_line(["--task-progress"])
 
 
 @asynccontextmanager
@@ -63,6 +68,348 @@ async def submit_reply(gateway: Gateway, source: str, text: str) -> None:
         await asyncio.sleep(0)
     else:
         await gateway.answer_question(gateway.question_id, text)
+
+
+@asynccontextmanager
+async def progress_dialogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[Gateway, AsyncMock]]:
+    patch_all(monkeypatch, "session", "settings", TRACKED)
+    async with dialogue(monkeypatch) as gateway:
+        gateway.tabs = Mock(describe=AsyncMock(return_value="Report"))
+        gateway.task_progress = TaskProgress()
+        gateway.task_words = [gateway.task_text]
+        router = AsyncMock(return_value={"action": "progress"})
+        monkeypatch.setattr(routing, "judge_for_task", judge_by(router))
+        monkeypatch.setattr(routing, "route_request", router)
+        yield gateway, router
+
+
+@pytest.mark.parametrize(
+    ("source", "words", "answer"),
+    [("voice", "做到哪了？", "保存"), ("text", "How far along are you?", "Save")],
+)
+def test_asking_for_progress_keeps_the_task(
+    monkeypatch: pytest.MonkeyPatch, source: str, words: str, answer: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            task, executor = gateway.task, gateway.executor
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "action_id": 1,
+                    "action": {"action": "click", "element": answer},
+                    "status": "succeeded",
+                    "model_ms": 1,
+                    "prompt_tokens": None,
+                }
+            )
+            await gateway.on_executor_event(
+                {"type": "assistant_message", "kind": "progress", "text": "Saved."}
+            )
+            await gateway.on_executor_event(
+                {"type": "action_feedback", "action_id": 1, "status": "no_effect"}
+            )
+            gateway.broadcast.reset_mock()
+            history = gateway.memory.lines()
+            await asyncio.wait_for(submit_reply(gateway, source, words), 1)
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            (reply,) = [
+                event for event in events if event["type"] == "assistant_message"
+            ]
+            assert reply["requested"] and answer in reply["text"]
+            assert (
+                "未发生变化" if source == "voice" else "No visible change"
+            ) in reply["text"]
+            assert speech_text_for_event(reply) == ("progress", reply["text"])
+            assert not any(
+                event["type"] in ("task", "stopped", "done") for event in events
+            )
+            assert gateway.task is task and not task.done()
+            assert gateway.executor is executor and executor.may_act.is_set()
+            assert gateway.memory.lines() == history
+            router.assert_awaited_once()
+            assert router.await_args.args[3] == words
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("is_tracked", [True, False])
+def test_the_router_can_stop_the_task(
+    monkeypatch: pytest.MonkeyPatch, source: str, is_tracked: bool
+) -> None:
+    """Words that is_stop does not know reached the router, which had no way to end the task."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            if not is_tracked:
+                gateway.task_progress = None
+            else:
+                pass
+            router.return_value = {"action": "stop"}
+            task = gateway.task = asyncio.create_task(asyncio.sleep(60))
+            executor = gateway.executor
+            await asyncio.wait_for(submit_reply(gateway, source, "剩下的我自己来"), 1)
+            assert task.cancelled() and gateway.task is None
+            assert executor.stopped.is_set()
+            events = [
+                call.args[0]["type"] for call in gateway.broadcast.await_args_list
+            ]
+            assert "stopped" in events and "task" not in events
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during_navigation_cleanup", [False, True])
+def test_stop_cannot_dismiss_the_next_tasks_confirmation(
+    monkeypatch: pytest.MonkeyPatch, during_navigation_cleanup: bool
+) -> None:
+    """A slow stop could interrupt the next page load and hide its confirmation."""
+
+    async def run() -> None:
+        async with (
+            asyncio.timeout(5),
+            progress_dialogue(monkeypatch) as (gateway, router),
+        ):
+            cleaning = asyncio.Event()
+            resume = asyncio.Event()
+            browser_session = AsyncMock(spec=CDPSession)
+            gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+            gateway.tabs.page.evaluate = AsyncMock(side_effect=TimeoutError)
+
+            async def attach(page: Page) -> CDPSession:
+                assert page is gateway.tabs.page
+                if during_navigation_cleanup:
+                    cleaning.set()
+                    await resume.wait()
+                else:
+                    pass
+                return browser_session
+
+            async def old_task() -> None:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await resume.wait()
+
+            gateway.tabs.page.context.new_cdp_session = attach
+            if during_navigation_cleanup:
+                gateway.task = asyncio.create_task(asyncio.Event().wait())
+            else:
+                gateway.task = asyncio.create_task(old_task())
+            stopping = asyncio.create_task(gateway.stop("button"))
+            await cleaning.wait()
+            monkeypatch.setattr(routing, "SPECULATE", False)
+            router.return_value = {"action": "look"}
+            next_executor = gateway.make_executor(True, gateway.on_executor_event)
+            asking = asyncio.Event()
+
+            async def execute(task: str) -> str:
+                assert "Send my report" in task
+                asking.set()
+                approved = await gateway.ask_confirm(
+                    {"action": "click", "target": "Send"}
+                )
+                return "Sent" if approved else "Declined"
+
+            next_executor.run = execute
+            gateway.make_executor = Mock(return_value=next_executor)
+            gateway.start_text("Send my report", 0)
+            replacement = gateway.pending
+            await asking.wait()
+            resume.set()
+            await stopping
+            browser_session.send.assert_not_awaited()
+            if during_navigation_cleanup:
+                browser_session.detach.assert_awaited_once()
+            else:
+                browser_session.detach.assert_not_awaited()
+            assert gateway.broadcast.await_args.args[0]["type"] == "confirm_request"
+            await submit_reply(gateway, "text", "no")
+            await replacement
+            assert gateway.confirm_declined
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["confirmation", "finished", "replacement", "none"])
+def test_progress_waits_for_final_and_stays_with_the_original_task(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            await gateway.on_executor_event(
+                {
+                    "type": "assistant_message",
+                    "kind": "progress",
+                    "text": "Found the report.",
+                }
+            )
+            gateway.broadcast.reset_mock()
+            gateway.hold()
+            final = asyncio.Event()
+            query = asyncio.create_task(
+                gateway.route_utterance("Any progress?", 0, final)
+            )
+            gateway.pending = query
+            await asyncio.sleep(0)
+            assert not query.done() and not gateway.executor.may_act.is_set()
+            assert not any(
+                call.args[0].get("requested")
+                for call in gateway.broadcast.await_args_list
+            )
+            if change == "confirmation":
+                gateway.pending_confirm = asyncio.get_running_loop().create_future()
+            elif change == "finished":
+                await gateway.on_executor_event({"type": "done", "answer": "Finished"})
+            elif change == "replacement":
+                gateway.task_progress = TaskProgress()
+            else:
+                pass
+            final.set()
+            await asyncio.wait_for(query, 1)
+            router.assert_awaited_once()
+            replies = [
+                call.args[0]["text"]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0].get("requested")
+            ]
+            assert replies == (["Found the report."] if change == "none" else [])
+            if change == "confirmation":
+                assert not gateway.pending_confirm.done()
+            else:
+                pass
+            if change != "none":
+                ignored = gateway.broadcast.await_args.args[0]
+                assert ignored["type"] == "ignored"
+                assert ignored["reason"] == "stale_progress"
+            else:
+                pass
+
+    asyncio.run(run())
+
+
+def test_listen_ahead_does_not_plan_a_progress_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft for a partial question could arrive after the progress reply."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "settings", TRACKED)
+            gateway.task_progress = TaskProgress()
+            gateway.hold()
+            ahead = listen_ahead.ListenAhead(gateway)
+            ahead.plan = AsyncMock()
+            await ahead.partial("还要等多久？")
+            await asyncio.sleep(0)
+            ahead.plan.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("blocked", ["models_ready", "partial", "final", "reply"])
+def test_progress_reply_in_flight_is_not_transcribed_again(
+    monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """A stalled transcript could prepend the progress question to the next command."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            sending = asyncio.Event()
+            gateway.loading_models = ("router",)
+
+            async def slow_send(event: dict[str, str | bool]) -> None:
+                if event["type"] == "models_ready":
+                    stage = "models_ready"
+                elif event["type"] == "user_text":
+                    stage = "partial" if event["partial"] else "final"
+                elif event.get("requested"):
+                    stage = "reply"
+                else:
+                    return
+                if stage == blocked:
+                    sending.set()
+                    await asyncio.Event().wait()
+                else:
+                    pass
+
+            gateway.broadcast.side_effect = slow_send
+            gateway.transcribe = AsyncMock(return_value="做到哪了？")
+            await gateway.on_mic(LOUD)
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+                if blocked == "partial":
+                    await asyncio.sleep(0)
+                else:
+                    pass
+            query = gateway.pending
+            assert query is not None
+            await asyncio.wait_for(sending.wait(), 1)
+            router.assert_awaited_once()
+            await gateway.on_mic(LOUD)
+            await asyncio.gather(query, return_exceptions=True)
+            assert query.cancelled() and not gateway.carried_bytes
+            assert not gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["输入做到哪了？", "Any progress? Open the report."])
+def test_progress_phrase_inside_an_instruction_still_routes(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            router.return_value = {"action": "look"}
+            gateway.task = original = asyncio.create_task(asyncio.Event().wait())
+            replacement = Mock(
+                may_act=asyncio.Event(), run=AsyncMock(return_value="Done")
+            )
+            gateway.make_executor = Mock(return_value=replacement)
+            await submit_reply(gateway, "text", words)
+            router.assert_awaited_once()
+            assert router.await_args.args[3] == words
+            assert original.cancelled() and gateway.task_text == words
+            replacement.run.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "type", "text": "private"},
+        {"action": "append", "text": "private"},
+        {"action": "goto", "url": "https://example.org/private"},
+        {"action": "select", "option": "private"},
+        {"action": "hold", "key": "ArrowLeft", "ms": 300},
+    ],
+)
+def test_progress_describes_only_the_attempt(
+    action: dict[str, str | int | float]
+) -> None:
+    progress = TaskProgress()
+    progress.record_action(action, action_id=2, status="succeeded")
+    progress.record_action(None, action_id=1, status="no_effect")
+    progress.record_action({"action": "wait"}, action_id=3, status="succeeded")
+    assert "private" not in progress.answer(True) + progress.answer(False)
+    assert "还没确认" in progress.answer(True)
+    assert "unconfirmed" in progress.answer(False)
+
+
+def test_native_progress_after_a_window_switch() -> None:
+    """A skipped click may only have feedback. Its accessibility label can contain user text."""
+    progress = TaskProgress(desktop=True, update="Ready.")
+    progress.record_action(
+        {"action": "click", "element": "private"}, action_id=2, step=1, status="skipped"
+    )
+    progress.record_action(None, action_id=1, status="no_effect")
+    assert progress.answer(True) == "第 2 步 · 点击 屏幕目标 · 已跳过操作"
+    assert progress.answer(False) == "Step 2 · click on screen · Action skipped"
 
 
 @pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])
@@ -240,6 +587,62 @@ def test_question_input_exemption_does_not_disable_other_interrupts(
     asyncio.run(run())
 
 
+def test_speech_before_a_confirmation_cannot_approve_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A yes spoken while the executor checked an action could approve its later prompt."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            gateway.transcribe = AsyncMock(return_value="yes")
+            await gateway.on_mic(LOUD)
+            confirmation = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+            await gateway.pending
+            assert not confirmation.done()
+            await submit_reply(gateway, "voice", "no")
+            assert not await confirmation
+
+    asyncio.run(run())
+
+
+def test_new_confirmation_drops_speech_carried_from_before_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cough could bring back a pending yes from before the confirmation."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            transcription_ready = asyncio.Event()
+            cough = array("h", [3000] * 2048).tobytes()
+
+            async def transcribe(audio: bytes) -> str:
+                await transcription_ready.wait()
+                return "yes" if LOUD in audio else ""
+
+            gateway.transcribe = transcribe
+            first = await speak(gateway)
+            confirmation = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            await gateway.on_mic(cough)
+            transcription_ready.set()
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+            await gateway.pending
+            assert first.cancelled()
+            assert not confirmation.done()
+            await submit_reply(gateway, "voice", "yes")
+            assert await confirmation
+
+    asyncio.run(run())
+
+
 def test_late_asr_for_answered_question_cannot_answer_its_replacement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -344,6 +747,38 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
     asyncio.run(run())
 
 
+def test_cancelling_a_confirmation_during_its_voice_prompt_allows_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stopping during the voice prompt left the next task unable to ask a question."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            sending = asyncio.Event()
+
+            async def send_prompt(action: dict[str, str]) -> None:
+                assert action["target"] == "Send"
+                sending.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(gateway.hooks, "on_confirm_request", send_prompt)
+            gateway.task = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await sending.wait()
+            await gateway.stop("button")
+            gateway.task = asyncio.current_task()
+            gateway.executor.stopped.clear()
+            question = asyncio.create_task(
+                gateway.ask_user("Which account?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "personal")
+            assert await question == "personal"
+
+    asyncio.run(run())
+
+
 def test_clarification_reply_never_approves_a_safety_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -422,14 +857,46 @@ def test_new_task_cancels_old_question_without_clearing_new_owner(
     asyncio.run(run())
 
 
+def test_resuming_a_folded_task_keeps_its_clarification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later request to resume the report lost the user's choice of Friday."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            question = asyncio.create_task(
+                gateway.ask_user("Which day?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "Friday")
+            assert await question == "Friday"
+            memory = gateway.memory
+            memory.record(EventKind.ACTION, "open report")
+            memory.record(EventKind.INTERRUPTION, "voice")
+            memory.record(EventKind.INSTRUCTION, "Fill the form")
+            for step in range(30):
+                memory.record(EventKind.ACTION, f"click field {step}")
+            assert not any("Friday" in line for line in memory.recent_lines())
+            prompt = gateway.look_task("Resume the report")
+            assert (
+                'User: "Prepare the report"\n'
+                "  conversation: Question: Which day?\n"
+                "  conversation: User reply: Friday\n"
+                "  (interrupted: voice after 1 action)\n"
+                'User: "Fill the form"'
+            ) in prompt
+
+    asyncio.run(run())
+
+
 def test_dialogue_memory_is_bounded_without_incrementing_or_interrupting_requests() -> (
     None
 ):
     memory = SessionMemory(recent_events=4, budget_characters=500)
     memory.record(EventKind.INSTRUCTION, "Prepare a report")
     for number in range(50):
-        memory.record(EventKind.DIALOGUE, f"Question: report date {number}?")
-        memory.record(EventKind.DIALOGUE, "User reply: Friday")
+        memory.record(EventKind.QUESTION, f"report date {number}?")
+        memory.record(EventKind.REPLY, "Friday")
     assert memory.request_number == 1
     assert len("\n".join(memory.lines())) <= 500
     assert not any("interrupted" in line for line in memory.lines())
@@ -688,6 +1155,7 @@ def test_freeform_reply_keeps_original_task_without_extra_router_call(
         ("换个任务，打开YouTube", "打开YouTube"),
         ("new task: open YouTube", "open YouTube"),
         ("换一个任务：搜索天气", "搜索天气"),
+        ("換個任務，搜尋天氣", "搜尋天氣"),
         ("换个任务，查找报告", "查找报告"),
         ("new task: search for weather", "search for weather"),
         ("new task: search weather", "search weather"),
@@ -1029,5 +1497,86 @@ def test_old_partial_replacement_cannot_cancel_the_next_question(
             router.assert_not_awaited()
             await gateway.answer_question(gateway.question_id, "answer B")
             assert await second == "answer B"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failing", ["asr", "router"])
+def test_a_task_waits_after_words_that_no_model_could_read(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """The task went on by itself after a failed request, also when the lost words were a stop."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            task = gateway.task = asyncio.create_task(asyncio.sleep(60))
+            may_act = gateway.executor.may_act
+            error = httpx.ReadTimeout("no answer")
+            if failing == "asr":
+                gateway.transcribe = AsyncMock(side_effect=error)
+            else:
+                gateway.transcribe = AsyncMock(return_value="先到这儿吧")
+                router.side_effect = error
+            await (await speak(gateway))
+            (event,) = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0]["type"] == "error"
+            ]
+            assert event["terminal"] is False and "say stop" in event["message"]
+            assert not may_act.is_set() and not task.done()
+
+            gateway.transcribe = AsyncMock(return_value="")
+            await (await speak(gateway))
+            assert not may_act.is_set(), "a cough does not resume the task"
+
+            router.side_effect, router.return_value = None, {"action": "ignore"}
+            gateway.transcribe = AsyncMock(return_value="没事，继续")
+            await (await speak(gateway))
+            assert may_act.is_set() and not task.done()
+            task.cancel()
+
+    asyncio.run(run())
+
+
+def test_a_confirmation_resumes_a_task_that_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, _):
+            asking = gateway.task = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            gateway.transcribe = AsyncMock(side_effect=httpx.ReadTimeout("no answer"))
+            await (await speak(gateway))
+            assert not gateway.executor.may_act.is_set()
+            gateway.pending_confirm.set_result(True)
+            assert await asking
+            assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_working", [True, False])
+def test_a_stop_is_heard_after_the_window_changed(
+    monkeypatch: pytest.MonkeyPatch, is_working: bool
+) -> None:
+    """A sound right after "停" dropped the word when the task had brought another window to the front."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "DESKTOP", True)
+            windows = iter(["editor", "browser", "browser"])
+            gateway.tabs = Mock()
+            gateway.tabs.page.foreground = lambda: next(windows, "browser")
+            gateway.task = asyncio.create_task(asyncio.sleep(60 if is_working else 0))
+            await asyncio.sleep(0.01)
+            gateway.hold()
+            gateway.pending = asyncio.create_task(asyncio.sleep(60))
+            gateway.pending_audio = LOUD
+            gateway.hold()
+            assert gateway.carried == (LOUD if is_working else b"")
+            gateway.task.cancel()
 
     asyncio.run(run())

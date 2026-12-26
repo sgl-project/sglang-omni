@@ -81,6 +81,7 @@ type window struct {
 	bgBrush     uintptr
 	bg          *platform.Color
 	vibrancy    string
+	vstyle      platform.VibrancyStyle // SetVibrancyStyle
 	shadow      bool
 	ignoreMouse bool
 
@@ -129,7 +130,7 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	// style is the window's for life: Windows neither adds it nor removes it
 	// later.
 	w.noRedirect = o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
-	if o.Flyout != nil {
+	if o.Flyout != nil || seeThrough(o) {
 		// What the content leaves transparent shows what is behind.
 		w.noRedirect = b.composition() != nil
 	}
@@ -220,6 +221,13 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	return w, nil
 }
 
+// seeThrough tells whether the window shows what is behind it wherever its
+// native UI draws nothing. Through a redirection bitmap that would be black,
+// also where Windows has no material to show.
+func seeThrough(o *platform.WindowOptions) bool {
+	return o.Surface && o.Frameless && o.Transparent
+}
+
 func (w *window) styles() (style, ex uint32) {
 	o := w.opts
 	style = wsOverlappedWindow | wsClipChildren
@@ -241,6 +249,11 @@ func (w *window) styles() (style, ex uint32) {
 		// a window menu: DWM draws the close button of a tool window's
 		// menu where a material extends the frame, over the content.
 		ex |= wsExToolWindow | wsExTopmost
+		style &^= wsSysMenu
+	}
+	if o.Frameless && o.Vibrancy != "" {
+		// The same close button shows over a frameless window's material,
+		// where the window has no caption to take its click.
 		style &^= wsSysMenu
 	}
 	if w.noRedirect {
@@ -1023,6 +1036,28 @@ func backdropFor(material string) int32 {
 
 func (w *window) SetVibrancy(material string) {
 	w.vibrancy = material
+	w.applyBackdrop()
+	if material == "" && w.captionless() && w.shadow {
+		w.SetHasShadow(true)
+	}
+	w.withWebView(w.applyWebViewBackground)
+	procInvalidateRect(w.hwnd)
+}
+
+// shownMaterial is the material the window shows in style s. A system
+// backdrop fills the window: one inset from its edges would show in the
+// room the content leaves around itself, so such a window shows none, and
+// what the content leaves transparent shows what is behind the window.
+func shownMaterial(material string, s platform.VibrancyStyle) string {
+	if s.Top > 0 || s.Right > 0 || s.Bottom > 0 || s.Left > 0 {
+		return ""
+	}
+	return material
+}
+
+// applyBackdrop gives the window the system backdrop of its material.
+func (w *window) applyBackdrop() {
+	material := shownMaterial(w.vibrancy, w.vstyle)
 	backdrop := backdropFor(material)
 	m := margins{}
 	if material != "" {
@@ -1031,19 +1066,23 @@ func (w *window) SetVibrancy(material string) {
 	}
 	procDwmExtendFrameIntoClientArea.Call(w.hwnd, uintptr(unsafe.Pointer(&m)))
 	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
-	if material == "" && w.captionless() && w.shadow {
-		w.SetHasShadow(true)
-	}
-	w.withWebView(w.applyWebViewBackground)
-	procInvalidateRect(w.hwnd)
 }
 
 // hasAppMenu tells whether the window shows the application menu in its
 // menu bar: flyouts and panels show none.
 func (w *window) hasAppMenu() bool { return w.opts.Flyout == nil && !w.opts.Panel }
 
-// SetVibrancyStyle does nothing: a system backdrop fills the window.
-func (w *window) SetVibrancyStyle(platform.VibrancyStyle) {}
+// SetVibrancyStyle takes the material away while the style insets it (see
+// shownMaterial); a backdrop has no radius or appearance of its own.
+func (w *window) SetVibrancyStyle(s platform.VibrancyStyle) {
+	before := shownMaterial(w.vibrancy, w.vstyle)
+	w.vstyle = s
+	if shownMaterial(w.vibrancy, s) == before {
+		return
+	}
+	w.applyBackdrop()
+	procInvalidateRect(w.hwnd)
+}
 
 func (w *window) SetMenu(m *platform.Menu) {
 	w.ownMenu = m != nil

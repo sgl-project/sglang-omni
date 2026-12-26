@@ -44,6 +44,10 @@ func (f *fakeBoxDropWindow) Focus() { f.focused++ }
 
 func (f *fakeBoxWindow) SetAlwaysOnTop(bool) {}
 
+func (f *fakeBoxWindow) SetOpacity(float64) {}
+
+func (f *fakeBoxWindow) SetIgnoreMouseEvents(bool) {}
+
 func (f *fakeBoxWindow) SetVisibleOnAllWorkspaces(bool) {}
 
 func (f *fakeBoxWindow) ContentBounds() mygo.Rectangle { return f.bounds }
@@ -60,9 +64,8 @@ func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {
 
 	var dropped []string
 	newBoxWindow(
-		func() rewriteBoxViewState { return rewriteBoxViewState{} },
+		func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return rewriteBoxViewState{}, &rewriteBoxLocalUI{} },
 		rewriteBoxActions{drop: func(paths []string) { dropped = paths }},
-		&rewriteBoxLocalUI{},
 		floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil),
 	)
 	if native.onDrop == nil {

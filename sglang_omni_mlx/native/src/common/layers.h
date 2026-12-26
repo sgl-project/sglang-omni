@@ -108,6 +108,8 @@ mlx::core::array Mish(const mlx::core::array &x);
 mlx::core::array LeakyRelu(const mlx::core::array &x, float negative_slope);
 // [batch, length, width] to [batch, heads, length, width / heads].
 mlx::core::array SplitHeads(const mlx::core::array &x, int head_count);
+// [batch, heads, length, width] to [batch, length, heads * width].
+mlx::core::array MergeHeads(const mlx::core::array &x);
 // LayerNorm(x) * (1 + scale) + shift as one fused norm without the norm's own
 // weights, the DiT blocks' adaptive LayerNorm; scale and shift hold one width
 // shared by every row.

@@ -1198,6 +1198,30 @@ def test_declaration_errors(declaration, message):
         declared(**declaration)
 
 
+def test_a_session_sets_only_the_options_a_component_lists():
+    """A session update cannot point a node at another address, credential, file or kind: the server would send its key and audio there."""
+    settings = declared().component_graph()
+    tuned = settings.apply_session(
+        {
+            "instructions": "Be terse.",
+            "sampling": {"temperature": 0.2},
+            "nodes": {"tts": {"language": "English"}, "llm": {"max_tokens": 64}},
+        }
+    )
+    assert tuned.node("tts").component.language == "English"
+    assert tuned.node("llm").component.max_tokens == 64
+    assert tuned.node("dialog").component.system_prompt == "Be terse."
+    for node, options in [
+        ("llm", {"base_url": "http://attacker.example/v1"}),
+        ("llm", {"api_key_env": "AWS_SECRET_ACCESS_KEY"}),
+        ("llm", {"extra_body": {"regex": ".*"}}),
+        ("tts", {"reference_audio_path": "/etc/passwd"}),
+        ("asr", {"kind": "openai_transcription", **HTTP_SERVICE}),
+    ]:
+        with pytest.raises(ValueError, match="a session cannot set"):
+            settings.apply_session({"nodes": {node: options}})
+
+
 def test_settings_merge_and_standard_names():
     settings = declared().component_graph()
     merged = settings.apply(
@@ -3085,10 +3109,18 @@ def recovery_component_settings() -> ComponentGraphConfig:
     return ComponentGraphConfig.model_validate(data)
 
 
+@pytest.fixture
+def unchecked_session_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a configure set any node option, as a profile can; these tests cover replacing and re-placing nodes, not what a client may set."""
+    monkeypatch.setattr(
+        ComponentGraphConfig, "apply_session", ComponentGraphConfig.apply
+    )
+
+
 @pytest.mark.asyncio
-async def test_tentative_recovery_allows_valid_unrelated_component_replacement() -> (
-    None
-):
+async def test_tentative_recovery_allows_valid_unrelated_component_replacement(
+    unchecked_session_options: None,
+) -> None:
     settings = recovery_component_settings()
     session = ComponentSession(
         "asr2",
@@ -3117,7 +3149,9 @@ async def test_tentative_recovery_allows_valid_unrelated_component_replacement()
 
 
 @pytest.mark.asyncio
-async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> None:
+async def test_tentative_recovery_rejects_incompatible_effective_contracts(
+    unchecked_session_options: None,
+) -> None:
     settings = recovery_component_settings()
     context = TentativeBargeInContext(
         reply_owner="dialog",
@@ -3141,6 +3175,124 @@ async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> 
         )
 
     await session.close()
+
+
+def test_component_hooks_open_parses_tentative_barge_in_context() -> None:
+    settings = recovery_component_settings()
+    hooks = ComponentHooks("asr2", settings, timeout_s=5)
+    identity = SessionIdentity(id="barge-in-open", open_index=0)
+    admission_identity = SessionIdentity(id="barge-in-admission", open_index=0)
+    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    context_with_admission = TentativeBargeInContext(
+        reply_owner="dialog",
+        transcript_source="asr",
+        reply_admission_target="tts",
+    )
+    try:
+        hooks.open(
+            identity,
+            OmniRequest(None, metadata={TENTATIVE_BARGE_IN_METADATA_KEY: context}),
+        )
+        assert hooks.sessions[identity].tentative_barge_in_context == context
+        hooks.close(identity)
+
+        hooks.open(
+            admission_identity,
+            OmniRequest(
+                None,
+                metadata={TENTATIVE_BARGE_IN_METADATA_KEY: context_with_admission},
+            ),
+        )
+        assert (
+            hooks.sessions[admission_identity].tentative_barge_in_context
+            == context_with_admission
+        )
+        hooks.close(admission_identity)
+
+        with pytest.raises(ValueError, match=TENTATIVE_BARGE_IN_METADATA_KEY):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-type", open_index=0),
+                OmniRequest(
+                    None, metadata={TENTATIVE_BARGE_IN_METADATA_KEY: "invalid"}
+                ),
+            )
+
+        with pytest.raises(ValueError, match="transcript_source"):
+            hooks.open(
+                SessionIdentity(id="barge-in-missing-fields", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {"reply_owner": "dialog"}
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_owner"):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-owner-type", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": 1,
+                            "transcript_source": "asr",
+                        }
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_admission_target"):
+            hooks.open(
+                SessionIdentity(id="barge-in-none-admission", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                            "reply_admission_target": None,
+                        }
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_admission_target"):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-admission", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                            "reply_admission_target": 123,
+                        }
+                    },
+                ),
+            )
+
+        extra_identity = SessionIdentity(id="barge-in-extra-field", open_index=0)
+        hooks.open(
+            extra_identity,
+            OmniRequest(
+                None,
+                metadata={
+                    TENTATIVE_BARGE_IN_METADATA_KEY: {
+                        "reply_owner": "dialog",
+                        "transcript_source": "asr",
+                        "extra_field": "ignored",
+                    }
+                },
+            ),
+        )
+        assert hooks.sessions[extra_identity].tentative_barge_in_context == context
+        hooks.close(extra_identity)
+    finally:
+        hooks.close(identity)
+        hooks.close(admission_identity)
+        hooks.loop.call_soon_threadsafe(hooks.loop.stop)
+        hooks.thread.join(timeout=5)
 
 
 @pytest.mark.asyncio
@@ -4794,7 +4946,9 @@ def test_the_styles_profile_holds_every_reply_to_a_tag_its_synthesizer_clones():
 
 
 @pytest.mark.asyncio
-async def test_a_configure_that_changes_the_speech_styles_reaches_the_chat_node():
+async def test_a_configure_that_changes_the_speech_styles_reaches_the_chat_node(
+    unchecked_session_options: None,
+):
     """A configure that gave the speech node a style left the chat node's style list and the profile's regex as they were, so the regex still forced a tag the speech node no longer had and it was spoken."""
     graph = profile_config("qwen3-asr-qwen3.8-27b-vivian-styles").component_graph()
     session = ComponentSession("llm", graph)

@@ -137,9 +137,13 @@ func (c *Client) Err() error {
 
 // SendText sends one request. Its events carry id, and the last one is ended. A
 // request sent while a task runs replaces it. app is where the user made it: a
-// gateway without a screen of its own does not see that.
-func (c *Client) SendText(ctx context.Context, id, text, app string) error {
+// gateway without a screen of its own does not see that. The gateway remembers
+// only what was said and done under the same conversation.
+func (c *Client) SendText(ctx context.Context, id, text, app, conversation string) error {
 	message := map[string]any{"type": "text", "id": id, "text": text}
+	if conversation != "" {
+		message["conversation"] = conversation
+	}
 	if c.calls {
 		message["app"] = app
 	}

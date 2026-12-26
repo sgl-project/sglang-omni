@@ -27,7 +27,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import Any, Callable, Generic, Literal, cast
+from typing import Any, Callable, Generic, Literal
 
 import sglang.srt.runtime_context as runtime_context
 import torch
@@ -5721,8 +5721,13 @@ class OmniScheduler(Generic[RequestDataT]):
             return local
         else:
             # note (zhumengzhiren): Only the entry rank owns deferred results. Even an idle follower participates.
-            gathered = cast(list[list[str]], self.tp_all_gather_objects(local))
-            return sorted({rid for requests in gathered for rid in requests})
+            gathered_ids: set[str] = set()
+            for rank_requests in self.tp_all_gather_objects(local):
+                assert isinstance(rank_requests, list)
+                for request_id in rank_requests:
+                    assert isinstance(request_id, str)
+                    gathered_ids.add(request_id)
+            return sorted(gathered_ids)
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (
@@ -5938,6 +5943,15 @@ class OmniScheduler(Generic[RequestDataT]):
             checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
         )
 
+    def drain_ready_requests(self) -> None:
+        received_requests = self.recv_requests()
+        # note (wangzihao): A local stop must not leave peers alone in this step's collectives.
+        if self.running or self.tp_size > 1:
+            received_requests.extend(self.take_deferred_request_payloads())
+            self.process_input_requests(received_requests)
+        else:
+            pass
+
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
     def event_loop_normal(self) -> None:
@@ -5950,10 +5964,22 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
-            recv_reqs = self.recv_requests()
-            recv_reqs.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(recv_reqs)
-            if self.pause_state.paused:
+            self.recheck_inbox_before_prefill: bool = False
+            self.drain_ready_requests()
+            # note (wangzihao): A second receive on TP ranks would require another coordinated broadcast.
+            if (
+                self.recheck_inbox_before_prefill
+                and self.tp_size == 1
+                and self.running
+                and not self.pause_state.paused
+                and not self.inbox.empty()
+            ):
+                self.drain_ready_requests()
+            else:
+                pass
+            if not self.running and self.tp_size == 1:
+                break
+            elif self.pause_state.paused:
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue

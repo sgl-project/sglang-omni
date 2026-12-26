@@ -15,6 +15,7 @@ from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
 LINE_CHARACTERS = 120
+MAX_TEXT_CHARACTERS = 10_000
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
 QUEUED_LINES = 256
 EXIT_SECONDS = 2.0
@@ -72,6 +73,7 @@ class BarView:
     pointer_ack_id: int | None = None
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
+    chinese: bool = False
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -137,6 +139,10 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = f"{verb} {target or ('屏幕目标' if chinese else 'on screen')}"
     elif kind in ("type", "type_text"):
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
+    elif kind == "append":
+        description = f"{'追加' if chinese else 'append'} {action.get('text', '')}"
+    elif kind == "goto":
+        description = f"{'打开' if chinese else 'go to'} {action.get('url', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
     elif kind == "hold":
@@ -147,7 +153,27 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
-    elif kind == "switch_tab":
+    elif kind == "set_system_volume":
+        volume_percent = action["percent"]
+        description = (
+            f"将系统音量调到 {volume_percent}%"
+            if chinese
+            else f"set system volume to {volume_percent}%"
+        )
+    elif kind == "adjust_system_volume":
+        signed_percent = f"{action['percent']:+d}"
+        description = (
+            f"调整系统音量 {signed_percent} 个百分点"
+            if chinese
+            else f"adjust system volume by {signed_percent} percentage points"
+        )
+    elif kind == "set_system_mute":
+        muted = action["state"] == "muted"
+        if chinese:
+            description = "将系统静音" if muted else "取消系统静音"
+        else:
+            description = "mute system audio" if muted else "unmute system audio"
+    elif kind in ("tab", "switch_tab"):
         description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":
         down = action.get("dy", 0) > 0
@@ -167,6 +193,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     return (
         ("再次：" if chinese else "Again: ") if action.get("again") else ""
     ) + description
+
+
+def feedback_label(status: str, chinese: bool) -> str:
+    return {
+        "no_effect": "屏幕未发生变化" if chinese else "No visible change",
+        "skipped": "已跳过操作" if chinese else "Action skipped",
+        "failed": "操作失败" if chinese else "Action failed",
+    }.get(status, "正在检查操作" if chinese else "Checking the action")
 
 
 def panel_anchor(
@@ -291,6 +325,11 @@ class Bar:
                 if message_kind == "question":
                     self.phase = Phase.WORKING
                     self.status = "等待回复" if chinese else "Waiting for your reply"
+                elif event.get("requested"):
+                    # Note (Zihao Wang): typing over microphone input ends the utterance without a silence event.
+                    self.is_hearing = False
+                else:
+                    pass
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
                 self.assistant_text, self.assistant_kind, self.question_id = (
@@ -397,13 +436,8 @@ class Bar:
             else:
                 self.phase, self.status = Phase.IDLE, f"✓ {description}"
         elif kind == "action_feedback":
-            feedback = event.get("status")
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
-            label = {
-                "no_effect": "屏幕未发生变化" if chinese else "No visible change",
-                "skipped": "已跳过操作" if chinese else "Action skipped",
-                "failed": "操作失败" if chinese else "Action failed",
-            }.get(feedback, "正在检查操作" if chinese else "Checking the action")
+            label = feedback_label(str(event.get("status")), chinese)
             self.status = (
                 f"{label} · {event['message']}" if event.get("message") else label
             )
@@ -433,6 +467,10 @@ class Bar:
                 self.status = f"{label} · {answer}" if answer else label
             elif answer or not completed_by_action:
                 self.status = f"✓ {answer or ('已完成' if chinese else 'Done')}"
+        elif kind == "ignored" and event.get("reason") == "stale_progress":
+            # Note (Zihao Wang): the task can finish while the progress question is being transcribed.
+            self.is_hearing = False
+            return self.view()
         elif kind == "ignored" and (
             (
                 not self.is_looking
@@ -450,10 +488,13 @@ class Bar:
         elif kind == "stopped":
             if self.phase not in (Phase.IDLE, Phase.STOPPED) or self.is_hearing:
                 self.is_looking = self.is_hearing = False
-                self.phase, self.status = (
-                    Phase.STOPPED,
-                    "■ 任务已停止" if chinese else f"■ Stopped ({event['reason']})",
-                )
+                self.phase = Phase.STOPPED
+                if chinese:
+                    self.status = "■ 任务已停止"
+                elif event["reason"] == "bar":
+                    self.status = "■ Stopped"
+                else:
+                    self.status = f"■ Stopped ({event['reason']})"
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
@@ -538,35 +579,41 @@ class Bar:
             pointer_ack_id=pointer_ack_id,
             cursor_point=self.cursor_point,
             pointer_press_count=pointer_press_count,
+            chinese=self.chinese,
         )
 
 
-def read_views(
-    events: BinaryIO, views: queue.Queue[BarView | None], chinese: bool = False
-) -> None:
+def read_views(events: BinaryIO, views: queue.Queue[BarView | None]) -> None:
     """Turns the gateway's event lines into views. None at the end tells the window that the gateway is gone."""
-    bar = Bar(chinese=chinese)
-    shown = bar.view()
+    # note (Haoling Pu): both bars follow every event, so that a change of the language also reaches what is already shown.
+    bars = {"en": Bar(), "zh": Bar(chinese=True)}
+    language = "en"
+    shown = bars[language].view()
     views.put(shown)
     for line in events:
         try:
-            view = bar.apply(json.loads(line))
+            event = json.loads(line)
+            if event["type"] == "language":
+                language = event["language"]
+                view = bars[language].view()
+            else:
+                view = {name: bar.apply(event) for name, bar in bars.items()}[language]
         except (ValueError, KeyError, TypeError):
             # Note (Yanchuan Tang): a line this bar cannot read must not end the thread that keeps the gateway's pipe empty.
             continue
         if view.pointer_ack_id is not None or view.pointer_press_count or view != shown:
             views.put(view)
-            shown = bar.view()
+            shown = bars[language].view()
     views.put(None)
 
 
-def start_reading(chinese: bool = False) -> queue.Queue[BarView | None]:
+def start_reading() -> queue.Queue[BarView | None]:
     """For a bar process: follows the gateway's events on standard input from a thread, so the main thread is the window's."""
     # Note (Yanchuan Tang): Ctrl+C in the gateway's terminal reaches this process too; it ends with the gateway instead.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     views: queue.Queue[BarView | None] = queue.Queue()
     threading.Thread(
-        target=read_views, args=(sys.stdin.buffer, views, chinese), daemon=True
+        target=read_views, args=(sys.stdin.buffer, views), daemon=True
     ).start()
     return views
 
@@ -642,33 +689,50 @@ class BarProcess:
         if not isinstance(event, dict) or self.control_loop is None:
             return
         try:
-            if event.get("type") == "bar_ack" and type(event.get("id")) is int:
+            event_type = event.get("type")
+            if event_type == "bar_ack" and type(event.get("id")) is int:
                 self.control_loop.call_soon_threadsafe(self.acknowledge, event["id"])
             elif (
-                event.get("type") == "bar_command"
+                event_type == "bar_command"
                 and event.get("command")
                 in ("toggle_mic", "stop", "end", "compose", "cancel_compose")
                 and self.command is not None
             ):
                 self.control_loop.call_soon_threadsafe(self.command, event["command"])
-            elif (
-                event.get("type") == "question_response"
-                and type(event.get("id")) is int
-                and event["id"] > 0
-                and isinstance(event.get("text"), str)
-                and 0 < len(event["text"].strip()) <= 10000
-                and self.reply is not None
-            ):
-                self.control_loop.call_soon_threadsafe(
-                    self.reply, event["id"], event["text"].strip()
-                )
-            elif (
-                event.get("type") == "bar_text"
-                and isinstance(event.get("text"), str)
-                and 0 < len(event["text"].strip()) <= 10000
-                and self.text is not None
-            ):
-                self.control_loop.call_soon_threadsafe(self.text, event["text"].strip())
+            elif event_type == "question_response":
+                text = event.get("text")
+                stripped_text = text.strip() if isinstance(text, str) else ""
+                if (
+                    type(event.get("id")) is int
+                    and event["id"] > 0
+                    and 0 < len(stripped_text) <= MAX_TEXT_CHARACTERS
+                    and self.reply is not None
+                ):
+                    self.control_loop.call_soon_threadsafe(
+                        self.reply, event["id"], stripped_text
+                    )
+                elif self.command is not None:
+                    self.control_loop.call_soon_threadsafe(
+                        self.command, "cancel_compose"
+                    )
+                else:
+                    pass
+            elif event_type == "bar_text":
+                text = event.get("text")
+                stripped_text = text.strip() if isinstance(text, str) else ""
+                if (
+                    0 < len(stripped_text) <= MAX_TEXT_CHARACTERS
+                    and self.text is not None
+                ):
+                    self.control_loop.call_soon_threadsafe(self.text, stripped_text)
+                elif self.command is not None:
+                    self.control_loop.call_soon_threadsafe(
+                        self.command, "cancel_compose"
+                    )
+                else:
+                    pass
+            else:
+                pass
         except RuntimeError:
             # The gateway may have closed its loop before the bar finished leaving.
             return

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import sys
 import time
@@ -15,13 +16,23 @@ import Quartz
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import AgentPointerOverlay
-from gateway.bar.state import BarView, Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar.state import (
+    MAX_TEXT_CHARACTERS,
+    READY,
+    BarView,
+    Phase,
+    panel_anchor,
+    panel_origin,
+    start_reading,
+)
 from gateway.bar.subtitle import AgentSubtitleOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
+POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
+OVERLAY_WINDOW_NAMES = ("SGLive Agent Pointer", "SGLive Agent Subtitle")
 # The material alone turns light gray over a bright window, where the colored text is hard to read.
 GLASS_OPACITY = 0.95
 PANEL_GLASS = "#222527"
@@ -37,6 +48,7 @@ STATUS_TINTS = {
 CARD_HEIGHT = 54
 GAP = 8
 WIDTH = 220
+ENGLISH_WIDTH = 240
 EDITING_WIDTH = 340
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
@@ -44,11 +56,17 @@ CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
 PROGRESS_SECONDS = 8.0
+LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
 def capsule_width(view: BarView, editing: bool) -> int:
-    return EDITING_WIDTH if editing or view.confirming else WIDTH
+    if editing or view.confirming:
+        return EDITING_WIDTH
+    elif view.chinese:
+        return WIDTH
+    else:
+        return ENGLISH_WIDTH
 
 
 def confirmation_panel_frame(
@@ -80,6 +98,130 @@ class PanelCallback(Protocol):
         pass
 
 
+class ScreenVisibilityCheck(Protocol):
+    def __call__(self) -> bool:
+        pass
+
+
+class PointerAckSender(Protocol):
+    def __call__(self, ack_id: int) -> None:
+        pass
+
+
+def panel_is_on_screen(pid: int | None = None) -> bool:
+    """Whether WindowServer still lists an interactive window of this bar process on screen."""
+    owner = os.getpid() if pid is None else pid
+    windows = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly,
+        Quartz.kCGNullWindowID,
+    )
+    return any(
+        window.get("kCGWindowOwnerPID") == owner
+        and window.get("kCGWindowName") not in OVERLAY_WINDOW_NAMES
+        for window in windows or []
+    )
+
+
+def transition_animation_behavior(
+    should_show: bool,
+    pointer_lock_id: int | None,
+    connected: bool,
+    hidden_for_pointer_lock: bool,
+    disconnected: bool,
+) -> tuple[int, bool]:
+    """Choose macOS window animation behavior and updated pointer-lock hide state."""
+    if should_show:
+        disable_animation = hidden_for_pointer_lock and not disconnected
+        return (
+            (
+                AppKit.NSWindowAnimationBehaviorNone
+                if disable_animation
+                else AppKit.NSWindowAnimationBehaviorDefault
+            ),
+            False,
+        )
+    else:
+        for_pointer_lock = pointer_lock_id is not None
+        return (
+            (
+                AppKit.NSWindowAnimationBehaviorNone
+                if for_pointer_lock
+                else AppKit.NSWindowAnimationBehaviorDefault
+            ),
+            for_pointer_lock and connected,
+        )
+
+
+class PointerAckGate:
+    """Delay pointer lock acknowledgements until WindowServer hides the panel."""
+
+    def __init__(
+        self,
+        is_on_screen: ScreenVisibilityCheck,
+        send_ack: PointerAckSender,
+    ) -> None:
+        self.is_on_screen = is_on_screen
+        self.send_ack = send_ack
+        self.pending_ids: list[int] = []
+        self.panel_visible = False
+
+    def record(self, ack_id: int) -> None:
+        if ack_id not in self.pending_ids:
+            self.pending_ids.append(ack_id)
+
+    def set_visible(self, visible: bool) -> None:
+        self.panel_visible = visible
+        if visible:
+            self.pending_ids.clear()
+
+    def flush(self) -> bool:
+        """Send pending acknowledgements once hidden off screen; return True while still waiting."""
+        if not self.pending_ids or self.panel_visible:
+            return False
+        if self.is_on_screen():
+            return True
+        ack_ids = list(self.pending_ids)
+        self.pending_ids.clear()
+        for ack_id in ack_ids:
+            self.send_ack(ack_id)
+        return False
+
+    def clear(self) -> None:
+        self.pending_ids.clear()
+
+
+SHORTCUT_MODIFIERS = (
+    AppKit.NSEventModifierFlagCommand
+    | AppKit.NSEventModifierFlagShift
+    | AppKit.NSEventModifierFlagOption
+    | AppKit.NSEventModifierFlagControl
+)
+EDIT_SHORTCUTS = {
+    "a": "selectAll:",
+    "c": "copy:",
+    "v": "paste:",
+    "x": "cut:",
+    "z": "undo:",
+}
+
+
+def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
+    """Map standard macOS Command editing shortcuts for the borderless input field."""
+    if event.type() != AppKit.NSEventTypeKeyDown:
+        return None
+    flags = event.modifierFlags() & SHORTCUT_MODIFIERS
+    key = (event.charactersIgnoringModifiers() or "").lower()
+    if flags == AppKit.NSEventModifierFlagCommand:
+        return EDIT_SHORTCUTS.get(key)
+    elif (
+        flags == (AppKit.NSEventModifierFlagCommand | AppKit.NSEventModifierFlagShift)
+        and key == "z"
+    ):
+        return "redo:"
+    else:
+        return None
+
+
 class FloatingPanel(AppKit.NSPanel):
     editing = False
 
@@ -88,6 +230,27 @@ class FloatingPanel(AppKit.NSPanel):
 
     def canBecomeMainWindow(self) -> bool:
         return False
+
+    def performKeyEquivalent_(self, event: AppKit.NSEvent) -> bool:
+        action = edit_shortcut_action(event) if self.editing else None
+        if action is not None:
+            responder = self.firstResponder()
+            if isinstance(responder, AppKit.NSText):
+                if action in ("undo:", "redo:"):
+                    manager = responder.undoManager()
+                    if manager is not None:
+                        if action == "undo:" and manager.canUndo():
+                            manager.undo()
+                            return True
+                        elif action == "redo:" and manager.canRedo():
+                            manager.redo()
+                            return True
+                    return False
+                if AppKit.NSApplication.sharedApplication().sendAction_to_from_(
+                    action, responder, self
+                ):
+                    return True
+        return objc.super(FloatingPanel, self).performKeyEquivalent_(event)
 
 
 class ControlButton(AppKit.NSButton):
@@ -154,16 +317,16 @@ class BarControls(AppKit.NSObject):
     def performAction_(self, sender: ControlButton) -> None:
         self.primary_action()
 
-    @objc.signature(b"Z@:@@:")
+    @objc.typedSelector(b"Z@:@@:")
     def control_textView_doCommandBySelector_(
         self,
         control: AppKit.NSControl,
         text_view: AppKit.NSTextView,
-        selector: bytes,
+        selector: str | bytes,
     ) -> bool:
-        if selector == b"cancelOperation:":
-            self.cancel_editing()
+        if selector in ("cancelOperation:", b"cancelOperation:"):
             send_command("stop")
+            self.cancel_editing()
             return True
         else:
             return False
@@ -323,7 +486,7 @@ def main() -> None:
     if start_screen is None:
         print("No display available for status bar", file=sys.stderr)
         return
-    views = start_reading(chinese=has_controls)
+    views = start_reading()
     _, _, _, screen_height = visible_frame(start_screen)
     panel_width = width + CLOSE_OVERHANG if has_controls else width
     panel_height = (
@@ -396,17 +559,15 @@ def main() -> None:
         ((12, 8), (width - ACTION_SIZE - 34, 28)),
         controls,
         "beginEditing:",
-        "等待指令",
+        "",
         PANEL_GLASS,
         control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    status_button.setToolTip_("点击输入指令；拖动背景移动")
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
     command_field.setFont_(body)
-    command_field.setPlaceholderString_("输入指令…")
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
@@ -439,8 +600,6 @@ def main() -> None:
         CONTROL_BACKGROUND,
     )
     end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
-    end_button.setToolTip_("结束会话")
-    end_button.setAccessibilityLabel_("结束会话并关闭麦克风")
     end_button.setHidden_(True)
     for part in (status, status_button, command_field, action_button):
         bar.addSubview_(part)
@@ -452,9 +611,7 @@ def main() -> None:
     status.setHidden_(has_controls)
     card.setHidden_(True)
     panel.setDelegate_(controls)
-    current_view = BarView(
-        voice="", status="等待指令", phase=Phase.IDLE, connected=False
-    )
+    current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
     progress_until = 0.0
     assistant_revision = 0
@@ -494,6 +651,11 @@ def main() -> None:
                 current_view.confirmation_action,
                 width,
                 max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+                (
+                    "请说“确认”或“取消”"
+                    if current_view.chinese
+                    else 'Say "confirm" or "cancel"'
+                ),
             )
             card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
             card_outline.setFrameSize_((width, card_height))
@@ -530,6 +692,7 @@ def main() -> None:
         )
 
     def refresh_action() -> None:
+        chinese = current_view.chinese
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -537,23 +700,29 @@ def main() -> None:
             Phase.DICTATING,
         )
         if panel.editing:
-            symbol, description = "arrow.up", "发送指令"
+            symbol, description = "arrow.up", "发送指令" if chinese else "Send"
             controls.primary_action = controls.finish_editing
             enabled = current_view.connected
         elif active:
-            symbol, description = "stop.fill", "停止当前任务（Esc）"
+            symbol = "stop.fill"
+            description = (
+                "停止当前任务（Esc）" if chinese else "Stop the current task (Esc)"
+            )
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected
         elif current_view.mic_pending:
-            symbol, description = "ellipsis", "正在切换麦克风"
+            symbol = "ellipsis"
+            description = "正在切换麦克风" if chinese else "Switching the microphone…"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = False
         elif current_view.mic_active:
-            symbol, description = "stop.fill", "停止监听"
+            symbol = "stop.fill"
+            description = "停止监听" if chinese else "Stop listening"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = current_view.connected
         else:
-            symbol, description = "mic.fill", "开启麦克风"
+            symbol = "mic.fill"
+            description = "开启麦克风" if chinese else "Turn on the microphone"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = current_view.connected
         image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
@@ -564,8 +733,74 @@ def main() -> None:
         action_button.setAccessibilityLabel_(description)
         action_button.setEnabled_(enabled)
 
+    limit_notice_until = 0.0
+
+    def refresh_status(now: float | None = None) -> None:
+        nonlocal limit_notice_until
+        if now is None:
+            now = time.monotonic()
+        else:
+            pass
+        chinese = current_view.chinese
+        if limit_notice_until and (
+            not current_view.connected
+            or current_view.confirming
+            or now >= limit_notice_until
+        ):
+            limit_notice_until = 0.0
+        else:
+            pass
+        if limit_notice_until:
+            limit_notice = (
+                f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
+                if chinese
+                else f"Max {MAX_TEXT_CHARACTERS:,} characters"
+            )
+            style_button(status_button, limit_notice, PANEL_GLASS)
+            status_button.setToolTip_(limit_notice)
+            status_button.setAccessibilityLabel_(limit_notice)
+            return
+        else:
+            pass
+        if current_view.confirming:
+            task_status = "等待确认" if chinese else "Waiting for your confirmation"
+        elif current_view.question_id is not None:
+            task_status = "等待回复" if chinese else "Waiting for your reply"
+        else:
+            task_status = current_view.status
+        if current_view.phase is Phase.HEARING and not current_view.confirming:
+            task_status = "正在听取指令…" if chinese else "Listening to you…"
+        elif (
+            current_view.phase is Phase.IDLE
+            and current_view.mic_message
+            and not current_view.mic_active
+        ):
+            task_status = current_view.mic_message
+        else:
+            pass
+        if (
+            current_view.phase is Phase.IDLE
+            and current_view.mic_active
+            and task_status == ("等待指令" if chinese else READY)
+        ):
+            task_status = "正在监听" if chinese else "Listening"
+        else:
+            pass
+        style_button(status_button, task_status, PANEL_GLASS)
+        usage = (
+            "点击输入指令，拖动背景移动"
+            if chinese
+            else "Click to type a command, drag the background to move"
+        )
+        status_button.setToolTip_(
+            f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
+        )
+        status_button.setAccessibilityLabel_(
+            task_status + ("，点击输入指令" if chinese else ", click to type a command")
+        )
+
     def end_editing(submit: bool) -> None:
-        nonlocal editing_question_id
+        nonlocal editing_question_id, limit_notice_until
         if not panel.editing:
             return
         editor = command_field.currentEditor()
@@ -581,7 +816,12 @@ def main() -> None:
         panel.resignKeyWindow()
         resize_capsule(current_width())
         refresh_action()
-        if submit and text:
+        if submit and text and len(text) <= MAX_TEXT_CHARACTERS:
+            if limit_notice_until:
+                limit_notice_until = 0.0
+                refresh_status()
+            else:
+                pass
             command_field.setStringValue_("")
             if reply_id is not None:
                 send_message(
@@ -590,6 +830,15 @@ def main() -> None:
             else:
                 send_message({"type": "bar_text", "text": text})
         else:
+            if submit and len(text) > MAX_TEXT_CHARACTERS:
+                now = time.monotonic()
+                limit_notice_until = now + LIMIT_NOTICE_SECONDS
+                refresh_status(now)
+            elif limit_notice_until:
+                limit_notice_until = 0.0
+                refresh_status()
+            else:
+                pass
             send_command("cancel_compose")
 
     def begin_editing() -> None:
@@ -599,9 +848,11 @@ def main() -> None:
         editing_question_id = (
             None if current_view.confirming else current_view.question_id
         )
-        command_field.setPlaceholderString_(
-            "输入回复…" if editing_question_id is not None else "输入指令…"
-        )
+        if editing_question_id is not None:
+            placeholder = "输入回复…" if current_view.chinese else "Type your reply…"
+        else:
+            placeholder = "输入指令…" if current_view.chinese else "Type a command…"
+        command_field.setPlaceholderString_(placeholder)
         send_command("compose")
         panel.editing = True
         resize_capsule(current_width())
@@ -618,6 +869,24 @@ def main() -> None:
     panel_visible = not has_controls
     if panel_visible:
         panel.orderFrontRegardless()
+    ack_gate = PointerAckGate(
+        panel_is_on_screen,
+        lambda ack_id: send_message({"type": "bar_ack", "id": ack_id}),
+    )
+    ack_gate.set_visible(panel_visible)
+    hidden_for_pointer_lock = False
+    ack_timer_scheduled = False
+
+    def schedule_ack_flush(timer: AppKit.NSTimer | None = None) -> None:
+        nonlocal ack_timer_scheduled
+        if timer is not None:
+            ack_timer_scheduled = False
+        if ack_gate.flush() and not ack_timer_scheduled:
+            ack_timer_scheduled = True
+            AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                POINTER_HIDE_POLL_SECONDS, False, schedule_ack_flush
+            )
+
     pointer = (
         AgentPointerOverlay(panel.collectionBehavior())
         if "--cursor" in sys.argv
@@ -628,11 +897,21 @@ def main() -> None:
     )
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
-        nonlocal progress_until, assistant_revision
+        nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
+        nonlocal checked_at, current_view, progress_until, limit_notice_until
+        nonlocal assistant_revision
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
+        else:
+            pass
+        limit_notice_expired = bool(
+            has_controls and limit_notice_until and now >= limit_notice_until
+        )
+        if limit_notice_expired:
+            limit_notice_until = 0.0
+        else:
+            pass
         if has_controls:
             hovered = bool(
                 panel.isVisible()
@@ -662,12 +941,15 @@ def main() -> None:
                     placed = actual_origin.x, actual_origin.y
             if pointer is not None:
                 pointer.refresh_display()
+        got_controls_view = False
+        disconnected = False
         while True:
             try:
                 view = views.get_nowait()
             except queue.Empty:
                 break
             if view is None:
+                ack_gate.clear()
                 app.terminate_(None)
                 return
             if pointer is not None:
@@ -681,67 +963,91 @@ def main() -> None:
                 )
                 continue
 
+            got_controls_view = True
             current_view = view
             if view.assistant_revision != assistant_revision:
                 assistant_revision = view.assistant_revision
                 progress_until = (
                     now + PROGRESS_SECONDS if view.assistant_kind == "progress" else 0.0
                 )
+            if view.pointer_ack_id is not None:
+                ack_gate.record(view.pointer_ack_id)
+            elif view.pointer_lock_id is None:
+                ack_gate.clear()
+            if not view.connected:
+                disconnected = True
+
+        if has_controls and got_controls_view:
             resize_capsule(current_width())
-            panel.setIgnoresMouseEvents_(not view.interactive)
-            should_show = view.connected and view.interactive
+            panel.setIgnoresMouseEvents_(not current_view.interactive)
+            should_show = current_view.connected and current_view.interactive
             if should_show != panel_visible:
                 panel_visible = should_show
+                behavior, hidden_for_pointer_lock = transition_animation_behavior(
+                    panel_visible,
+                    current_view.pointer_lock_id,
+                    current_view.connected,
+                    hidden_for_pointer_lock,
+                    disconnected,
+                )
+                panel.setAnimationBehavior_(behavior)
                 if panel_visible:
                     panel.orderFrontRegardless()
                 else:
                     panel.orderOut_(None)
-            if view.pointer_ack_id is not None:
-                send_message({"type": "bar_ack", "id": view.pointer_ack_id})
-            end_button.setEnabled_(view.connected)
-            task_status = (
-                "等待确认"
-                if view.confirming
-                else ("等待回复" if view.question_id is not None else view.status)
+            elif disconnected or not current_view.connected:
+                hidden_for_pointer_lock = False
+            ack_gate.set_visible(panel_visible)
+            schedule_ack_flush()
+            chinese = current_view.chinese
+            end_button.setEnabled_(current_view.connected)
+            end_button.setToolTip_("结束会话" if chinese else "End session")
+            end_button.setAccessibilityLabel_(
+                "结束会话并关闭麦克风"
+                if chinese
+                else "End the session and turn off the microphone"
             )
-            if view.phase is Phase.HEARING and not view.confirming:
-                task_status = "正在听取指令…"
-            elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
-                task_status = view.mic_message
-            if (
-                view.phase is Phase.IDLE
-                and view.mic_active
-                and task_status == "等待指令"
-            ):
-                task_status = "正在监听"
-            style_button(status_button, task_status, PANEL_GLASS)
-            status_button.setToolTip_(
-                f"{view.confirmation_action or view.assistant_text or task_status} · 点击输入指令，拖动背景移动"
-            )
-            status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
+            if disconnected:
+                limit_notice_until = 0.0
+            else:
+                pass
+            refresh_status(now)
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
-                        view.phase, TEAL if view.mic_active else PANEL_EDGE
+                        current_view.phase,
+                        TEAL if current_view.mic_active else PANEL_EDGE,
                     )
                 )
             )
             refresh_action()
-            if not view.connected:
+            if disconnected:
                 end_editing(False)
+            else:
+                pass
+        elif limit_notice_expired:
+            refresh_status(now)
+        else:
+            pass
 
         if pointer is not None:
             pointer.refresh()
         if subtitle is not None:
             message, guidance = "", ""
+            chinese = current_view.chinese
             if current_view.connected and not current_view.confirming:
                 if current_view.assistant_kind == "question":
                     message = current_view.assistant_text
-                    guidance = (
-                        "直接说出答案，或点击输入条回复"
-                        if current_view.mic_active
-                        else "点击输入条回复"
-                    )
+                    if current_view.mic_active:
+                        guidance = (
+                            "直接说出答案，或点击输入条回复"
+                            if chinese
+                            else "Say your answer, or click the bar to type it"
+                        )
+                    else:
+                        guidance = (
+                            "点击输入条回复" if chinese else "Click the bar to reply"
+                        )
                 elif current_view.assistant_kind == "progress" and now < progress_until:
                     message = current_view.assistant_text
             if message:
@@ -753,6 +1059,11 @@ def main() -> None:
                         pointer.shown_cursor_point
                         if pointer is not None
                         else current_view.cursor_point
+                    ),
+                    overflow_hint=(
+                        "悬停输入条可查看全文"
+                        if chinese
+                        else "Hover over the bar to read all of it"
                     ),
                     avoid_frame=(
                         frame.origin.x,

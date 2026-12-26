@@ -6,11 +6,14 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
+from gateway.child_process import child_options, interpreter_options
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
+from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
@@ -18,14 +21,19 @@ BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.w
 class BarControl:
     """The part of the gateway that runs the status bar."""
 
+    current_progress: CurrentProgress
+    bar_progress: TaskProgress | None
+    observer: Callable[[dict[str, object]], None] | None
+
     def start_bar(self) -> None:
-        args = [sys.executable, "-m", BAR_MODULE]
+        args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
         if DESKTOP and MACOS:
             process = subprocess.Popen(
                 [*args, "--controls", "--cursor"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=ROOT,
+                **child_options(),
             )
             self.bar = BarProcess(
                 process,
@@ -37,7 +45,9 @@ class BarControl:
             )
         else:
             self.bar = BarProcess(
-                subprocess.Popen(args, stdin=subprocess.PIPE, cwd=ROOT)
+                subprocess.Popen(
+                    args, stdin=subprocess.PIPE, cwd=ROOT, **child_options()
+                )
             )
 
     def bar_is_available(self) -> bool:
@@ -59,6 +69,14 @@ class BarControl:
         )
 
     def set_composing(self, composing: bool) -> None:
+        if self.observer is not None and composing != self.composing:
+            self.observer({"type": "composing", "on": composing})
+        else:
+            pass
+        if composing and not self.composing:
+            self.start_connecting()
+        else:
+            pass
         self.composing = composing
         if MACOS and self.tabs and hasattr(self.tabs.page, "monitor"):
             self.tabs.page.monitor.composing = composing
@@ -66,11 +84,16 @@ class BarControl:
             if self.executor:
                 self.executor.may_act.clear()
         else:
+            self.bar_progress = None
             self.release()
 
     def schedule_bar_command(self, command: str) -> None:
         if command in ("compose", "cancel_compose"):
             if self.desktop_connected and not self.desktop_ending and self.clients:
+                if command == "compose" and not self.composing:
+                    self.bar_progress = self.current_progress()
+                else:
+                    pass
                 self.set_composing(command == "compose")
             return
         asyncio.create_task(self.handle_bar_command(command))
@@ -88,16 +111,19 @@ class BarControl:
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
-        # Note (Jinyan): the Windows bar is read-only, so the browser receives the clicks and keys used to answer.
+        # Note (Jinyan): the Windows bar is read-only, so a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP
             and not MACOS
             and not is_escape
+            and self.client_process_id is None
             and self.pending_confirm is None
             and self.pending_question is not None
             and self.owns_question(self.question_id, self.pending_question)
         ):
             return
+        # The user may have sent the dictated words, or put the cursor elsewhere.
+        self.typed_target = None
         if (
             is_escape
             or self.pending
@@ -119,7 +145,7 @@ class BarControl:
             return
         client = next(iter(self.clients))
         if command == "toggle_mic":
-            if self.mic_pending:
+            if self.mic_pending or (self.microphone_held and not self.mic_active):
                 return
             requested = not self.mic_active
             self.mic_pending = True
@@ -131,6 +157,7 @@ class BarControl:
         elif command == "stop":
             await self.stop("bar")
         elif command == "end":
+            self.closed_by_user = True
             self.desktop_ending = True
             await self.stop("bar")
             try:
@@ -151,28 +178,13 @@ class BarControl:
             return
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
-            had_speech = bool(self.speech)
-            self.drop_speech()
-            self.preroll.clear()
-            self.carried = self.pending_audio = b""
-            self.carried_bytes = 0
-            self.silence_s = 0.0
-            if had_speech and self.listen_ahead:
-                self.listen_ahead.reset()
-            if (
-                had_speech
-                and self.pending
-                and self.utterance_final
-                and not self.utterance_final.is_set()
-            ):
-                # Muting discards a partial utterance, but leaves a submitted task running.
-                task, self.pending = self.pending, None
-                self.utterance_final = None
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            self.release()
-            if had_speech:
-                await self.broadcast({"type": "speech_stopped"})
+            if self.dictating:
+                self.mark_speech_consumed(
+                    "Dictation ended when the microphone was muted."
+                )
+            await self.discard_speech(is_recognizing_discarded=False)
+            # A sentence that is still being routed does not start the dictation again.
+            self.request_target = self.typed_target = None
             if self.dictating:
                 self.dictating = False
                 await self.broadcast({"type": "dictation", "on": False})

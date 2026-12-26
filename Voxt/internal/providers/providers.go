@@ -273,6 +273,23 @@ func Test(ctx context.Context, p settings.Provider, key string, client *http.Cli
 	return res
 }
 
+// TestPictures checks that a setup's model sees pictures: one small request
+// with a generated picture (llm.Sight).
+func TestPictures(ctx context.Context, p settings.Provider, key string, client *http.Client) TestResult {
+	res := TestResult{At: time.Now()}
+	b, err := NewLLM(p, key, client)
+	if err == nil {
+		res.Latency, err = llm.Sight(ctx, b)
+	}
+	res.Err = err
+	return res
+}
+
+// PicturesLog is TestLog for TestPictures.
+func PicturesLog(p settings.Provider, res TestResult, key string) (level, msg string) {
+	return testLog(fmt.Sprintf("picture test of remote language model %s (model %s)", p.ID, Model(p)), res, key)
+}
+
 // Models lists the models a setup's server has (llm.OpenAI.Models).
 func Models(ctx context.Context, p settings.Provider, key string, client *http.Client) ([]string, error) {
 	b, err := NewLLM(p, key, client)

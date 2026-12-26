@@ -50,7 +50,8 @@ dependencies = [
     "soundfile>=0.12.0",
     "mistral_common[audio]>=1.11.0",
     "silero-vad>=5.1,<6.3",  # note (0xtoward): silero-vad 6.3 tightened speech probabilities for the same threshold; cap until VAD thresholds and fixtures are recalibrated.
-    "onnxruntime>=1.17",
+    # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
+    "onnxruntime>=1.29.0",
     "websockets>=12.0",
     # Testing
     "pytest>=7.0.0",

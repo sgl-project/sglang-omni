@@ -1,0 +1,88 @@
+{
+  "name": "history-problem-noWords",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-problem-noWords",
+        "title": "Nothing came through",
+        "failed_title": true,
+        "meta": "Transcribe in Notes, 5 min ago · Typed as heard",
+        "selected": true,
+        "copy_text": "",
+        "raw_copy_text": "",
+        "can_reveal": false,
+        "retry": {
+          "available": false,
+          "wanted": true,
+          "active": false,
+          "label": "Retry",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-problem-noWords",
+      "meta": "Transcribe in Notes, 5 min ago",
+      "failed": "Nothing came through",
+      "reason": "Nothing came through",
+      "text_blocks": null,
+      "can_reveal": false,
+      "retry": {
+        "available": false,
+        "wanted": true,
+        "active": false,
+        "label": "Retry",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "transcript": true,
+      "facts": [
+        {
+          "label": "Time",
+          "value": "Jan 2 14:59"
+        },
+        {
+          "label": "App rule",
+          "value": "Fixture rule (app)"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered, volume +1.5 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Polishing",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

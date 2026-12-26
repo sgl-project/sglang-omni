@@ -127,3 +127,29 @@ def clean_for_speech(text: str, final: bool) -> str:
 def spoken_text(text: str, final: bool) -> str:
     """The thinker text as the talker should say it."""
     return clean_for_speech(speakable_text(text, final), final).lstrip()
+
+
+def trim_said(text: str) -> str:
+    """Move a cut back to a word boundary, so an English word is never cut in the middle."""
+    if text and text[-1].isascii() and text[-1].isalnum():
+        end = len(text)
+        while end > 0 and text[end - 1].isascii() and text[end - 1].isalnum():
+            end -= 1
+        return text[:end].rstrip()
+    else:
+        return text
+
+
+def clean_cut(text: str) -> str:
+    """A cut reply with no tag left open at the cut: a partial opening tag is dropped and an open span is closed."""
+    last_open = text.rfind("<")
+    if last_open > text.rfind(">"):
+        text = text[:last_open]
+    else:
+        pass
+    for tag in ("strong", "laughter"):
+        if text.count(f"<{tag}>") > text.count(f"</{tag}>"):
+            text += f"</{tag}>"
+        else:
+            pass
+    return text.rstrip()

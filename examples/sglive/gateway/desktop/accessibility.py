@@ -7,6 +7,7 @@ import ctypes
 import time
 from collections import deque
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
 import AppKit
@@ -58,6 +59,8 @@ OPTIONAL_ATTRIBUTE_ERRORS = (
     AX.kAXErrorNoValue,
     AX.kAXErrorNotImplemented,
 )
+# How far a rebuilt field may move, in points, and still be the same field.
+REBUILT_FIELD_SHIFT = 2
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -95,6 +98,7 @@ class Control(TypedDict):
     element: AXUIElementRef
     state: str
     in_page: NotRequired[bool]
+    inactive_tab: NotRequired[bool]
 
 
 def attribute(
@@ -151,6 +155,17 @@ def row_text(row: AXUIElementRef) -> str:
     return ""
 
 
+def switch_name(element: AXUIElementRef) -> str:
+    """The text beside a switch that names it, as in System Settings. label() does not read it: other apps would ask
+    about more of their switches.
+    """
+    beside = attribute(element, "AXTitleUIElement")
+    if beside is None or attribute(beside, "AXRole") != "AXStaticText":
+        return ""
+    name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+    return " ".join(name.split())[:100] if isinstance(name, str) else ""
+
+
 def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
@@ -201,16 +216,47 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
     return None
 
 
-def page_urls(element: AXUIElementRef) -> Iterator[str]:
-    """The addresses of the page an element is in and of the pages around it; none for the browser's own controls."""
+def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
+    """The listed kind of an element, or of the control that it is in; "" for neither."""
+    for _ in range(MAX_VISITS):
+        role = role_of(element)
+        if role in ROLES:
+            return ROLES[role], element
+        parent = attribute(element, "AXParent")
+        if parent is None or role in PAGE_ROLES:
+            break
+        element = parent
+    return "", element
+
+
+def holds_switch(element: AXUIElementRef) -> bool:
+    """Whether a switch is in an element. True also when the element has too much in it to tell."""
+    stack = [element]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            return False
+        element = stack.pop()
+        if role_of(element) in ("AXCheckBox", "AXRadioButton"):
+            return True
+        stack.extend(visible_children(element)[:MAX_ROW_VISITS])
+    return bool(stack)
+
+
+def web_pages(element: AXUIElementRef) -> Iterator[AXUIElementRef]:
+    """The page an element is in and the pages around it; none for the browser's own controls."""
     for _ in range(MAX_VISITS):
         if attribute(element, "AXRole") == "AXWebArea":
-            url = attribute(element, "AXURL")
-            if url is not None:
-                yield str(url)
+            yield element
         element = attribute(element, "AXParent")
         if element is None:
             break
+
+
+def page_urls(element: AXUIElementRef) -> Iterator[str]:
+    for page in web_pages(element):
+        url = attribute(page, "AXURL")
+        if url is not None:
+            yield str(url)
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
@@ -291,7 +337,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if (
                 not role
                 or is_disabled(element)
-                or attribute(element, "AXSubrole") == "AXSecureTextField"
+                or (subrole := attribute(element, "AXSubrole")) == "AXSecureTextField"
             ):
                 continue
             # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
@@ -311,10 +357,10 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
                 seen.add(key)
                 state = ""
+                value = None
                 if role in {"checkbox", "radio"}:
-                    state = {1: " [checked]", 0: " [unchecked]"}.get(
-                        attribute(element, "AXValue"), ""
-                    )
+                    value = attribute(element, "AXValue")
+                    state = {1: " [checked]", 0: " [unchecked]"}.get(value, "")
                 elif attribute(element, "AXSelected"):
                     # Note (Wilson Zheng): System Settings draws choices such as Light and Dark as buttons, and without this the model clicked the chosen one again.
                     state = " [selected]"
@@ -323,16 +369,25 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     if in_page or raw_role == "AXWebArea"
                     else rows if raw_role == "AXRow" else outside
                 )
-                group.append(
-                    Control(
-                        role=role,
-                        name=name,
-                        element=element,
-                        state=state,
-                        in_page=in_page,
-                        rect=(x1 - left, y1 - top, x2 - left, y2 - top),
-                    )
+                control = Control(
+                    role=role,
+                    name=name,
+                    element=element,
+                    state=state,
+                    in_page=in_page,
+                    rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                 )
+                # Note (Jin Xu): Chrome also exposes ordinary form choices as radio buttons.
+                if (
+                    not in_page
+                    and subrole == "AXTabButton"
+                    and role == "radio"
+                    and value == 0
+                ):
+                    control["inactive_tab"] = True
+                else:
+                    pass
+                group.append(control)
         # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
         outside = (outside + rows)[: MAX_CONTROLS - len(found)]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
@@ -412,8 +467,9 @@ def press_control(
     held: bool = False,
     *,
     chromium: bool = False,
+    check_only: bool = False,
 ) -> bool:
-    """Check the control and press it. False when the caller should use the pointer."""
+    """Check the control and press it. False when the caller should use the pointer. check_only: press nothing."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -486,6 +542,8 @@ def press_control(
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
+    if check_only:
+        return True
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
         if error == AX.kAXErrorActionUnsupported and not labelled:
@@ -552,6 +610,63 @@ def is_text_field(element: AXUIElementRef | None) -> bool:
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class TextFieldPlace:
+    """Where a text field was when it had the focus, as nothing can be read from it once its page has replaced it."""
+
+    element: AXUIElementRef
+    role: str
+    name: str
+    rect: Rectangle
+    text: str
+    window: AXUIElementRef | None
+    pages: tuple[tuple[AXUIElementRef, str], ...]
+
+
+def text_field_place(element: AXUIElementRef) -> TextFieldPlace | None:
+    role = attribute(element, "AXRole")
+    if role not in TEXT_ROLES:
+        return None
+    else:
+        name = explicit_label(element)
+        rect = bounds(element)
+        text = attribute(element, "AXValue")
+    if not name or rect is None or text is None:
+        return None
+    else:
+        return TextFieldPlace(
+            element=element,
+            role=role,
+            name=name,
+            rect=rect,
+            text=str(text),
+            window=attribute(element, "AXWindow"),
+            pages=tuple(
+                (page, str(attribute(page, "AXURL"))) for page in web_pages(element)
+            ),
+        )
+
+
+def is_rebuilt_field(before: TextFieldPlace, element: AXUIElementRef) -> bool:
+    """Whether a page replaced a text field with this one, as a search box does when its suggestions open."""
+    error, _ = AX.AXUIElementCopyAttributeValue(before.element, "AXRole", None)
+    # An app that is only slow answers kAXErrorCannotComplete, and its field is still there.
+    is_gone = error in (AX.kAXErrorInvalidUIElement, *OPTIONAL_ATTRIBUTE_ERRORS)
+    after = text_field_place(element) if is_gone else None
+    return (
+        after is not None
+        and (after.role, after.name) == (before.role, before.name)
+        # A chat can open another conversation at the same address, with its box in the same place.
+        and after.text == before.text
+        and (after.window, after.pages) == (before.window, before.pages)
+        and all(
+            abs(new - old) <= REBUILT_FIELD_SHIFT
+            for new, old in zip(after.rect, before.rect)
+        )
+        and is_text_field(element)
+    )
+
+
 def accepts_text(
     element: AXUIElementRef,
     role: str | None,
@@ -604,6 +719,13 @@ def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> 
         pass
 
 
+def is_in_page(element: AXUIElementRef) -> bool:
+    """Whether a web page has the element, in any app; the address bar and native fields have no such attribute."""
+    return (
+        optional_attribute(element, "AXDOMIdentifier", for_typing=True)[1] is not None
+    )
+
+
 def insert(element: AXUIElementRef, text: str) -> bool:
     error, writable = AX.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
     if error or not writable:
@@ -626,18 +748,51 @@ def selection(element: AXUIElementRef) -> tuple[int, int] | None:
     return (span[0], span[1]) if valid else None
 
 
-async def wait_for_insert(
-    element: AXUIElementRef, before: tuple[int | None, tuple[int, int] | None]
-) -> None:
-    """An app can answer that it inserted the text and drop it."""
-    if before == (None, None):
-        return
+@dataclass(frozen=True, kw_only=True)
+class PendingInsert:
+    """What the field reported before accepting a write that may still arrive."""
+
+    element: AXUIElementRef
+    state: tuple[int | None, tuple[int, int] | None]
+    text: str | None
+
+    def needs_paste(self, focus: AXUIElementRef | None, text: str) -> bool:
+        if focus != self.element:
+            raise PlaywrightError("Text focus changed before paste")
+        else:
+            check_input(self.element, for_typing=True)
+        state = text_state(self.element)
+        if any(old is not None and new is None for old, new in zip(self.state, state)):
+            raise Unanswered(
+                "The app stopped reporting the text state; not repeating the insertion"
+            )
+        else:
+            current = attribute(self.element, "AXValue")
+        if self.text is None or not isinstance(current, str):
+            pass
+        elif state != self.state or current != self.text:
+            return False
+        elif self.state[1] is not None or text not in current:
+            return True
+        else:
+            # Note (ethanzhao): Without the selection, replacing text with itself looks like a dropped write.
+            pass
+        raise Unanswered("The app accepted the text but did not enter it within 1 s")
+
+
+async def wait_for_insert(pending: PendingInsert) -> bool:
+    """Return False only when an observable field stayed unchanged for one second."""
+    if pending.state == (None, None):
+        return True
+    else:
+        pass
     for _ in range(40):
-        if text_state(element) != before:
-            return
-        await asyncio.sleep(0.025)
-    # A slow app may still enter it.
-    raise Unanswered("The app accepted the text but did not enter it within 1 s")
+        # Note (ethanzhao): An app can replace the field after an edit, leaving the old one unreadable.
+        if text_state(pending.element) != pending.state:
+            return True
+        else:
+            await asyncio.sleep(0.025)
+    return False
 
 
 def text_state(
@@ -654,7 +809,7 @@ class Paste:
         self.text = text
         self.previous: list[AppKit.NSPasteboardItem] = []
 
-    def __enter__(self) -> None:
+    def __enter__(self) -> Paste:
         count = self.board.changeCount()
         items = self.board.pasteboardItems()
         if not items and self.board.types():
@@ -666,24 +821,32 @@ class Paste:
                 if data is None or not saved.setData_forType_(data, kind):
                     raise PlaywrightError("Cannot safely preserve the clipboard")
             self.previous.append(saved)
-        if self.board.changeCount() != count:
-            raise PlaywrightError("Clipboard changed before paste")
         pasted = AppKit.NSPasteboardItem.new()
         pasted.setString_forType_(self.text, AppKit.NSPasteboardTypeString)
         for kind in UNRECORDED_PASTE_TYPES:
             pasted.setData_forType_(AppKit.NSData.data(), kind)
-        self.board.clearContents()
-        success = self.board.writeObjects_([pasted])
-        self.owned = self.board.changeCount()
-        if not success:
+        if self.board.changeCount() != count:
+            raise PlaywrightError("Clipboard changed before paste")
+        else:
+            self.owned = self.board.clearContents()
+        if not self.board.writeObjects_([pasted]):
             self.restore()
             raise PlaywrightError("Could not write pasteboard")
+        else:
+            return self
+
+    def owns_clipboard(self) -> bool:
+        return self.board.changeCount() == self.owned
 
     def restore(self) -> None:
-        if self.board.changeCount() == self.owned:
+        if self.owns_clipboard():
             self.board.clearContents()
             if self.previous and not self.board.writeObjects_(self.previous):
                 raise PlaywrightError("Could not restore pasteboard")
+            else:
+                pass
+        else:
+            pass
 
     def __exit__(self, *exc) -> None:
         self.restore()
