@@ -68,11 +68,14 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             if request.method == "GET":
                 self.assertEqual(request.url.path, "/v1/loads")
                 return loads
+            # A step's request has an id of its own; the rest of an early request is the step's.
+            body = json.loads(request.content)
+            body.pop("rid", None)
             # The executor counts an early request before it sends it.
             if agent.prefill.sent > len(early):
-                early.append(json.loads(request.content))
+                early.append(body)
                 return reply("x")
-            steps.append(json.loads(request.content))
+            steps.append(body)
             return reply(next(replies))
 
         transport = httpx.MockTransport(handle)

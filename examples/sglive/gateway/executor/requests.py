@@ -9,8 +9,12 @@ import ipaddress
 import itertools
 import json
 import os
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,6 +26,7 @@ from pydantic import JsonValue
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
+CALL_NUMBERS = itertools.count(1)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
 # loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
@@ -40,6 +45,59 @@ async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterato
         yield
     finally:
         await emit({**event, "state": "end"})
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One utterance or typed request, and where the records of the model calls made for it go."""
+
+    id: str
+    emit: Callable[[dict], Awaitable[None]]
+
+
+TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
+
+
+def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
+    """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
+    request when it sent an id, so its client can find them."""
+    TURN.set(Turn(request_id or f"turn-{uuid.uuid4().hex[:12]}", emit))
+
+
+@asynccontextmanager
+async def model_call(kind: str) -> AsyncIterator[str]:
+    """Gives one request to a model server its id, then records the request with its send and end times.
+
+    The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
+    records of the request can be found by its id and lined up with the gateway's.
+    """
+    turn = TURN.get()
+    call_id = f"{turn.id if turn else 'gateway'}-{kind}-{next(CALL_NUMBERS)}"
+    sent_ns = time.time_ns()
+    try:
+        yield call_id
+    finally:
+        if turn is not None:
+            await turn.emit(
+                {
+                    "type": "model_call",
+                    "turn": turn.id,
+                    "id": call_id,
+                    "kind": kind,
+                    "sent_ns": sent_ns,
+                    "ended_ns": time.time_ns(),
+                }
+            )
+        else:
+            pass
+
+
+def with_call_id(body: dict, call_id: str) -> dict:
+    """SGLang names its own records of a request after its rid; OpenAI's hosted API rejects the field."""
+    if uses_sglang_extensions(body["model"]):
+        return {**body, "rid": call_id}
+    else:
+        return body
 
 
 def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:

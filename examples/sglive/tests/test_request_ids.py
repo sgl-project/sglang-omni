@@ -796,3 +796,130 @@ def test_the_oldest_conversation_is_forgotten_first(
             assert "10" in gateway.other_memories and "9" not in gateway.other_memories
 
     asyncio.run(run())
+
+
+class Listener:
+    """A client that keeps every event."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def send_text(self, line: str) -> None:
+        self.events.append(json.loads(line))
+
+    def calls(self) -> dict[str, dict]:
+        return {
+            event["id"]: event for event in self.events if event["type"] == "model_call"
+        }
+
+
+def router_reply(name: str) -> httpx.Response:
+    function = {"name": name, "arguments": "{}"}
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call", "type": "function", "function": function}],
+    }
+    return httpx.Response(
+        200, json={"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+    )
+
+
+@asynccontextmanager
+async def model_servers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> AsyncIterator[tuple[Gateway, Listener, list[str]]]:
+    """A gateway whose speech recognition hears "look at this" and whose router ignores it.
+
+    Yields the id that each model request carried, in the order the requests were sent.
+    """
+    sent_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/audio/transcriptions"):
+            sent_ids.append(request.headers["x-request-id"])
+            return httpx.Response(200, json={"text": "look at this"})
+        else:
+            sent_ids.append(json.loads(request.content)["rid"])
+            return router_reply("ignore")
+
+    for name, value in {
+        "DESKTOP": False,
+        "MACOS": False,
+        "FRONT_WS": "",
+        "LISTEN_AHEAD": False,
+        "SPECULATE": False,
+        "SESSION_LOG": tmp_path / "session.jsonl",
+    }.items():
+        patch_all(monkeypatch, "session", name, value)
+    gateway, listener = Gateway(), Listener()
+    await gateway.http.aclose()
+    gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    gateway.tabs = Tabs([AsyncMock()])
+    gateway.clients.add(listener)
+    try:
+        yield gateway, listener, sent_ids
+    finally:
+        await gateway.stop("shutdown")
+        await gateway.http.aclose()
+
+
+def chunk(level: int) -> bytes:
+    return array("h", [level] * 2048).tobytes()
+
+
+def test_each_model_request_carries_the_id_of_its_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model server's records of a request can be found from the gateway's: the id sent is the id recorded,
+    one utterance's speech recognition and routing share its turn, and the next utterance has its own.
+    """
+
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (
+            gateway,
+            listener,
+            sent_ids,
+        ):
+            for _ in range(2):
+                for level in [4000] * 3 + [0] * 6:
+                    await gateway.on_mic(chunk(level))
+                await asyncio.wait_for(gateway.pending or asyncio.sleep(0), timeout=2)
+                await until(
+                    lambda: listener.calls().keys() >= set(sent_ids) and sent_ids
+                )
+            calls = listener.calls()
+            assert [calls[call_id]["kind"] for call_id in sent_ids] == [
+                "asr",
+                "route",
+            ] * 2
+            turns = [calls[call_id]["turn"] for call_id in sent_ids]
+            assert turns[0] == turns[1] != turns[2] == turns[3]
+            assert all(
+                0 < call["sent_ns"] <= call["ended_ns"] for call in calls.values()
+            )
+
+    asyncio.run(run())
+
+
+def test_a_typed_request_names_its_model_calls_after_its_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client's request id is the turn of the calls made for it."""
+
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (
+            gateway,
+            listener,
+            sent_ids,
+        ):
+            gateway.start_text("look at this", 0, request_id="voxt-7")
+            await asyncio.wait_for(gateway.pending, timeout=2)
+            [call] = listener.calls().values()
+            assert (call["turn"], call["kind"], [call["id"]]) == (
+                "voxt-7",
+                "route",
+                sent_ids,
+            )
+
+    asyncio.run(run())

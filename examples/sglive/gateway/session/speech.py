@@ -15,7 +15,7 @@ import httpx
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import is_own_server
+from gateway.executor.requests import is_own_server, model_call, start_turn
 from gateway.session.listen_ahead import LISTEN_AHEAD
 from gateway.session.options import (
     ASR_MODEL,
@@ -236,18 +236,20 @@ class Speech:
             except OSError:
                 pass
         started = time.perf_counter()
-        reply = await self.http.post(
-            f"{ASR_URL}/audio/transcriptions",
-            files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
-            # Other ASR models reject a prompt or take it as the instruction.
-            data={"model": ASR_MODEL}
-            | (
-                {"prompt": f"Keywords: {VOCABULARY}"}
-                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
-                else {}
-            ),
-        )
+        async with model_call(sample.removesuffix("_ms")) as call_id:
+            reply = await self.http.post(
+                f"{ASR_URL}/audio/transcriptions",
+                files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
+                # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
+                # Other ASR models reject a prompt or take it as the instruction.
+                data={"model": ASR_MODEL}
+                | (
+                    {"prompt": f"Keywords: {VOCABULARY}"}
+                    if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                    else {}
+                ),
+                headers={"X-Request-Id": call_id},
+            )
         if settings.supervised and not reply.is_success:
             # The usual message has the address, and the supervisor's has a secret in its path.
             raise httpx.HTTPStatusError(
@@ -332,6 +334,7 @@ class Speech:
         if is_speech:
             starting = not self.speech
             if starting:
+                start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
