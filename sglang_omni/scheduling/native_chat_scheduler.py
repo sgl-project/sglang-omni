@@ -27,6 +27,7 @@ from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.serve.openai_errors import generation_error_status_code
+from sglang_omni.utils.checkpoint import resolve_native_checkpoint
 
 if TYPE_CHECKING:
     from sglang import Engine
@@ -618,8 +619,14 @@ def native_chat_server_kwargs(
         raise ValueError("The Omni text result requires native text output")
     else:
         pass
+    resolved_checkpoint = resolve_native_checkpoint(model_path, kwargs.get("revision"))
+    if resolved_checkpoint.revision is not None:
+        kwargs["revision"] = resolved_checkpoint.revision
+        kwargs.setdefault("served_model_name", resolved_checkpoint.served_model_name)
+    else:
+        pass
     kwargs.update(
-        model_path=model_path,
+        model_path=resolved_checkpoint.model_path,
         base_gpu_id=gpu_id,
         gpu_id_step=step,
         tp_size=len(devices),

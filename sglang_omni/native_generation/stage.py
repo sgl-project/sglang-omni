@@ -8,6 +8,7 @@ import copy
 import hashlib
 import heapq
 import itertools
+import json
 import logging
 import math
 import multiprocessing
@@ -19,7 +20,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlparse, urlunparse
@@ -38,6 +39,8 @@ from sglang_omni.preprocessing.resource_connector import (
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
+from sglang_omni.utils.checkpoint import resolve_native_checkpoint
+from sglang_omni.utils.imports import import_string
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +95,10 @@ COMMON_REQUEST_FIELDS = frozenset(
 # Native image and video routes clamp n to this many outputs per prompt.
 # Native SGLang keeps the bound inline, so it is restated here.
 NATIVE_MAX_OUTPUTS_PER_PROMPT = 10
+NATIVE_ACTION_RESPONSE_PATH = (
+    "sglang.multimodal_gen.runtime.entrypoints.action.protocol."
+    "action_generation_response"
+)
 
 # Largest saved output a stage with inline_media returns as bytes.
 INLINE_MEDIA_LIMIT_BYTES = 8 * 1024 * 1024
@@ -219,6 +226,7 @@ def build_sampling_params(
     payload: StagePayload,
     output_dir: str,
     request_fields: frozenset[str] = COMMON_REQUEST_FIELDS,
+    action_observation_fields: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Lower a request to native sampling fields that clients may set."""
     inputs = payload.request.inputs
@@ -240,7 +248,78 @@ def build_sampling_params(
         )
     else:
         pass
-    if not isinstance(params.get("prompt"), str) or not params["prompt"].strip():
+    raw_action_mode = params.get("action_mode")
+    if raw_action_mode is not None and not isinstance(raw_action_mode, str):
+        raise ValueError(f"{REQUEST_ERROR} action_mode must be a string")
+    elif isinstance(raw_action_mode, str):
+        params["action_mode"] = raw_action_mode.strip().lower()
+    else:
+        pass
+    observation_fields = dict(action_observation_fields or {})
+    action_mode = params.get("action_mode")
+    required_observation = (
+        observation_fields.get(action_mode) if isinstance(action_mode, str) else None
+    )
+    if required_observation is not None:
+        observation = params.get(required_observation)
+        is_valid_observation = (
+            bool(observation.strip())
+            if isinstance(observation, str)
+            else (
+                required_observation == "image_path"
+                and isinstance(observation, list)
+                and bool(observation)
+                and all(
+                    isinstance(entry, str) and bool(entry.strip())
+                    for entry in observation
+                )
+            )
+        )
+        conflicting_fields = sorted(
+            field_name
+            for field_name in set(observation_fields.values()) - {required_observation}
+            if params.get(field_name) is not None
+        )
+        if not is_valid_observation:
+            raise ValueError(
+                f"{REQUEST_ERROR} action_mode {action_mode} requires "
+                f"{required_observation}"
+            )
+        elif conflicting_fields:
+            raise ValueError(
+                f"{REQUEST_ERROR} action_mode {action_mode} does not accept "
+                f"{', '.join(conflicting_fields)}"
+            )
+        else:
+            pass
+        params.setdefault("prompt", "")
+        prompt = params["prompt"]
+        if isinstance(observation, list):
+            batch_size = len(observation)
+            if isinstance(prompt, str):
+                params["prompt"] = [prompt] * batch_size if batch_size > 1 else prompt
+            elif (
+                isinstance(prompt, list)
+                and prompt
+                and all(isinstance(entry, str) for entry in prompt)
+                and len(prompt) in (1, batch_size)
+            ):
+                params["prompt"] = (
+                    prompt * batch_size
+                    if len(prompt) == 1 and batch_size > 1
+                    else prompt
+                )
+            else:
+                raise ValueError(f"{REQUEST_ERROR} prompt must match observation batch")
+        elif not isinstance(prompt, str):
+            raise ValueError(f"{REQUEST_ERROR} prompt must be a string")
+        else:
+            pass
+        if params.get("num_outputs_per_prompt", 1) != 1:
+            raise ValueError(f"{REQUEST_ERROR} actions return one prediction per input")
+        else:
+            pass
+    elif not isinstance(params.get("prompt"), str) or not params["prompt"].strip():
         raise ValueError(f"{REQUEST_ERROR} requires a nonempty prompt")
     else:
         pass
@@ -370,6 +449,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         output_dir: str,
         request_fields: frozenset[str] = COMMON_REQUEST_FIELDS,
         *,
+        action_observation_fields: Mapping[str, str] | None = None,
         cancellation_mode: str | None = None,
         inline_media: bool = False,
     ):
@@ -378,6 +458,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         self.generator = generator
         self.output_dir = output_dir
         self.request_fields = request_fields
+        self.action_observation_fields = dict(action_observation_fields or {})
         self.cancellation_mode = cancellation_mode
         self.inline_media = inline_media
         self.queued: list[tuple[tuple[float, ...], int, IncomingMessage]] = []
@@ -768,7 +849,19 @@ class NativeGenerationScheduler(SimpleScheduler):
 
     def generate(self, payload: StagePayload) -> StagePayload:
         started = time.monotonic() if self.inline_media else 0.0
-        params = build_sampling_params(payload, self.output_dir, self.request_fields)
+        params = build_sampling_params(
+            payload,
+            self.output_dir,
+            self.request_fields,
+            self.action_observation_fields,
+        )
+        output_file_name = params["output_file_name"]
+        assert isinstance(output_file_name, str)
+        is_action_output = params.get("action_mode") in self.action_observation_fields
+        if is_action_output and self.inline_media:
+            raise ValueError(f"{REQUEST_ERROR} cannot return actions as inline media")
+        else:
+            pass
         with self.abort_lock:
             if payload.request_id in self.aborted:
                 return payload
@@ -793,7 +886,26 @@ class NativeGenerationScheduler(SimpleScheduler):
             else:
                 pass
             police_media_inputs(params, self.request_fields, request.directory)
-            results = self.run_native(kwargs)
+            if is_action_output:
+                native_output = self.run_native(
+                    kwargs, target=self.generator.generate_action
+                )
+                format_response = import_string(NATIVE_ACTION_RESPONSE_PATH)
+                response = format_response(native_output, self.generator.server_args)
+                # note (Yixiao Zeng): Request cleanup removes the workspace even after successful delivery.
+                source_path = request.directory / "action.json"
+                source_path.write_text(
+                    json.dumps(response, allow_nan=False), encoding="utf-8"
+                )
+                target_path = Path(self.output_dir) / f"{output_file_name}.json"
+                os.replace(source_path, target_path)
+                request.outputs.append(target_path)
+                action_media = {"path": str(target_path), "modality": "action"}
+                payload.data = {"media": [action_media], "finish_reason": "stop"}
+                succeeded = True
+                return payload
+            else:
+                results = self.run_native(kwargs)
             if results is None:
                 raise RuntimeError(
                     "Native generation failed without producing an output"
@@ -902,7 +1014,13 @@ def native_server_kwargs(
         raise ValueError("Set the generation model and GPUs through Omni placement")
     else:
         pass
-    kwargs.update(model_path=model_path, num_gpus=len(devices))
+    resolved_checkpoint = resolve_native_checkpoint(model_path, kwargs.get("revision"))
+    if resolved_checkpoint.revision is not None:
+        kwargs["revision"] = resolved_checkpoint.revision
+        kwargs.setdefault("served_model_name", resolved_checkpoint.served_model_name)
+    else:
+        pass
+    kwargs.update(model_path=resolved_checkpoint.model_path, num_gpus=len(devices))
     # The checkpoint names a pipeline class that only native SGLang defines,
     # so the auto backend's diffusers fallback could never load it. Asking
     # for the native backend lets this process name the pipeline without
@@ -918,6 +1036,7 @@ def native_server_kwargs(
 def create_generation_scheduler(
     model_path: str,
     *,
+    action_observation_fields: Mapping[str, str] | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     output_dir: str = "outputs",
@@ -1003,6 +1122,7 @@ def create_generation_scheduler(
             generator,
             output_dir,
             COMMON_REQUEST_FIELDS | model_request_fields(generator.server_args),
+            action_observation_fields=action_observation_fields,
             cancellation_mode=mode,
             inline_media=inline_media,
         )

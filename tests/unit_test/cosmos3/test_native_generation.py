@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TypedDict
 
 import pytest
 
 from sglang_omni.client.client import Client
-from sglang_omni.models.cosmos3.config import Cosmos3PipelineConfig
+from sglang_omni.models.cosmos3.config import (
+    COSMOS3_ACTION_OBSERVATION_FIELDS,
+    Cosmos3PipelineConfig,
+)
 from sglang_omni.native_generation.stage import (
+    COMMON_REQUEST_FIELDS,
     NativeGenerationScheduler,
     build_sampling_params,
 )
@@ -87,8 +94,6 @@ def test_invalid_request_is_rejected_before_native_dispatch(invalid_payload, tmp
 
 
 def test_saved_result_survives_scheduler_and_client_boundary(tmp_path):
-    from pathlib import Path
-
     result = SimpleNamespace(
         output_file_path=None,
         size=(480, 832, 33),
@@ -240,8 +245,6 @@ def test_generate_route_parameters_reach_the_native_request(tmp_path):
 
 
 def test_active_cancel_settles_native_work_and_removes_only_owned_files(tmp_path):
-    from pathlib import Path
-
     from sglang_omni.native_generation import cancellation
 
     started = threading.Event()
@@ -287,8 +290,6 @@ def test_active_cancel_settles_native_work_and_removes_only_owned_files(tmp_path
 
 
 def test_abort_between_native_completion_and_omni_emission_releases_media(tmp_path):
-    from pathlib import Path
-
     class SavedGenerator(Generator):
         def generate(self, *, sampling_params_kwargs):
             target = Path(sampling_params_kwargs["output_path"]) / "image.png"
@@ -409,3 +410,184 @@ def test_stop_stops_waiting_on_native_shutdown_once_workers_exited(tmp_path):
     finally:
         release.set()
         worker.join(timeout=5)
+
+
+class ActionGeneratorOutput(TypedDict):
+    actions: list[list[float]] | list[list[list[float]]]
+    action_mode: str
+
+
+@pytest.mark.parametrize(
+    "action_mode, source_field, observation, prompt_value, expected_prompt, delivered",
+    [
+        ("policy", "image_path", "observation.jpg", None, "", True),
+        (
+            "policy",
+            "image_path",
+            ["first.jpg", "second.jpg"],
+            None,
+            ["", ""],
+            True,
+        ),
+        (
+            "policy",
+            "image_path",
+            ["first.jpg", "second.jpg"],
+            "shared",
+            ["shared", "shared"],
+            True,
+        ),
+        (
+            "policy",
+            "image_path",
+            ["first.jpg", "second.jpg"],
+            ["pick", "place"],
+            ["pick", "place"],
+            True,
+        ),
+        ("inverse_dynamics", "video_path", "observation.mp4", None, "", False),
+    ],
+)
+def test_sdk_action_uses_native_response_and_saved_media_ownership(
+    tmp_path: Path,
+    action_mode: str,
+    source_field: str,
+    observation: str | list[str],
+    prompt_value: str | list[str] | None,
+    expected_prompt: str | list[str],
+    delivered: bool,
+) -> None:
+    """SDK action requests forward observations, serialize responses, and honor delivery ownership."""
+
+    class ActionGenerator(Generator):
+        server_args: SimpleNamespace = SimpleNamespace(
+            served_model_name="edge",
+            pipeline_config=SimpleNamespace(default_num_inference_steps=35),
+        )
+
+        def generate_action(
+            self,
+            sampling_params_kwargs: dict[str, str | int | float | bool | list[str]],
+        ) -> ActionGeneratorOutput:
+            self.calls.append(sampling_params_kwargs)
+            forwarded_prompt = sampling_params_kwargs["prompt"]
+            prompt_count = (
+                len(forwarded_prompt) if isinstance(forwarded_prompt, list) else 1
+            )
+            actions: list[list[float]] | list[list[list[float]]] = (
+                [[[float(index), float(index + 1)]] for index in range(prompt_count)]
+                if prompt_count > 1
+                else [[0.0, 1.0]]
+            )
+            return {
+                "actions": actions,
+                "action_mode": str(sampling_params_kwargs["action_mode"]),
+            }
+
+    generator = ActionGenerator(None)
+    scheduler = NativeGenerationScheduler(
+        generator,
+        str(tmp_path),
+        COMMON_REQUEST_FIELDS | {"action_mode"},
+        action_observation_fields=COSMOS3_ACTION_OBSERVATION_FIELDS,
+    )
+    request_inputs: dict[str, str | int | float | list[str]] = {
+        "action_mode": action_mode.upper(),
+        source_field: observation,
+        "seed": 0,
+        "guidance_scale": 1.0,
+    }
+    if prompt_value is not None:
+        request_inputs["prompt"] = prompt_value
+    else:
+        pass
+    result = scheduler.generate(payload(request_inputs))
+    (forwarded_params,) = generator.calls
+    expected_batch_size = len(observation) if isinstance(observation, list) else 1
+    assert forwarded_params["prompt"] == expected_prompt
+    assert forwarded_params["action_mode"] == action_mode
+    assert forwarded_params[source_field] == observation
+    assert forwarded_params["seed"] == 0 and forwarded_params["guidance_scale"] == 1.0
+    (action_media,) = result.data["media"]
+    assert action_media["modality"] == "action"
+    action_path = Path(action_media["path"])
+    assert list(tmp_path.iterdir()) == [action_path]
+    response = json.loads(action_path.read_text())
+    assert response["object"] == "action.generation"
+    assert [entry["action"]["values"] for entry in response["data"]] == [
+        [[float(index), float(index + 1)]] for index in range(expected_batch_size)
+    ]
+    assert scheduler.claim_result(result, terminal=True)
+    scheduler.release_result(result, delivered=delivered)
+    scheduler.stop()
+    assert action_path.exists() == delivered
+
+
+def test_action_requires_native_support_observations_and_standalone_delivery(
+    tmp_path: Path,
+) -> None:
+    """Action requests must declare support, match observation modality, and refuse inline delivery."""
+    valid_policy = payload({"action_mode": "policy", "image_path": "observation.jpg"})
+    with pytest.raises(ValueError, match="cannot set action_mode"):
+        build_sampling_params(valid_policy, str(tmp_path))
+    action_fields = COMMON_REQUEST_FIELDS | {"action_mode"}
+    generator = Generator(None)
+    scheduler = NativeGenerationScheduler(
+        generator,
+        str(tmp_path),
+        action_fields,
+        action_observation_fields=COSMOS3_ACTION_OBSERVATION_FIELDS,
+    )
+    invalid_requests = (
+        ({"action_mode": ["policy"], "prompt": "cube"}, "action_mode must be a string"),
+        (
+            {"action_mode": {"mode": "policy"}, "prompt": "cube"},
+            "action_mode must be a string",
+        ),
+        ({"action_mode": "policy"}, "requires image_path"),
+        ({"action_mode": "policy", "video_path": "clip.mp4"}, "requires image_path"),
+        (
+            {
+                "action_mode": "policy",
+                "image_path": "frame.jpg",
+                "video_path": "clip.mp4",
+            },
+            "does not accept video_path",
+        ),
+        ({"action_mode": "inverse_dynamics"}, "requires video_path"),
+        (
+            {"action_mode": "inverse_dynamics", "image_path": "frame.jpg"},
+            "requires video_path",
+        ),
+        (
+            {
+                "action_mode": "policy",
+                "image_path": ["first.jpg", "second.jpg"],
+                "prompt": ["first", "second", "third"],
+            },
+            "prompt must match observation batch",
+        ),
+        (
+            {
+                "action_mode": "policy",
+                "image_path": "frame.jpg",
+                "num_outputs_per_prompt": 2,
+            },
+            "one prediction",
+        ),
+    )
+    for request_inputs, expected_match in invalid_requests:
+        with pytest.raises(ValueError, match=expected_match) as refused:
+            scheduler.generate(payload(request_inputs))
+        assert generation_error_status_code(refused.value) == 400
+    assert not generator.calls
+    inline_scheduler = NativeGenerationScheduler(
+        generator,
+        str(tmp_path),
+        action_fields,
+        action_observation_fields=COSMOS3_ACTION_OBSERVATION_FIELDS,
+        inline_media=True,
+    )
+    with pytest.raises(ValueError, match="cannot return actions"):
+        inline_scheduler.generate(valid_policy)
+    assert not inline_scheduler.native_requests and not list(tmp_path.iterdir())

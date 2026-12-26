@@ -19,7 +19,10 @@ from xgrammar.testing import _is_grammar_accept_string
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest, SamplingParams
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.models.cosmos3 import umm as cosmos3_umm
+from sglang_omni.models.cosmos3.config import COSMOS3_ACTION_OBSERVATION_FIELDS
 from sglang_omni.models.cosmos3.umm import (
     MAX_PROMPT_CHARS,
     MAX_TEXT_CHARS,
@@ -27,6 +30,8 @@ from sglang_omni.models.cosmos3.umm import (
     interpret_reasoner,
     worst_case_bytes,
 )
+from sglang_omni.models.cosmos3.umm_config import Cosmos3UMMPipelineConfig
+from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.native_generation import stage as generation_stage
 from sglang_omni.native_generation.stage import (
     DEADLINE_METADATA_KEY,
@@ -39,6 +44,7 @@ from sglang_omni.pipeline.umm import (
     CONTINUATION_METADATA_KEY,
     UMMController,
     UMMLimits,
+    create_umm_controller,
     route_umm,
 )
 from sglang_omni.platforms import current_platform
@@ -50,6 +56,7 @@ from sglang_omni.scheduling.native_chat_scheduler import build_chat_fields
 from sglang_omni.serve.openai_api import build_chat_generate_request
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import ChatCompletionRequest
+from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 
 PHASES = {"reason": "reasoner", "generate": "generation"}
 
@@ -511,35 +518,49 @@ def test_inline_byte_bounds_fail_and_release_only_owned_directory(
     assert not scheduler.native_requests
 
 
-def test_umm_variant_wires_the_controller_and_inline_generation(monkeypatch):
-    from sglang_omni.config import manager
-    from sglang_omni.config.runtime import resolve_stage_typed_kwargs
-    from sglang_omni.models.cosmos3.config import Cosmos3PipelineConfig
-    from sglang_omni.models.cosmos3.umm_config import Cosmos3UMMPipelineConfig
-    from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
-    from sglang_omni.pipeline.umm import create_umm_controller
-    from tests.unit_test.pipeline.helpers import build_compiled_process_topology
-
+@pytest.mark.parametrize(
+    "architecture",
+    ["Cosmos3ForConditionalGeneration", "Cosmos3EdgeForConditionalGeneration"],
+)
+def test_umm_variant_wires_the_controller_and_inline_generation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, architecture: str
+) -> None:
+    """Both Cosmos3 architectures wire the UMM controller, inline media, and admission release."""
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     # Both ways of selecting the variant reach the lazily imported class.
-    monkeypatch.setattr(
-        manager, "resolve_config_cls_for_model_path", lambda _: Cosmos3PipelineConfig
-    )
-    config = manager.ConfigManager.from_model_path("checkpoint", "umm").config
-    assert type(config) is Cosmos3UMMPipelineConfig
+    (tmp_path / "config.json").write_text(json.dumps({"architectures": [architecture]}))
+    pipeline_config = ConfigManager.from_model_path(str(tmp_path), "umm").config
+    assert type(pipeline_config) is Cosmos3UMMPipelineConfig
     assert (
         PIPELINE_CONFIG_REGISTRY.get_config_cls_by_name("Cosmos3UMMPipelineConfig")
         is Cosmos3UMMPipelineConfig
     )
-    build_compiled_process_topology(config)
-    assert config.stage_factory_kwargs("generation") == {"inline_media": True}
-    args = {
-        **resolve_stage_typed_kwargs(config.stage_named("orchestrator")),
-        **config.stage_factory_kwargs("orchestrator"),
+    build_compiled_process_topology(pipeline_config)
+    assert pipeline_config.stage_factory_kwargs("generation") == {
+        "action_observation_fields": COSMOS3_ACTION_OBSERVATION_FIELDS,
+        "inline_media": True,
     }
-    umm = create_umm_controller("checkpoint", **args)
+    controller_kwargs = {
+        **resolve_stage_typed_kwargs(pipeline_config.stage_named("orchestrator")),
+        **pipeline_config.stage_factory_kwargs("orchestrator"),
+    }
+    assert (
+        pipeline_config.entry_stage_admission_limit() == controller_kwargs["max_active"]
+    )
+    umm = create_umm_controller(str(tmp_path), **{**controller_kwargs, "max_active": 1})
     assert isinstance(umm.adapter, Cosmos3UMMAdapter)
-    assert config.entry_stage_admission_limit() == umm.limits.max_active
+    generation = generate_turn(umm)
+    assert route_umm("r", generation) == "generation"
+    image = media()
+    resumed = umm.advance(reply(generation, image))
+    assert route_umm("r", resumed) == "reasoner"
+    assert (
+        resumed.request.inputs["messages"][-1]["content"][1]["image_url"]["url"]
+        == image["media"][0]["url"]
+    )
+    result = umm.advance(reply(resumed, reasoner_reply("final", "A blue cube.")))
+    assert [segment["kind"] for segment in result.data["segments"]] == ["image", "text"]
+    assert route_umm("next", submit(umm, rid="next")) == "reasoner"
     umm.stop()
 
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.cosmos3.config import (
+    COSMOS3_ACTION_OBSERVATION_FIELDS,
     Cosmos3PipelineConfig,
     Cosmos3ReasonerPipelineConfig,
     Variants,
@@ -274,11 +276,17 @@ def test_text_variant_serves_the_reasoner_as_an_engine_stage():
     assert not any(stage.http_routes for stage in config.stages)
 
 
+@pytest.mark.parametrize("residency_mode", ["resident", "layerwise-offload"])
 @pytest.mark.parametrize("is_xpu", [False, True])
-def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_xpu):
+def test_generation_streams_the_dit_on_xpu_under_user_overrides(
+    monkeypatch: pytest.MonkeyPatch, is_xpu: bool, residency_mode: str
+) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     offload = {"layerwise_offload_components": ["dit"]} if is_xpu else {}
-    default = {"server_args_overrides": offload} if offload else {}
+    default: dict[str, dict[str, str] | dict[str, list[str]]] = {
+        "action_observation_fields": COSMOS3_ACTION_OBSERVATION_FIELDS,
+        **({"server_args_overrides": offload} if offload else {}),
+    }
     direct = Cosmos3PipelineConfig(model_path="checkpoint")
     interleaved = Cosmos3UMMPipelineConfig(model_path="checkpoint")
     assert direct.stage_factory_kwargs("generation") == default
@@ -287,14 +295,22 @@ def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_
         "inline_media": True,
     }
     stage = interleaved.stage_named("generation")
-    stage.factory = FactoryArgs(server_args_overrides={"warmup_mode": "server"})
+    user_overrides = {
+        "warmup_mode": "server",
+        "component_residency": {"transformer": residency_mode},
+        "layerwise_resident_layers": {"transformer": 4},
+    }
+    stage.factory = FactoryArgs(server_args_overrides=user_overrides)
     generation_factory_keyword_arguments = resolve_stage_factory_args(
         stage, interleaved
     )
-    assert generation_factory_keyword_arguments["server_args_overrides"] == {
-        **offload,
-        "warmup_mode": "server",
+    resolved_overrides = generation_factory_keyword_arguments["server_args_overrides"]
+    assert resolved_overrides == {**offload, **user_overrides}
+    server_keyword_arguments = native_server_kwargs("checkpoint", 0, resolved_overrides)
+    assert server_keyword_arguments["component_residency"] == {
+        "transformer": residency_mode
     }
+    assert server_keyword_arguments["layerwise_resident_layers"] == {"transformer": 4}
     assert generation_factory_keyword_arguments["inline_media"] is True
 
 
@@ -334,3 +350,27 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
     assert reasoner_server_keyword_arguments.get("mem_fraction_static") == (
         expected_on_xpu if is_xpu else expected_without_xpu
     )
+
+
+@pytest.mark.parametrize(
+    "variant, expected",
+    [
+        (None, Cosmos3PipelineConfig),
+        ("generation", Cosmos3PipelineConfig),
+        ("text", Cosmos3ReasonerPipelineConfig),
+        ("umm", Cosmos3UMMPipelineConfig),
+    ],
+)
+def test_edge_architecture_selects_shared_native_stages(
+    tmp_path: Path, variant: str | None, expected: type[Cosmos3PipelineConfig]
+) -> None:
+    """Edge checkpoints select shared Cosmos3 pipeline configs and mount action routes only when direct."""
+    (tmp_path / "config.json").write_text(
+        '{"architectures": ["Cosmos3EdgeForConditionalGeneration"]}'
+    )
+    pipeline = ConfigManager.from_model_path(str(tmp_path), variant=variant).config
+    assert type(pipeline) is expected
+    if expected is Cosmos3PipelineConfig:
+        assert "/v1/actions" in pipeline.stage_named("generation").http_routes
+    else:
+        assert not any(stage.http_routes for stage in pipeline.stages)
