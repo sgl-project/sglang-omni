@@ -34,6 +34,14 @@ SpeechOutputSampleRate = Annotated[
 ]
 
 
+# note (dundysm): SGLang's sampler takes a signed 64-bit seed and msgpack cannot
+# encode an integer past 2**64 - 1, so a seed outside int64 is rejected with the
+# request instead of failing inside the pipeline.
+SAMPLING_SEED_MIN = -(2**63)
+SAMPLING_SEED_MAX = 2**63 - 1
+SamplingSeed = Annotated[int, Field(ge=SAMPLING_SEED_MIN, le=SAMPLING_SEED_MAX)]
+
+
 class UsageResponse(BaseModel):
     """Token usage statistics."""
 
@@ -233,7 +241,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
 
     # Streaming
     stream: bool = False
@@ -287,6 +295,28 @@ class ChatCompletionRequest(BaseModel):
         else:
             pass
         return self
+
+    @field_validator("stage_sampling")
+    @classmethod
+    def validate_stage_sampling_seed(
+        cls, value: dict[str, dict[str, object]] | None
+    ) -> dict[str, dict[str, object]] | None:
+        # note (dundysm): chat stage_sampling stays an untyped dict, so its
+        # per-stage seed gets the same int64 bound as the top-level seed here.
+        for stage_name, params in (value or {}).items():
+            seed = params.get("seed")
+            if (
+                isinstance(seed, int)
+                and not isinstance(seed, bool)
+                and not SAMPLING_SEED_MIN <= seed <= SAMPLING_SEED_MAX
+            ):
+                raise ValueError(
+                    f"stage_sampling.{stage_name}.seed must be in "
+                    f"[-2**63, 2**63 - 1], got {seed}"
+                )
+            else:
+                pass
+        return value
 
     @property
     def effective_max_tokens(self) -> int | None:
@@ -366,7 +396,7 @@ class RolloutSamplingParams(BaseModel):
     repetition_penalty: float | None = Field(default=None, gt=0.0)
     stop: str | list[str] | None = None
     stop_token_ids: list[int] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
     max_new_tokens: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=1)
 
