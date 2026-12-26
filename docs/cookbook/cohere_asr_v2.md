@@ -189,20 +189,15 @@ The server decodes WAV, FLAC, MP3 and the other formats the shared audio loader 
 
 ### Ascend NPU
 
-See [Cohere Transcribe 2 Nano on Ascend NPU](../other_platforms/installation_npu.md#cohere-transcribe-2-nano) for the installation note. After following the [Ascend NPU installation guide](../other_platforms/installation_npu.md), start the server with the shared example:
+Follow the [Ascend NPU installation guide](../other_platforms/installation_npu.md) and its [Cohere Transcribe 2 Nano note](../other_platforms/installation_npu.md#cohere-transcribe-2-nano), then start the server:
 
 ```bash
 sgl-omni serve --config examples/configs/cohere_asr_v2_npu.yaml --port 8000
 ```
 
-Pass `--model-path` for a local checkpoint. The example selects the `ascend` attention backend and BF16, and sets the NPU defaults that this checkpoint needs:
+Pass `--model-path` for a local checkpoint. The example selects the `ascend` attention backend and BF16, keeps the prefill and encoder graphs on, and decodes eagerly (`disable_decode_cuda_graph: true`; the Ascend backend has no cross-attention path for a decode graph). It also keeps requests serialized (`max_running_requests: 1`, `mixed_prefill_decode: false`) until the upstream SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available; then switch the example to `max_running_requests=64` and `mixed_prefill_decode=True`.
 
-- The decoder decodes eagerly (`disable_decode_cuda_graph: true`), because the Ascend attention backend has no cross-attention path for a captured decode graph. The prefill graph (one six-token bucket for the decoder prompt) and the per-shape encoder graphs stay on.
-- The example keeps requests serialized on NPU (`max_running_requests: 1`) and disables mixed prefill/decode (`mixed_prefill_decode: false`). These are conservative configuration defaults: once the upstream SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available in the NPU runtime, change the example to `max_running_requests=64` and `mixed_prefill_decode=True`. The prompt, log-mel frontend and encoder keep their CPU and NPU split from the CUDA path.
-
-On one Ascend 910, `tests/data/query_to_cars.wav` and `Voxt/testdata/speech/sample-zh-en.wav` plus the two clips that `tests/data/npu_asr/cases.json` pins by URL transcribe as expected: CER 0 on the Chinese clip and on `query_to_cars`, and CER 0.036 on the English clip, all against the reference transcripts the case file ships. Sequential requests took 0.154 s, 0.273 s, 0.607 s and 0.444 s for 4.62 s, 4.204 s, 15.051 s and 10.5 s of audio (RTFx 30.1, 15.4, 24.8 and 23.7); four concurrent clients shared the serialized decoder at 2.82 requests/s and got the same transcripts. The server was ready in 37.7 s.
-
-Batched decoding stays disabled in the example configuration on NPU until the upstream SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available. With both fixes, change the example to `max_running_requests=64` and `mixed_prefill_decode=True`; over the four clips above, that configuration reached 2.72, 4.19, 3.69, 2.74 and 2.41 requests/s at concurrency 1, 8, 16, 32 and 64 with the upstream unfused model kernels (no decode graph and no batched cross-attention kernel).
+On one Ascend 910, the regression clips (`query_to_cars.wav`, `sample-zh-en.wav`, and the two URL-pinned clips in `tests/data/npu_asr/cases.json`) match the reference transcripts (CER 0 on Chinese and `query_to_cars`, 0.036 on English), with sequential RTFx 15.4–30.1 and 2.82 req/s across four concurrent clients (identical transcripts). With both fixes and `64`/`mixed_prefill_decode=True`, the same clips reach 2.41–4.19 req/s at concurrency 1–64.
 
 ## Benchmarking
 
