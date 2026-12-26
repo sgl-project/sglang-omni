@@ -48,6 +48,8 @@ type labLayerViewState struct {
 	// Unsent: it is off or empty, so requests go without it, and Text only
 	// says what it is for.
 	Unsent bool `json:"unsent,omitempty"`
+	// OnlyPersonal: of the two dictionaries only the personal one is sent.
+	OnlyPersonal bool `json:"only_personal,omitempty"`
 }
 
 type labLayersInput struct {
@@ -138,6 +140,7 @@ func labDictionaryLayer(translator *i18n.Translator, prefs settings.Settings, te
 		}
 	}
 	sent := len(enabledTerms(prefs, terms)) > 0
+	layer.OnlyPersonal = !sent && layer.Text != ""
 	if sent {
 		layer.Text = strings.TrimSpace(layer.Text + "\n\n" + strings.Join(names, translator.T(", ")))
 	}

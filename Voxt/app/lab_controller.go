@@ -70,4 +70,5 @@ type labFeatureActions struct {
 }
 
 func (actions labFeatureActions) revertLabChange(id string) { actions.lab.revertLabChange(id) }
+func (actions labFeatureActions) openPersonalDictionary()   { actions.lab.openPersonalDictionary() }
 func (actions labFeatureActions) runLabTest(feature string) { actions.lab.runLabTest(feature) }

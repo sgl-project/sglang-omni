@@ -71,7 +71,7 @@ func TestRulesSheet(t *testing.T) {
 		a.undos[len(a.undos)-1].Undo()
 		return a.labOwnText(id)
 	}
-	for _, id := range []string{labRulesPrefix + hotkey.Transcribe, labRulesPrefix + hotkey.Rewrite, labCorrection, labSummary, labNotes, labAbout} {
+	for _, id := range []string{labRulesPrefix + hotkey.Transcribe, labRulesPrefix + hotkey.Rewrite, labCorrection, labSummary, labAbout} {
 		if got := undo(id, "AFTER"); got != "BEFORE" {
 			t.Errorf("%s after Undo: %q", id, got)
 		}

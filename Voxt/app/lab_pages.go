@@ -182,6 +182,8 @@ func labOpenLayer(test *labTestViewState, layer string, actions labNavigation, l
 		}
 		if l.Edits != "" {
 			local.sheet.edit(l.Edits)
+		} else if layer == layerWords && l.OnlyPersonal {
+			actions.openPersonalDictionary()
 		} else if layer == layerWords {
 			actions.navigate("/dictionary")
 		} else {

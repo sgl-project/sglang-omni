@@ -196,6 +196,7 @@ func (host *meetingDemoHost) openReport()               { host.record("openRepor
 func (host *meetingDemoHost) closeReport()              { host.record("closeReport") }
 func (host *meetingDemoHost) reportBug(_ aboutServices) { host.record("reportBug") }
 func (host *meetingDemoHost) navigate(path string)      { host.record("navigate %s", path) }
+func (host *meetingDemoHost) openPersonalDictionary()   { host.record("openPersonalDictionary") }
 func (host *meetingDemoHost) chooseDevice(id string)    { host.record("chooseDevice %s", id) }
 
 func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {

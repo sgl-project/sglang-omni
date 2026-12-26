@@ -107,3 +107,44 @@ func TestDictionaryInUse(t *testing.T) {
 		}
 	}
 }
+
+// TestLabOpensPersonalDictionary: Lab's rows open the Dictionary page on the
+// personal dictionary, whose box is large and has a search, and edit it nowhere else.
+func TestLabOpensPersonalDictionary(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600)
+	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = longNotes(60) })
+	open := func(path, row string) {
+		t.Helper()
+		a.dictUI.tab = dictTermsTab
+		a.navigate(path)
+		frames(tt)
+		click(t, tt, row)
+		frames(tt)
+	}
+	open("/lab", "Added after Voxt’s rules, everywhere")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictNotesTab || a.lab.ui.sheet.open {
+		t.Fatalf("How it works opens %s, tab %d, sheet %t", a.shownPath(), a.dictUI.tab, a.lab.ui.sheet.open)
+	}
+	tt.SetSize(windowWidth, windowHeight)
+	frames(tt)
+	if box, ok := tt.Find("Personal dictionary in Markdown"); !ok || box.W < 700 || box.H < 450 {
+		t.Errorf("the box is %+v", box)
+	}
+	a.dictUI.notesQuery = "ROW"
+	if frames(tt); !has(tt, "60 matches") {
+		t.Errorf("the search finds %q", tt.Texts())
+	}
+	tt.SetSize(windowWidth, 1600)
+	open("/lab-transcribe", "Personal dictionary")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictNotesTab {
+		t.Errorf("the layer opens %s, tab %d", a.shownPath(), a.dictUI.tab)
+	}
+	seedTerms(t, a)
+	a.loadDict()
+	a.loadGlossaryTerms()
+	open("/lab-transcribe", "4 words and personal dictionary")
+	if a.shownPath() != "/dictionary" || a.dictUI.tab != dictTermsTab {
+		t.Error("with words in use too, the layer leaves the page as it was")
+	}
+}
