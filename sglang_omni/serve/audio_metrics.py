@@ -193,7 +193,7 @@ class OmniMetrics:
     def mount(self, app: FastAPI) -> None:
         route = Mount("/metrics", make_asgi_app(registry=self.registry))
         # note (Xin Gao): accept both scrape paths without Starlette's slash redirect.
-        route.path_regex = re.compile("^/metrics(?P<path>.*)$")
+        route.path_regex = re.compile("^/metrics(?P<path>/?)$")
         app.routes.append(route)
 
 
