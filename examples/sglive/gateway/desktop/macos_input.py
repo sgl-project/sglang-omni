@@ -14,6 +14,7 @@ import Quartz as Q
 from gateway.config import settings
 from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
+from gateway.voice_hotkey import HotkeyCallback, VoiceHotkey
 from playwright.async_api import Error as PlaywrightError
 
 # Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
@@ -365,8 +366,21 @@ class OnInput(Protocol):
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
-    def __init__(self, callback: OnInput) -> None:
+    hotkey: VoiceHotkey | None = None
+    on_hotkey: HotkeyCallback | None = None
+    hotkey_enabled: bool = False
+    hotkey_modifier_mask: int = 0
+    relevant_modifier_mask: int = 0
+
+    def __init__(
+        self,
+        callback: OnInput,
+        *,
+        hotkey: VoiceHotkey | None = None,
+        on_hotkey: HotkeyCallback | None = None,
+    ) -> None:
         self.callback = callback
+        self.set_hotkey(hotkey, on_hotkey)
         self.generation = 0
         self.ignored_process_id: int | None = None
         self.client_process_id: int | None = None
@@ -416,6 +430,25 @@ class InputMonitor:
             Q.CFMachPortInvalidate(self.tap)
             raise RuntimeError("Could not start the input monitor")
 
+    def set_hotkey(
+        self, hotkey: VoiceHotkey | None, on_hotkey: HotkeyCallback | None
+    ) -> None:
+        modifier_flags = {
+            "ctrl": Q.kCGEventFlagMaskControl,
+            "alt": Q.kCGEventFlagMaskAlternate,
+            "shift": Q.kCGEventFlagMaskShift,
+            "cmd": Q.kCGEventFlagMaskCommand,
+        }
+        self.hotkey = hotkey
+        self.on_hotkey = on_hotkey
+        self.hotkey_enabled = False
+        self.hotkey_modifier_mask = (
+            sum(modifier_flags[name] for name in hotkey.modifiers)
+            if hotkey is not None
+            else 0
+        )
+        self.relevant_modifier_mask = sum(modifier_flags.values())
+
     def receive(self, proxy, kind: int, event: Q.CGEventRef, context) -> None:
         if kind == Q.kCGEventTapDisabledByTimeout:
             # Note (Zihao Wang): macOS disables a tap whose callback ran slowly and expects the callback to re-enable it.
@@ -428,6 +461,27 @@ class InputMonitor:
         elif (
             mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
         ) != MARKER:
+            if (
+                mark != VOXT_MARKER
+                and self.hotkey is not None
+                and self.hotkey_enabled
+                and kind == Q.kCGEventKeyDown
+                and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+                == self.hotkey.macos_key_code
+                and (Q.CGEventGetFlags(event) & self.relevant_modifier_mask)
+                == self.hotkey_modifier_mask
+            ):
+                if (
+                    Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventAutorepeat)
+                    == 0
+                    and self.on_hotkey is not None
+                ):
+                    self.on_hotkey()
+                else:
+                    pass
+                return
+            else:
+                pass
             is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)

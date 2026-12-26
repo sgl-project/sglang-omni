@@ -113,7 +113,9 @@ class Routing:
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
-        if self.speech and self.bar is not None:
+        if self.toggle_recording:
+            asyncio.create_task(self.broadcast({"type": "speech_stopped"}))
+        elif self.speech and self.bar is not None:
             # Note (Zihao Wang): typing cuts off the utterance before silence can tell the bar it ended.
             self.bar.send({"type": "speech_stopped"})
         else:

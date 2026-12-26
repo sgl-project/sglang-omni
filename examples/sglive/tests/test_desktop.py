@@ -44,6 +44,7 @@ from gateway.session import bar_control, failures
 from gateway.session import options as session_options
 from gateway.session import routing
 from gateway.session.gateway import Gateway
+from gateway.voice_hotkey import parse_voice_hotkey
 from patching import patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
@@ -9202,3 +9203,122 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         "focused-delete-element",
         "Delete",
     )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_windows_toggle_hotkey_suppresses_and_skips_takeover() -> None:
+    """Toggle hotkey fires once per press, suppresses the event, and avoids takeover."""
+    interruptions: list[bool] = []
+    toggles: list[str] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard,
+        patch("gateway.desktop.windows.mouse.Listener"),
+    ):
+        listeners = on_physical_input(
+            interruptions.append,
+            hotkey=parse_voice_hotkey("F9"),
+            on_hotkey=lambda: toggles.append("toggle"),
+        )
+    event_filter = keyboard.call_args.kwargs["win32_event_filter"]
+    suppress = listeners[0].suppress_event
+    listeners.hotkey_enabled = True
+
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x78)) is False
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x78)) is False
+    assert toggles == ["toggle"]
+    assert suppress.call_count == 2
+    assert interruptions == []
+    assert event_filter(0x101, Mock(flags=0, vkCode=0x78)) is True
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x78)) is False
+    assert toggles == ["toggle", "toggle"]
+
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x1B)) is True
+    assert interruptions == [True]
+    interruptions.clear()
+    # Bare Shift/Ctrl/Alt stay quiet while Windows key still triggers takeover.
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x11)) is True
+    assert interruptions == []
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x5B)) is True
+    assert interruptions == [False]
+
+    interruptions.clear()
+    listeners.hotkey_enabled = False
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x78)) is True
+    assert interruptions == [False]
+    assert toggles == ["toggle", "toggle"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_windows_toggle_hotkey_combo_requires_matching_modifiers() -> None:
+    """Modified toggle hotkey fires only when the exact modifier chord is held."""
+    interruptions: list[bool] = []
+    toggles: list[str] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard,
+        patch("gateway.desktop.windows.mouse.Listener"),
+    ):
+        listeners = on_physical_input(
+            interruptions.append,
+            hotkey=parse_voice_hotkey("Ctrl+Alt+Space"),
+            on_hotkey=lambda: toggles.append("toggle"),
+        )
+    event_filter = keyboard.call_args.kwargs["win32_event_filter"]
+    listeners.hotkey_enabled = True
+
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x20)) is True
+    assert toggles == []
+    assert interruptions == [False]
+    interruptions.clear()
+
+    assert event_filter(0x100, Mock(flags=0, vkCode=0xA2)) is True
+    assert event_filter(0x104, Mock(flags=0, vkCode=0xA4)) is True
+    assert interruptions == []
+    assert event_filter(0x104, Mock(flags=0, vkCode=0x20)) is False
+    assert toggles == ["toggle"]
+    assert interruptions == []
+    assert event_filter(0x105, Mock(flags=0, vkCode=0x20)) is True
+    assert event_filter(0x105, Mock(flags=0, vkCode=0xA4)) is True
+    assert event_filter(0x101, Mock(flags=0, vkCode=0xA2)) is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_windows_toggle_hotkey_clears_stale_modifiers_via_async_key_state() -> None:
+    """Modifiers whose key-up was lost are cleared via GetAsyncKeyState before matching."""
+
+    class RunningKeyboardListener(windows_desktop.keyboard.Listener):
+        def __init__(self, win32_event_filter) -> None:
+            self.win32_event_filter = win32_event_filter
+            self.suppress_event = Mock()
+
+        @property
+        def running(self) -> bool:
+            return True
+
+        def start(self) -> None:
+            pass
+
+    interruptions: list[bool] = []
+    toggles: list[str] = []
+    created: list[RunningKeyboardListener] = []
+
+    def make_listener(win32_event_filter) -> RunningKeyboardListener:
+        instance = RunningKeyboardListener(win32_event_filter)
+        created.append(instance)
+        return instance
+
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener", side_effect=make_listener),
+        patch("gateway.desktop.windows.mouse.Listener"),
+        patch("gateway.desktop.windows.user32.GetAsyncKeyState", return_value=0),
+    ):
+        listeners = on_physical_input(
+            interruptions.append,
+            hotkey=parse_voice_hotkey("F9"),
+            on_hotkey=lambda: toggles.append("toggle"),
+        )
+    listeners.hotkey_enabled = True
+    event_filter = created[0].win32_event_filter
+    assert event_filter(0x100, Mock(flags=0, vkCode=0xA2)) is True
+    assert event_filter(0x100, Mock(flags=0, vkCode=0x78)) is False
+    assert toggles == ["toggle"]
+    assert interruptions == []

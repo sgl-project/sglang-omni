@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
+from gateway.voice_hotkey import DEFAULT_VOICE_HOTKEY, VoiceMode
+
 LINE_CHARACTERS = 120
 MAX_TEXT_CHARACTERS = 10_000
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
@@ -69,6 +71,8 @@ class BarView:
     mic_active: bool = False
     mic_pending: bool = False
     mic_message: str = ""
+    voice_mode: VoiceMode = "vad"
+    voice_hotkey: str = DEFAULT_VOICE_HOTKEY
     pointer_lock_id: int | None = None
     pointer_ack_id: int | None = None
     cursor_point: tuple[float, float] | None = None
@@ -294,6 +298,8 @@ class Bar:
         self.mic_active = False
         self.mic_pending = False
         self.mic_message = ""
+        self.voice_mode: VoiceMode = "vad"
+        self.voice_hotkey: str = DEFAULT_VOICE_HOTKEY
         self.pointer_lock_id: int | None = None
         self.last_pointer_lock_id = -1
         self.cursor_point: tuple[float, float] | None = None
@@ -371,6 +377,17 @@ class Bar:
             self.mic_message = event.get("message") or ""
             if not self.mic_active and not self.mic_pending:
                 self.is_hearing = False
+        elif kind == "voice_mode":
+            mode = event.get("mode")
+            hotkey = event.get("hotkey")
+            if mode in ("vad", "toggle"):
+                self.voice_mode = mode
+            else:
+                pass
+            if isinstance(hotkey, str) and hotkey:
+                self.voice_hotkey = hotkey
+            else:
+                pass
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
         elif kind == "user_text":
@@ -481,10 +498,16 @@ class Bar:
         ):
             # Note (Yanchuan Tang): words the router ignores do not stop a screen task that is running, so they do not change what the bar says of it.
             self.is_looking = False
-            self.phase, self.status = (
-                Phase.IDLE,
-                "未识别为指令" if chinese else "Ignored: not a request",
-            )
+            if self.voice_mode == "toggle" and event.get("reason") == "no_speech":
+                self.phase, self.status = (
+                    Phase.IDLE,
+                    "未检测到语音" if chinese else "No speech heard",
+                )
+            else:
+                self.phase, self.status = (
+                    Phase.IDLE,
+                    "未识别为指令" if chinese else "Ignored: not a request",
+                )
         elif kind == "stopped":
             if self.phase not in (Phase.IDLE, Phase.STOPPED) or self.is_hearing:
                 self.is_looking = self.is_hearing = False
@@ -554,15 +577,38 @@ class Bar:
         self, pointer_ack_id: int | None = None, pointer_press_count: int = 0
     ) -> BarView:
         # Note (Yanchuan Tang): speech holds the executor back, so hearing shows over the work it interrupts.
+        heard_line = one_line(self.heard)
+        status_line = one_line(self.status)
         if self.is_hearing:
-            voice, phase = f"{one_line(self.heard)} …".lstrip(), Phase.HEARING
+            if self.voice_mode == "toggle" and not heard_line:
+                voice = (
+                    f"正在录音 · 再按 {self.voice_hotkey} 发送"
+                    if self.chinese
+                    else f"Recording · Press {self.voice_hotkey} to send"
+                )
+            else:
+                voice = f"{heard_line} …".lstrip()
+            phase = Phase.HEARING
         elif self.is_dictating:
-            voice, phase = one_line(self.heard), Phase.DICTATING
+            voice, phase = heard_line, Phase.DICTATING
         else:
-            voice, phase = one_line(self.heard), self.phase
+            voice, phase = heard_line, self.phase
+        if (
+            self.phase is Phase.IDLE
+            and self.mic_active
+            and self.voice_mode == "toggle"
+            and status_line == ("等待指令" if self.chinese else READY)
+        ):
+            status_line = (
+                f"等待指令 · 按 {self.voice_hotkey} 说话"
+                if self.chinese
+                else f"Ready · Press {self.voice_hotkey} to talk"
+            )
+        else:
+            pass
         return BarView(
             voice=voice,
-            status=one_line(self.status),
+            status=status_line,
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
@@ -575,6 +621,8 @@ class Bar:
             mic_active=self.mic_active,
             mic_pending=self.mic_pending,
             mic_message=self.mic_message,
+            voice_mode=self.voice_mode,
+            voice_hotkey=self.voice_hotkey,
             pointer_lock_id=self.pointer_lock_id,
             pointer_ack_id=pointer_ack_id,
             cursor_point=self.cursor_point,

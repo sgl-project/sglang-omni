@@ -769,7 +769,14 @@ def main() -> None:
         else:
             task_status = current_view.status
         if current_view.phase is Phase.HEARING and not current_view.confirming:
-            task_status = "正在听取指令…" if chinese else "Listening to you…"
+            if current_view.voice_mode == "toggle":
+                task_status = (
+                    f"录音中 · 按 {current_view.voice_hotkey} 发送"
+                    if chinese
+                    else f"Recording · {current_view.voice_hotkey} to send"
+                )
+            else:
+                task_status = "正在听取指令…" if chinese else "Listening to you…"
         elif (
             current_view.phase is Phase.IDLE
             and current_view.mic_message
@@ -778,12 +785,20 @@ def main() -> None:
             task_status = current_view.mic_message
         else:
             pass
-        if (
-            current_view.phase is Phase.IDLE
-            and current_view.mic_active
-            and task_status == ("等待指令" if chinese else READY)
-        ):
-            task_status = "正在监听" if chinese else "Listening"
+        idle_ready = task_status in (
+            ("等待指令", f"等待指令 · 按 {current_view.voice_hotkey} 说话")
+            if chinese
+            else (READY, f"Ready · Press {current_view.voice_hotkey} to talk")
+        )
+        if current_view.phase is Phase.IDLE and current_view.mic_active and idle_ready:
+            if current_view.voice_mode == "toggle":
+                task_status = (
+                    f"按 {current_view.voice_hotkey} 说话"
+                    if chinese
+                    else f"Press {current_view.voice_hotkey}"
+                )
+            else:
+                task_status = "正在监听" if chinese else "Listening"
         else:
             pass
         style_button(status_button, task_status, PANEL_GLASS)

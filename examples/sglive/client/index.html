@@ -19,10 +19,11 @@
   body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
   #desktopSummary { color: #a4b2c4; overflow-wrap: anywhere; }
   #desktopMicPrompt { flex-shrink: 0; padding: 6px 11px; white-space: nowrap; }
-  #languages { display: flex; flex-shrink: 0; border: 1px solid #3b434e; border-radius: 8px; overflow: hidden; }
-  #languages button { border: 0; border-radius: 0; padding: 5px 10px; background: transparent; color: #a4b2c4; }
-  #languages button[aria-pressed="true"] { background: #343d48; color: #e8ebef; }
-  #languages button:focus-visible { outline-offset: -2px; }
+  #languages, #voiceModes { display: flex; flex-shrink: 0; border: 1px solid #3b434e; border-radius: 8px; overflow: hidden; }
+  #languages button, #voiceModes button { border: 0; border-radius: 0; padding: 5px 10px; background: transparent; color: #a4b2c4; }
+  #languages button[aria-pressed="true"], #voiceModes button[aria-pressed="true"] { background: #343d48; color: #e8ebef; }
+  #languages button:focus-visible, #voiceModes button:focus-visible { outline-offset: -2px; }
+  #voiceModes button { padding: 3px 9px; font-size: 12px; }
   .tab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; border-radius: 5px; background: #20252d; color: #9ba9bb; }
   .tab.active { color: #e8ebef; background: #343d48; }
   #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; border-radius: 10px; overflow: hidden; background: #1b2027; border: 1px solid #353c47; }
@@ -46,10 +47,12 @@
   #mic { grid-column: 1 / -1; background: #84c3fc; color: #132334; border: 0; font-weight: 690; min-height: 44px; }
   #mic:hover:not(:disabled) { background: #a5d4ff; }
   #mic[data-listening="true"] { background: #253b37; color: #adf3d4; border: 1px solid #467967; }
+  #mic[data-recording="true"] { background: #164e63; color: #cffafe; border: 1px solid #22d3ee; }
   #stop { color: #ffc2c2; background: #361e25; border-color: #75434b; }
   #end { background: transparent; }
   .hint { font-size: 12px; color: #a3b2c4; line-height: 1.5; }
-  .mic-info { min-height: 18px; margin: 8px 1px 0; }
+  .mic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 1px 0; }
+  .mic-info { min-height: 18px; margin: 0; flex: 1; }
   #silentMicrophone { margin-top: 8px; font-size: 13px; line-height: 1.55; background: #352c20; border-color: #846539; overflow-wrap: anywhere; }
   #devices { display: grid; gap: 6px; margin-top: 8px; }
   #devices label { display: flex; gap: 8px; align-items: center; white-space: nowrap; font-size: 12px; color: #a3b2c4; }
@@ -104,7 +107,13 @@
       <button id="stop" data-title="stopHint" data-text="stop" disabled></button>
       <button id="end" data-text="endSession" disabled></button>
     </div>
-    <p id="micStatus" class="hint mic-info" role="status" data-text="microphoneOff"></p>
+    <div class="mic-row">
+      <p id="micStatus" class="hint mic-info" role="status" data-text="microphoneOff"></p>
+      <div id="voiceModes" role="group" data-aria-label="voiceModeGroup">
+        <button type="button" data-mode="vad" aria-pressed="true" data-text="voiceModeVad"></button>
+        <button type="button" data-mode="toggle" aria-pressed="false" data-text="voiceModeToggle"></button>
+      </div>
+    </div>
     <div id="silentMicrophone" class="card" role="status" hidden></div>
     <div id="devices" hidden><label><span data-text="microphone"></span> <select id="microphone"></select></label><label id="speakerRow"><span data-text="speaker"></span> <select id="speaker"></select></label></div>
   </div>
@@ -133,6 +142,8 @@ const TEXTS = {
     screenPicture: "实时屏幕画面",
     desktopConnected: "桌面模式 · 已连接",
     desktopListening: "桌面模式 · 正在监听",
+    desktopToggleListening: (hotkey) => `桌面模式 · 已就绪（${hotkey}）`,
+    desktopToggleRecording: (hotkey) => `桌面模式 · 正在录音（${hotkey}）`,
     desktopMicrophoneOff: "桌面模式 · 麦克风已关闭",
     desktopSwitchingMicrophone: "正在切换麦克风…",
     desktopSessionEnded: "会话已结束 · 刷新页面重新连接",
@@ -145,7 +156,12 @@ const TEXTS = {
     otherPageInUse: "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉",
     startTalking: "🎤 开始对话",
     pauseListening: "🎤 暂停监听",
+    turnOffMicrophone: "🎤 关闭麦克风",
+    stopAndSend: (hotkey) => `⏹ 说完发送 · ${hotkey}`,
     openingMicrophone: "正在打开麦克风…",
+    voiceModeGroup: "语音输入模式",
+    voiceModeVad: "自动",
+    voiceModeToggle: "按键",
     stop: "急停 · Esc",
     stopHint: "立即停止当前操作，保留会话",
     endSession: "结束会话",
@@ -155,6 +171,10 @@ const TEXTS = {
     microphoneOffCanType: "麦克风已关闭 · 可以继续输入文字",
     microphoneOpening: "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风",
     microphoneOn: "麦克风已开启 · 可以随时暂停监听",
+    toggleMicrophoneOff: (hotkey) => `按键模式 · 开启后按 ${hotkey} 说话`,
+    toggleDesktopMicrophoneOff: (hotkey) => `按键模式 · 开启后在任意窗口按 ${hotkey} 说话`,
+    toggleReady: (hotkey) => `已就绪 · 按 ${hotkey} 开始，再按发送`,
+    toggleRecordingHint: (hotkey) => `正在录音 · 再按 ${hotkey} 发送，按 Esc 取消`,
     microphoneUnplugged: "麦克风已断开，请检查输入设备后重试。",
     microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
     microphoneNotFound: "未找到麦克风，请检查输入设备。",
@@ -169,6 +189,9 @@ const TEXTS = {
     speechRecognition: "语音识别",
     heard: "听到的内容",
     waitingForCommand: "等待指令",
+    waitingForHotkey: (hotkey) => `等待按键说话（${hotkey}）`,
+    toggleRecordingState: (hotkey) => `正在录音 · 再按 ${hotkey} 发送`,
+    noSpeechHeard: "未检测到语音",
     listening: "正在听你说话…",
     listeningActionsOnHold: "正在听你说话 · 操作暂缓",
     listeningPaused: "已暂停监听",
@@ -259,6 +282,8 @@ const TEXTS = {
     screenPicture: "Live screen",
     desktopConnected: "Desktop mode · Connected",
     desktopListening: "Desktop mode · Listening",
+    desktopToggleListening: (hotkey) => `Desktop mode · Ready (${hotkey})`,
+    desktopToggleRecording: (hotkey) => `Desktop mode · Recording (${hotkey})`,
     desktopMicrophoneOff: "Desktop mode · Microphone off",
     desktopSwitchingMicrophone: "Switching the microphone…",
     desktopSessionEnded: "Session ended · Reload the page to reconnect",
@@ -271,7 +296,12 @@ const TEXTS = {
     otherPageInUse: "Another SGLive page is in use. This one does nothing, so you can close it.",
     startTalking: "🎤 Start talking",
     pauseListening: "🎤 Pause listening",
+    turnOffMicrophone: "🎤 Turn off microphone",
+    stopAndSend: (hotkey) => `⏹ Send · ${hotkey}`,
     openingMicrophone: "Opening the microphone…",
+    voiceModeGroup: "Voice input mode",
+    voiceModeVad: "Auto",
+    voiceModeToggle: "Key",
     stop: "Stop · Esc",
     stopHint: "Stop the current action now and keep the session",
     endSession: "End session",
@@ -281,6 +311,10 @@ const TEXTS = {
     microphoneOffCanType: "Microphone off · You can still type",
     microphoneOpening: "Opening the microphone · Allow the browser to use it if asked",
     microphoneOn: "Microphone on · You can pause listening at any time",
+    toggleMicrophoneOff: (hotkey) => `Key mode · Open mic, then press ${hotkey}`,
+    toggleDesktopMicrophoneOff: (hotkey) => `Key mode · Open mic, then press ${hotkey} anywhere`,
+    toggleReady: (hotkey) => `Ready · Press ${hotkey} to talk, again to send`,
+    toggleRecordingHint: (hotkey) => `Recording · Press ${hotkey} to send, Esc to cancel`,
     microphoneUnplugged: "The microphone was disconnected. Check it and try again.",
     microphoneNotAllowed: "Click the microphone button on the SGLive page and allow the browser to use the microphone.",
     microphoneNotFound: "No microphone found. Check your input device.",
@@ -295,6 +329,9 @@ const TEXTS = {
     speechRecognition: "Speech recognition",
     heard: "Heard",
     waitingForCommand: "Waiting for a command",
+    waitingForHotkey: (hotkey) => `Waiting for ${hotkey}`,
+    toggleRecordingState: (hotkey) => `Recording · Press ${hotkey} to send`,
+    noSpeechHeard: "No speech heard",
     listening: "Listening to you…",
     listeningActionsOnHold: "Listening to you · Actions on hold",
     listeningPaused: "Listening paused",
@@ -388,6 +425,9 @@ let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
+let voiceMode = "vad", voiceHotkey = "F9", screenKind = "browser", toggleRecording = false, startToggleOnMicActive = false;
+let flushId = 0;
+const pendingFlushes = new Map();
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
@@ -455,11 +495,83 @@ $("screen").onload = () => {
 };
 
 function connected() { return ws.readyState === 1 && !ended; }
+function toggleMicOffMessage() {
+  return screenKind === "desktop" ? texts.toggleDesktopMicrophoneOff(voiceHotkey) : texts.toggleMicrophoneOff(voiceHotkey);
+}
+function refreshToggleStatus() {
+  if (voiceMode !== "toggle") return;
+  if (mic && !micOpening) {
+    showText($("micStatus"), () => toggleRecording ? texts.toggleRecordingHint(voiceHotkey) : texts.toggleReady(voiceHotkey));
+    if (!pendingSpeech && !taskActive && !dictating) showText($("voiceState"), () => toggleRecording ? texts.toggleRecordingState(voiceHotkey) : texts.waitingForHotkey(voiceHotkey));
+    if (nativeControls) showText($("desktopSummary"), desktopActiveLabel);
+  } else if (!micOpening) {
+    showText($("micStatus"), toggleMicOffMessage);
+    if (!pendingSpeech && !taskActive && !dictating) showText($("voiceState"), () => texts.waitingForHotkey(voiceHotkey));
+  }
+}
+function applyVoiceMode(mode, hotkey) {
+  if (mode === "vad" || mode === "toggle") voiceMode = mode;
+  if (typeof hotkey === "string" && hotkey) voiceHotkey = hotkey;
+  if (voiceMode !== "toggle") {
+    toggleRecording = false;
+    startToggleOnMicActive = false;
+  }
+  for (const button of $("voiceModes").children) button.setAttribute("aria-pressed", button.dataset.mode === voiceMode);
+  if (voiceMode === "toggle") {
+    refreshToggleStatus();
+  } else if (!mic && !micOpening) {
+    showText($("micStatus"), () => texts.microphoneOff);
+    if (!pendingSpeech && !taskActive && !dictating) showText($("voiceState"), () => texts.waitingForCommand);
+  } else if (mic && !micOpening) {
+    showText($("micStatus"), () => texts.microphoneOn);
+    if (!pendingSpeech && !taskActive && !dictating) showText($("voiceState"), () => texts.waitingForCommand);
+    if (nativeControls) showText($("desktopSummary"), desktopActiveLabel);
+  }
+  refreshControls();
+}
+function matchesVoiceHotkey(event, specification) {
+  if (!specification) return false;
+  const parts = specification.split("+").map(part => part.trim().toLowerCase());
+  const wantedModifiers = new Set(parts.slice(0, -1));
+  const wantedKey = parts[parts.length - 1];
+  if (event.ctrlKey !== wantedModifiers.has("ctrl")) return false;
+  if (event.altKey !== wantedModifiers.has("alt")) return false;
+  if (event.shiftKey !== wantedModifiers.has("shift")) return false;
+  if (event.metaKey !== wantedModifiers.has("cmd")) return false;
+  const actualKey = event.key === " " ? "space" : event.key.toLowerCase();
+  const normalizedWanted = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arrowdown" }[wantedKey] || wantedKey;
+  return actualKey === normalizedWanted;
+}
+function flushMic() {
+  if (!mic || !mic.node) return Promise.resolve();
+  const id = ++flushId;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { pendingFlushes.delete(id); resolve(); }, 100);
+    pendingFlushes.set(id, () => { clearTimeout(timer); resolve(); });
+    mic.node.port.postMessage({ type: "flush", id });
+  });
+}
+async function sendToggleVoice(recording) {
+  if (!recording) await flushMic();
+  send({ type: "voice_toggle", recording });
+}
+$("voiceModes").onclick = (e) => {
+  const button = e.target.closest("button");
+  if (!button || !connected()) return;
+  const mode = button.dataset.mode;
+  if (mode === "vad" || mode === "toggle") send({ type: "voice_mode", mode });
+};
+
+function desktopActiveLabel() {
+  return voiceMode === "toggle"
+    ? (toggleRecording ? texts.desktopToggleRecording(voiceHotkey) : texts.desktopToggleListening(voiceHotkey))
+    : texts.desktopListening;
+}
 function showDesktopMicState(e) {
   $("desktopMicPrompt").hidden = !e.message || e.pending || e.active;
   // note (Haoling Pu): the gateway sends this page's own message back, so take the function behind it and not only its words.
   const message = e.message === $("micStatus").textContent ? $("micStatus").shownText : () => e.message;
-  showText($("desktopSummary"), () => message() || (e.pending ? texts.desktopSwitchingMicrophone : e.active ? texts.desktopListening : texts.desktopMicrophoneOff));
+  showText($("desktopSummary"), () => message() || (e.pending ? texts.desktopSwitchingMicrophone : e.active ? desktopActiveLabel() : texts.desktopMicrophoneOff));
 }
 $("desktopMicPrompt").onclick = () => setMicActive(true);
 function send(event) { if (connected()) ws.send(JSON.stringify(event)); }
@@ -767,8 +879,10 @@ function showMetrics(summary) {
 function refreshControls() {
   const online = connected();
   $("mic").disabled = $("microphone").disabled = !online || micOpening;
-  showText($("mic"), () => micOpening ? texts.openingMicrophone : mic ? texts.pauseListening : texts.startTalking);
+  for (const button of $("voiceModes").children) button.disabled = !online;
+  showText($("mic"), () => micOpening ? texts.openingMicrophone : mic ? (voiceMode === "toggle" ? (toggleRecording ? texts.stopAndSend(voiceHotkey) : texts.turnOffMicrophone) : texts.pauseListening) : texts.startTalking);
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
+  $("mic").dataset.recording = mic && !micOpening && voiceMode === "toggle" && toggleRecording ? "true" : "false";
   for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
 }
 function reportMicState(message) {
@@ -793,8 +907,12 @@ function closeMic() {
 function releaseMic(message) {
   micRequest++;
   micOpening = false;
+  toggleRecording = false;
+  startToggleOnMicActive = false;
+  for (const done of pendingFlushes.values()) done();
+  pendingFlushes.clear();
   closeMic();
-  showText($("micStatus"), message || (() => texts.microphoneOffCanType));
+  showText($("micStatus"), message || (() => voiceMode === "toggle" ? toggleMicOffMessage() : texts.microphoneOffCanType));
   refreshControls();
   reportMicState(message);
 }
@@ -887,6 +1005,15 @@ ws.onmessage = (message) => {
   }
   if (e.type === "tts_done") { return; }
   log(JSON.stringify(e));
+  if (e.type === "ready") {
+    screenKind = e.screen || "browser";
+    applyVoiceMode(e.voice_mode || "vad", e.voice_hotkey || "F9");
+    return;
+  }
+  if (e.type === "voice_mode") {
+    applyVoiceMode(e.mode, e.hotkey || voiceHotkey);
+    return;
+  }
   if (e.type === "front_text") { caption(() => e.text, "front"); return; }
   if (e.type === "assistant_message") {
     if (e.kind === "progress" && e.requested === true) {
@@ -912,10 +1039,24 @@ ws.onmessage = (message) => {
   if (e.type === "speech_started") {
     pendingSpeech = true;
     showText($("heard"), () => "…");
-    const isActing = taskActive;
-    showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
+    if (voiceMode === "toggle") {
+      toggleRecording = true;
+      refreshControls();
+      refreshToggleStatus();
+      showText($("voiceState"), () => texts.toggleRecordingState(voiceHotkey));
+    } else {
+      const isActing = taskActive;
+      showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
+    }
   }
-  if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.type === "speech_stopped" && pendingSpeech) {
+    if (voiceMode === "toggle" && toggleRecording) {
+      toggleRecording = false;
+      refreshControls();
+      refreshToggleStatus();
+    }
+    showText($("voiceState"), () => texts.phases.recognizing);
+  }
   if (e.type === "user_text") {
     showText($("heard"), () => e.text || "—");
     showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
@@ -992,6 +1133,13 @@ ws.onmessage = (message) => {
       caption(() => texts.interruptedBySpeech(e.text), "err");
       return;
     }
+    if (e.reason === "no_speech") {
+      toggleRecording = false;
+      refreshControls();
+      refreshToggleStatus();
+      showText($("voiceState"), () => texts.noSpeechHeard);
+      return;
+    }
     showText($("voiceState"), () => texts.notACommand);
     if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", () => texts.taskIgnored, () => texts.nothingToDo);
   }
@@ -1000,8 +1148,13 @@ ws.onmessage = (message) => {
     subtitlesBlocked = true;
     stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
+    if (toggleRecording) {
+      toggleRecording = false;
+      refreshControls();
+      refreshToggleStatus();
+    }
     if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
-    showText($("voiceState"), () => texts.waitingForCommand);
+    showText($("voiceState"), () => voiceMode === "toggle" ? texts.waitingForHotkey(voiceHotkey) : texts.waitingForCommand);
     showMetrics(e.summary);
   }
   if (e.type === "done") {
@@ -1035,7 +1188,24 @@ ws.onmessage = (message) => {
 };
 
 $("stop").onclick = stopAll;
-addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { stopAll(); return; }
+  if (
+    voiceMode !== "toggle" ||
+    screenKind === "desktop" ||
+    e.repeat ||
+    !connected() ||
+    Boolean(e.target && (e.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)))
+  ) return;
+  if (!matchesVoiceHotkey(e, voiceHotkey)) return;
+  e.preventDefault();
+  if (!mic && !micOpening) {
+    startToggleOnMicActive = true;
+    setMicActive(true);
+  } else if (mic && !micOpening) {
+    sendToggleVoice(!toggleRecording);
+  }
+});
 $("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
 $("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
 $("text").oninput = () => {
@@ -1064,8 +1234,8 @@ $("end").onclick = () => {
   ws.close();
 };
 addEventListener("pagehide", () => {
-  releaseMic();
   ended = true;
+  releaseMic();
   stopPlayback();
   ws.close();
 });
@@ -1166,7 +1336,22 @@ async function setMicActive(active, openedStream) {
     }
     // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
     const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
-      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; this.silentSamples = 0; }
+      constructor() {
+        super();
+        this.buffer = new Int16Array(2048);
+        this.filled = 0;
+        this.silentSamples = 0;
+        if (this.port) this.port.onmessage = (event) => {
+          if (event.data && event.data.type === "flush") {
+            if (this.filled > 0) {
+              const tail = this.buffer.slice(0, this.filled);
+              this.port.postMessage({ pcm: tail.buffer, silentSeconds: this.silentSamples / sampleRate }, [tail.buffer]);
+              this.filled = 0;
+            }
+            this.port.postMessage({ flushed: event.data.id });
+          }
+        };
+      }
       process(inputs) {
         const f = inputs[0][0];
         if (f) for (let i = 0; i < f.length; i++) {
@@ -1191,6 +1376,11 @@ async function setMicActive(active, openedStream) {
     const [track] = stream.getTracks();
     showText($("silentMicrophone"), () => texts.microphoneSilent(track.label));
     node.port.onmessage = (e) => {
+      if (e.data && e.data.flushed) {
+        const done = pendingFlushes.get(e.data.flushed);
+        if (done) { pendingFlushes.delete(e.data.flushed); done(); }
+        return;
+      }
       if (connected() && mic && mic.node === node && !micOpening) {
         ws.send(e.data.pcm);
         $("silentMicrophone").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
@@ -1201,9 +1391,13 @@ async function setMicActive(active, openedStream) {
     // note (Haoling Pu): a microphone that did not open, for example because another program uses it, must not be asked for first on the next visit.
     if (wantedMicrophoneId) localStorage.microphone = wantedMicrophoneId;
     navigator.mediaDevices.ondevicechange = listDevices;
-    showText($("micStatus"), () => texts.microphoneOn);
+    showText($("micStatus"), () => voiceMode === "toggle" ? texts.toggleReady(voiceHotkey) : texts.microphoneOn);
     refreshControls();
     reportMicState();
+    if (voiceMode === "toggle" && startToggleOnMicActive) {
+      startToggleOnMicActive = false;
+      sendToggleVoice(true);
+    }
   } catch (error) {
     if (request !== micRequest) return;
     releaseMic(() => error.name === "NotAllowedError" || error.message === "activation-required" ? texts.microphoneNotAllowed : error.name === "NotFoundError" ? texts.microphoneNotFound : texts.microphoneFailed);
@@ -1211,7 +1405,10 @@ async function setMicActive(active, openedStream) {
   }
   await listDevices();
 }
-$("mic").onclick = () => setMicActive(!mic && !micOpening);
+$("mic").onclick = () =>
+  voiceMode === "toggle" && toggleRecording && mic && !micOpening
+    ? sendToggleVoice(false)
+    : setMicActive(!mic && !micOpening);
 $("microphone").onchange = async () => {
   const previousMicrophoneId = wantedMicrophoneId;
   wantedMicrophoneId = $("microphone").value;

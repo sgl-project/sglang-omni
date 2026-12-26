@@ -14,6 +14,7 @@ from gateway.child_process import child_options, interpreter_options
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
+from gateway.voice_hotkey import DEFAULT_VOICE_HOTKEY
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
@@ -52,6 +53,14 @@ class BarControl:
 
     def bar_is_available(self) -> bool:
         return bool(self.bar and self.bar.is_open and self.bar.process.poll() is None)
+
+    def sync_bar_voice_mode(self) -> None:
+        if self.bar and (
+            self.voice_mode != "vad" or self.voice_hotkey != DEFAULT_VOICE_HOTKEY
+        ):
+            self.bar.send(self.voice_mode_event())
+        else:
+            pass
 
     def schedule_bar_exit(self, process: subprocess.Popen[bytes]) -> None:
         asyncio.create_task(self.handle_bar_exit(process))
@@ -122,6 +131,16 @@ class BarControl:
             and self.owns_question(self.question_id, self.pending_question)
         ):
             return
+        is_task_running = self.task is not None and not self.task.done()
+        if (
+            self.voice_mode == "toggle"
+            and self.toggle_recording
+            and not is_escape
+            and not is_task_running
+        ):
+            return
+        else:
+            pass
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
         if (
@@ -148,6 +167,15 @@ class BarControl:
             if self.mic_pending or (self.microphone_held and not self.mic_active):
                 return
             requested = not self.mic_active
+            if self.voice_mode == "toggle":
+                if requested:
+                    self.start_toggle_on_mic_active = True
+                elif self.toggle_recording:
+                    await self.toggle_voice(False)
+                else:
+                    pass
+            else:
+                pass
             self.mic_pending = True
             await self.broadcast(
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
@@ -177,7 +205,13 @@ class BarControl:
         ):
             return
         self.mic_active, self.mic_pending = active, pending
+        if active and not pending and self.start_toggle_on_mic_active:
+            self.start_toggle_on_mic_active = False
+            should_start_toggle = self.voice_mode == "toggle"
+        else:
+            should_start_toggle = False
         if not active and not pending:
+            self.start_toggle_on_mic_active = False
             if self.dictating:
                 self.mark_speech_consumed(
                     "Dictation ended when the microphone was muted."
@@ -196,6 +230,10 @@ class BarControl:
                 "message": message[:200],
             }
         )
+        if should_start_toggle:
+            await self.toggle_voice(True)
+        else:
+            pass
 
     async def close_bar(self) -> None:
         self.native_controls_active = False

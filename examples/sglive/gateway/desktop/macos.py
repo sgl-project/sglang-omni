@@ -474,6 +474,9 @@ class DesktopPage:
             raise RuntimeError("Desktop capture requires macOS 14 or later")
         AX.AXUIElementSetMessagingTimeout(AX.AXUIElementCreateSystemWide(), 0.15)
 
+    def process_id(self, target: Target) -> int | None:
+        return target.pid
+
     def foreground(self) -> Target:
         generation = self.monitor.generation
         app = front_app()

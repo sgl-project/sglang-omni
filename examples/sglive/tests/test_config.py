@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from gateway import config
 from gateway.native_client import NativeDesktopClient
+from gateway.voice_hotkey import VOICE_HOTKEY_ERROR
 
 ROOT = Path(__file__).parent.parent
 
@@ -457,3 +458,70 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+@pytest.mark.parametrize(
+    ("file_mode", "file_hotkey", "arguments", "expected_mode", "expected_hotkey"),
+    [
+        (
+            "vad",
+            "F9",
+            ["--voice-mode", "toggle", "--voice-hotkey", "f8"],
+            "toggle",
+            "F8",
+        ),
+        (
+            "toggle",
+            "ctrl+alt+space",
+            ["--voice-mode", "vad"],
+            "vad",
+            "Ctrl+Alt+Space",
+        ),
+    ],
+)
+def test_voice_mode_and_hotkey_argument_overrides_file(
+    tmp_path: Path,
+    file_mode: str,
+    file_hotkey: str,
+    arguments: list[str],
+    expected_mode: str,
+    expected_hotkey: str,
+) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text(f"voice_mode: {file_mode}\nvoice_hotkey: {file_hotkey}\n")
+    loaded = config.from_command_line(["--config", str(file), *arguments])
+    assert loaded.voice_mode == expected_mode
+    assert loaded.voice_hotkey == expected_hotkey
+
+
+@pytest.mark.parametrize(
+    "bad_hotkey",
+    [
+        "Esc",
+        "Escape",
+        "",
+        "Ctrl",
+        "Space",
+        "a",
+        "Win+F9",
+        "sk-hunter2",
+    ],
+)
+def test_invalid_voice_hotkey_rejected_without_echoing_value(
+    capsys: pytest.CaptureFixture[str], bad_hotkey: str
+) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--voice-hotkey", bad_hotkey])
+    error = capsys.readouterr().err
+    assert error.endswith(f"voice_hotkey: {VOICE_HOTKEY_ERROR}\n")
+    assert "hunter2" not in error
+
+
+def test_boolean_yaml_voice_hotkey_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text("voice_hotkey: true\n")
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--config", str(file)])
+    assert "voice_hotkey" in capsys.readouterr().err

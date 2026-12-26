@@ -23,17 +23,24 @@ from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
+from gateway.voice_hotkey import DEFAULT_VOICE_HOTKEY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
+macos_input_monitor_type = None
+windows_input_listeners_type = None
 if MACOS:
     import Foundation
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
+
+    macos_input_monitor_type = InputMonitor
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
-    from gateway.desktop.windows import DesktopPage, on_physical_input
+    from gateway.desktop.windows import DesktopPage, InputListeners, on_physical_input
+
+    windows_input_listeners_type = InputListeners
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
 # Comma-separated: one browser tab per URL.
@@ -131,9 +138,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             def notify(is_escape: bool, is_bar_input: bool = False) -> None:
                 loop.call_soon_threadsafe(gateway.on_input, is_escape, is_bar_input)
 
+            def notify_toggle() -> None:
+                loop.call_soon_threadsafe(gateway.schedule_voice_toggle)
+
             if STATUS_BAR:
                 try:
                     gateway.start_bar()
+                    gateway.sync_bar_voice_mode()
                 except OSError as exc:
                     print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
             if MACOS:
@@ -147,11 +158,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
+                if macos_input_monitor_type is not None and isinstance(
+                    monitor, macos_input_monitor_type
+                ):
+                    monitor.set_hotkey(gateway.parsed_voice_hotkey, notify_toggle)
+                    gateway.hotkey_listener = monitor
+                else:
+                    gateway.hotkey_listener = None
+                gateway.sync_voice_hotkey()
             else:
                 page = DesktopPage()
                 gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
                 page.monitor = listeners
+                if windows_input_listeners_type is not None and isinstance(
+                    listeners, windows_input_listeners_type
+                ):
+                    listeners.set_hotkey(gateway.parsed_voice_hotkey, notify_toggle)
+                    gateway.hotkey_listener = listeners
+                else:
+                    gateway.hotkey_listener = None
+                gateway.sync_voice_hotkey()
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
@@ -317,7 +344,12 @@ async def client_socket(socket: WebSocket) -> None:
     try:
         await socket.accept()
         screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
-        ready = {"type": "ready", "screen": screen}
+        ready: dict[str, object] = {"type": "ready", "screen": screen}
+        if gateway.voice_mode != "vad" or gateway.voice_hotkey != DEFAULT_VOICE_HOTKEY:
+            ready["voice_mode"] = gateway.voice_mode
+            ready["voice_hotkey"] = gateway.voice_hotkey
+        else:
+            pass
         await socket.send_text(json.dumps(ready))
         sent_models: tuple[tuple[str, ...], ...] = ((), ())
         while (models := (gateway.ready_models, gateway.loading_models)) != sent_models:
@@ -331,6 +363,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_ending = False
             gateway.composing = False
             gateway.mic_active = gateway.mic_pending = False
+            gateway.start_toggle_on_mic_active = False
+            gateway.drop_speech()
             gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
             if MACOS and gateway.bar is not None and not gateway.native_controls_active:
                 await gateway.close_bar()
@@ -342,6 +376,7 @@ async def client_socket(socket: WebSocket) -> None:
                     **(gateway.tabs.page.initial_pointer() if MACOS else {}),
                 }
             )
+            gateway.sync_bar_voice_mode()
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
@@ -361,6 +396,20 @@ async def client_socket(socket: WebSocket) -> None:
                 received = time.perf_counter()
                 if event["type"] == "mic_state":
                     await gateway.receive_mic_state(event)
+                elif event["type"] == "voice_mode":
+                    mode = event.get("mode")
+                    if mode in ("vad", "toggle"):
+                        await gateway.set_voice_mode(mode)
+                    else:
+                        pass
+                elif event["type"] == "voice_toggle":
+                    recording = event.get("recording")
+                    if isinstance(recording, bool):
+                        await gateway.toggle_voice(
+                            recording, refresh_target=not DESKTOP
+                        )
+                    else:
+                        pass
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif (
@@ -456,7 +505,10 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.forget_conversations()
             await gateway.close_front()
             gateway.mic_active = gateway.mic_pending = False
+            gateway.start_toggle_on_mic_active = False
+            gateway.drop_speech()
             gateway.native_controls_active = False
+            gateway.sync_bar_voice_mode()
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
@@ -467,6 +519,11 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
             gateway.preroll.clear()
+            if gateway.toggle_recording:
+                gateway.start_toggle_on_mic_active = False
+                gateway.drop_speech()
+            else:
+                pass
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
                 gateway.pending

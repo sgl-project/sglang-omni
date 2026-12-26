@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import PureWindowsPath
+from typing import Protocol
 
 import comtypes
 from gateway.desktop.system_prompts import (
@@ -19,6 +20,7 @@ from gateway.desktop.system_prompts import (
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import split_shortcut
 from gateway.executor.options import VIEWPORT, dump
+from gateway.voice_hotkey import HotkeyCallback, HotkeyModifier, VoiceHotkey
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
 from pynput import keyboard, mouse
@@ -961,6 +963,9 @@ class DesktopPage:
     def foreground(self) -> int:
         return user32.GetForegroundWindow() or 0
 
+    def process_id(self, target: int) -> int | None:
+        return window_process_id(target)
+
     async def title(self) -> str:
         return window_title(self.foreground()) or "Windows desktop"
 
@@ -1185,9 +1190,28 @@ class DesktopPage:
 
 
 WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
+WM_SYSKEYUP = 0x0105
 LLKHF_INJECTED = 0x10
 LLMHF_INJECTED = 0x01
+# Left/right Windows keys (0x5B, 0x5C) stay outside QUIET_KEYS so pressing them still triggers takeover.
+QUIET_KEYS = {0x10, 0x11, 0x12, *range(0xA0, 0xA6)}
+# Cross-platform tests replace pynput.keyboard with a namespace that omits Listener.
+KEYBOARD_LISTENER_TYPE = keyboard.Listener if "Listener" in vars(keyboard) else None
+MODIFIER_VK_MAP: dict[int, HotkeyModifier] = {
+    0x10: "shift",
+    0xA0: "shift",
+    0xA1: "shift",
+    0x11: "ctrl",
+    0xA2: "ctrl",
+    0xA3: "ctrl",
+    0x12: "alt",
+    0xA4: "alt",
+    0xA5: "alt",
+    0x5B: "cmd",
+    0x5C: "cmd",
+}
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
 # injected, like this program's own clicks through pynput, whose extra information is 0.
@@ -1230,18 +1254,99 @@ class InputListeners(tuple):
     """Started Windows input listeners that can exempt one client process during prompts."""
 
     client_process_id: int | None
+    hotkey_enabled: bool
+    hotkey: VoiceHotkey | None
+    on_hotkey: HotkeyCallback | None
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
         instance.client_process_id = None
+        instance.hotkey_enabled = False
+        instance.hotkey = None
+        instance.on_hotkey = None
         return instance
 
+    def set_hotkey(
+        self, hotkey: VoiceHotkey | None, on_hotkey: HotkeyCallback | None
+    ) -> None:
+        self.hotkey = hotkey
+        self.on_hotkey = on_hotkey
 
-def on_physical_input(callback) -> InputListeners:
+
+class OnInput(Protocol):
+    def __call__(self, is_escape: bool, is_client_input: bool = False, /) -> None:
+        pass
+
+
+def on_physical_input(
+    callback: OnInput,
+    *,
+    hotkey: VoiceHotkey | None = None,
+    on_hotkey: HotkeyCallback | None = None,
+) -> InputListeners:
     """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
+    pressed_modifier_codes: set[int] = set()
+    hotkey_held = False
 
     def key_filter(message: int, data) -> bool:
-        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
+        nonlocal hotkey_held
+        active_hotkey = listeners.hotkey
+        if data.flags & LLKHF_INJECTED:
+            return True
+        elif message in (WM_KEYUP, WM_SYSKEYUP):
+            pressed_modifier_codes.discard(data.vkCode)
+            if (
+                active_hotkey is not None
+                and data.vkCode == active_hotkey.windows_vk_code
+            ):
+                hotkey_held = False
+            else:
+                pass
+            return True
+        elif message in (WM_KEYDOWN, WM_SYSKEYDOWN):
+            if (
+                KEYBOARD_LISTENER_TYPE is not None
+                and isinstance(listeners[0], KEYBOARD_LISTENER_TYPE)
+                and listeners[0].running
+            ):
+                pressed_modifier_codes.intersection_update(
+                    code
+                    for code in tuple(pressed_modifier_codes)
+                    if user32.GetAsyncKeyState(code) & 0x8000
+                )
+            else:
+                pass
+            if data.vkCode in MODIFIER_VK_MAP:
+                pressed_modifier_codes.add(data.vkCode)
+            else:
+                pass
+            if (
+                active_hotkey is not None
+                and listeners.hotkey_enabled
+                and data.vkCode == active_hotkey.windows_vk_code
+            ):
+                active_modifiers = {
+                    MODIFIER_VK_MAP[code] for code in pressed_modifier_codes
+                }
+                if active_modifiers == active_hotkey.modifiers:
+                    if not hotkey_held:
+                        hotkey_held = True
+                        if listeners.on_hotkey is not None:
+                            listeners.on_hotkey()
+                        else:
+                            pass
+                    else:
+                        pass
+                    listeners[0].suppress_event()
+                    return False
+                else:
+                    pass
+            else:
+                pass
+            if data.vkCode in QUIET_KEYS:
+                return True
+            else:
+                pass
             is_escape = data.vkCode == 0x1B
             if listeners.client_process_id is not None:
                 is_client = (
@@ -1273,6 +1378,7 @@ def on_physical_input(callback) -> InputListeners:
         keyboard.Listener(win32_event_filter=key_filter),
         mouse.Listener(win32_event_filter=mouse_filter),
     )
+    listeners.set_hotkey(hotkey, on_hotkey)
     for listener in listeners:
         listener.start()
     return listeners
