@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -410,6 +411,46 @@ func TestCleanupProtocolFallback(t *testing.T) {
 			pasted := h.text.pastes()
 			if len(pasted) != 1 || pasted[0] != test.result {
 				t.Fatalf("pasted %q", pasted)
+			}
+		})
+	}
+}
+
+// A failed live request caps the fallback at 100 words without raising a smaller configured limit.
+func TestFallbackCleansInSmallerPieces(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		configured, want int
+	}{
+		{"default", 0, 100},
+		{"smaller configured parts", 60, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			full := strings.Repeat("嗯，那个，我们下周二，呃不对，下周三下午三点开个会，讨论一下预算。", 8)
+			model := &fakeLLM{text: "清理。", err: errors.New("503"), failOn: 1}
+			_, r := newEarlyUnitHarnessRun(t, model, nil)
+			r.settings.Tuning.Clean.PartWords = tc.configured
+			r.hearLive(string([]rune(full)[:33]))
+			waitLiveFor(t, r, "the live clean-up's request fails", func(lp *livePolish) bool { return lp.closed })
+			result, err := liveCleanUp(r, full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(result, "清理。") {
+				t.Errorf("result %q, want the fallback's answers", result)
+			}
+			reqs := model.requests()
+			if len(reqs) < 4 {
+				t.Fatalf("%d requests, want the failed live one and several fallback ones", len(reqs))
+			}
+			for i, req := range reqs[1:] {
+				if n := utf8.RuneCountInString(inputOf(req)); n > tc.want {
+					t.Fatalf("fallback request %d cleans %d runes, over the limit of %d", i+1, n, tc.want)
+				}
+			}
+			def := compose.Pieces(full)
+			if utf8.RuneCountInString(def[0].Text) <= tc.want {
+				t.Fatalf("the fixture does not discriminate: first default piece %d runes", utf8.RuneCountInString(def[0].Text))
 			}
 		})
 	}

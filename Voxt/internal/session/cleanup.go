@@ -26,9 +26,10 @@ type cleanupOutput struct {
 }
 
 type cleanupRequest struct {
-	generation uint64
-	ctx        context.Context
-	thinking   *llm.Thinking
+	afterLiveFailure bool
+	generation       uint64
+	ctx              context.Context
+	thinking         *llm.Thinking
 	// turns is the conversation the parts' requests join: the stretches
 	// cleaned while the recording went on (earlyclean.go); nil for none.
 	turns []llm.Message
@@ -347,7 +348,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 			if livePath && !r.publishCleanupDraft(request, "") {
 				return cleanupOutput{text: text, completedAt: r.now()}
 			}
-			return r.cleanUpOutput(text, cleanupRequest{generation: request.generation, ctx: request.ctx})
+			return r.cleanUpOutput(text, cleanupRequest{generation: request.generation, ctx: request.ctx, afterLiveFailure: livePath && r.liveFailed()})
 		}
 		before = liveContext(compose.JoinParts(parts, answers), r.contextChars())
 		tail = joinRedo(redo, tail)
@@ -414,7 +415,7 @@ func (r *run) cleanUp(text string, think *llm.Thinking) (string, string, error) 
 }
 
 func (r *run) cleanUpOutput(text string, request cleanupRequest) cleanupOutput {
-	parts, err := compose.BuildParts(r.transcribeInput(text))
+	parts, err := r.cleanupParts(text, request)
 	if err != nil {
 		return cleanupOutput{text: text, err: err, completedAt: r.now()}
 	}

@@ -276,3 +276,14 @@ func laid(results []liveResult, text string) (parts []compose.Part, answers []st
 	}
 	return parts, answers, rest
 }
+
+// A slow request stalls less of the dictation when live cleanup has already failed.
+const fallbackPieceLimit = 100
+
+func (r *run) cleanupParts(text string, request cleanupRequest) ([]compose.Part, error) {
+	in := r.transcribeInput(text)
+	if request.afterLiveFailure && (in.PieceWords <= 0 || in.PieceWords > fallbackPieceLimit) {
+		in.PieceWords = fallbackPieceLimit
+	}
+	return compose.BuildParts(in)
+}
