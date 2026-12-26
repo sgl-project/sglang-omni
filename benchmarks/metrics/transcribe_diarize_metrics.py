@@ -868,10 +868,28 @@ def _timestamp_der_one(
     }
 
 
+def _merge_turns_by_speaker(
+    segments: list[tuple[float, float, str]],
+) -> list[tuple[float, float, str]]:
+    """Count each speaker once at any instant, as in the active sets used for DER."""
+    intervals_by_speaker: dict[str, list[tuple[float, float]]] = {}
+    for start_seconds, end_seconds, speaker in segments:
+        intervals_by_speaker.setdefault(speaker, []).append(
+            (start_seconds, end_seconds)
+        )
+    return [
+        (start_seconds, end_seconds, speaker)
+        for speaker, intervals in intervals_by_speaker.items()
+        for start_seconds, end_seconds in _merge_intervals(intervals)
+    ]
+
+
 def _best_hyp_to_ref_mapping(
     reference_segments: list[tuple[float, float, str]],
     prediction_segments: list[tuple[float, float, str]],
 ) -> dict[str, str]:
+    reference_segments = _merge_turns_by_speaker(reference_segments)
+    prediction_segments = _merge_turns_by_speaker(prediction_segments)
     reference_labels = sorted(
         {segment[2] for segment in reference_segments}, key=_speaker_sort_key
     )
