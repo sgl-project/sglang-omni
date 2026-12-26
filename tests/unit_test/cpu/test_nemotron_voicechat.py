@@ -295,6 +295,37 @@ def test_cpu_engine_refuses_what_its_kernels_cannot_run(
     "config_class",
     [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
 )
+@pytest.mark.parametrize("stage_name", duplex_config.STAGES)
+@pytest.mark.parametrize(
+    ("usable_cpus", "node_cores", "threads"),
+    [(512, 128, "32"), (192, 48, "12"), (24, 128, "6"), (64, None, "16"), (2, 2, "1")],
+)
+def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    config_class: (
+        type[NemotronVoiceChatPipelineConfig]
+        | type[NemotronVoiceChatDuplexPipelineConfig]
+    ),
+    stage_name: str,
+    usable_cpus: int,
+    node_cores: int | None,
+    threads: str,
+) -> None:
+    monkeypatch.setattr(duplex_config, "effective_cpu_count", lambda: usable_cpus)
+    monkeypatch.setattr(
+        duplex_config.current_platform, "get_process_thread_budget", lambda: node_cores
+    )
+    config = config_class(model_path="unused")
+
+    assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == threads
+    config.stage_named(stage_name).env["OMP_NUM_THREADS"] = "48"
+    assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == "48"
+
+
+@pytest.mark.parametrize(
+    "config_class",
+    [NemotronVoiceChatPipelineConfig, NemotronVoiceChatDuplexPipelineConfig],
+)
 def test_cpu_engines_take_no_gpu_share(
     config_class: (
         type[NemotronVoiceChatPipelineConfig]

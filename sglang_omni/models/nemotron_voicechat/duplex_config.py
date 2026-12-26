@@ -27,6 +27,7 @@ from sglang_omni.models.nemotron_voicechat.payload_types import VOICECHAT_FORMAT
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import TOOL_CALL, TOOL_RESPONSE
+from sglang_omni.utils.cpu import effective_cpu_count
 
 PREFIX = "sglang_omni.models.nemotron_voicechat.duplex_stages"
 STAGES = ["perception", "thinker", "talker", "code2wav"]
@@ -37,6 +38,10 @@ CONTEXT_LENGTH = 6144
 # On CPU the token caps size the KV pools; a GPU share of host memory leaves the NUMA budget no headroom.
 THINKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.40
 TALKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.25
+# The thinker's frame step took 138 ms with 16 threads, 102 ms with 32 and 95 ms with 64 on a Xeon 6980P.
+CPU_STAGE_MAX_THREADS = 32
+# libgomp stops spinning at barriers once a process has more OpenMP threads than allowed CPUs, which made small operators 40 times slower. An engine runs two OpenMP pools, and two engines may share a node.
+CPU_NODE_POOLS = 4
 
 
 def stages() -> list[StageConfig]:
@@ -76,6 +81,24 @@ def stages() -> list[StageConfig]:
     ]
 
 
+def compute_thread_defaults(stage_name: str) -> dict[str, str]:
+    """OpenMP default for the model stages on CPU."""
+    if current_platform.is_cpu() and stage_name in STAGES:
+        node_cores = current_platform.get_process_thread_budget()
+        cores = effective_cpu_count()
+        if node_cores is not None:
+            cores = min(cores, node_cores)
+        else:
+            pass
+        return {
+            "OMP_NUM_THREADS": str(
+                min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
+            )
+        }
+    else:
+        return {}
+
+
 class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
     realtime_deployment_factory: ClassVar[str] = (
         "sglang_omni.models.nemotron_voicechat.realtime.deployment"
@@ -93,6 +116,12 @@ class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
             require_memory_fraction_for_colocation=False
         )
     )
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_thread_defaults(stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, JsonValue]:
         request_slots = (

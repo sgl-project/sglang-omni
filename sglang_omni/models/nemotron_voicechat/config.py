@@ -13,6 +13,7 @@ from sglang_omni.config import (
 from sglang_omni.models.nemotron_voicechat.duplex_config import (
     NemotronVoiceChatDuplexPipelineConfig,
     NemotronVoiceChatToolPipelineConfig,
+    compute_thread_defaults,
 )
 from sglang_omni.platforms import current_platform
 
@@ -117,6 +118,12 @@ class NemotronVoiceChatPipelineConfig(PipelineConfig):
         )
     )
     stages: list[StageConfig] = Field(default_factory=nemotron_voicechat_stages_factory)
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_thread_defaults(stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
 
 EntryClass = NemotronVoiceChatPipelineConfig
