@@ -295,7 +295,11 @@ class Screencast:
             "data:image/jpeg;base64," + params["data"],
             self.count + 1,
         )
-        self.latest_wall = params["metadata"].get("timestamp")
+        metadata = params["metadata"]
+        self.latest_wall = metadata.get("timestamp")
+        self.view = metadata["pageScaleFactor"], bool(
+            metadata["scrollOffsetX"] or metadata["scrollOffsetY"]
+        )
 
     async def first(self, timeout: float = 10.0) -> None:
         started = time.monotonic()
@@ -314,6 +318,7 @@ class Phone:
 
     def __init__(self, page: Page, config: TickConfig = TickConfig()) -> None:
         self.page, self.screen = page, config.screen
+        self.page_scale = 1.0
 
     def css(self, point) -> tuple[float, float]:
         # note (luojiaxuan): a missing point means the middle of the screen, as in the environment the
@@ -323,7 +328,10 @@ class Phone:
         viewport = self.page.viewport_size
         x = max(0.0, min(width - 1.0, x / 1000 * width))
         y = max(0.0, min(height - 1.0, y / 1000 * height))
-        return x / width * viewport["width"], y / height * viewport["height"]
+        return (
+            x / width * viewport["width"] / self.page_scale,
+            y / height * viewport["height"] / self.page_scale,
+        )
 
     async def tap(self, x: float, y: float) -> None:
         try:
@@ -576,6 +584,7 @@ class TickEpisode:
                 elif self.is_paused():
                     pass
                 else:
+                    self.phone.page_scale, self.scrolled = self.cast.view
                     inflight = asyncio.create_task(
                         self.decide(self.ticks - 1, list(window), list(walls), now)
                     )

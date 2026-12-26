@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from gateway.executor.tabs import Tabs
-from gateway.executor.tick_executor import gated
+from gateway.executor.tick_executor import TickExecutor, gated
 from gateway.session import gateway as session_gateway
 from gateway.session.gateway import Gateway
 from gateway.tick import (
@@ -232,7 +232,9 @@ class LoopTest(unittest.IsolatedAsyncioTestCase):
             episode = policy.episode(
                 AsyncMock(), "Verify", phone=AsyncMock(), client=client
             )
-            episode.cast = AsyncMock(latest="screen 0", latest_wall=None)
+            episode.cast = AsyncMock(
+                latest="screen 0", latest_wall=None, view=(1.0, False)
+            )
             async with asyncio.timeout(10):
                 await episode.play()
         return episode, screens
@@ -262,7 +264,8 @@ class Screencast:
 
     async def send(self, method: str, parameters: dict | None = None) -> None:
         if method == "Page.startScreencast":
-            self.listener({"data": "", "sessionId": 1, "metadata": {}})
+            metadata = {"pageScaleFactor": 1, "scrollOffsetX": 0, "scrollOffsetY": 0}
+            self.listener({"data": "", "sessionId": 1, "metadata": metadata})
         else:
             pass
 
@@ -478,6 +481,62 @@ def on_a_phone(content: str, check: PhoneCheck) -> None:
             await browser.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("pinch", [False, True])
+def test_scaled_press_and_drag(pinch: bool) -> None:
+    """A scaled page used to miss both the press on Send and the question about it."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        if pinch:
+            cdp = await page.context.new_cdp_session(page)
+            await cdp.send(
+                "Input.synthesizePinchGesture",
+                {"x": 180, "y": 280, "scaleFactor": 2, "gestureSourceType": "touch"},
+            )
+        else:
+            await page.goto("data:text/html,<body style='margin:0;height:5000px'>")
+        await page.evaluate(
+            """() => {
+                const v = visualViewport;
+                window.hits = [];
+                for (const [name,x,y] of [['Send',0.6,0.4],['Save',0.3,0.7]]) {
+                    const button = document.createElement('button');
+                    button.textContent = name;
+                    button.style.cssText = 'position:absolute;width:48px;height:48px';
+                    button.style.left = (v.pageLeft + x * v.width - 24) + 'px';
+                    button.style.top = (v.pageTop + y * v.height - 24) + 'px';
+                    document.body.appendChild(button);
+                }
+                for (const event of ['mousedown','mouseup'])
+                    document.addEventListener(event, e => hits.push(e.target.textContent));
+            }"""
+        )
+        replies = iter(
+            [
+                '<ANSWER>{"action":"CLICK","point":[600,400]}</ANSWER>',
+                '<ANSWER>{"action":"DRAG","point1":[300,700],"point2":[600,400]}</ANSWER>',
+                COMPLETE,
+            ]
+        )
+        confirm = AsyncMock(return_value=True)
+        executor = TickExecutor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), confirm
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream(next(replies)))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                await executor.run("Press and drag")
+        assert await page.evaluate("hits") == ["Send", "Send", "Save", "Send"]
+        tap, drag = [call.args[0] for call in confirm.await_args_list]
+        assert tap["target"] == drag["target"] == "Send"
+        assert (tap["x"], tap["y"]) == (drag["to_x"], drag["to_y"]) == (600, 400)
+
+    on_a_phone("<body style='margin:0;height:5000px'>", check)
 
 
 def test_a_swipe_scrolls_the_page() -> None:

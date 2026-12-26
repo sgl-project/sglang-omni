@@ -271,14 +271,9 @@ class PageChecks:
         if DESKTOP:
             return await self.page.focused_label(), False, False
         elif not activates:
-            points = [list(self.pixel(action))]
+            points = [self.pixel(action)]
             if action["action"] == "drag":
-                points.append(
-                    [
-                        action["to_x"] / 1000 * self.image_size[0],
-                        action["to_y"] / 1000 * self.image_size[1],
-                    ]
-                )
+                points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
             else:
                 pass
             targets = [

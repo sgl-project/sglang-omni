@@ -43,6 +43,12 @@ class TickExecutor(Executor):
             self.base_url, self.model, headers=executor_headers(self.key_variable)
         )
 
+    def pixel(self, action: dict) -> tuple[float, float]:
+        """Where the phone's press lands in the layout viewport, for DOM hit tests."""
+        x, y = self.phone.css((action["x"], action["y"]))
+        left, top = self.pan
+        return x + left, y + top
+
     async def warm(self, task: str, frame: bytes) -> None:
         """Sends one request of the policy whose frames all show the same screen, and leaves its reply unread."""
         policy = self.policy()
@@ -61,11 +67,19 @@ class TickExecutor(Executor):
         self.tabs.follow()
 
         judged: dict = {}
+        preview_pixel = super().pixel
 
         async def gate(action: dict) -> bool:
             nonlocal judged
             judged = gated(action)
             async with self.reading():
+                if "x" in judged and episode.scrolled:
+                    # note (XXXXRT666): Chromium adds the visual pan to input. DOM hit tests need it explicitly, without the document scroll.
+                    self.pan = await self.page.evaluate(
+                        "[visualViewport.offsetLeft, visualViewport.offsetTop]"
+                    )
+                else:
+                    self.pan = (0, 0)
                 return await self.allowed(judged, None)
 
         async def on_action(action: dict, rec: dict) -> None:
@@ -85,7 +99,9 @@ class TickExecutor(Executor):
                 {
                     "type": "action",
                     "t": time.time(),
-                    "px": self.pixel({"x": point[0], "y": point[1]}) if point else None,
+                    "px": (
+                        preview_pixel({"x": point[0], "y": point[1]}) if point else None
+                    ),
                     "action_id": len(self.metrics),
                     "status": "failed" if "error" in rec else "succeeded",
                     "message": rec.get("error", ""),
@@ -108,6 +124,7 @@ class TickExecutor(Executor):
             on_action=on_action,
             client=self.http,
         )
+        self.phone = episode.phone
         async with screen_upload(self.emit), released_on_cancel(self.page):
             await episode.play()
         if self.stopped.is_set() or episode.held:
