@@ -57,7 +57,7 @@ def patched_all(package: str, **values: object) -> Iterator[None]:
 def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[str]]:
     """judge_for_task for a test that scripts route_request: a request to look at the screen changes the running task."""
 
-    async def judge(*request: object) -> str:
+    async def judge(*request: object, resume_question: bool = False) -> str:
         action = (await route(*request))["action"]
         return "change" if action == "look" else action
 

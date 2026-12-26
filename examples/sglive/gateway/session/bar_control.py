@@ -83,7 +83,17 @@ class BarControl:
         if composing:
             if self.executor:
                 self.executor.may_act.clear()
+            else:
+                pass
+            if self.pending_executor:
+                self.pending_executor.may_act.clear()
+            else:
+                pass
         else:
+            if self.pending_executor:
+                self.pending_executor.may_act.set()
+            else:
+                pass
             self.bar_progress = None
             self.release()
 
