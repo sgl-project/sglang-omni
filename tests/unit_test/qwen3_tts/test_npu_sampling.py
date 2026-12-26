@@ -212,7 +212,7 @@ def test_npu_fused_gumbel_matches_reference(num_cols: int) -> None:
 @pytest.mark.skipif(not npu_available(), reason="requires Ascend NPU")
 @pytest.mark.parametrize("width", [1, 8, 50, 51, 128, 1024])
 def test_npu_top_k_fusion_matches_probability_reference(width: int) -> None:
-    from sglang_omni.models.qwen3_tts.ascend_triton_kernels import sample_top_k_npu
+    from sglang_omni.sampling.categorical_npu_kernel import sample_top_k_npu
 
     generator = torch.Generator().manual_seed(1234)
     scores = torch.randn(256, width, generator=generator).sort(descending=True)[0]
@@ -231,15 +231,19 @@ def test_npu_top_k_fusion_matches_probability_reference(width: int) -> None:
     logprobs = torch.where(probabilities > 0, probabilities.log(), -float("inf"))
     ranks = sampling_kernels.seeded_gumbel_argmax_float32(logprobs, seeds, positions)
     expected = indices.gather(1, ranks[:, None]).flatten()
-    actual = sample_top_k_npu(
-        scores.npu(), indices.npu(), top_ks.npu(), seeds.npu(), positions.npu()
-    )
-    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+    for stride in (1, 2):
+        device_scores = scores.npu().repeat_interleave(stride, dim=1)[:, ::stride]
+        device_indices = indices.npu().repeat_interleave(stride, dim=1)[:, ::stride]
+        device_limits = top_ks.npu().repeat_interleave(stride)[::stride]
+        actual = sample_top_k_npu(
+            device_scores, device_indices, device_limits, seeds.npu(), positions.npu()
+        )
+        torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not npu_available(), reason="requires Ascend NPU")
 def test_npu_top_k_graph_replay_reads_updated_limits() -> None:
-    from sglang_omni.models.qwen3_tts.ascend_triton_kernels import sample_top_k_npu
+    from sglang_omni.sampling.categorical_npu_kernel import sample_top_k_npu
 
     generator = torch.Generator().manual_seed(1234)
     scores = torch.zeros((16, 50), device="npu")

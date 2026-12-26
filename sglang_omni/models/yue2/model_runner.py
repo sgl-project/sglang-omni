@@ -5,7 +5,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import torch
-from sglang.srt.layers.sampler import multinomial_with_seed
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -14,6 +13,7 @@ from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.yue2.generation import masked_scores
 from sglang_omni.models.yue2.request import SamplingConfig
 from sglang_omni.models.yue2.sglang_request_builder import Yue2ARRequestData
+from sglang_omni.sampling.categorical import multinomial_with_seed
 from sglang_omni.scheduling.types import SchedulerRequest
 
 

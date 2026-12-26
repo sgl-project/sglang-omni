@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 import torch
-from sglang.srt.layers.sampler import multinomial_with_seed
 from torch import nn
 from transformers import PretrainedConfig
 
@@ -16,11 +15,8 @@ from sglang_omni.models.moss_tts.payload_types import (
     TEXT_SAMPLING,
     ChannelSampling,
 )
-from sglang_omni.models.moss_tts.sampling_kernels import (
-    multinomial_with_seed_and_token_ids,
-    seeded_gumbel_argmax,
-)
-from sglang_omni.models.moss_tts.sampling_npu import multinomial_with_seed_npu
+from sglang_omni.models.moss_tts.sampling_kernels import seeded_gumbel_argmax
+from sglang_omni.sampling.categorical import multinomial_with_seed
 
 if TYPE_CHECKING:
     from sglang_omni.models.moss_tts.request_builders import MossTTSSGLangRequestData
@@ -107,11 +103,7 @@ def sample_default_audio_tokens(
         return seeded_gumbel_argmax(scores, seeds, positions, output)
     else:
         pass
-    if scores.device.type == "npu":
-        return multinomial_with_seed_npu(scores, seeds, positions)
-    else:
-        pass
-    return multinomial_with_seed(scores, seeds, positions).view(-1).long()
+    return multinomial_with_seed(scores, seeds, positions)
 
 
 class MossTTSDelayAudioGraphSampler(nn.Module):
@@ -216,16 +208,11 @@ class MossTTSDelayAudioGraphSampler(nn.Module):
             torch.full_like(delay_logits, _NEG_INF),
             delay_logits,
         )
-        control_sampler = (
-            multinomial_with_seed_npu
-            if masked_control_logits.device.type == "npu"
-            else multinomial_with_seed_and_token_ids
-        )
-        sampled_control = control_sampler(
+        sampled_control = multinomial_with_seed(
             masked_control_logits,
             seeds,
             generation_steps * self.num_channels,
-            self.text_control_token_ids,
+            token_ids=self.text_control_token_ids,
         )
         sampled_text = self.text_control_token_ids[sampled_control]
         next_text = torch.where(sampling_text_mask, sampled_text, next_text)
@@ -512,10 +499,7 @@ def sample_default_text_tokens(
         pass
     probs = torch.softmax(scores, dim=-1)
     probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
-    if scores.device.type == "npu":
-        sampled = multinomial_with_seed_npu(scores, seeds, positions)
-    else:
-        sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
+    sampled = multinomial_with_seed(scores, seeds, positions)
     fallback = probs.sum(dim=-1) <= 0
     return torch.where(fallback, torch.argmax(logits, dim=-1), sampled)
 
@@ -550,9 +534,6 @@ def sample_default_audio_tokens_with_fallback(
     scores = scores.masked_fill(remove_scattered, _NEG_INF)
     probs = torch.softmax(scores, dim=-1)
     probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
-    if scores.device.type == "npu":
-        sampled = multinomial_with_seed_npu(scores, seeds, positions)
-    else:
-        sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
+    sampled = multinomial_with_seed(scores, seeds, positions)
     fallback = probs.sum(dim=-1) <= 0
     return torch.where(fallback, torch.argmax(logits, dim=-1), sampled)
