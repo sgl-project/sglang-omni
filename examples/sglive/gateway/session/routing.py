@@ -1062,6 +1062,14 @@ class Routing:
                         from_text=from_text,
                     )
                     return
+                if route["action"] == "switch_tab" and not (
+                    1 <= route["index"] <= len(self.tabs.pages)
+                ):
+                    # Note (Jiaxin Deng): an error would end the task; the model that sees the tabs can say that
+                    # this one is missing.
+                    route = {"action": "look"}
+                else:
+                    pass
                 look = route["action"] == "look"
                 if locked is not None and not locked.done():
                     earlier = self.task_words
