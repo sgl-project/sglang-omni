@@ -4,13 +4,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import threading
 from typing import Any
 
+import numpy as np
 import pytest
 
+import sglang_omni.client.audio as client_audio
 from sglang_omni.client import Client
 from sglang_omni.client.client import extract_inputs
 from sglang_omni.client.types import GenerateChunk, GenerateRequest, UsageInfo
+from sglang_omni.proto import StreamMessage
 
 
 class SubmitStubCoordinator:
@@ -193,8 +198,47 @@ def test_completion_surfaces_rollout_from_multiterminal_decode() -> None:
     assert out.omni_rollout == {"version": 1, "action_streams": []}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_chat_audio_encoding_leaves_the_event_loop_responsive(
+    monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    """Encoding a chat response used to stall other requests on the same loop."""
+    loop = asyncio.get_running_loop()
+    encode_pcm = client_audio.encode_pcm
+
+    def encode_after_loop_callback(audio: np.ndarray, sample_rate: int) -> bytes:
+        callback_ran = threading.Event()
+        loop.call_soon_threadsafe(callback_ran.set)
+        assert callback_ran.wait(timeout=5)
+        return encode_pcm(audio, sample_rate)
+
+    monkeypatch.setattr(client_audio, "encode_pcm", encode_after_loop_callback)
+    request = GenerateRequest(prompt="hello", stream=stream)
+    samples = [0.5, -0.5]
+    if stream:
+        messages = [
+            StreamMessage("r1", "vocoder", {"audio_data": [sample]})
+            for sample in samples
+        ]
+        client = Client(StreamStubCoordinator(messages))
+        encoded = b"".join(
+            [
+                base64.b64decode(chunk.audio_b64)
+                async for chunk in client.completion_stream(
+                    request, request_id="r1", audio_format="pcm"
+                )
+            ]
+        )
+    else:
+        client = Client(SubmitStubCoordinator({"audio_data": samples}))
+        result = await client.completion(request, request_id="r1", audio_format="pcm")
+        assert result.audio is not None
+        encoded = base64.b64decode(result.audio.data)
+    assert np.frombuffer(encoded, dtype="<i2").tolist() == [16383, -16383]
+
+
 def test_completion_concatenates_streamed_logprobs() -> None:
-    from sglang_omni.proto import StreamMessage
 
     messages = [
         StreamMessage(
