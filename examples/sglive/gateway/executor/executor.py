@@ -1153,7 +1153,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             NOTES
                             and (
-                                action["action"] == "tab"
+                                (
+                                    action["action"] == "tab"
+                                    and 1 <= action["index"] <= len(self.tabs.pages)
+                                    and action["index"] != self.tabs.index + 1
+                                )
                                 or (
                                     MACOS
                                     and action["action"] == "click"
