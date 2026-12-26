@@ -221,24 +221,6 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize(("first_save", "repeats"), [("correction", 0), ("same", 2)])
-def test_identical_resubmits_are_separate_from_success(
-    tmp_path: Path, first_save: str, repeats: int
-) -> None:
-    key = "office.move_visit"
-    (task,) = select_tasks("", key)
-    early = replace(task, oracle=task.near_misses["a day early"])
-    first, visit = asyncio.run(solve_all([early, task]))
-    if first_save == "correction":
-        actions = first.lines + visit.lines
-    else:
-        actions = [*visit.lines, visit.lines[-1], visit.lines[-1]]
-    server = ModelServer({words(key): [*actions, "done ok"]})
-    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
-    assert row["ok"], finished.stdout
-    assert row["identical_resubmits"] == repeats
-
-
 def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
     tasks = {task.id: task for task in select_tasks("", "quick")}
     server = serve_solutions(list(tasks.values()))
@@ -376,6 +358,24 @@ def test_held_keys_select_several_files() -> None:
         return seen
 
     assert asyncio.run(selected()) == [[0], [0, 2], [2, 3, 4]]
+
+
+@pytest.mark.parametrize(("first_save", "repeats"), [("correction", 0), ("same", 2)])
+def test_identical_resubmits_are_separate_from_success(
+    tmp_path: Path, first_save: str, repeats: int
+) -> None:
+    key = "office.move_visit"
+    (task,) = select_tasks("", key)
+    early = replace(task, oracle=task.near_misses["a day early"])
+    first, visit = asyncio.run(solve_all([early, task]))
+    if first_save == "correction":
+        actions = first.lines + visit.lines
+    else:
+        actions = [*visit.lines, visit.lines[-1], visit.lines[-1]]
+    server = ModelServer({words(key): [*actions, "done ok"]})
+    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
+    assert row["ok"], finished.stdout
+    assert row["identical_resubmits"] == repeats
 
 
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:
