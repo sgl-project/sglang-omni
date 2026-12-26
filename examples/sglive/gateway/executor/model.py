@@ -14,8 +14,11 @@ import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
+    THINK_CLOSINGS,
     TOOL_CALL,
     ActionText,
+    after_thinking,
+    first_tag,
     is_command,
     parse_action,
     parse_tool_call,
@@ -377,7 +380,7 @@ class ModelCalls:
                         continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
-                calls = TOOL_CALL.findall(content.split("</think>")[-1])
+                calls = TOOL_CALL.findall(after_thinking(content))
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
@@ -479,14 +482,23 @@ class ModelCalls:
                 async for delta in deltas:
                     self.last_reply += delta
                     pending += action_text.feed(delta)
-                    while "</think>" in pending and not self.reasoning:
+                    while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
-                        before, _, after = pending.partition("</think>")
-                        leaked = bool(yielded or done) or any(
-                            map(is_command, before.splitlines())
-                        )
-                        pending = before if leaked else after
+                        index, closing = first_tag(pending, THINK_CLOSINGS)
+                        if index < 0:
+                            break
+                        else:
+                            before = pending[:index]
+                            after = pending[index + len(closing) :]
+                            leaked = bool(yielded or done or held or question) or any(
+                                map(is_command, before.splitlines())
+                            )
+                            pending = before if leaked else after
+                            if leaked:
+                                break
+                            else:
+                                pass
                     while (
                         done is None
                         and "\n" in pending
@@ -826,7 +838,7 @@ class ModelCalls:
         if self.cut_off:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        answer = reply.split("</think>")[-1]
+        answer = after_thinking(reply)
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 
     def read_chunk(self, raw: str) -> list[str]:
