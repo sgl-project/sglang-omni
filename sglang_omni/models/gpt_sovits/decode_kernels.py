@@ -48,8 +48,10 @@ class BurstPlan:
 
 
 TRITON_BURSTS = BurstPlan(lengths=(3, 6), long_burst_min_rows=12)
+# note (XXXXRT666): a step on the CuTe DSL kernels takes less than half the time of a Triton one up to 8 rows, so a host round weighs more.
+CUTE_BURSTS = BurstPlan(lengths=(3, 6, 12), long_burst_min_rows=4)
 # note (XXXXRT666): Buffers cover the largest burst.
-DECODE_BURST_STEPS = TRITON_BURSTS.lengths[-1]
+DECODE_BURST_STEPS = CUTE_BURSTS.lengths[-1]
 
 if current_platform.is_cuda():
     import triton

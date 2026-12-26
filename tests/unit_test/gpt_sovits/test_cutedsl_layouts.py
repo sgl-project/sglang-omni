@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: Apache-2.0
+"""How the CuTe DSL kernels are cut into blocks on GPUs of any size. Nothing here needs a GPU."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    KERNEL_TARGETS,
+    MAX_DECODE_ROWS,
+    BlockLimits,
+)
+
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.decode import (
+        WARPS,
+        attention_bytes,
+        logits_bytes,
+    )
+    from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import Layout, layout
+else:
+    pass
+
+pytestmark = pytest.mark.skipif(not HAS_CUTE_DSL, reason="CuTe DSL required")
+
+SMALL, LARGE = 99 * 1024, 227 * 1024
+H200 = BlockLimits(processors=132, shared_memory=LARGE)
+# note (XXXXRT666): from an RTX 4060 to two dies of a B200 and beyond.
+PROCESSORS = (20, 24, 28, 36, 46, 60, 68, 82, 108, 114, 128, 132, 148, 170, 200)
+
+
+@pytest.mark.parametrize("shared_memory", [SMALL, LARGE])
+@pytest.mark.parametrize("major", sorted(KERNEL_TARGETS))
+def test_decode_blocks_fit_and_hold_every_row_once(
+    major: int, shared_memory: int
+) -> None:
+    target = KERNEL_TARGETS[major]
+    for processors in PROCESSORS:
+        limits = BlockLimits(processors, shared_memory)
+        for rows in range(1, MAX_DECODE_ROWS + 1):
+            cut = layout(rows, target, limits)
+            assert logits_bytes(cut.groups) <= shared_memory
+            assert WARPS % cut.head_rows == 0
+            assert target.dependent_launches or not cut.window
+            if cut.window:
+                assert cut.heads == 1
+                assert attention_bytes(cut.head_rows, cut.window) <= shared_memory
+                # note (XXXXRT666): the warps of a row take equal parts of a window, 32 tokens at a time.
+                assert cut.window % (WARPS // cut.head_rows * 32) == 0
+            else:
+                pass
+            # note (XXXXRT666): no block is larger than the batch needs.
+            assert cut.head_rows < 2 * rows
+            assert cut.groups < 2 * math.ceil(rows / 8)
+            assert min(rows, 8) <= cut.norm_rows <= 8
+
+
+def test_decode_blocks_on_an_h200_are_the_measured_ones() -> None:
+    def cuts(major: int, shared_memory: int) -> list[Layout]:
+        limits = BlockLimits(H200.processors, shared_memory)
+        return [
+            layout(rows, KERNEL_TARGETS[major], limits)
+            for rows in (1, 4, 5, 8, 9, 16, 17, 32, 33, 64, 65, 128)
+        ]
+
+    def expected(*blocks: tuple[int, int, int, int, int]) -> list[Layout]:
+        norm_rows = (1, 4, *[8] * 10)
+        return [
+            Layout(head_rows, window, groups, norm, units, heads)
+            for (head_rows, window, groups, units, heads), norm in zip(
+                blocks, norm_rows, strict=True
+            )
+        ]
+
+    large = expected(
+        *[(1, 512, 1, 64, 1)] * 2,
+        *[(2, 512, 1, 64, 1)] * 4,
+        *[(4, 320, 1, 64, 1)] * 2,
+        *[(4, 0, 2, 64, 2)] * 2,
+        *[(8, 0, 4, 64, 2)] * 2,
+    )
+    assert cuts(9, LARGE) == large
+    assert cuts(10, LARGE) == large
+
+
+def test_decode_blocks_on_geforce_gpus_are_the_measured_ones() -> None:
+    def cuts(major: int, processors: int) -> list[tuple[int, int, int, int, int]]:
+        limits = BlockLimits(processors, SMALL)
+        blocks = [
+            layout(rows, KERNEL_TARGETS[major], limits)
+            for rows in (1, 2, 4, 8, 16, 32, 64, 128)
+        ]
+        return [
+            (cut.head_rows, cut.window, cut.groups, cut.units, cut.heads)
+            for cut in blocks
+        ]
+
+    # note (XXXXRT666): a 4090, then a 5090.
+    assert cuts(8, 128) == [
+        *[(1, 0, 1, 32, 1)] * 3,
+        (2, 0, 1, 32, 1),
+        (4, 0, 1, 64, 1),
+        (4, 0, 1, 64, 2),
+        *[(8, 0, 2, 64, 2)] * 2,
+    ]
+    assert cuts(12, 170) == [
+        *[(1, 512, 1, 64, 1)] * 3,
+        *[(2, 256, 1, 64, 1)] * 2,
+        (4, 128, 2, 64, 1),
+        *[(4, 0, 2, 64, 1)] * 2,
+    ]
+    # note (XXXXRT666): a 4060 Ti, then a 5060 Ti.
+    assert cuts(8, 34) == [
+        (1, 0, 1, 64, 1),
+        (2, 0, 1, 64, 1),
+        (4, 0, 1, 64, 1),
+        (4, 0, 1, 64, 2),
+        (4, 0, 2, 64, 2),
+        *[(8, 0, 2, 64, 2)] * 3,
+    ]
+    assert cuts(12, 36) == [
+        *[(1, 512, 1, 64, 1)] * 2,
+        (2, 256, 1, 64, 1),
+        (4, 128, 1, 64, 1),
+        (4, 0, 2, 64, 1),
+        *[(8, 0, 2, 64, 2)] * 3,
+    ]

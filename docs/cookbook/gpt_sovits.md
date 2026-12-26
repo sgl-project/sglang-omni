@@ -229,11 +229,28 @@ Decode graph warmup compiles residual addition and LayerNorm together. Decode al
 
 On the default NVIDIA float16 Triton backend with one token per KV slot, the runner stacks the scheduler's row indices, tokens, lengths and slots directly into one fixed graph input. One graph runs the 24 decoder layers and the top-k draw together. Up to 64 rows, each residual normalization feeds the next projection directly, including the next layer's QKV projection. One to four rows use FP16 matrix-vector products with FP32 accumulation. Each attention head writes its current KV pair to its own slot, synchronizes within the block and reads the sequence from the request table. At 64 or more graph rows a block shares the index loads between two adjacent heads. Each head still attends to the entire sequence and computes its own softmax. Padded rows do not write KV or sampling state. Nucleus sampling, larger top-k requests and deterministic attention use the standard SGLang decode path.
 
+On NVIDIA GPUs with compute capability 8.0 or later, CuTe DSL kernels replace the Triton decode kernels for up to 128 rows. Each layer runs as two launches, attention and feed-forward, that include their residual additions and normalizations. From compute capability 9.0 on, each launch starts while the previous one finishes. On the A100 and the RTX 30 and 40 series, which cannot do that, each launch loads the start of the next one's weights into the L2 cache instead. There, and from about 32 rows on everywhere, attention reads the KV cache straight to registers instead of shared memory. The sampler is one more launch. A CUDA graph covers a whole burst of steps. Batches of four or more rows take 12 steps per host round and smaller ones take six. The Triton kernels take six steps from 12 rows on and three below that.
+
 The standard Triton path can also replay decode metadata preparation for NVIDIA float16 decode graphs. Set `SGLANG_ENABLE_METADATA_GLUE_GRAPH=0` to disable only that replay. Setting `--tts_engine.factory.cuda_graph false` disables the AR model graphs and keeps the standard prefill and decode operations. The frontend and vocoder manage their own graphs independently.
 
 For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float32 prior encoder and inverse flow replay at 1, 4, 8 or 16 rows with 192, 320, 448 or 544 frames. The smallest frame bucket accepts up to 64 phones and the others up to 128. Each row draws noise only for its own frames. Longer and faster or slower requests use the regular operations. Relative attention projects the learned offsets only and still attends to all valid keys.
 
 On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. V2 Pro and ProPlus replay CUDA graphs for batches of one to eight sentences, up to the vocoder batch size, at 128, 192, 256, 320, 384, 448 or 544 latent frames at 50 Hz. Each row writes zeros past its own length, and the two Triton convolutions skip tiles that hold only padding. Other V2 models replay single sentences at the same frame counts. V5 replays single sentences at 384, 640 or 896 mel frames at 100 Hz. Each replay copies only the requested output length. Clips under 32 frames, longer clips and larger batches use the ordinary length buckets.
+
+The first start on a machine compiles the CuTe DSL kernels. Later starts load them from `gpt_sovits_cute` under `SGLANG_CACHE_DIR`. Each GPU architecture has its own files. Keep that directory on persistent storage when servers run in containers.
+
+The kernels come in four variants:
+
+| Compute capability | GPUs | What the kernels use |
+| --- | --- | --- |
+| 8.x | A100, RTX 30 and 40 series | Multiplies within a warp, sums partly in FP16 |
+| 9.x | H100, H200 | Multiplies across four warps, overlapping launches |
+| 10.x | B200 | Multiplies within a warp, overlapping launches |
+| 12.x | RTX 50 series | Multiplies within a warp, sums partly in FP16, overlapping launches |
+
+At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
+
+The 8.x variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, and the 12.x variant on an RTX 5090 and 5060 Ti. The 10.x variant was only tested on an H200 that ran its kernels without `wgmma`, so its speed on a B200 is not known yet.
 
 ## Host CPU idle states
 

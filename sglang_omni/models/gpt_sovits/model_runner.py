@@ -22,7 +22,13 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    MAX_DECODE_ROWS,
+    supports_cute_dsl,
+)
 from sglang_omni.models.gpt_sovits.decode_kernels import (
+    CUTE_BURSTS,
     DECODE_BURST_STEPS,
     HAS_TRITON_GDC,
     MAX_GDC_ROWS,
@@ -48,6 +54,14 @@ from sglang_omni.models.gpt_sovits.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
+
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import (
+        DecodeSteps,
+        SamplerState,
+    )
+else:
+    pass
 
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides
 MIN_TEMPERATURE = 1e-5
@@ -356,6 +370,12 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.burst_graphs: dict[tuple[int, int], torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
+        self.uses_cute_steps = (
+            compile_sampler
+            and bool(self.sampler_graph_batch_sizes)
+            and config.vocab_size == SEMANTIC_VOCAB_SIZE
+            and supports_cute_dsl(device)
+        )
         self.prefill_pool: MHATokenToKVPool | None = None
         kv_pool = model_worker.model_runner.token_to_kv_pool
         # note (XXXXRT666): decode_norm is installed only for NVIDIA FP16 with model graphs enabled. The prefix writer requires the standard NHD pool.
@@ -428,6 +448,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             for _ in range(2)
         ]
         self.burst_host_slot = 0
+        self.decode_steps: DecodeSteps | None = None
         self.burst_plan = TRITON_BURSTS
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
@@ -436,6 +457,22 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             draws = [(self.top_k_graphs, self.draw_top_k_rows)]
             if self.prefill_graphs:
                 draws.append((self.decode_graphs, self.decode_top_k_rows))
+                if self.uses_cute_steps:
+                    sampler = SamplerState(
+                        seen=self.seen_semantic_ids,
+                        knobs=self.sampling_knobs,
+                        top_ks=self.top_ks,
+                        seeds=self.seeds,
+                        seeded=self.seeded_rows,
+                        counts=self.generated_counts,
+                        rng_counter=self.unseeded_rng_counter,
+                    )
+                    self.decode_steps = DecodeSteps(
+                        self.text_to_semantic_model, sampler
+                    )
+                    self.burst_plan = CUTE_BURSTS
+                else:
+                    pass
             else:
                 pass
         else:
@@ -513,6 +550,17 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         runner = self.tp_worker.model_runner
         pool = runner.token_to_kv_pool
         indices = runner.req_to_token_pool.req_to_token
+        if self.decode_steps is not None and batch_size <= MAX_DECODE_ROWS:
+            self.decode_steps.launch(
+                self.decode_inputs[:, :batch_size],
+                pool,
+                indices,
+                self.graph_logits[:batch_size],
+                self.graph_next_token_ids[:batch_size],
+            )
+            return
+        else:
+            pass
         model = self.text_to_semantic_model
         tokens, lengths, slots = self.decode_inputs[1:, :batch_size].unbind()
         use_pdl = self.use_pdl

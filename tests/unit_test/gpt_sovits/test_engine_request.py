@@ -833,7 +833,7 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots(
         [1, 1, 1, 1, 1, 0], dtype=torch.int64, device=device
     )
     max_new_tokens = torch.tensor(
-        [3, 10, 10, 10, 10, 0], dtype=torch.int64, device=device
+        [3, 100, 10, 10, 10, 0], dtype=torch.int64, device=device
     )
     decode_inputs = torch.zeros((4, capacity), dtype=torch.int64, device=device)
     # note (XXXXRT666): The next launch sees a prompt's first token before host-side EOS and length checks.
