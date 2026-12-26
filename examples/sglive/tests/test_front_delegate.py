@@ -1205,3 +1205,155 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ignored)
         self.assertEqual(ignored[-1]["text"], "今天天气不错")
         self.assertNotIn("terminal", ignored[-1])
+
+    async def test_delegate_after_voice_stop_proceeds_when_post_stop_asr_fails_in_flight(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        asr_failed_started = asyncio.Event()
+        release_failed_asr = asyncio.Event()
+        started_tasks: list[str] = []
+        calls = 0
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        async def stop_then_failing_asr(pcm: bytes) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return "停"
+            asr_failed_started.set()
+            await release_failed_asr.wait()
+            raise RuntimeError("ASR unreachable")
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", stop_then_failing_asr),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            # User stops Task A by voice.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+            self.assertIsNone(self.gateway.task)
+            self.assertIsNotNone(self.gateway.consumed_speech_reason)
+
+            # User speaks a new command; delegate arrives while post-stop ASR is in flight and then ASR fails.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(asr_failed_started.wait(), timeout=5)
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+            await asyncio.sleep(0)
+
+            release_failed_asr.set()
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 2)
+        self.assertIn("Task B", started_tasks[1])
+        self.assertIsNone(self.gateway.consumed_speech_reason)
+
+    async def test_delegate_after_voice_stop_proceeds_when_post_stop_asr_failed_first(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(
+                self.gateway,
+                "transcribe",
+                AsyncMock(side_effect=["停", RuntimeError("ASR timeout")]),
+            ),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+            self.assertIsNotNone(self.gateway.consumed_speech_reason)
+
+            # New utterance triggers local ASR which fails before the delegate arrives.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+            self.assertIsNone(self.gateway.consumed_speech_reason)
+
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 2)
+        self.assertIn("Task B", started_tasks[1])
+
+    async def test_asr_failure_during_active_task_keeps_consumed_speech_guard(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_a.set()
+            await gate_a.wait()
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(
+                self.gateway,
+                "transcribe",
+                AsyncMock(side_effect=RuntimeError("ASR down")),
+            ),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+            self.gateway.mark_speech_consumed(
+                "Confirmation was already handled by voice."
+            )
+
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+
+            self.assertEqual(
+                self.gateway.consumed_speech_reason,
+                "Confirmation was already handled by voice.",
+            )
+            gate_a.set()
+            await asyncio.sleep(0.02)
