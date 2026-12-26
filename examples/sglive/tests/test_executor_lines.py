@@ -3528,6 +3528,19 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
         (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
         (["<think>\nclick 1 2 Next\n"], []),
+        (["<|close|>thi", "nk<|sep|>click 1 2 Next\n"], ["click"]),
+        (
+            ["The heading is on line one.\n<|close|>think<|sep|>click 1 2 Next\n"],
+            ["click"],
+        ),
+        (["click 1 2 Next<|close|>think<|sep|>", "\ndone"], ["click"]),
+        (
+            list(
+                " \n<|open|>think<|sep|>\nclick 1 2 Next\n<|close|>think<|sep|>\ndone ready"
+            ),
+            ["done"],
+        ),
+        (["<|open|>think<|sep|>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
@@ -3539,15 +3552,85 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         for delta in deltas:
             yield delta
 
-    async def read() -> list[dict]:
+    async def read() -> list[dict[str, str | int]]:
         actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
         monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
         monkeypatch.setattr(actor, "deltas", reply)
-        return [a async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+        return [action async for action, _ in actor.ask_model(None, "t", [], "", b"")]
 
     actions = asyncio.run(read())
     assert [action["action"] for action in actions] == expected
     assert "think" not in str(actions)
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (
+            "The heading is on line one.\n<|close|>think<|sep|>click 1 2 Next\n",
+            [("click", "")],
+        ),
+        (
+            "The button is on the right.\n</think>\n\nclick 1 2 Next\ndone\n",
+            [("click", ""), ("done", "")],
+        ),
+        (
+            "type uses </think> and then more\nenter\n",
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            "The field is focused.\n</think>\ntype uses </think> and then more\nenter\n",
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            "type first line\nuses <|close|>think<|sep|> and more\nenter\n",
+            [
+                ("type", "first line\nuses <|close|>think<|sep|> and more"),
+                ("enter", ""),
+            ],
+        ),
+        (
+            'type_json "uses </think> and then more"\nenter\n',
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            'Plan first.\n<|close|>think<|sep|>type_json "uses <|close|>think<|sep|> and more"\nenter\n',
+            [("type", "uses <|close|>think<|sep|> and more"), ("enter", "")],
+        ),
+    ],
+)
+def test_reasoning_none_strips_think_tags_only_before_the_first_command(
+    monkeypatch: pytest.MonkeyPatch,
+    response: str,
+    expected: list[tuple[str, str]],
+) -> None:
+    """With reasoning set to none, closing think tags inside typed text must not truncate the text or drop later commands."""
+
+    async def read(chunks: list[str]) -> list[tuple[str, str]]:
+        async def reply(*args: object) -> AsyncIterator[str]:
+            for chunk in chunks:
+                yield chunk
+
+        actor = Executor(
+            "",
+            "local",
+            Tabs([Mock()]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning="none",
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [
+            (str(action["action"]), str(action.get("text", "")))
+            async for action, _ in actor.ask_model(None, "t", [], "", b"")
+        ]
+
+    whole = asyncio.run(read([response]))
+    split = asyncio.run(read(list(response)))
+
+    assert whole == expected
+    assert split == expected
 
 
 @pytest.mark.parametrize(
