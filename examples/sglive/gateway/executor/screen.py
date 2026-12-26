@@ -208,6 +208,21 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+CLICK_SENT = "Click sent once to this target."
+CLICK_COUNT_HINT = (
+    "If the user wanted a visible result, the task is complete only when that result is visible. "
+    "If no visible change was expected, count this click toward the requested total. Do not submit twice"
+)
+UNCHANGED_CLICK = (
+    "No visible change. If the user wanted a visible result and it is missing, retry once if safe. "
+    "If asked only for clicks, count this click toward the total. Do not submit twice"
+)
+RETRIED_CLICK = (
+    "NO VISIBLE CHANGE after retrying. Do not retry again for the same missing result. "
+    "If the expected result is still missing, write done and report what did not happen"
+)
+UNCHANGED_NOTES = ("NO EFFECT:", UNCHANGED_CLICK, RETRIED_CLICK)
+
 WAITED_NOTE = (
     "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
     "says that it is running. Wait again, or make a different move"
@@ -230,22 +245,32 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+def repeat_key(line: str) -> str:
+    """Keep the same stuck limit when the second click gets a different hint."""
+    action, note = history_parts(line)
+    if note.startswith(RETRIED_CLICK):
+        return action + "   " + note.replace(RETRIED_CLICK, UNCHANGED_CLICK, 1)
+    return line
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
     history: list[str],
     *,
     pixels: bool = False,
+    named_click: bool = False,
 ) -> str:
-    """The note the last action gets when the screen did not change after it, or an empty string."""
+    """Describe the screen comparison and count a verified click even without visible feedback."""
     if not (
         previous is not None
         and previous.data
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
-        and looks_same(sample, previous)
     ):
+        return ""
+    elif not looks_same(sample, previous):
         return ""
     elif history[-1] == "wait":
         # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
@@ -261,6 +286,8 @@ def no_effect(
                 "That area shows the result: if it is what was asked, write done. "
                 "Hold again only if it says that the hold was too short"
             )
+        if named_click:
+            return f"SMALL CHANGE: look at the area from {area}. {CLICK_SENT} {CLICK_COUNT_HINT}"
         # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
@@ -268,6 +295,19 @@ def no_effect(
             "Look there: if the request is finished, write done. "
             "If that area has nothing to do with your action, the action had no effect"
         )
+    elif named_click:
+        # A failed command such as a missing control did not use or reset the retry.
+        # An uncertain action may have reached the app, so stop at it.
+        for index in range(len(history) - 2, -1, -1):
+            action, note = history_parts(history[index])
+            if note.startswith("FAILED:"):
+                continue
+            if action == history[-1] and note.startswith(
+                (UNCHANGED_CLICK, RETRIED_CLICK)
+            ):
+                return RETRIED_CLICK
+            break
+        return UNCHANGED_CLICK
     else:
         return "NO EFFECT: the screen did not change"
 
