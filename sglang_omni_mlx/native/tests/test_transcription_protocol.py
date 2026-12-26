@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
-from native_server import SupervisedServer, multipart_form, silent_wav, sse_payloads
+from native_server import (
+    SupervisedServer,
+    float_wav,
+    multipart_form,
+    silent_wav,
+    sse_payloads,
+)
 
 FRAME_COUNT = 1600
 SEGMENT = {"start": 0.5, "end": 1.5, "speaker": "S01", "text": str(FRAME_COUNT)}
@@ -47,6 +54,12 @@ def test_a_streamed_request_ends_with_its_metadata_and_done(
             },
         }
     ]
+
+
+def test_a_float_wav_is_read_like_a_pcm_one(asr_server: SupervisedServer) -> None:
+    response = asr_server.post_form({}, float_wav([0.25, -1.0, 1.0] * 500))
+    assert response.status == 200
+    assert response.json() == {"text": "1500"}
 
 
 @pytest.mark.parametrize("include_metadata", [False, True])
@@ -112,6 +125,9 @@ def test_a_client_that_waits_for_100_continue_gets_it_before_its_body(
         ({}, b"not a wav file", "audio must be a RIFF/WAVE file"),
         ({}, silent_wav(FRAME_COUNT, sample_rate=8000), "audio must be 16 kHz mono"),
         ({}, silent_wav(FRAME_COUNT, channel_count=2), "audio must be 16 kHz mono"),
+        ({}, float_wav([0.0] * 800 + [math.nan] + [0.0] * 799), "audio must be finite"),
+        ({}, float_wav([0.0] * 800 + [math.inf] + [0.0] * 799), "audio must be finite"),
+        ({}, float_wav([0.0] * 800 + [-math.inf] + [0.0] * 799), "audio must be finite"),
         ({"include_generation_metadata": "true"}, silent_wav(FRAME_COUNT), "include_generation_metadata requires stream=true"),
         ({"max_new_tokens": "ten"}, silent_wav(FRAME_COUNT), "max_new_tokens must be an integer"),
     ],

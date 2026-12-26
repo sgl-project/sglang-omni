@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/asr_service.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <typeinfo>
+#include <utility>
 
 #include "civetweb.h"
 #include "common/audio.h"
@@ -121,8 +123,15 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
   }
   Transcription transcription;
   try {
-    transcription = state->model->Prepare(
-        omni_common::DecodeWav(form->at("file").value), *form);
+    std::vector<float> samples = omni_common::DecodeWav(form->at("file").value);
+    // One NaN or infinite sample of a float WAV spoils the whole log-mel, and
+    // the request came back with 200 and the text "!".
+    if (!std::all_of(samples.begin(), samples.end(),
+                     [](float sample) { return std::isfinite(sample); })) {
+      throw std::invalid_argument("audio must be finite");
+    } else {
+    }
+    transcription = state->model->Prepare(std::move(samples), *form);
   } catch (const std::invalid_argument &error) {
     return BadRequest(connection, error.what());
   } catch (const std::out_of_range &) {
