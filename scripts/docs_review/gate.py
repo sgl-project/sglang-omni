@@ -265,6 +265,17 @@ class GateConfig(BaseModel):
             return self
 
 
+class ExclusionSensitivity(BaseModel):
+    """How far the dataset's cases left out of the pairing could move the change in caught defects.
+
+    Each labeled defect on a case left out could have been caught by every candidate run and by no baseline run, or the reverse, so the change on the whole split lies within caught_change_range.
+    """
+
+    split_labeled_defect_count: int
+    left_out_labeled_defect_count: int
+    caught_change_range: tuple[float, float]
+
+
 class GateReport(BaseModel):
     verdict: GateVerdict
     reasons: list[str]
@@ -300,6 +311,20 @@ class GateReport(BaseModel):
     excluded_by_view: dict[str, dict[str, str]] = Field(default_factory=dict)
     # The inputs every run was checked to share before any verdict.
     fingerprints: dict[str, str | None] = Field(default_factory=dict)
+    # model_only with the dataset given only; other reports serialize as before.
+    exclusion_sensitivity: ExclusionSensitivity | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_sensitivity(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Reports without the diagnostic serialize as they did before."""
+        data: dict[str, object] = handler(self)
+        if data.get("exclusion_sensitivity") is None:
+            data.pop("exclusion_sensitivity", None)
+        else:
+            pass
+        return data
 
 
 def scored_run(
@@ -1155,6 +1180,28 @@ def evaluate_gate(
         )
     else:
         pass
+    sensitivity: ExclusionSensitivity | None = None
+    if computable and dataset is not None and report.evaluation_view == "model_only":
+        in_split = set(split_cases or [])
+        split_defects = sum(len(c.defects) for c in dataset if c.sample_id in in_split)
+        left_out = split_defects - report.labeled_defect_count
+        change = report.caught_defects.change
+        sensitivity = ExclusionSensitivity(
+            split_labeled_defect_count=split_defects,
+            left_out_labeled_defect_count=left_out,
+            caught_change_range=(change - left_out, change + left_out),
+        )
+        if left_out:
+            notes.append(
+                f"The cases left out of the pairing hold {left_out} of the "
+                f"{split_defects} labeled defects of the dataset's {split} split; "
+                "counted, they could move the change in caught defects anywhere "
+                f"from {change - left_out:+g} to {change + left_out:+g}."
+            )
+        else:
+            pass
+    else:
+        pass
     binding = config.mode == "enforce"
     if not binding:
         notes.append(
@@ -1176,5 +1223,6 @@ def evaluate_gate(
                 len(split_cases) if split_cases is not None else None
             ),
             "config": config.model_dump(mode="json"),
+            "exclusion_sensitivity": sensitivity,
         }
     )
