@@ -270,7 +270,23 @@ class PageChecks:
         """The label of the control the action presses, whether it submits a POST form, and whether it is disabled."""
         if DESKTOP:
             return await self.page.focused_label(), False, False
-        elif not activates:
+        else:
+            # Enter in a field uses the first submit button in tree order, including buttons outside the form.
+            script = (
+                f"e=>{{{PRESSED_JS}const enter={json.dumps(presses_enter(action))};"
+                f"const button=up(e,'{BUTTONS}')||made(e),submits='{SUBMITS}';"
+                f"const field=enter&&e?.matches('{TEXT_INPUTS}')&&!e.matches(submits);"
+                "const form=field?e.form:button?.matches(submits)&&button.form;"
+                "const submitter=field&&form?[...form.getRootNode().querySelectorAll(submits)]"
+                ".find(control=>control.form===form):button;"
+                "const posts=!!form&&(submitter?.hasAttribute('formmethod')?"
+                "submitter.formMethod==='post':form.matches('form[method=post i]'));"
+                "const target=submitter||button;"
+                "return [t(target),posts,!!target&&target.matches(':disabled')]}"
+            )
+        if activates:
+            return await self.read_pressed(script)
+        else:
             points = [list(self.pixel(action))]
             if action["action"] == "drag":
                 points.append(
@@ -281,25 +297,10 @@ class PageChecks:
                 )
             else:
                 pass
-            targets = [
-                await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
-                    *point,
-                )
-                for point in points
-            ]
+            targets = [await self.read_pressed(script, *point) for point in points]
             return next(
-                (entry for entry in targets if RISKY.search(entry[0])),
+                (entry for entry in targets if entry[1] or RISKY.search(entry[0])),
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
-            )
-        else:
-            # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            enter = presses_enter(action)
-            return await self.read_pressed(
-                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
-                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
-                f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
     async def addresses(self, action: dict) -> list[str]:

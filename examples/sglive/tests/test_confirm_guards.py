@@ -312,6 +312,56 @@ def test_enter_on_a_focused_submit_button_of_a_post_form_asks_first() -> None:
     run_on_page('<form method="post"><input><button>Continue</button></form>', check)
 
 
+@pytest.mark.parametrize(
+    "command,method,override,asks",
+    [
+        ("click", "post", "", True),
+        ("click", "get", "formmethod=post", True),
+        ("enter", "get", "formmethod=post", True),
+        ("enter", "post", "formmethod=get", False),
+    ],
+)
+def test_confirmation_uses_the_method_of_the_actual_submit_button(
+    command: str, method: str, override: str, asks: bool
+) -> None:
+    """Click ignored POST, and Enter used the form's method even when a different button overrode it."""
+    content = (
+        f'<button id=go form=order {override} style="{PLACE}"><span>Continue</span></button>'
+        f'<form id=order method={method} onsubmit="event.preventDefault();document.title=event.submitter.id">'
+        "<input name=method><button id=other>Preview</button></form>"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("input")
+        action = (
+            {"action": "click", "x": 80, "y": 40}
+            if command == "click"
+            else {"action": "enter"}
+        )
+        assert await runner.allowed(action, None) != asks
+        assert action["target"] == "Continue"
+        await runner.execute(action)
+        assert await page.title() == "go"
+
+    run_on_page(content, check)
+
+
+def test_click_on_an_image_submitter_asks_before_posting() -> None:
+    """An image sent a POST without a question even though the equivalent button required one."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+
+    run_on_page(
+        f'<form method=post><input type=image style="{PLACE}" alt="Continue"></form>',
+        check,
+    )
+
+
 def test_a_clicked_field_value_is_never_its_label() -> None:
     async def check(page) -> None:
         box = await page.locator("input").bounding_box()
