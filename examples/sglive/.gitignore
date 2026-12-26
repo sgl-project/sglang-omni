@@ -10,3 +10,6 @@ bench/sgs/
 *.webm
 *.mp4
 *.wav
+
+# Made by scripts/voxt_mac.py
+.venv-voxt/

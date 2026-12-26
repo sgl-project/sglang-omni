@@ -114,6 +114,8 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 
 ## Desktop setup
 
+To use SGLive from the installed Voxt on a Mac, one script does all of this: [docs/voxt-mac.md](docs/voxt-mac.md).
+
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
 
 On macOS 14 or later, run these commands from this folder.
