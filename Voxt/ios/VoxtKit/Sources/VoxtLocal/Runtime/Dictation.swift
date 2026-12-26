@@ -552,7 +552,7 @@ enum Correction {
     /// a cue right after it takes it back too ("八句，等等，错了，是十六句"), so then there is no second clause.
     static func afterCue(_ s: String) -> [(String, String)] {
         let ns = s as NSString
-        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯+|呃+|啊+|哦+|哎+|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+啊?$"#, c) }
+        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯|呃|啊|哦|哎|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+$"#, c) }
         return AddedNumbers.re(#"不对|错了|说错了?"#).matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             let c = ns.substring(from: NSMaxRange(m.range)).split(whereSeparator: { "，,。.！!？?；;、\n".contains($0) }).prefix(5)
                 .map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
