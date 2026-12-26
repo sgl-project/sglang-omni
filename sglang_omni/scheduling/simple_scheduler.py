@@ -312,6 +312,9 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         loop = asyncio.new_event_loop()
         try:
             while self.running:
+                # note (Yanchuan): the next message can take long to come, and these would keep the last payloads in memory until then.
+                msg = failed_msg = None
+                batch = []
                 msg = self.next_message()
                 if msg.type == "new_request":
                     batch = [msg]

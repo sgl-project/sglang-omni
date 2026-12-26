@@ -811,8 +811,8 @@ def serve(
     pipeline_config_cls = type(config_manager.config)
     if pipeline_config_cls.is_realtime_only and not enable_realtime:
         raise typer.BadParameter(
-            f"{pipeline_config_cls.__name__} serves only /v1/realtime. "
-            "Add --enable-realtime."
+            f"{pipeline_config_cls.__name__} serves only realtime sessions, "
+            "on /v1/realtime or /v1/session. Add --enable-realtime."
         )
     else:
         pass
