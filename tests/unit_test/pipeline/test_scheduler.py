@@ -13,7 +13,7 @@ import weakref
 from array import array
 from collections import deque
 from collections.abc import Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -81,6 +81,7 @@ from sglang_omni.admission import (
 )
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
@@ -113,6 +114,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.scheduling.types import (
+    DeferredAdmission,
     DeferredResult,
     ModelRunnerOutput,
     PreparedResult,
@@ -5396,7 +5398,7 @@ def test_pending_stream_requests_are_bounded(monkeypatch, caplog) -> None:
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", 3)
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 2)
     scheduler = object.__new__(OmniScheduler)
-    scheduler.result_queue = deque()
+    init_sync_request_build_state(scheduler)
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
@@ -5415,6 +5417,200 @@ def test_pending_stream_requests_are_bounded(monkeypatch, caplog) -> None:
     assert list(scheduler.pending_stream_ingress) == ["req-2", "req-3"]
     assert scheduler.pending_stream_ingress["req-3"].chunks == [3]
     assert "evicted 2 pending stream request(s)" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "completion_order",
+    [
+        pytest.param(("stream", "a", "b", "c"), id="done-before-eviction"),
+        pytest.param(("a", "b", "c", "stream"), id="done-after-eviction"),
+    ],
+)
+@pytest.mark.parametrize("first_pass", [True, False], ids=["new", "deferred"])
+def test_pending_stream_eviction_preserves_unbuilt_input(
+    monkeypatch: pytest.MonkeyPatch,
+    completion_order: tuple[str, ...],
+    first_pass: bool,
+) -> None:
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", 3)
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 2)
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    init_terminal_output_state(scheduler)
+    scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
+    scheduler.waiting_queue = []
+    scheduler.aborted_request_ids = set()
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.outbox = Queue()
+    scheduler.is_request_build_ready = (
+        lambda payload, *, pending_stream_done: pending_stream_done
+    )
+    scheduler.complete_without_generation = lambda payload, unit: payload
+
+    payload = new_stage_payload("stream")
+    scheduler.tp_size = 1
+    scheduler.idle_wait_message = None
+    scheduler.inbox = Queue()
+    scheduler.inbox.put(IncomingMessage("stream", "new_request", payload))
+    scheduler.inbox.put(IncomingMessage("stream", "stream_chunk", "first"))
+    if not first_pass:
+        scheduler.process_ready_requests(scheduler.recv_requests())
+        assert "stream" in scheduler.deferred_request_payloads
+    else:
+        pass
+
+    scheduler.inbox.put(IncomingMessage("stream", "stream_chunk", "last"))
+    for request_id in completion_order:
+        scheduler.inbox.put(IncomingMessage(request_id, "stream_done"))
+
+    scheduler.process_ready_requests(scheduler.recv_requests())
+    assert len(scheduler.pending_stream_ingress) <= 3
+    assert payload.prefetched_chunks == ["first", "last"]
+    assert payload.prefetched_stream_done
+    assert scheduler.outbox.get_nowait().data is payload
+    assert "stream" not in scheduler.deferred_request_payloads
+
+
+@pytest.mark.parametrize("phase", ["build", "admission"])
+@pytest.mark.parametrize("outcome", ["resume", "abort", "saturated"])
+def test_pending_stream_eviction_during_async_admission(
+    monkeypatch: pytest.MonkeyPatch, phase: str, outcome: str
+) -> None:
+    limit = 1 if outcome == "saturated" else 3
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", limit)
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 1)
+    ready: Future[None] = Future()
+    built = built_request("stream")
+    result = DeferredAdmission(value=built, ready=ready)
+    started = threading.Event()
+    release = threading.Event()
+
+    def builder(payload: StagePayload) -> DeferredAdmission[SimpleNamespace]:
+        assert payload.request_id == "stream"
+        started.set()
+        assert release.wait(timeout=10)
+        return result
+
+    scheduler = scheduler_with_build_pool(monkeypatch, builder)
+    scheduler.tp_size = 1
+    scheduler.is_entry_rank = True
+    scheduler.idle_wait_message = None
+    scheduler.inbox = Queue()
+    scheduler.completed_request_ids = {}
+    scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
+    scheduler.abort_callback = None
+    scheduler.first_emit_done = set()
+    scheduler.aborted_build_futures = {}
+    scheduler.aborted_completion_futures = {}
+    scheduler.append_stream_chunk = Mock()
+    scheduler.mark_stream_done = Mock()
+    try:
+        scheduler.request_build_admission_wait_s = 0
+        scheduler.process_input_requests([new_stage_payload("stream")])
+        assert started.wait(timeout=5)
+        build = scheduler.pending_request_builds["stream"][2]
+        if phase == "admission":
+            release.set()
+            build.result(timeout=5)
+            scheduler.process_input_requests([])
+            assert "stream" in scheduler.pending_request_admissions
+        else:
+            assert not build.done()
+        tensor = torch.ones(4)
+        reference = weakref.ref(tensor)
+        scheduler.on_stream_chunk("stream", StreamItem(0, tensor, "thinker"))
+        del tensor
+        scheduler.on_stream_done("stream")
+        assert reference() is not None
+        if outcome == "saturated":
+            scheduler.on_stream_chunk("overflow", "extra")
+            scheduler.on_stream_done("another")
+            assert list(scheduler.pending_stream_ingress) == ["another"]
+        else:
+            for request_id in ("a", "b", "c"):
+                scheduler.on_stream_done(request_id)
+        assert len(scheduler.pending_stream_ingress) <= limit
+        if outcome == "abort":
+            scheduler.abort("stream")
+            gc.collect()
+            assert reference() is None
+            scheduler.inbox.put(IncomingMessage("stream", "stream_chunk", "stale"))
+            scheduler.inbox.put(IncomingMessage("stream", "stream_done"))
+        else:
+            pass
+        release.set()
+        build.result(timeout=5)
+        ready.set_result(None)
+    finally:
+        release.set()
+        scheduler.request_build_executor.shutdown()
+    scheduler.process_ready_requests(scheduler.recv_requests())
+    assert not scheduler.aborted_build_futures
+    assert scheduler.outbox.empty()
+    assert "stream" not in scheduler.pending_stream_ingress
+    assert "stream" not in scheduler.pending_request_builds
+    assert "stream" not in scheduler.pending_request_admissions
+    if outcome == "abort":
+        assert not scheduler.waiting_queue
+        scheduler.append_stream_chunk.assert_not_called()
+        scheduler.mark_stream_done.assert_not_called()
+    else:
+        assert list(scheduler.waiting_queue) == [built.req]
+        scheduler.append_stream_chunk.assert_called_once()
+        request, item = scheduler.append_stream_chunk.call_args.args
+        assert request is built
+        assert item.data is reference() and item.data is not None
+        scheduler.mark_stream_done.assert_called_once_with(built)
+
+
+def test_pending_stream_admission_skew_does_not_change_tp_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rank still admitting a request must make the same eviction choices as its peer."""
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", 1)
+    monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 1)
+    install_tp_broadcast(monkeypatch)
+    ranks = [tp_rank_scheduler(rank, 2, "waiting") for rank in range(2)]
+    for scheduler in ranks:
+        scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+        scheduler.max_req_len = scheduler.max_req_input_len = 16
+        scheduler.append_stream_chunk = Mock()
+        ready: Future[None] = Future()
+        scheduler.admit_or_defer_built_request(
+            new_stage_payload("slow"),
+            False,
+            DeferredAdmission(value=built_request("slow"), ready=ready),
+        )
+        if scheduler.is_entry_rank:
+            ready.set_result(None)
+            scheduler.drain_request_admission_results()
+        else:
+            pass
+        scheduler.is_request_build_ready = (
+            lambda payload, *, pending_stream_done: pending_stream_done
+        )
+        scheduler.complete_without_generation = lambda payload, unit: payload
+        scheduler.process_input_requests([new_stage_payload("deferred")])
+
+    for request_id in ("slow", "deferred", "early"):
+        ranks[0].inbox.put(IncomingMessage(request_id, "stream_chunk", request_id))
+    for scheduler in ranks:
+        scheduler.process_ready_requests(scheduler.recv_requests())
+    ranks[0].inbox.put(
+        IncomingMessage("early", "new_request", new_stage_payload("early"))
+    )
+    for request_id in ("early", "deferred"):
+        ranks[0].inbox.put(IncomingMessage(request_id, "stream_done"))
+    for scheduler in ranks:
+        scheduler.process_ready_requests(scheduler.recv_requests())
+        assert not scheduler.aborted_request_ids
+        assert not scheduler.deferred_request_payloads
+        for request_id in ("early", "deferred"):
+            result = scheduler.outbox.get_nowait()
+            assert result.request_id == request_id
+            assert result.data.prefetched_chunks == [request_id]
+            assert result.data.prefetched_stream_done
+        assert scheduler.outbox.empty()
 
 
 def test_completed_request_tombstones_evict_oldest(monkeypatch) -> None:
