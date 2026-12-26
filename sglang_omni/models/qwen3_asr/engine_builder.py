@@ -289,10 +289,14 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         else:
             pass
         model_runner = Qwen3ASRModelRunner(model_worker, output_proc)
-        # note (wilsonzheng0327, siju-samuel): the verify penalty is validated on CUDA and Intel XPU only, so other platforms keep refusing repetition_penalty under the draft.
+        # note (wilsonzheng0327, siju-samuel): the verify penalty is validated on CUDA, AMD ROCm and Intel XPU only, so other platforms keep refusing repetition_penalty under the draft.
         model_runner.speculative_repetition_penalty_owner = (
             "verify_logits"
-            if current_platform.is_cuda() or current_platform.is_xpu()
+            if (
+                current_platform.is_cuda()
+                or current_platform.is_rocm()
+                or current_platform.is_xpu()
+            )
             else None
         )
         return model_runner
@@ -425,14 +429,15 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         elif (
             not (
                 current_platform.is_cuda()
+                or current_platform.is_rocm()
                 or current_platform.is_npu()
                 or current_platform.is_xpu()
             )
             or overrides.get("tp_size", 1) != 1
         ):
             raise ValueError(
-                "Qwen3-ASR DFlash currently requires one CUDA GPU, Ascend NPU "
-                "or Intel XPU"
+                "Qwen3-ASR DFlash currently requires one CUDA GPU, AMD ROCm GPU, "
+                "Ascend NPU or Intel XPU"
             )
         else:
             # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.

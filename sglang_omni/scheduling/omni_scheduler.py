@@ -991,8 +991,8 @@ class OmniScheduler(Generic[RequestDataT]):
         # note (ratish): the borrowed init_overlap starts this copy thread under confidential compute; shutdown_resources stops it.
         self.async_d2h_worker = None
         if self.enable_overlap:
-            if not current_platform.is_cuda():
-                raise ValueError("Speculative async decode requires CUDA")
+            if not (current_platform.is_cuda() or current_platform.is_rocm()):
+                raise ValueError("Speculative async decode requires CUDA or ROCm")
             elif self.pp_size != 1 or get_parallel().attn_dp_enabled:
                 raise ValueError(
                     "Speculative async decode requires PP=1 and disabled DP attention"
