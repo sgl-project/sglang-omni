@@ -8,8 +8,8 @@ import pytest
 
 if sys.platform == "darwin":
     import AppKit
-    from gateway import bar_subtitle
-    from gateway.bar_subtitle import AgentSubtitleOverlay, overlap_area, subtitle_frame
+    from gateway.bar import subtitle as bar_subtitle
+    from gateway.bar.subtitle import AgentSubtitleOverlay, overlap_area, subtitle_frame
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS overlay")
 
@@ -66,7 +66,7 @@ def test_overlay_wraps_complete_unicode_and_follows_animation_without_relayout(
     monkeypatch.setattr(overlay.panel, "orderFrontRegardless", Mock())
     text = "需要你确认目标报告的时间范围与收件人。🙂 " * 12 + "完整末尾"
     try:
-        overlay.show(text, "点击胶囊输入回复", (300, 500))
+        overlay.show(text, "点击胶囊输入回复", (300, 500), overflow_hint="")
         initial = overlay.panel.frame().origin
         assert overlay.panel.ignoresMouseEvents()
         assert not overlay.background.isAccessibilityElement()
@@ -87,11 +87,11 @@ def test_overlay_wraps_complete_unicode_and_follows_animation_without_relayout(
         moved = overlay.panel.frame().origin
         assert moved.x != initial.x and overlay.content == cache
         overlay.panel.orderFrontRegardless.assert_called_once()
-        overlay.show("已找到报告", "", (500, 500))
+        overlay.show("已找到报告", "", (500, 500), overflow_hint="")
         assert overlay.size_points[0] < bar_subtitle.TEXT_WIDTH_POINTS
         assert not overlay.overflowing
         screen.visibleFrame.return_value = AppKit.NSMakeRect(0, 30, 1440, 180)
-        overlay.show(text * 2, "", (500, 500))
+        overlay.show(text * 2, "", (500, 500), overflow_hint="")
         assert overlay.size_points[0] > bar_subtitle.TEXT_WIDTH_POINTS
         assert not overlay.overflowing
         frame = overlay.panel.frame()
@@ -102,9 +102,9 @@ def test_overlay_wraps_complete_unicode_and_follows_animation_without_relayout(
         assert overlay.content != wide_content
         assert overlay.size_points[0] == 720 - 2 * bar_subtitle.MARGIN_POINTS
         assert overlay.body.string() == text * 2
-        overlay.show(text * 30, "", (500, 500))
+        overlay.show(text * 30, "", (500, 500), overflow_hint="Hover to read")
         assert overlay.overflowing and overlay.body.string() == text * 30
-        assert overlay.guidance.stringValue() == "悬停输入条可查看全文"
+        assert overlay.guidance.stringValue() == "Hover to read"
         overlay.panel.orderFrontRegardless.assert_called_once()
         monkeypatch.setattr(overlay.panel, "orderOut_", Mock())
         overlay.hide()
@@ -136,7 +136,7 @@ def test_missing_agent_point_uses_fixed_main_display_corner(
     )
     monkeypatch.setattr(overlay.panel, "orderFrontRegardless", Mock())
     try:
-        overlay.show("Waiting for the agent", "", None)
+        overlay.show("Waiting for the agent", "", None, overflow_hint="")
         before = overlay.panel.frame()
         overlay.refresh(None)
         after = overlay.panel.frame()
@@ -156,7 +156,7 @@ def test_invalid_display_point_hides_instead_of_following_user_mouse(
     monkeypatch.setattr(bar_subtitle, "marker_location", lambda point: None)
     monkeypatch.setattr(overlay.panel, "orderFrontRegardless", Mock())
     try:
-        overlay.show("Question", "", (999999, 999999))
+        overlay.show("Question", "", (999999, 999999), overflow_hint="")
         assert not overlay.is_shown and not overlay.panel.isVisible()
         overlay.panel.orderFrontRegardless.assert_not_called()
     finally:

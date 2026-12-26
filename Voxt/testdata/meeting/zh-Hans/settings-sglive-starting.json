@@ -1,0 +1,149 @@
+{
+  "name": "settings-sglive-starting",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/sglive",
+    "shown_path": "/settings/sglive",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI 与语音",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "通用",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "快捷键",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "语言",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "外观",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "麦克风与声音",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "隐私",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "历史与存储",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "诊断与关于",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI 服务",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "转录",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "翻译",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "提问",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "会议",
+        "english": "Meetings speakers summary captions translation detect recording"
+      },
+      {
+        "id": "sglive",
+        "title": "SGLive",
+        "english": "SGLive voice control screen mouse keyboard microphone model shortcut"
+      }
+    ],
+    "sglive": {
+      "on": true,
+      "model": "OpenAI · gpt-4.1",
+      "address": "https://api.openai.com/v1",
+      "models": [
+        {
+          "code": "anthropic claude-haiku-5-5",
+          "label": "Anthropic · claude-haiku-5-5"
+        },
+        {
+          "code": "anthropic claude-sonnet-5-5",
+          "label": "Anthropic · claude-sonnet-5-5"
+        },
+        {
+          "code": "anthropic claude-opus-5-5",
+          "label": "Anthropic · claude-opus-5-5"
+        },
+        {
+          "code": "anthropic claude-fable-5-2",
+          "label": "Anthropic · claude-fable-5-2"
+        },
+        {
+          "code": "openai gpt-4.1-mini",
+          "label": "OpenAI · gpt-4.1-mini"
+        },
+        {
+          "code": "openai gpt-4.1",
+          "label": "OpenAI · gpt-4.1"
+        },
+        {
+          "code": "openai gpt-4o-mini",
+          "label": "OpenAI · gpt-4o-mini"
+        },
+        {
+          "code": "openai gpt-5-mini",
+          "label": "OpenAI · gpt-5-mini"
+        },
+        {
+          "code": "openai gpt-5.2",
+          "label": "OpenAI · gpt-5.2"
+        }
+      ],
+      "screen": {
+        "name": "OpenAI · gpt-4.1",
+        "address": "https://api.openai.com/v1",
+        "text": "SGLive 工作时，会把你说的话、整个屏幕的截图，以及按钮、窗口和 App 的名称发给这个模型。请先关闭不想分享的内容。\nSGLive 可以在你的 App 里点击和输入。发送、提交、删除或付款之前它会先问你，但也可能漏问。",
+        "allowed": true
+      },
+      "key": {
+        "id": "sglive/0",
+        "label": "SGLive",
+        "text": "⌃⌥S"
+      },
+      "problems": null,
+      "status": "正在启动…",
+      "starting": true,
+      "can_close": true
+    }
+  }
+}

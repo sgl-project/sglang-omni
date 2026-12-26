@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -45,7 +45,7 @@
         }
       ],
       "preset_selected": "鼠标中键 + fn ⇧",
-      "preset_about": "鼠标中键 + fn ⇧：单击滚轮转录，双击改写。鼠标快捷键需要辅助功能权限。",
+      "preset_about": "鼠标中键 + fn ⇧：单击滚轮转录，fn ⌃ 提问。鼠标快捷键需要辅助功能权限。",
       "preset_warnings": null,
       "shortcuts": [
         {
@@ -59,8 +59,8 @@
           "problems": null
         },
         {
-          "title": "改写",
-          "keys": "鼠标中键",
+          "title": "提问",
+          "keys": "fn ⌃",
           "problems": null
         },
         {

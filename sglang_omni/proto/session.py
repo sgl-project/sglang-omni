@@ -508,6 +508,27 @@ def find_session_operation(
         return SessionOperation.from_dict(operation_fields)
 
 
+def find_tentative_barge_in_context(
+    metadata: Mapping[str, object],
+) -> TentativeBargeInContext | None:
+    """Return the tentative barge-in context in request metadata, or None."""
+    context_fields = metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY)
+    if context_fields is None:
+        return None
+    elif not isinstance(context_fields, Mapping):
+        raise ValueError(
+            f"{TENTATIVE_BARGE_IN_METADATA_KEY} must be an object, got "
+            f"{type(context_fields).__name__}"
+        )
+    else:
+        return msgspec.convert(
+            dict(context_fields),
+            type=TentativeBargeInContext,
+            strict=True,
+            builtin_types=BUILTIN_TYPES,
+        )
+
+
 def wire_size(chunk_fields: TimedChunkDict | OutputChunkDict) -> int:
     """Return the msgpack wire size of a chunk dict without copying a binary payload."""
     payload = chunk_fields["payload"]

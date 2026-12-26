@@ -1,40 +1,89 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// TestRewriteCardDictationKeysSpeakTheNextInstruction: in the Rewrite card
-// holding an answer, Transcribe's and Note's shortcuts record the next
-// instruction and their next press sends it, as Rewrite's does. They used
-// to dictate into the card's input, which waited for Enter, so only the
-// first instruction could be spoken.
-func TestRewriteCardDictationKeysSpeakTheNextInstruction(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two", "three"}}
+// Transcribe's shortcut with the cursor in Ask writes what is said into its
+// field; the answer and its conversation stay.
+func TestDictationGoesIntoAsk(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	self := proto.App{BundleID: selfBundleID, Name: "Voxt"}
-	for i, c := range []struct{ binding, said, answer string }{
-		{"transcribe/0", "shorter", "two"},
-		{"note", "in French", "three"},
-	} {
-		if !a.boxHoldsCard(ovAnswer) {
-			t.Fatalf("turn %d: the answer is not in the Rewrite card", i+2)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Enhance = false })
+	a.box.ui.editorActive = true
+	a.box.ui.editorID = -1
+	startSaying(a, tr, "transcribe/0", self, "shorter")
+	if a.sess.Kind != store.KindTranscribe || a.boxDictationID != a.sess.ID || !a.box.open {
+		t.Fatalf("dictation in Ask: %s, box %v", a.sess.Kind, a.box.open)
+	}
+	tap(a, "transcribe/0", self)
+	a.pump("the dictation", func() bool { return a.sess.State.Ended() })
+	if a.box.text != "shorter" || a.answer.text != "one" || len(a.answer.turns) != 1 {
+		t.Fatalf("Ask draft=%q, answer=%q, turns=%d", a.box.text, a.answer.text, len(a.answer.turns))
+	}
+}
+
+// Ask closed during a dictation into it, with or without an answer, takes
+// the dictation with it: the microphone stayed on with nothing on screen.
+func TestClosingAskEndsItsDictation(t *testing.T) {
+	for name, closeAsk := range map[string]func(*app){"box": (*app).closeBox, "answer": (*app).closeAnswer} {
+		t.Run(name, func(t *testing.T) {
+			a, tr, _ := rewriteSelecting(t, &fakeChat{texts: []string{"one"}}, chatA, "summarize")
+			a.box.ui.editorActive = true
+			a.box.ui.editorID = -1
+			startSaying(a, tr, "transcribe/0", proto.App{BundleID: selfBundleID, Name: "Voxt"}, "shorter")
+			if a.boxDictationID == "" || a.boxDictationID != a.sess.ID || !a.sess.State.Live() {
+				t.Fatalf("no dictation into Ask: %s", a.sess.State)
+			}
+			closeAsk(a.app)
+			a.pump("the dictation to end", func() bool { return a.sess.State == session.Cancelled })
+			if a.box.open {
+				t.Error("Ask is still open")
+			}
+		})
+	}
+}
+
+// Ask's answer goes into the app it was asked from; one that did not go in
+// says why in the card, which stays.
+func TestAskAnswerInserts(t *testing.T) {
+	a, fs, _, pasted := newAnswerKeyTest(t)
+	a.box = rewriteBox{open: true, shown: true}
+	a.answer = answerCard{open: true, id: "r1", conv: "r1", kind: store.KindRewrite, text: "one", target: proto.App{PID: 812, BundleID: "com.apple.Notes"},
+		turns: []compose.Turn{{Instruction: "summarize", Answer: compose.Answer{Content: "one"}}}}
+	paste := fs.handlers[proto.MethodTextFocus]
+	fs.handlers[proto.MethodTextFocus] = func(json.RawMessage) (any, error) {
+		return proto.FocusResult{PID: 530, Error: "no focused element"}, nil
+	}
+	insert := func() {
+		tt := ui.NewTester(a.boxView, 460, 420)
+		frames(tt)
+		if err := tt.ClickControl("Insert"); err != nil {
+			t.Fatal(err)
 		}
-		startSaying(a, tr, c.binding, self, c.said)
-		if a.sess.Kind != store.KindRewrite || a.followUp != a.answer.id {
-			t.Fatalf("%s in the Rewrite card: a %s session, follow-up %q of card %q", c.binding, a.sess.Kind, a.followUp, a.answer.id)
-		}
-		tap(a, c.binding, self)
-		a.pump("the answer", func() bool { return a.sess.State.Ended() && a.answer.text == c.answer })
-		if n := len(a.answer.turns); n != i+2 || a.answer.turns[n-1].Instruction != c.said {
-			t.Fatalf("%s: turns %+v", c.binding, a.answer.turns)
-		}
+	}
+	insert()
+	if !a.box.open || a.answer.msg == "" || a.boxViewState().Subtitle != a.answer.msg || len(*pasted) != 0 {
+		t.Fatalf("no text field: open %v, says %q, pasted %v", a.box.open, a.boxViewState().Subtitle, *pasted)
+	}
+	fs.handlers[proto.MethodTextFocus] = paste
+	insert()
+	if len(*pasted) != 1 || (*pasted)[0].Text != "one" || a.answer.open || a.box.open {
+		t.Fatalf("pasted %v, answer %v, box %v", *pasted, a.answer.open, a.box.open)
 	}
 }
 
@@ -63,67 +112,49 @@ func TestRewriteCardSpeakButton(t *testing.T) {
 	}
 }
 
-// TestRewriteCardKeepsOneLayout: the Rewrite card is one chat face from
-// the first instruction to the last. The header always holds Insert, Copy
-// and Close, and the composer at the foot always holds Add, the
-// microphone and Send, each in the same place, inside the card, and the
-// size button sits in the header, clear of Send. Send and
-// the live wave used to move into the header while it listened, Insert
-// and Copy came and went, the foot's key hints and Speak overflowed, and
-// Send ran into the size button in the corner.
-func TestRewriteCardKeepsOneLayout(t *testing.T) {
-	type place struct{ add, mic, send, insert, copy, close ui.Rect }
-	measure := func(t *testing.T, view func(*ui.Context), mic string) place {
+// TestRewriteCardShowsWhatItUses keeps response actions out of the composer.
+func TestRewriteCardShowsWhatItUses(t *testing.T) {
+	controls := []string{"Switch mode", "Try again", "More", "Close", "Add", "Ask about this", "Stop and send", "Stop", "Send", "Insert", "Replace", "Copy", "Save as note"}
+	check := func(t *testing.T, name string, view func(*ui.Context), want ...string) {
 		t.Helper()
 		tt := hudTester(view, boxWinW, boxWinH)
 		frames(tt)
-		var p place
-		for _, f := range []struct {
-			label string
-			at    *ui.Rect
-		}{{"Add", &p.add}, {mic, &p.mic}, {"Send", &p.send}, {"Insert", &p.insert}, {"Copy", &p.copy}, {"Close", &p.close}} {
-			r, ok := tt.Find(f.label)
+		var shown []string
+		for _, label := range controls {
+			r, ok := tt.Find(label)
 			if !ok {
-				t.Fatalf("%q is missing from %q", f.label, firstTexts(tt))
+				continue
 			}
+			shown = append(shown, label)
 			if r.X+r.W > boxWinW-layout.Pad {
-				t.Fatalf("%q runs out of the card: %+v", f.label, r)
+				t.Errorf("%s: %q runs out of the card: %+v", name, label, r)
 			}
-			*f.at = r
+		}
+		if !slices.Equal(shown, want) {
+			t.Errorf("%s: controls %q, want %q", name, shown, want)
 		}
 		if _, ok := tt.Find("Make the card larger"); ok {
-			t.Fatal("the header still has a size button: the card resizes from its edges")
+			t.Errorf("%s: the header still has a size button: the card resizes from its edges", name)
 		}
-		for _, gone := range []string{"Enter", "Esc"} {
+		for _, gone := range []string{"Enter", "Esc", "↩"} {
 			if hasExact(tt, gone) {
-				t.Fatalf("the foot still spells out %q: %q", gone, firstTexts(tt))
+				t.Errorf("%s: a key cap spells out %q: %q", name, gone, firstTexts(tt))
 			}
 		}
-		return p
 	}
 
 	first, _, _ := newTestApp(t)
 	first.box = rewriteBox{open: true, shown: true, focusText: true, session: "v1"}
 	snap(first, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "source"})
-	listening := measure(t, first.boxView, "Stop and send")
+	check(t, "listening", first.boxView, "More", "Close", "Add", "Stop and send")
 
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	answered := measure(t, a.boxView, "Speak")
+	check(t, "with an answer", a.boxView, "More", "Close", "Add", "Ask about this", "Send", "Replace", "Copy")
 	tr.setText("shorter")
 	a.boxActions().speak()
 	a.pump("recording", func() bool { return a.sess.State == session.Recording })
-	again := measure(t, a.boxView, "Stop and send")
-
-	// Within half a point: macOS's text measurement left Send 0.00004 pt
-	// apart between two layouts of the same label, which no one can see.
-	same := func(x, y float32) bool { return x-y < 0.5 && y-x < 0.5 }
-	for name, p := range map[string]place{"with an answer": answered, "listening again": again} {
-		if !same(p.add.X, listening.add.X) || !same(p.mic.X, listening.mic.X) || !same(p.send.X, listening.send.X) ||
-			!same(p.insert.X, listening.insert.X) || !same(p.copy.X, listening.copy.X) || !same(p.close.X, listening.close.X) {
-			t.Errorf("%s the controls moved: %+v, first instruction %+v", name, p, listening)
-		}
-	}
+	check(t, "listening again", a.boxView, "More", "Close", "Add", "Stop and send")
 }
 
 // TestRewriteCardFirstAnswerIsAChat: the first answer in the Rewrite card
@@ -137,5 +168,66 @@ func TestRewriteCardFirstAnswerIsAChat(t *testing.T) {
 	frames(tt)
 	if !hasExact(tt, "summarize") || !hasExact(tt, "one") {
 		t.Fatalf("the first answer is not shown under its instruction: %q", firstTexts(tt))
+	}
+}
+
+// TestRewriteCardHeardTextKeepsTheFooter: a long instruction heard after
+// Tab switched to Rewrite grows the field; it never covers + and the end
+// key, which still take a click.
+func TestRewriteCardHeardTextKeepsTheFooter(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "v1"}
+	heard := strings.Repeat("Make the release notes shorter and friendlier for the team. ", 4)
+	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Partial: heard})
+	tt := boxShotTester(a, ui.Color{}, false)
+	text, ok := tt.Find(heard)
+	if !ok {
+		t.Fatalf("the words heard do not show: %q", firstTexts(tt))
+	}
+	for _, label := range []string{"Add", "Stop and send"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("%q is gone: %q", label, firstTexts(tt))
+		}
+		if text.Y+text.H > r.Y {
+			t.Errorf("the words heard (%+v) run over %q (%+v)", text, label, r)
+		}
+	}
+}
+
+// Dictating into Ask while its answer is still being written keeps both.
+func TestDictationIntoAskKeepsTheAnswerBeingWritten(t *testing.T) {
+	chat := &fakeChat{text: "The answer.", delay: 2 * time.Second}
+	set, keys, tr := fileSetup(t, "first question", chat)
+	a := newSessionApp(t, boxScript(t), func(s *settings.Settings) {
+		set(s)
+		s.Features.Rewrite.ShowCard = true
+		s.Features.Transcribe.Enhance = false
+	}, keys)
+	a.pump("the answer being written", func() bool { return a.sess.State == session.Composing && a.sess.Card })
+	asked := a.sess.ID
+	a.box.ui.editorActive, a.box.ui.editorID = true, -1
+	self := proto.App{BundleID: selfBundleID, Name: "Voxt"}
+	startSaying(a, tr, "transcribe/0", self, "shorter")
+	if a.detachedAnswers[asked] || a.bgID != asked || !a.box.open || a.boxDictationID != a.sess.ID {
+		t.Fatalf("detached %v, background %q, Ask %v", a.detachedAnswers, a.bgID, a.box.open)
+	}
+	tap(a, "transcribe/0", self)
+	a.pump("both", func() bool { return a.sess.State.Ended() && a.bgID == "" })
+	if a.box.text != "shorter" || a.answer.text != "The answer." {
+		t.Fatalf("Ask's field %q, its answer %q", a.box.text, a.answer.text)
+	}
+}
+
+// Another feature's key with the cursor in Ask goes to the app Ask was
+// opened over: Voxt has nothing to write into once Ask gives its place.
+func TestAnotherFeatureFromAskGoesToTheAppBefore(t *testing.T) {
+	a, tr, path := rewriteSelecting(t, &fakeChat{texts: []string{"one", "two"}}, chatA, "summarize")
+	selectNow(t, path, "")
+	a.box.ui.editorActive = true
+	before := a.box.target
+	startSaying(a, tr, "translate/0", proto.App{PID: os.Getpid(), BundleID: selfBundleID, Name: "Voxt"}, "hello")
+	if a.box.open || a.sess.Kind != store.KindTranslate || before.PID == 0 || a.sess.Target.PID != before.PID {
+		t.Fatalf("Ask %v, a %s session for %+v, want %+v", a.box.open, a.sess.Kind, a.sess.Target, before)
 	}
 }

@@ -5,8 +5,11 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from gateway import executor, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from playwright.async_api import async_playwright
 
 OPENER = """<title>opener</title><style>button {position:absolute; left:0; width:640px; height:200px}</style>
@@ -31,13 +34,13 @@ async def browsing(monkeypatch: pytest.MonkeyPatch, features: str = ""):
         yield (turn if isinstance(turn, str) else await turn()) + "\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    patch_all(monkeypatch, "executor", "STYLE", "line")
     async with async_playwright() as playwright:
         try:
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        context = await browser.new_context(viewport=executor.VIEWPORT)
+        context = await browser.new_context(viewport=options.VIEWPORT)
         pages = [await context.new_page() for _ in range(2)]
         await pages[0].set_content(OPENER.replace("FEATURES", repr(features)))
         await pages[1].set_content("<title>second</title>")
@@ -194,7 +197,7 @@ def test_the_client_sees_the_opener_once_the_window_closed(
         async with browsing(monkeypatch) as (tabs, run):
             await run("click 250 125 Open")
             await tabs.page.close()
-            gateway = server.Gateway()
+            gateway = Gateway()
             gateway.tabs, gateway.clients = tabs, {AsyncMock()}
             frames: asyncio.Queue[dict] = asyncio.Queue()
             gateway.broadcast = frames.put

@@ -2,30 +2,13 @@ package main
 
 import (
 	"math"
-	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // overlayPositions are the values of Overlay.Position, by segment.
 var overlayPositions = []string{"bottom", "top"}
-
-type settingsOverlayPreviewState struct {
-	Position string  `json:"position"`
-	Opacity  float64 `json:"opacity"`
-	Radius   float64 `json:"radius"`
-	Margin   float64 `json:"margin"`
-	ShowTime bool    `json:"show_time"`
-
-	pill       sessionOverlayViewState
-	faceRadius float32
-	faceAlpha  float32
-	palette    string
-	font       string
-	dark       bool
-}
 
 type settingsOverlayViewState struct {
 	Position          int      `json:"position"`
@@ -41,10 +24,11 @@ type settingsOverlayViewState struct {
 	ColorsOptions     []string `json:"colors_options"`
 	Align             int      `json:"align"` // 0 centred, 1 left (Overlay.Align)
 	AlignOptions      []string `json:"align_options"`
-	// Palette is the appearance's accent the preview's pill takes.
+	// Dark, Palette and Font are the preview's: the bar's appearance,
+	// accent and reading font.
+	Dark    bool   `json:"dark,omitempty"`
 	Palette string `json:"palette,omitempty"`
-	// Font is the resolved reading font for the preview's pill.
-	Font string `json:"font,omitempty"`
+	Font    string `json:"font,omitempty"`
 }
 
 func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings.Overlay) settingsOverlayViewState {
@@ -58,7 +42,7 @@ func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings
 	}
 	colors := map[string]int{settings.FaceLight: 1, settings.FaceDark: 2}[overlay.Face]
 	return settingsOverlayViewState{
-		Position: position, PositionOptions: []string{translator.T("Bottom centre"), translator.T("Top centre")},
+		Position: position, PositionOptions: []string{translator.X("overlay position", "Bottom"), translator.X("overlay position", "Top")},
 		Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin, ShowTime: overlay.ShowTime,
 		LiveText: !overlay.HideLiveText, LiveLayout: liveLayout,
 		LiveLayoutOptions: []string{translator.T("One line"), translator.T("Lines")},
@@ -83,22 +67,17 @@ func (f *overlayForm) overlay() settings.Overlay {
 	}
 }
 
-// previewState is the preview's pill and face, projected through the
-// session overlay's production builders so the preview draws what the
-// overlay draws; the renderer stays a view and reads only this state.
-// dark: the face the preview draws (Overlay.Dark, resolved by the caller).
-func (f *overlayForm) previewState(palette, font string, dark bool) settingsOverlayPreviewState {
-	overlay := f.overlay()
-	return settingsOverlayPreviewState{
-		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius,
-		Margin: overlay.Margin, ShowTime: overlay.ShowTime,
-		pill: buildSessionOverlayViewState(i18n.CurrentTranslator(), sessionOverlayProjectionInput{
-			Snapshot: previewSession(), Mode: ovRecording, ShowTime: overlay.ShowTime,
-		}, time.Now()),
-		faceRadius: faceRadius(overlay, ovRecording, layout.PillH),
-		faceAlpha:  layout.FaceAlpha(overlay),
-		palette:    palette,
-		font:       font,
-		dark:       dark,
+// preview is the recording bar's state in Settings: a recording with a few
+// words, built as a session's is.
+func (f *overlayForm) preview(state *settingsOverlayViewState) (sessionOverlayViewState, sessionOverlayLayoutStyle) {
+	overlay, snapshot := f.overlay(), previewSession()
+	snapshot.Partial = i18n.T("Tuesday’s design review is moved to Thursday at 3 pm. I’ll send the agenda tonight.")
+	view := buildSessionOverlayViewState(i18n.CurrentTranslator(), sessionOverlayProjectionInput{
+		Snapshot: snapshot, Mode: ovRecording, HideLiveText: overlay.HideLiveText,
+	}, snapshot.StoppedAt)
+	view.Pill.LivePreview = false // the words as the bar ends up with them
+	return view, sessionOverlayLayoutStyle{
+		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
+		LiveLines: overlay.LiveLines, Dark: state.Dark, ReadingFont: state.Font,
 	}
 }

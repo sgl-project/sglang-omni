@@ -53,7 +53,7 @@
     "scan": {
       "stage": "empty",
       "model_name": "Fixture model",
-      "body": "没有新的转录结果可以扫描。",
+      "body": "没有新的转录结果可以扫描",
       "warning": "",
       "error_code": "",
       "can_start": false,

@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -39,6 +40,7 @@ var panelNotes = proto.App{PID: 77, BundleID: "com.apple.Notes", Name: "Notes"}
 func newPanelRig(t *testing.T) *panelRig {
 	t.Helper()
 	a, _, runs := newTasksApp(t)
+	a.setTaskCapsule(true) // This rig draws and clicks the folded capsule.
 	r := &panelRig{t: t, a: a, runs: runs, clock: time.Now()}
 	a.now = func() time.Time { return r.clock }
 	a.laterHook = func(d time.Duration, fn func()) { r.timers = append(r.timers, panelTimer{r.clock.Add(d), fn}) }
@@ -394,6 +396,16 @@ func TestTaskPanelAnswer(t *testing.T) {
 	if !a.panelLetterKeys() {
 		t.Fatalf("r and c do not bind on the card: %+v visible %v", a.panel, a.panelVisible())
 	}
+	generation := a.cardHotkeyGeneration()
+	a.meetMgr = meeting.NewManager(meeting.Config{})
+	a.meetSnap = meeting.Snapshot{ID: "call", State: meeting.StateRecording}
+	if generation == 0 || a.cardHotkeyGeneration() != 0 {
+		t.Fatal("hovering over a task must leave the meeting chat its letters")
+	}
+	a.meetSnap = meeting.Snapshot{}
+	if next := a.cardHotkeyGeneration(); next == 0 || next == generation {
+		t.Fatal("expected fresh letter bindings after the meeting")
+	}
 	other := helperPastes(a, panelNotes.PID+1, true)
 	a.panelLetter("card.insert")
 	if len(*other) != 0 || a.notice == nil || !strings.Contains(a.notice.text, "Notes is no longer in front") ||
@@ -616,19 +628,6 @@ func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	}
 }
 
-func TestTaskPanelCapsuleWiderThanItsWindow(t *testing.T) {
-	a, _, _ := newTasksApp(t)
-	state := taskPanelViewState{Capsule: taskPanelCapsule{Text: strings.Repeat("Waiting for you · ", 6), Tone: toneWait}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		taskPanelView(c, &state, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
-	}, 160+2*layout.Pad, panelCapsuleH+2*layout.Pad)
-	frames(tt)
-	if a.panel.win.capsuleW != panelCapsuleW {
-		t.Errorf("the capsule measured %d wide in a window made for 160, want %d", a.panel.win.capsuleW, panelCapsuleW)
-	} else {
-	}
-}
-
 func TestTaskPanelKeepsBothSizes(t *testing.T) {
 	a, _, _ := newTasksApp(t)
 	a.panel.open = true
@@ -756,5 +755,44 @@ func TestTaskPanelOpensList(t *testing.T) {
 	view := r.a.tasksPageModel(r.clock)
 	if len(view.Days) != 1 || len(view.Days[0].Tasks) != 1 || view.Days[0].Tasks[0].Open || r.a.tasksUI.reveal != item.id {
 		t.Fatal("Open in Voxt should locate the finished task in the list")
+	}
+}
+
+func TestTaskPanelCapsuleDrag(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("find the date")
+	answer(a, item, "12 December")
+	a.panel.win.area = mygo.Rectangle{Width: 1500, Height: 1000}
+	frames(r.tt)
+	box, ok := r.tt.Find("Result ready")
+	if !ok {
+		t.Fatal("missing folded result")
+	}
+	x, y := box.X+box.W/2, box.Y+box.H/2
+	before := a.panelFrame()
+	r.tt.Press(x, y)
+	frames(r.tt)
+	r.tt.Move(x+18, y-5)
+	frames(r.tt)
+	r.tt.Release(x+18, y-5)
+	frames(r.tt)
+	moved := a.panelFrame()
+	if a.panel.open || moved.X != before.X+18 || moved.Y != before.Y-5 {
+		t.Fatalf("drag: %v -> %v, open=%v", before, moved, a.panel.open)
+	}
+	r.tt.Press(x, y)
+	frames(r.tt)
+	r.tt.Move(x+1, y)
+	frames(r.tt)
+	r.tt.Release(x+1, y)
+	frames(r.tt)
+	if !a.panel.open {
+		t.Fatal("a click with slight pointer movement should open the result")
+	}
+	a.panelFold()
+	frames(r.tt)
+	if a.panelFrame() != moved {
+		t.Fatal("folding lost the dragged position")
 	}
 }

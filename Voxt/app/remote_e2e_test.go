@@ -84,7 +84,8 @@ func mockOpenAI(t *testing.T, answer string) (*httptest.Server, func() []string)
 // TestRemoteModelEndToEnd: with no local language model, Translate's
 // remote model (its key in the keyring) translates the selection: one
 // streamed request to /v1/chat/completions with the key and the model,
-// its answer pasted and kept in the history.
+// its answer replacing the selection from the card and kept in the
+// history.
 func TestRemoteModelEndToEnd(t *testing.T) {
 	srv, requests := mockOpenAI(t, "早上好，团队。")
 	useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
@@ -95,9 +96,11 @@ func TestRemoteModelEndToEnd(t *testing.T) {
 		s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
 	}, local.NotInstalled{})
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if end := a.sess; end.State != session.Done || end.Result != "早上好，团队。" || !end.Inserted {
+	if end := a.sess; end.State != session.Done || end.Result != "早上好，团队。" || !a.answer.replace {
 		t.Fatalf("end %+v", end)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好，团队。" {
 		t.Errorf("pasted %+v", p)
 	}
@@ -185,10 +188,6 @@ func TestRemotePage(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate(remotePath)
 	frames(tt)
-	// The groups say where a service runs; their cards carry no label of it.
-	if !has(tt, platformText("On this Mac")) || !has(tt, "Online services") || has(tt, "Remote") {
-		t.Errorf("where labels: %q", tt.Texts())
-	}
 	scrollSettingsToText(tt, "DeepSeek")
 	clickControl(t, tt, "DeepSeek")
 	frames(tt)
@@ -205,12 +204,11 @@ func TestRemotePage(t *testing.T) {
 	if strings.Contains(string(raw), "sk-deep") {
 		t.Fatal("the key is in the settings")
 	}
-	// Set up, it leaves the online group, so its card says where it runs.
-	if !has(tt, "sk-…6789") || !has(tt, "Used by Transcribe · Translate · Rewrite") || !has(tt, "Remote") {
-		t.Errorf("no mask of the saved key, where it is used, or where it runs: %q", tt.Texts())
+	if !has(tt, "Used by Transcribe, Translate, Ask") {
+		t.Errorf("the row does not say where it is used: %q", tt.Texts())
 	}
 	m, ok := a.featureModel(local.LLM, hotkey.Rewrite)
-	if !ok || m.ID != "deepseek" || m.Name != "DeepSeek · deepseek-flash" {
+	if !ok || m.ID != "deepseek" || m.Name != "DeepSeek" {
 		t.Fatalf("Rewrite's model %+v %v", m, ok)
 	}
 	a.openProviderDialog(local.LLM, "deepseek")
@@ -369,19 +367,20 @@ func TestDragFallbackOrder(t *testing.T) {
 		}
 	})
 	a.syncRemote()
-	a.navigate(remotePath)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate(modelsPath)
+	a.orderOpen = true
 	frames(tt)
-	scrollSettingsToText(tt, "Order to try, from first to last. Drag a model, or use its arrows:")
-	row := func(model string) ui.Rect { // a row's model line
-		r, ok := tt.Find(model)
+	arrow := func(label string) ui.Rect { // in the middle of its row
+		r, ok := tt.Find(label)
 		if !ok {
-			t.Fatalf("no row of %q in %q", model, tt.Texts())
+			t.Fatalf("no %q in %q", label, tt.AccessLabels())
 		}
 		return r
 	}
-	from, to := row("m3"), row("m1")
-	x, y := from.X+from.W/2, from.Y+from.H/2
-	top := to.Y - (from.Y-to.Y)/4 // the top half of the first row: its model line is the row's lower half
+	from, to := arrow("Move Custom 3 (OpenAI-compatible) up"), arrow("Move Custom (OpenAI-compatible) down")
+	x, y := from.X-200, from.Y+from.H/2
+	top := to.Y // the top half of the first row
 	tt.Press(x, y)
 	for step := float32(1); step <= 8; step++ {
 		tt.Move(x, y+(top-y)*step/8)

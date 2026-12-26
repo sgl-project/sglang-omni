@@ -3,33 +3,18 @@
   "kind": "settings",
   "settings": {
     "open": true,
-    "path": "/privacy",
-    "shown_path": "/settings/privacy",
+    "path": "/storage",
+    "shown_path": "/settings/storage",
     "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
       {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,43 +43,127 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "privacy": {
-      "online": "Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.",
       "send_window": false,
       "send_clipboard": false,
       "send_clipboard_with_selection": false,
       "keep_history": true,
       "keep_audio": false,
       "keep_audio_enabled": true,
+      "keep_for": "3 months",
+      "keep_for_options": [
+        {
+          "label": "Forever",
+          "value": 0
+        },
+        {
+          "label": "1 year",
+          "value": 365
+        },
+        {
+          "label": "6 months",
+          "value": 180
+        },
+        {
+          "label": "3 months",
+          "value": 90
+        },
+        {
+          "label": "30 days",
+          "value": 30
+        },
+        {
+          "label": "1 week",
+          "value": 7
+        }
+      ],
       "log_text": false,
       "clear_history_ask": true,
       "history_access": {
-        "on": true,
-        "selection": true,
-        "ask": false,
-        "list_open": false,
-        "show_last_read": true,
-        "last_read": "Jan 2 15:03 · 1 entry · daily-editor (fixture-shell)",
-        "command": "/fixture/Voxt history export --day \"$(date +%F)\"",
-        "read_lines": [
-          "Jan 2 15:03 · 1 entry · daily-editor (fixture-shell)",
-          "Jan 2 15:02 · Status check · Unknown program"
-        ]
+        "on": false,
+        "ask": false
       }
+    },
+    "storage": {
+      "network": {
+        "proxy": 0,
+        "source": 0,
+        "source_labels": [
+          "Automatic",
+          "Hugging Face only",
+          "hf-mirror.com only"
+        ]
+      },
+      "ImportKeptName": "voxtnew.db.before-import",
+      "data_directory": "testdata/fixture-home/data",
+      "data_path": "~/data",
+      "recordings_path": "~/recordings",
+      "previous_path": "~/previous-data",
+      "failed_move": "",
+      "can_open": true,
+      "report": {
+        "data_size": "12 KB",
+        "free_size": "66 KB"
+      },
+      "move_error": "",
+      "moving": false,
+      "move_path": "",
+      "move_progress": 0,
+      "move_progress_text": "0 B / 0 B",
+      "can_cancel_move": false,
+      "reset_ask": "",
+      "reset_text": "",
+      "erasing": false,
+      "kept_models_text": "",
+      "model_directory": "testdata/fixture-home/models",
+      "model_path": "~/models",
+      "model_note": "Shared by all apps that use this model library",
+      "can_change_model_folder": true,
+      "show_model_backup": true,
+      "model_backup": true,
+      "model_backup_hint": "Models can be downloaded again, so Time Machine leaves them out. Applies to all apps that use this model library.",
+      "model_moving": false,
+      "model_move_text": "",
+      "can_cancel_model_move": false
     }
   }
 }

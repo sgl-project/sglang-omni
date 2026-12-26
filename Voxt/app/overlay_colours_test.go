@@ -46,7 +46,6 @@ func TestOverlayPreviewFollowsFace(t *testing.T) {
 			if len(recorder.requests) == 0 {
 				t.Fatalf("%s dark=%v: no preview request", fixture, dark)
 			}
-			opaque := tok(overlayTheme(host.sessionLayout.Palette, dark)).OverlayOpaque
 			bubbles := 0
 			for _, request := range recorder.requests {
 				if input := request.previewInput(); input.dark != dark {
@@ -56,7 +55,8 @@ func TestOverlayPreviewFollowsFace(t *testing.T) {
 					continue
 				}
 				bubbles++
-				if want := map[bool]ui.Color{false: ui.RGB(255, 255, 255), true: opaque}[dark]; request.background != want {
+				// The answer is plain text on the card's own face.
+				if want := voiceFaceFill(overlayTheme(host.sessionLayout.Palette, dark), 1); request.background != want {
 					t.Fatalf("%s dark=%v: bubble page %v, want %v", fixture, dark, request.background, want)
 				}
 			}
@@ -67,9 +67,10 @@ func TestOverlayPreviewFollowsFace(t *testing.T) {
 	}
 }
 
-// note (luojiaxuan): TestOverlayColours: the overlays are light by default, a white face with
-// Voxt's blue marks over a light material, and Settings → Overlay style →
-// Colours → Dark brings back the dark face over the dark material.
+// TestOverlayColours: the overlays are light by default, over a light
+// material, and Settings → Overlay style → Colours → Dark brings the dark
+// face over the dark material. They have no colours of their own: they are
+// the main window's, the user's green among them.
 func TestOverlayColours(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.ov.native = true
@@ -85,12 +86,8 @@ func TestOverlayColours(t *testing.T) {
 	if layout.DarkFace || a.boxViewState().DarkFace {
 		t.Fatal("the overlays should be light by default")
 	}
-	if light.OverlayFace != ui.RGB(250, 250, 252) || light.OverlayText != ui.RGB(29, 29, 31) || light.OverlayMark != light.Accent {
-		t.Fatalf("light face %v, text %v, mark %v (accent %v)", light.OverlayFace, light.OverlayText, light.OverlayMark, light.Accent)
-	}
-	// note (luojiaxuan): the light face keeps Voxt's blue, not the user's colour.
-	if blue := tok(overlayTheme("", false)).Accent; light.Accent != blue || light.Accent == paletteTokens("#b25280", false).Accent {
-		t.Fatalf("light accent %v, Voxt's blue %v, the user's colour %v", light.Accent, blue, paletteTokens("#b25280", false).Accent)
+	if *light != *paletteTokens("#b25280", false) {
+		t.Fatalf("the light overlay's colours %+v are not the window's", light)
 	}
 	a.boxSync()
 	if !native.style.Light || native.style.Dark {
@@ -125,8 +122,8 @@ func TestOverlayColours(t *testing.T) {
 	if !layout.DarkFace || !a.boxViewState().DarkFace {
 		t.Fatal("Colours → Dark should reach the recording overlay and the Rewrite box")
 	}
-	if dark.OverlayFace != paletteTokens("#b25280", true).OverlayFace || dark.OverlayText != ui.RGB(245, 245, 247) || dark.OverlayMark != ui.RGB(255, 255, 255) {
-		t.Fatalf("dark face %v, text %v, mark %v", dark.OverlayFace, dark.OverlayText, dark.OverlayMark)
+	if *dark != *paletteTokens("#b25280", true) {
+		t.Fatalf("the dark overlay's colours %+v are not the window's", dark)
 	}
 	a.boxSync()
 	if !native.style.Dark || native.style.Light {

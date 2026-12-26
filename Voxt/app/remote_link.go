@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -98,13 +99,31 @@ func setupModel(kind local.Kind, p settings.Provider) string {
 	if kind == local.ASR {
 		return providers.SpeechModel(p)
 	}
+	if p.ID == taskKeyProvider && p.Model == "deepseek-v4-flash" {
+		if m, ok := taskModelOf(p); ok && officialTaskFlash(m) {
+			return "deepseek-flash"
+		}
+	}
 	return providers.Model(p)
 }
 
-// setupName is how a ready setup is named where a model is chosen: its
-// service and model ("OpenAI · gpt-4.1-mini").
+// setupName is how a ready setup is named where a model is chosen: what
+// people call it ("GPT-4.1 mini", "Kimi"), else its service. A service has
+// one setup, so no two share a name.
 func setupName(kind local.Kind, p settings.Provider) string {
-	return lookupService(kind, p.ID).name + " · " + setupModel(kind, p)
+	if kind == local.LLM {
+		switch p.ID {
+		case "openai":
+			if version, ok := strings.CutPrefix(setupModel(kind, p), "gpt-"); ok {
+				return "GPT-" + strings.ReplaceAll(version, "-", " ")
+			}
+		case "moonshot":
+			return "Kimi"
+		case "dashscope":
+			return "Qwen"
+		}
+	}
+	return lookupService(kind, p.ID).name
 }
 
 // setupMissing says what a setup lacks before it can be used (a speech

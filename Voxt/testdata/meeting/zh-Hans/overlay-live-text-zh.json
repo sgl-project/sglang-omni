@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "转录",
-      "working_label": "识别中…",
+      "working_label": "转录中",
       "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完",
       "elapsed_text": "0:20",
       "levels": [
@@ -34,16 +34,16 @@
       "heard": true,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
-      "can_think": false
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

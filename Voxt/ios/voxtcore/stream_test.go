@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/asrtest"
 )
 
 type fakeStreamer struct {
@@ -161,6 +162,46 @@ func TestStreamingASRStartPushFinishLifecycle(t *testing.T) {
 	}
 	if time.Since(t0) > 200*time.Millisecond {
 		t.Fatalf("stream finish took too long: %v", time.Since(t0))
+	}
+}
+
+func TestMuseVoiceStreamFromPhone(t *testing.T) {
+	endpoint := asrtest.WSServer(t, "/v1/asr/realtime", func(c *asrtest.Conn) {
+		_, handshake := c.Read()
+		var setup struct {
+			Authorization struct{ AccessToken string }
+			Keywords      []string
+		}
+		if json.Unmarshal(handshake, &setup) != nil || setup.Authorization.AccessToken != "Bearer mock-key" ||
+			len(setup.Keywords) != 1 || setup.Keywords[0] != "Voxt" {
+			t.Error("expected the selected service's key and the phone's dictionary")
+		}
+		c.WriteText(`{"sessionId":"phone"}`)
+		if _, audio := c.Read(); len(audio) != 3200 {
+			t.Errorf("received %d bytes", len(audio))
+		}
+		c.WriteText(`{"type":"transcript","transcript":"vox","final":false}`)
+		if _, end := c.Read(); string(end) != `{"type":"endStream"}` {
+			t.Errorf("expected endStream, got %q", end)
+		}
+		c.WriteText(`{"type":"transcript","transcript":"Voxt.","final":true,"audioProcessedMs":100}`)
+	})
+	var calls Calls
+	start := call[StreamStartResult](t, &calls, "", MethodStreamStart, StreamStartRequest{
+		Preset: "muse", Key: "mock-key", Endpoint: endpoint, Terms: []Term{{Term: "Voxt"}},
+	})
+	if start.Error != nil || !start.Result.Streaming || start.Result.StreamID == "" {
+		t.Fatalf("start: %+v", start)
+	}
+	push := call[StreamPushResult](t, &calls, "", MethodStreamPush, StreamPushRequest{
+		StreamID: start.Result.StreamID, PCMBase64: base64.StdEncoding.EncodeToString(asr.Silence(100 * time.Millisecond)),
+	})
+	if push.Error != nil || push.Result.BytesSent != 3200 {
+		t.Fatalf("push: %+v", push)
+	}
+	end := call[SpeechResult](t, &calls, "", MethodStreamFinish, StreamFinishRequest{StreamID: start.Result.StreamID})
+	if end.Error != nil || end.Result.Text != "Voxt." || end.Result.Model != "muse-voice-transcribe-1.0" {
+		t.Fatalf("finish: %+v", end)
 	}
 }
 

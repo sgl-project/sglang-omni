@@ -166,13 +166,14 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	upload, speech := r.prepare(pcm)
 	e.DSP, e.GainDB = r.dsp, r.gainDB
 	if !speech {
-		e.SentMS = 0
-		return e, errors.New("no speech was heard in the recording")
+		upload = pcm // the user says there is: the model gets all of it
 	}
 	e.SentMS = asr.Duration(upload, asr.SampleRate).Milliseconds()
 	r.asrLimit = cfg.asrLimit(asr.Duration(pcm, asr.SampleRate))
 	actx, acancel := context.WithTimeout(r.ctx, r.asrLimit)
-	res, err := ft.Transcribe(actx, asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off})
+	request := r.fileRequest(upload)
+	request.KeepSilence = request.KeepSilence || !speech
+	res, err := ft.Transcribe(actx, request)
 	if err != nil && actx.Err() != nil {
 		err = r.ctxErr(actx)
 	}

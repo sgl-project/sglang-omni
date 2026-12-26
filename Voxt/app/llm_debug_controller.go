@@ -31,6 +31,7 @@ type llmDebugUI struct {
 	filled             string // the preset the prompt was filled from
 	prompt             string // as edited here
 	input, instruction string
+	skipped            map[string]bool // Lab's test: the layers left out, by id
 }
 
 // llmDebugState adds the controller's in-flight and completed run state.
@@ -38,11 +39,15 @@ type llmDebugState struct {
 	llmDebugUI
 	running bool
 	res     *llmDebugResult
+	run     int // counts up to drop the answer of a run that no longer matters
+	// Lab's test: the app it was in, and what its answer is of.
+	app, ran string
 }
 
 type llmDebugResult struct {
 	answer, err string
 	took        time.Duration
+	usage       llm.Usage
 	msgs        []compose.Message
 }
 
@@ -56,10 +61,10 @@ func (a *app) llmDebugPresets() []llmDebugPreset {
 	ps := []llmDebugPreset{
 		{title: i18n.T("Transcribe"), feature: hotkey.Transcribe},
 		{title: i18n.T("Translate"), feature: hotkey.Translate},
-		{title: i18n.T("Rewrite"), feature: hotkey.Rewrite},
+		{title: i18n.X("voice feature", "Ask"), feature: hotkey.Rewrite},
 	}
 	for _, g := range a.aeRules.Groups {
-		ps = append(ps, llmDebugPreset{title: i18n.T("App enhancement: %s", g.Name), feature: hotkey.Transcribe, group: g.ID})
+		ps = append(ps, llmDebugPreset{title: i18n.T("App rules: %s", g.Name), feature: hotkey.Transcribe, group: g.ID})
 	}
 	return ps
 }
@@ -79,8 +84,8 @@ func (a *app) savedPrompt(p llmDebugPreset) string {
 
 // llmDebugInput is p's request for the typed text, with prompt in place
 // of the saved one, as a session builds it (session/write.go).
-func (a *app) llmDebugInput(p llmDebugPreset, prompt string) compose.Input {
-	u, f := &a.llmDbg, a.prefs.Features
+func (a *app) llmDebugInput(u *llmDebugUI, p llmDebugPreset, prompt string) compose.Input {
+	f := a.prefs.Features
 	in := compose.Input{
 		MainLanguage: session.MainLanguage(a.prefs, i18n.Locale()), OtherLanguages: a.prefs.General.OtherLanguages,
 		Text: strings.TrimSpace(u.input), Dictionary: session.PromptDictionary(a.prefs),
@@ -106,10 +111,13 @@ func (a *app) llmDebugInput(p llmDebugPreset, prompt string) compose.Input {
 	return in
 }
 
-// runLLMDebug sends p's request to setup, off the main thread.
-func (a *app) runLLMDebug(p llmDebugPreset, setup settings.Provider) {
-	u := &a.llmDbg
-	in := a.llmDebugInput(p, u.prompt)
+// runLLMDebug sends u's text as p's request to setup, off the main thread.
+func (a *app) runLLMDebug(u *llmDebugState, p llmDebugPreset, setup settings.Provider) {
+	a.sendLLMDebug(u, a.llmDebugInput(&u.llmDebugUI, p, u.prompt), setup)
+}
+
+// sendLLMDebug sends in to setup and leaves the answer in u.
+func (a *app) sendLLMDebug(u *llmDebugState, in compose.Input, setup settings.Provider) {
 	out, err := compose.Build(in)
 	if err != nil {
 		u.res = &llmDebugResult{err: err.Error()}
@@ -124,6 +132,7 @@ func (a *app) runLLMDebug(p llmDebugPreset, setup settings.Provider) {
 		req.Format = llm.FormatJSON
 	}
 	u.running, u.res = true, nil
+	run := u.run
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), llmDebugTimeout)
 		defer cancel()
@@ -133,8 +142,11 @@ func (a *app) runLLMDebug(p llmDebugPreset, setup settings.Provider) {
 			resp, err = chat.Chat(ctx, req)
 		}
 		a.post(func() {
+			if u.run != run {
+				return
+			}
 			u.running = false
-			u.res = &llmDebugResult{answer: resp.Text, took: resp.Latency, msgs: msgs}
+			u.res = &llmDebugResult{answer: resp.Text, took: resp.Latency, msgs: msgs, usage: resp.Usage}
 			if err != nil {
 				u.res.err = errText(err)
 			}
@@ -148,9 +160,7 @@ func (a *app) useLLMDebugPrompt(p llmDebugPreset) {
 	if p.group != "" {
 		a.updateGroup(p.group, func(g *appctx.Group) { g.Prompt = v })
 	} else {
-		u := a.fui(p.feature)
-		u.prompt, u.promptDirty = v, true
-		a.savePrompt(p.feature)
+		a.savePrompt(p.feature, v)
 	}
 	a.toast(i18n.T("Prompt saved"))
 }
@@ -201,7 +211,7 @@ func (a *app) runRemoteDebug() {
 	for i, p := range presets {
 		titles[i] = p.title
 	}
-	a.runLLMDebug(presets[slices.Index(titles, a.llmDbg.preset)], setups[slices.Index(models, a.llmDbg.model)])
+	a.runLLMDebug(&a.llmDbg, presets[slices.Index(titles, a.llmDbg.preset)], setups[slices.Index(models, a.llmDbg.model)])
 }
 
 func (a *app) useRemoteDebugPrompt() {

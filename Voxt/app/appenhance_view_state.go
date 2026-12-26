@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -31,12 +32,6 @@ type appEnhancementFeatureOption struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Checked bool   `json:"checked"`
-}
-
-type appEnhancementVariable struct {
-	Name    string `json:"name"`
-	Token   string `json:"token"`
-	Tooltip string `json:"tooltip"`
 }
 
 type appEnhancementAppRow struct {
@@ -68,42 +63,39 @@ type appEnhancementAutoKey struct {
 }
 
 type appEnhancementGroupDetail struct {
-	ID        string                        `json:"id"`
-	Name      string                        `json:"name"`
-	Enabled   bool                          `json:"enabled"`
-	Prompt    string                        `json:"prompt"`
-	Features  []appEnhancementFeatureOption `json:"features"`
-	Variables []appEnhancementVariable      `json:"variables"`
-	Apps      []appEnhancementAppRow        `json:"apps"`
-	URLs      []appEnhancementURLRow        `json:"urls"`
-	URLInput  string                        `json:"url_input"`
-	URLError  string                        `json:"url_error,omitempty"`
-	AutoKey   appEnhancementAutoKey         `json:"auto_key"`
+	ID       string                        `json:"id"`
+	Name     string                        `json:"name"`
+	Enabled  bool                          `json:"enabled"`
+	Prompt   string                        `json:"prompt"`
+	Features []appEnhancementFeatureOption `json:"features"`
+	Apps     []appEnhancementAppRow        `json:"apps"`
+	URLs     []appEnhancementURLRow        `json:"urls"`
+	URLInput string                        `json:"url_input"`
+	URLError string                        `json:"url_error,omitempty"`
+	AutoKey  appEnhancementAutoKey         `json:"auto_key"`
 	// TranscribeCleanup is "default", "on" or "off" when the group applies
 	// to Transcribe; empty hides the clean-up row.
 	TranscribeCleanup string `json:"transcribe_cleanup,omitempty"`
+	// Title, Where and Facts are the rule as the page reads it out.
+	Title string               `json:"title"`
+	Where string               `json:"where"`
+	Use   string               `json:"use"` // the features it is for, in words
+	Facts []appEnhancementFact `json:"facts"`
 }
 
-type appEnhancementPreview struct {
-	App           appEnhancementIconRef `json:"app"`
-	AppName       string                `json:"app_name"`
-	Empty         bool                  `json:"empty"`
-	HasBundleID   bool                  `json:"has_bundle_id"`
-	FrontText     string                `json:"front_text"`
-	Browser       bool                  `json:"browser"`
-	Address       string                `json:"address,omitempty"`
-	AddressStatus string                `json:"address_status"`
-	AddressHost   string                `json:"address_host,omitempty"`
-	AddressPath   string                `json:"address_path,omitempty"`
-	Matched       bool                  `json:"matched"`
-	MatchSource   string                `json:"match_source"`
-	MatchPattern  string                `json:"match_pattern,omitempty"`
-	MatchText     string                `json:"match_text"`
-	CanRefresh    bool                  `json:"can_refresh"`
-	AddApp        bool                  `json:"add_app"`
-	AddAppLabel   string                `json:"add_app_label,omitempty"`
-	AddSite       bool                  `json:"add_site"`
-	AddSiteLabel  string                `json:"add_site_label,omitempty"`
+// appEnhancementEditor is the rule in the sheet, as it is changed there.
+type appEnhancementEditorState struct {
+	appEnhancementGroupDetail
+	Heading string `json:"heading"`
+	Sub     string `json:"sub,omitempty"`
+	New     bool   `json:"new,omitempty"`
+	// PromptPlaceholder is an example, shown while the instruction is empty.
+	PromptPlaceholder string `json:"prompt_placeholder"`
+}
+
+type appEnhancementFact struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
 }
 
 type appEnhancementAppChoice struct {
@@ -152,13 +144,14 @@ type appEnhancementViewState struct {
 	Selected    string                        `json:"selected"`
 	Groups      []appEnhancementGroupRow      `json:"groups"`
 	Detail      *appEnhancementGroupDetail    `json:"detail,omitempty"`
-	Preview     appEnhancementPreview         `json:"preview"`
+	Editor      *appEnhancementEditorState    `json:"editor,omitempty"`
 	Apps        *appEnhancementAppsDialog     `json:"apps,omitempty"`
 	Browsers    *appEnhancementBrowsersDialog `json:"browsers,omitempty"`
 	Delete      *appEnhancementDeleteDialog   `json:"delete,omitempty"`
 }
 
 type appEnhancementViewStateInput struct {
+	Draft             *appRuleDraft
 	Enabled           bool
 	Error             string
 	Rules             appctx.Rules
@@ -219,19 +212,29 @@ func buildAppEnhancementViewState(translator *i18n.Translator, input appEnhancem
 		}
 	}
 	if selected != nil {
-		detailInput := input
-		if input.EditorGroupID != selected.ID {
-			detailInput.URLInput, detailInput.URLError = "", ""
-			detailInput.AutoKeyCustom, detailInput.AutoKeyError = false, ""
-			detailInput.AutoKeyText = selected.AutoKey
-		}
-		detail := buildAppEnhancementGroupDetail(translator, *selected, detailInput)
+		detail := appEnhancementDetailOf(translator, *selected, input)
 		state.Detail = &detail
 	}
-	state.Preview = buildAppEnhancementPreview(translator, input, match, state.Detail)
-	if input.AppsOpen && selected != nil {
-		apps := buildAppEnhancementAppsDialog(translator, input, *selected)
-		state.Apps = &apps
+	if draft := input.Draft; draft != nil {
+		editor := appEnhancementEditorState{appEnhancementGroupDetail: appEnhancementDetailOf(translator, draft.group, input), New: draft.isNew, PromptPlaceholder: appRulePlaceholder(translator)}
+		hasApps := len(draft.group.Apps)+len(draft.group.URLs) > 0
+		switch {
+		case draft.isNew:
+			editor.Heading = translator.T("New app rule")
+			if hasApps {
+				editor.Sub = translator.T("Starts with the app you used last: %s", editor.Where)
+			}
+		default:
+			editor.Heading = editor.Title
+			if hasApps {
+				editor.Sub = translator.T("Works when you use %s", editor.Where)
+			}
+		}
+		state.Editor = &editor
+		if input.AppsOpen {
+			apps := buildAppEnhancementAppsDialog(translator, input, draft.group)
+			state.Apps = &apps
+		}
 	}
 	if input.BrowsersOpen {
 		browsers := buildAppEnhancementBrowsersDialog(translator, input)
@@ -243,6 +246,17 @@ func buildAppEnhancementViewState(translator *i18n.Translator, input appEnhancem
 	return state
 }
 
+// appEnhancementDetailOf is group's detail; what is typed in the sheet
+// belongs to the group it was typed for.
+func appEnhancementDetailOf(translator *i18n.Translator, group appctx.Group, input appEnhancementViewStateInput) appEnhancementGroupDetail {
+	if input.EditorGroupID != group.ID {
+		input.URLInput, input.URLError = "", ""
+		input.AutoKeyCustom, input.AutoKeyError = false, ""
+		input.AutoKeyText = group.AutoKey
+	}
+	return buildAppEnhancementGroupDetail(translator, group, input)
+}
+
 func appEnhancementPreviewMatch(input appEnhancementViewStateInput) appctx.Match {
 	browser := appctx.IsBrowser(input.PreviewApp.BundleID, input.CustomBrowsers)
 	context := appctx.Context{App: input.PreviewApp, Browser: browser}
@@ -252,18 +266,17 @@ func appEnhancementPreviewMatch(input appEnhancementViewStateInput) appctx.Match
 	return appctx.Resolve(input.Rules, context, appctx.Transcribe)
 }
 
+// appEnhancementGroupSummary names a rule's apps and websites.
 func appEnhancementGroupSummary(translator *i18n.Translator, group appctx.Group) string {
 	var parts []string
-	if count := len(group.Apps); count > 0 {
-		parts = append(parts, translator.N(count, "%d app", "%d apps", count))
+	for _, app := range group.Apps {
+		parts = append(parts, cmp.Or(app.Name, app.BundleID))
 	}
-	if count := len(group.URLs); count > 0 {
-		parts = append(parts, translator.N(count, "%d website", "%d websites", count))
-	}
+	parts = append(parts, group.URLs...)
 	if len(parts) == 0 {
-		return translator.T("Empty")
+		return translator.T("No apps yet")
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, translator.T(", "))
 }
 
 func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Group, input appEnhancementViewStateInput) appEnhancementGroupDetail {
@@ -272,15 +285,10 @@ func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Gr
 		Features: []appEnhancementFeatureOption{
 			{ID: appctx.Transcribe, Label: translator.T("Transcribe"), Checked: group.Features.Transcribe},
 			{ID: appctx.Translate, Label: translator.T("Translate"), Checked: group.Features.Translate},
-			{ID: appctx.Rewrite, Label: translator.T("Rewrite"), Checked: group.Features.Rewrite},
+			{ID: appctx.Rewrite, Label: translator.X("voice feature", "Ask"), Checked: group.Features.Rewrite},
 		},
 		URLInput: input.URLInput, URLError: input.URLError,
 		Apps: make([]appEnhancementAppRow, len(group.Apps)), URLs: make([]appEnhancementURLRow, len(group.URLs)),
-	}
-	for _, name := range compose.VariableNames {
-		detail.Variables = append(detail.Variables, appEnhancementVariable{
-			Name: name, Token: "{{" + name + "}}", Tooltip: appEnhancementVariableInfo(translator, name),
-		})
 	}
 	for index, app := range group.Apps {
 		name := app.Name
@@ -309,21 +317,67 @@ func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Gr
 			detail.TranscribeCleanup = "default"
 		}
 	}
+	detail.Title, detail.Where = group.Name, appEnhancementGroupSummary(translator, group)
+	if detail.Title == "" {
+		detail.Title = translator.T("Untitled")
+	}
+	detail.Use = appEnhancementUse(translator, detail.Features)
+	detail.Facts = appEnhancementFacts(translator, detail)
 	return detail
 }
 
-func appEnhancementVariableInfo(translator *i18n.Translator, name string) string {
-	switch name {
-	case "USER_MAIN_LANGUAGE":
-		return translator.T("Your main language, from General settings. Every feature.")
-	case "USER_OTHER_LANGUAGES":
-		return translator.T("Your other languages, from General settings. Every feature.")
-	case "TARGET_LANGUAGE":
-		return translator.T("The Target language menu on the Translate page. Translate only.")
-	case "APP_NAME":
-		return translator.T("The app in front, when an App enhancement group matches it. The features that group applies to.")
+func appEnhancementFacts(translator *i18n.Translator, detail appEnhancementGroupDetail) []appEnhancementFact {
+	facts := []appEnhancementFact{{translator.T("Instruction"), appEnhancementQuoted(translator, detail.Prompt)}, {translator.T("Use for"), detail.Use}}
+	switch detail.TranscribeCleanup {
+	case "default":
+		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Same as Transcribe")})
+	case "on":
+		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Always")})
+	case "off":
+		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Never")})
 	}
-	return ""
+	rule := translator.T("On")
+	if !detail.Enabled {
+		rule = translator.T("Off")
+	}
+	return append(facts, appEnhancementFact{translator.T("Then press"), detail.AutoKey.CurrentLabel}, appEnhancementFact{translator.X("whether an app rule is on", "Rule"), rule})
+}
+
+// appEnhancementQuoted is a rule's instruction as the page reads it out.
+func appEnhancementQuoted(translator *i18n.Translator, instruction string) string {
+	if instruction = strings.TrimSpace(instruction); instruction == "" {
+		return translator.X("setting left empty", "None")
+	}
+	return translator.T("“%s”", instruction)
+}
+
+func appEnhancementUse(translator *i18n.Translator, features []appEnhancementFeatureOption) string {
+	var uses []string
+	for _, feature := range features {
+		if feature.Checked {
+			uses = append(uses, feature.Label)
+		}
+	}
+	if len(uses) == 0 {
+		return translator.T("No feature yet")
+	}
+	return strings.Join(uses, translator.T(", "))
+}
+
+// appEnhancementKeyLabel is the key a rule presses: "Nothing", "Return", "⌘Return".
+func appEnhancementKeyLabel(translator *i18n.Translator, keys string) string {
+	switch appctx.CanonicalAutoKey(keys) {
+	case "":
+		return translator.X("no key is pressed", "Nothing")
+	case "Return":
+		return translator.X("the key", "Return")
+	case "Command+Return":
+		if runtime.GOOS == "windows" {
+			break
+		}
+		return "⌘" + translator.X("the key", "Return")
+	}
+	return uitext.AutoKeyLabelFor(translator, keys)
 }
 
 func buildAppEnhancementAutoKey(translator *i18n.Translator, current string, input appEnhancementViewStateInput) appEnhancementAutoKey {
@@ -332,93 +386,22 @@ func buildAppEnhancementAutoKey(translator *i18n.Translator, current string, inp
 		text = current
 	}
 	state := appEnhancementAutoKey{
-		Value: current, CurrentLabel: uitext.AutoKeyLabelFor(translator, current), CustomLabel: translator.T("Custom…"),
+		Value: current, CurrentLabel: appEnhancementKeyLabel(translator, current), CustomLabel: translator.T("Custom…"),
 		Custom: input.AutoKeyCustom, Text: text, Error: input.AutoKeyError,
 	}
 	if state.Error != "" {
 		state.ErrorCode = "autoKey"
 	}
-	state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: translator.T("None")})
+	state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, "")})
 	for _, keys := range autoKeys {
-		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: uitext.AutoKeyLabelFor(translator, keys), Value: keys})
+		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, keys), Value: keys})
 	}
 	canonical := appctx.CanonicalAutoKey(current)
 	if canonical != "" && !slices.Contains(autoKeys, canonical) {
-		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: uitext.AutoKeyLabelFor(translator, canonical), Value: canonical})
+		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, canonical), Value: canonical})
 	}
 	state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: state.CustomLabel})
 	return state
-}
-
-func buildAppEnhancementPreview(translator *i18n.Translator, input appEnhancementViewStateInput, match appctx.Match, detail *appEnhancementGroupDetail) appEnhancementPreview {
-	app := input.PreviewApp
-	name := app.Name
-	if name == "" {
-		name = app.BundleID
-	}
-	state := appEnhancementPreview{
-		App: appEnhancementIconRef{BundleID: app.BundleID, Name: name}, AppName: app.Name, Empty: name == "", HasBundleID: app.BundleID != "",
-		Browser: appctx.IsBrowser(app.BundleID, input.CustomBrowsers), CanRefresh: app.BundleID != "", AddressStatus: "none",
-	}
-	if state.Empty {
-		state.FrontText = translator.T("Switch to another app to see which group it falls in.")
-	} else {
-		state.FrontText = translator.T("Frontmost: %s", name)
-	}
-	if !state.Empty && state.Browser {
-		switch {
-		case input.Preview.app != app || input.Preview.reading:
-			state.Address = translator.T("Reading the address…")
-			state.AddressStatus = "loading"
-		case input.Preview.url != "":
-			if address, ok := appctx.ParseAddress(input.Preview.url); ok {
-				state.Address = address.String()
-				state.AddressStatus = "address"
-				state.AddressHost, state.AddressPath = address.Host, address.Path
-			} else {
-				state.Address = input.Preview.url
-				state.AddressStatus = "raw-address"
-			}
-		case !input.HelperReady:
-			state.Address = translator.T("The helper is not running, so the address cannot be read.")
-			state.AddressStatus = "helper-stopped"
-		default:
-			state.Address = translator.T("%s does not show its address right now, so it matches as an app.", app.Name)
-			state.AddressStatus = "no-address"
-		}
-	}
-	state.Matched = match.Matched()
-	state.MatchSource, state.MatchPattern = string(match.Source), match.Pattern
-	if state.Matched {
-		state.MatchText = translator.T("Matches %s, %s", match.GroupName(), uitext.SourceTextFor(translator, match.Source, match.Pattern))
-	} else {
-		state.MatchText = translator.T("No group matches, so only the features' own rules apply.")
-	}
-	appEnhancementPreviewActionsFor(translator, &state, detail)
-	return state
-}
-
-func appEnhancementPreviewActionsFor(translator *i18n.Translator, state *appEnhancementPreview, detail *appEnhancementGroupDetail) {
-	state.AddApp, state.AddAppLabel, state.AddSite, state.AddSiteLabel = false, "", false, ""
-	if detail == nil || !state.HasBundleID {
-		return
-	}
-	state.AddApp = !slices.ContainsFunc(detail.Apps, func(app appEnhancementAppRow) bool {
-		return strings.EqualFold(app.Ref.BundleID, state.App.BundleID)
-	})
-	if state.AddApp {
-		state.AddAppLabel = translator.T("Add %s to %s", state.AppName, detail.Name)
-	}
-	if state.AddressStatus != "address" || !state.Browser {
-		return
-	}
-	address := appctx.Address{Host: state.AddressHost, Path: state.AddressPath}
-	state.AddSite = !slices.ContainsFunc(detail.URLs, func(pattern appEnhancementURLRow) bool {
-		return appctx.MatchPattern(pattern.Text, address)
-	})
-	if state.AddSite {
-		state.AddSiteLabel = translator.T("Add %s to %s", state.AddressHost, detail.Name)
-	}
 }
 
 func buildAppEnhancementAppsDialog(translator *i18n.Translator, input appEnhancementViewStateInput, selected appctx.Group) appEnhancementAppsDialog {
@@ -427,7 +410,7 @@ func buildAppEnhancementAppsDialog(translator *i18n.Translator, input appEnhance
 		errorText = translator.T("The helper is not running. Add an app by its bundle ID instead.")
 	}
 	state := appEnhancementAppsDialog{
-		GroupID: selected.ID, Title: translator.T("Add apps to %s", selected.Name), Loading: input.AppsLoading, Error: errorText,
+		GroupID: selected.ID, Title: translator.T("Apps and websites for %s", selected.Name), Loading: input.AppsLoading, Error: errorText,
 		HasCatalog: len(input.Apps) > 0, Query: input.AppsQuery, BundleInput: input.BundleInput,
 	}
 	apps := slices.Clone(input.Apps)
@@ -514,7 +497,7 @@ func appEnhancementURLError(translator *i18n.Translator, group appctx.Group, pat
 	if slices.ContainsFunc(group.URLs, func(existing string) bool {
 		return appctx.CanonicalPattern(existing) == appctx.CanonicalPattern(pattern)
 	}) {
-		return translator.T("This rule is in the group already.")
+		return translator.T("This rule already has it")
 	}
 	return ""
 }

@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -41,9 +40,9 @@
       "title": "晚到通知",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "语音追问（⌃ 右 ⌥）。先选中的文字会一起加进对话。",
-      "insert_tooltip": "插入到 Slack（R）",
-      "copy_tooltip": "复制（C）",
+      "follow_tooltip": "就此提问 R",
+      "copy_tooltip": "复制 C",
+      "main_key": "↵",
       "size_step": 0,
       "levels": [
         0.35,
@@ -76,7 +75,6 @@
           "key": "turn-0-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "晚到通知",
           "text": "大家好，我这边路上有点堵，大概会晚到十分钟，会议请先开始，不用等我。",
           "selectable": true,
           "markdown": true
@@ -122,10 +120,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

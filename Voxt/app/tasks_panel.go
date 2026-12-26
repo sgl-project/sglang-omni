@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -44,11 +45,14 @@ type taskPanel struct {
 	hover    bool   // the pointer is over it
 	// ids are the tasks of the panel, the oldest first: those spoken to
 	// since Voxt started, until the user is done with them.
-	ids        []string
-	opened     map[string]bool // requests that opened their card once
-	question   int             // the question the number keys answer
-	micSession string          // A click in the card keeps the original insertion target.
-	win        taskPanelWindow
+	ids            []string
+	opened         map[string]bool // requests that opened their card once
+	question       int             // the question the number keys answer
+	blurredSession string          // The user left this voice draft before recognition finished.
+	micSession     string          // A click in the card keeps the original insertion target.
+	micHome        proto.App       // the app that the user was in at that click
+	win            taskPanelWindow
+	result         taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -126,13 +130,15 @@ func (a *app) panelOpenNext() {
 
 // panelDraft shows the draft in the panel, with the keyboard (rule 1): in
 // the card of the task it is for, or on its own.
-func (a *app) panelDraft() {
+func (a *app) panelDraft() { a.openTaskDraft(true) }
+
+func (a *app) openTaskDraft(focus bool) {
 	p, to := &a.panel, a.tasks.to
 	if to != "" {
 		p.include(to)
 	}
-	p.open, p.draft, p.keyed, p.current = true, true, true, to
-	a.tasksUI.focusDraft = true
+	p.open, p.draft, p.keyed, p.current = true, true, focus, to
+	a.tasksUI.focusDraft = focus
 	a.syncTaskPanel()
 }
 
@@ -181,6 +187,27 @@ func (a *app) syncCapsule() {
 	}
 }
 
+// Resizing during the click frame stretches the old capsule over the card.
+// A request can open a different card before the queued click runs.
+func (a *app) toggleTaskPanelAfterFrame() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
+	p := &a.panel
+	id, open, draft := p.current, p.open, p.draft
+	a.post(func() {
+		if p.current != id || p.open != open || p.draft != draft || a.taskVoiceOnCard() || !a.panelVisible() {
+			return
+		}
+		if open {
+			a.panelFold()
+		} else {
+			a.reopenTaskPanel()
+		}
+	})
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()
@@ -203,6 +230,7 @@ func (a *app) panelFold() {
 		if a.tasksUI.draft == "" {
 			a.tasks.to = ""
 		} else {
+			a.leaveTaskDraft()
 			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
 		}
 	}
@@ -254,6 +282,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+			a.addTaskResult(item)
+		}
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
@@ -308,11 +339,23 @@ func (a *app) panelTaskKey() bool {
 // panelFocused: a click on the panel gave it the keyboard (rule 1), or
 // one elsewhere took it.
 func (a *app) panelFocused(on bool) {
+	// Native focus has already changed. Do not focus again or hide and
+	// re-show the window in response to the user's own switch.
+	a.panel.win.key = on
 	if on == a.panel.keyed {
 		return
 	}
 	a.panel.keyed = on
+	if a.sess.Task && a.sess.State.Live() {
+		if on {
+			a.panel.blurredSession = ""
+		} else {
+			a.panel.blurredSession = a.sess.ID
+			a.tasksUI.focusDraft = false
+		}
+	}
 	a.syncTaskPanel()
+	a.syncHotkeys()
 }
 
 // Keep the capsule target and its shortcuts together until the pointer leaves.
@@ -396,8 +439,21 @@ func (a *app) taskMicrophone() {
 	a.tasks.heardFor = a.tasks.to
 	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession = id
+		a.panel.micSession, a.panel.micHome = id, a.previewApp()
 	}
 }
 
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
+
+func (a *app) panelSpokenDraft() {
+	a.openTaskDraft(!a.leaveTaskKeyboardOutside())
+}
+
+// A shortcut can open a listening draft without ever taking focus.
+// During a meeting the user may still be typing in the call's chat.
+func (a *app) leaveTaskKeyboardOutside() bool {
+	front, target := a.front.BundleID, a.sess.Target.BundleID
+	switched := front != "" && target != "" && front != target && !isSelf(a.front)
+	return !a.panel.keyed && (switched || a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
+		a.protectChat() || meetingApp(target))
+}

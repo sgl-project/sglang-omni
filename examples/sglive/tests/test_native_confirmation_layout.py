@@ -5,15 +5,16 @@ from __future__ import annotations
 import sys
 
 import pytest
-from gateway.bar import Bar, Phase
+from gateway.bar.state import Bar, Phase
 
 if sys.platform == "darwin":
     import AppKit
-    from gateway.bar_confirmation import ConfirmationContent
-    from gateway.bar_macos import confirmation_panel_frame
+    from gateway.bar.confirmation import ConfirmationContent
+    from gateway.bar.macos import confirmation_panel_frame
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 LONG_TARGET = "Permanently delete this repository and all of its data"
+GUIDANCE = 'Say "confirm" or "cancel"'
 
 
 @pytest.fixture
@@ -32,7 +33,7 @@ def content() -> ConfirmationContent:
 def test_complete_action_wraps_below_separate_reply_guidance(
     content: ConfirmationContent, action: str
 ) -> None:
-    height = content.layout(action, 340, 900)
+    height = content.layout(action, 340, 900, GUIDANCE)
     text = content.action_view
     manager = text.layoutManager()
     container = text.textContainer()
@@ -47,7 +48,7 @@ def test_complete_action_wraps_below_separate_reply_guidance(
     assert text.frame().size.height >= required_height
     assert content.scroll_view.frame().size.height >= required_height
     assert not content.scroll_view.hasVerticalScroller()
-    assert content.guidance.stringValue() == "请说“确认”或“取消”"
+    assert content.guidance.stringValue() == GUIDANCE
     guidance = content.guidance.frame()
     viewport = content.scroll_view.frame()
     assert guidance.origin.y > viewport.origin.y + viewport.size.height
@@ -58,7 +59,7 @@ def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
     content: ConfirmationContent,
 ) -> None:
     action = "Permanently delete this repository and all of its data. " * 200
-    assert content.layout(action, 340, 180) == 180
+    assert content.layout(action, 340, 180, GUIDANCE) == 180
     assert content.scroll_view.hasVerticalScroller()
     assert content.action_view.string() == action
     assert (
@@ -69,7 +70,7 @@ def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
     clip = content.scroll_view.contentView()
     clip.scrollToPoint_((0, 50))
     assert clip.bounds().origin.y == 50
-    content.layout(action, 340, 180)
+    content.layout(action, 340, 180, GUIDANCE)
     assert clip.bounds().origin.y == 50
     assert content.guidance.frame() == guidance_frame
 
@@ -77,11 +78,11 @@ def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
 def test_changed_action_remeasures_height_even_when_width_stays_the_same(
     content: ConfirmationContent,
 ) -> None:
-    short_height = content.layout("Click Send", 340, 900)
-    long_height = content.layout(LONG_TARGET, 340, 900)
+    short_height = content.layout("Click Send", 340, 900, GUIDANCE)
+    long_height = content.layout(LONG_TARGET, 340, 900, GUIDANCE)
     assert long_height > short_height
     assert content.view.frame().size.height == long_height
-    assert content.layout("Click Send", 340, 900) == short_height
+    assert content.layout("Click Send", 340, 900, GUIDANCE) == short_height
     assert content.view.frame().size.width == 340
 
 
@@ -95,10 +96,10 @@ def test_hearing_keeps_the_full_confirmation_in_the_native_card(
             "action": {"action": "click", "target": LONG_TARGET},
         }
     )
-    height = content.layout(initial.confirmation_action, 340, 900)
+    height = content.layout(initial.confirmation_action, 340, 900, GUIDANCE)
     hearing = bar.apply({"type": "speech_started"})
     assert hearing.confirming and hearing.phase is Phase.HEARING
-    assert content.layout(hearing.confirmation_action, 340, 900) == height
+    assert content.layout(hearing.confirmation_action, 340, 900, GUIDANCE) == height
     assert LONG_TARGET in content.action_view.string()
 
 

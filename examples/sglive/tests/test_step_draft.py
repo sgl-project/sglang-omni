@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs
+from gateway.executor import browser, prompts
+from gateway.executor import requests as executor_requests
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.tabs import Tabs
 from test_frame_prefill import jpeg
 
 DONE = b"data: [DONE]\n\n"
@@ -20,15 +23,21 @@ ERROR = b'data: {"error": {"message": "CUDA out of memory", "code": 500}}\n\n'
 
 def chunk(text: str, finish: str | None = None) -> bytes:
     choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish}
-    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+    return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n".encode()
 
 
 ENDS = {
     "done": [chunk("", "stop"), DONE],
+    "compact": [
+        chunk(" answer", "stop").replace(b"data: ", b"data:"),
+        b"data:[DONE]\n\n",
+    ],
     "length": [chunk("", "length"), DONE],
     "abort": [chunk("", "abort"), DONE],
     "error": [ERROR, DONE],
     "late error": [chunk("", "stop"), ERROR, DONE],
+    "compact error": [chunk("", "stop"), ERROR.replace(b"data: ", b"data:"), DONE],
+    "compact malformed": [chunk("", "stop"), b'data:{"error":\n\n', DONE],
     "no marker": [chunk("", "stop")],
 }
 
@@ -45,6 +54,9 @@ class Reply(httpx.AsyncByteStream):
         if self.end == "hang":
             await asyncio.Event().wait()
         elif self.end == "cut":
+            raise httpx.ReadError("cut")
+        elif self.end == "late cut":
+            await asyncio.sleep(0.6)
             raise httpx.ReadError("cut")
         for data in ENDS[self.end]:
             yield data
@@ -74,7 +86,7 @@ class Run:
         self.confirm = AsyncMock(return_value=False)
         self.emit = AsyncMock()
         self.agent = Executor(
-            "https://example.org/v1",
+            "http://127.0.0.1:1/v1",
             "test",
             Tabs([self.page] * tabs),
             self.emit,
@@ -83,10 +95,11 @@ class Run:
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
-    async def settle(self, *args) -> None:
+    async def settle(self, *args) -> bytes | None:
         self.settling = True
-        await self.real_settle(*args)
+        shot = await self.real_settle(*args)
         self.settling = False
+        return shot
 
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg(next(self.shades))
@@ -135,23 +148,63 @@ class Run:
 
 @pytest.fixture(autouse=True)
 def flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", True)
-    monkeypatch.setattr(executor, "DRAFT", True)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
 
 def test_same_request_uses_the_draft() -> None:
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
-def test_draft_without_an_action_is_asked_again() -> None:
-    run = Run([FIRST, "", "done fresh"])
+@pytest.mark.parametrize("drafted", [False, True])
+def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
+    """A missing space after the SSE colon dropped text or discarded a finished draft."""
+    reply = Reply("done full", "compact")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "full answer"
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("drafted", [False, True])
+def test_unicode_separators_stay_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """A UTF-8 line separator split one JSON event and broke the step or discarded its draft."""
+    text = "first\u2028second\u2029third\u0085last"
+    data = chunk(text, "stop").replace(b"\n", b"\r\n")
+    # Split inside a multibyte character and between CR and LF.
+    cut = data.index(b"\xe2") + 1
+    monkeypatch.setitem(ENDS, "unicode", [data[:cut], data[cut:-1], data[-1:], DONE])
+    reply = Reply("done Heading\n", "unicode")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "Heading\n" + text
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
+def test_live_stream_error_discards_the_last_line(text: str) -> None:
+    """An error followed by [DONE] used to run the buffered line as a complete action."""
+    run = Run([Reply(text, "error"), "done fresh"])
+    with pytest.raises(ValueError, match="stream"):
+        asyncio.run(run.answer())
+    assert run.clicks == 0
+    assert not run.events("done")
+
+
+@pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
+def test_draft_without_an_action_is_asked_again(draft: str) -> None:
+    """An example in an unfinished think block used to cause an extra click."""
+    run = Run([FIRST, draft, "done fresh"])
     assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
-    assert again[1]["text"] == drafted[1]["text"] + executor.NO_ACTION_NOTE
+    assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -180,6 +233,8 @@ def test_changed_frame_gets_a_fresh_reply(end: str) -> None:
         Reply("", "error"),
         Reply("click 90 90 ba", "error"),
         Reply("click 90 90 ba", "late error"),
+        Reply("click 90 90 bad\n", "compact error"),
+        Reply("click 90 90 bad\n", "compact malformed"),
         Reply("click 90 90 ba", "abort"),
         Reply("click 90 90 ba", "length"),
     ],
@@ -225,6 +280,33 @@ def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
     asyncio.run(check())
 
 
+def test_a_line_of_a_draft_runs_while_the_next_one_is_written() -> None:
+    """A step that waited for the whole draft would hang here, as this one never ends."""
+
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\nclick 80", "hang")])
+        task = asyncio.create_task(run.answer())
+        async with asyncio.timeout(5):
+            while run.clicks < 2:
+                await asyncio.sleep(0.01)
+        assert len(run.bodies) == 2
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+
+    asyncio.run(check())
+
+
+def test_a_draft_that_breaks_after_its_first_line_does_not_repeat_it() -> None:
+    """The line has been done by then, so another reply to the same screen would do it twice."""
+    run = Run([FIRST, Reply("click 90 90 next\nclick 80", "late cut"), "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 2
+    assert "next" in run.bodies[-1]["messages"][1]["content"][1]["text"]
+
+
 def test_stop_during_settle_closes_the_draft() -> None:
     async def check() -> None:
         run = Run([FIRST, Reply("click 90 90 next\n", "hang")])
@@ -260,24 +342,18 @@ def test_title_change_after_the_claim_drops_the_draft(
     assert "Inbox" in text[1] and "Sent" in text[2]
 
 
-def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "DRAFT", False)
-    run = Run([FIRST, "x", "done ok"])
+@pytest.mark.parametrize(
+    ("draft_steps", "base_url"),
+    [(False, "http://127.0.0.1:1/v1"), (True, "https://example.org/v1")],
+    ids=["off", "hosted"],
+)
+def test_no_draft_when_off_or_at_a_hosted_endpoint(
+    monkeypatch: pytest.MonkeyPatch, draft_steps: bool, base_url: str
+) -> None:
+    """A hosted endpoint may charge for a draft that is thrown away."""
+    monkeypatch.setattr(browser, "DRAFT_STEPS", draft_steps)
+    run = Run([FIRST, "done ok"])
+    run.agent.base_url = base_url
     assert asyncio.run(run.answer()) == "ok"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert len(run.bodies) == 2
     assert "drafted" not in run.actions[0]
-    assert run.events("done") == [
-        {"type": "done", "status": "completed", "answer": "ok"}
-    ]
-
-
-def test_draft_without_prefill_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", False)
-    runs = []
-    for draft in (True, False):
-        monkeypatch.setattr(executor, "DRAFT", draft)
-        runs.append(Run([FIRST, "done ok"]))
-        assert asyncio.run(runs[-1].answer()) == "ok"
-    assert len(runs[0].bodies) == 2
-    assert runs[0].bodies == runs[1].bodies
-    assert "drafted" not in runs[0].actions[0]

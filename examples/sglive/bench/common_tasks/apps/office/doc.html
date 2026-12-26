@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Documents</title>
+<link rel="stylesheet" href="office.css">
+<style>
+  .top { position: sticky; top: 0; z-index: 10; }
+  #name { width: 360px; padding: 4px 10px; border: 1px solid transparent; border-radius: 6px; font-size: 17px; font-weight: 600; }
+  #name:hover { border-color: #c9ced8; }
+  #style { width: 130px; padding: 5px 8px; border: 1px solid #c9ced8; border-radius: 7px; background: #fff; }
+  #paper { width: 860px; min-height: 940px; margin: 26px auto 60px; padding: 56px 0; background: #fff; border: 1px solid #dfe3e9; box-shadow: 0 1px 4px #1a243a1a; }
+  /* Note (Jiaxin Deng): Chromium selects nothing on a drag that starts within a pixel after the middle of a letter; 92 keeps
+     every start on the 0-1000 grid beside "reply by May 20" clear of that. */
+  .block { min-height: 32px; padding: 6px 90px 6px 92px; outline: 0; font-size: 18px; line-height: 30px; white-space: pre-wrap; }
+  .block[data-kind=title] { font-size: 30px; line-height: 44px; font-weight: 700; }
+  .block[data-kind=heading] { padding-top: 18px; font-size: 22px; line-height: 32px; font-weight: 650; }
+  .block[data-kind=bullet] { position: relative; padding-left: 122px; }
+  .block[data-kind=bullet]::before { content: "•"; position: absolute; left: 102px; }
+  .block.picked { background: #dce8fc; }
+  .block.picked::selection, .block.picked *::selection { background: transparent; }
+  #replace { position: fixed; top: 110px; right: 24px; width: 330px; padding: 14px 18px 16px; }
+  #replace .title { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+  #replace .title button { padding: 0 9px; border: 0; font-size: 20px; }
+  #replace label { display: block; margin-top: 10px; color: #55607a; }
+  #replace input { display: block; width: 100%; margin-top: 3px; padding: 7px 10px; border: 1px solid #c9ced8; border-radius: 7px; color: #1f2430; }
+  #replace .end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  #found { min-height: 23px; margin: 10px 0 0; color: #55607a; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="head"><span class="app" data-text="app"></span><input id="name" autocomplete="off" spellcheck="false"></div>
+  <div class="tools">
+    <button id="undo" data-text="undo"></button><button id="redo" data-text="redo"></button><hr>
+    <select id="style"></select><hr>
+    <button id="bold" data-text="bold"></button><button id="italic" data-text="italic"></button><button id="bullet" data-text="bullet"></button><hr>
+    <button id="open" data-text="open"></button>
+  </div>
+</div>
+<div id="paper"></div>
+<div id="replace" class="pop" hidden>
+  <div class="title"><span data-text="open"></span><button id="close">×</button></div>
+  <label><span data-text="find"></span><input id="old" autocomplete="off" spellcheck="false"></label>
+  <label><span data-text="with"></span><input id="new" autocomplete="off" spellcheck="false"></label>
+  <p id="found" role="status"></p>
+  <div class="end"><button id="one" data-text="one"></button><button id="every" class="main" data-text="every"></button></div>
+</div>
+<script src="doc.js"></script>
+</body>
+</html>
