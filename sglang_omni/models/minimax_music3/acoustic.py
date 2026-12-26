@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import torch
 from torch import Tensor
 
+from sglang_omni.models.minimax_music3.amx_linear import pack_linear_layers
 from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
@@ -33,7 +34,6 @@ from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleSch
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
-from .amx_linear import pack_linear_layers
 from .checkpoint import load_torch_state, resolve_checkpoint
 from .chunking import ChunkWindow, crop_sample_bounds, overlap_mel_length
 from .constants import (
