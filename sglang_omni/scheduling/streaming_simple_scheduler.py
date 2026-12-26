@@ -83,6 +83,9 @@ class StreamingSimpleScheduler:
         self.abort_callback = abort_callback
 
         self.running = False
+        self.stopped = False
+        self.shutdown_lock = threading.Lock()
+        self.serving_thread: threading.Thread | None = None
         self.pending_messages: collections.deque[IncomingMessage] = collections.deque()
         self.pending_done: set[str] = set()
         self.stream_payloads: dict[str, StagePayload] = {}
@@ -163,19 +166,46 @@ class StreamingSimpleScheduler:
     def warm_up_serving_thread(self) -> None:
         pass
 
+    def on_serving_start(self) -> None:
+        """Run once on the worker before serving messages."""
+
+    def shutdown_stream_states(self) -> None:
+        """Release stream resources after the worker exits or if stopped before start."""
+
     def start(self) -> None:
-        self.running = True
+        with self.shutdown_lock:
+            if self.stopped or self.running:
+                return
+            else:
+                self.serving_thread = threading.current_thread()
+                self.running = True
+        try:
+            self.on_serving_start()
+            if self.running:
+                self.run_serving_loop()
+            else:
+                pass
+        finally:
+            with self.shutdown_lock:
+                self.running = False
+                self.stopped = True
+                self.serving_thread = None
+            self.shutdown_stream_states()
+
+    def run_serving_loop(self) -> None:
         loop = asyncio.new_event_loop()
         try:
             while self.running:
                 ran_ready_step = self.service_deferred_work(loop)
-                if self.has_ready_work():
+                if not self.running:
+                    break
+                elif self.has_ready_work():
                     # note (ratish): drain queued messages into state before a
                     # step, so ranking never sees a stale inbox
                     try:
                         msg = self.get_batch_message()
                     except queue_mod.Empty:
-                        if not ran_ready_step:
+                        if self.running and not ran_ready_step:
                             self.run_ready_step()
                         else:
                             pass
@@ -186,7 +216,9 @@ class StreamingSimpleScheduler:
                         continue
                     else:
                         pass
-                if self.is_aborted(msg.request_id):
+                if not self.running:
+                    break
+                elif self.is_aborted(msg.request_id):
                     continue
                 else:
                     pass
@@ -204,7 +236,20 @@ class StreamingSimpleScheduler:
             loop.close()
 
     def stop(self) -> None:
-        self.running = False
+        with self.shutdown_lock:
+            if self.stopped:
+                return
+            else:
+                self.stopped = True
+                self.running = False
+                serving_thread = self.serving_thread
+        # note (shichangs): once startup begins, the worker owns teardown even while the codec is initializing.
+        if serving_thread is None:
+            self.shutdown_stream_states()
+        elif serving_thread is not threading.current_thread():
+            self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
+        else:
+            pass
 
     def abort(self, request_id: str) -> None:
         self.abort_state(request_id)
@@ -218,13 +263,21 @@ class StreamingSimpleScheduler:
         self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop
     ) -> None:
         if msg.type == "new_request":
-            self.handle_new_request_batch(self.collect_new_request_batch(msg), loop)
+            batch = self.collect_new_request_batch(msg)
+            if not self.stopped:
+                self.handle_new_request_batch(batch, loop)
+            else:
+                pass
             return
         else:
             pass
         if msg.type == "stream_chunk":
             if self.can_batch_stream_chunks:
-                self.handle_stream_chunk_batch(self.collect_stream_chunk_batch(msg))
+                chunks = self.collect_stream_chunk_batch(msg)
+                if not self.stopped:
+                    self.handle_stream_chunk_batch(chunks)
+                else:
+                    pass
             else:
                 self.handle_stream_chunk(msg.request_id, msg.data)
             return
@@ -333,7 +386,7 @@ class StreamingSimpleScheduler:
         deferred: list[IncomingMessage] = []
         batch_cost = self.message_cost(first_msg)
         deadline = time.monotonic() + self.max_batch_wait_s
-        while len(batch) < self.max_batch_size:
+        while len(batch) < self.max_batch_size and not self.stopped:
             try:
                 msg = self.get_batch_message()
             except queue_mod.Empty:
@@ -414,7 +467,7 @@ class StreamingSimpleScheduler:
             return batch
         else:
             pass
-        while len(batch) < cap:
+        while len(batch) < cap and not self.stopped:
             try:
                 msg = self.get_batch_message()
             except queue_mod.Empty:

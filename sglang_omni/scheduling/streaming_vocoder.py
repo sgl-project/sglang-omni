@@ -199,21 +199,6 @@ class StreamingVocoderBase(
             abort_callback=abort_callback,
         )
 
-    def start(self) -> None:
-        try:
-            self.on_serving_start()
-            super().start()
-        finally:
-            self.shutdown_stream_states()
-
-    def stop(self) -> None:
-        was_running = self.running
-        super().stop()
-        if not was_running:
-            self.shutdown_stream_states()
-        else:
-            pass
-
     def shutdown_stream_states(self) -> None:
         """Release every live state through clear_stream_state (the same
         path as completion/abort, so release_stream_resources runs), then
@@ -913,9 +898,6 @@ class StreamingVocoderBase(
         """Release per-request resources (e.g. codec session slots); invoked
         from clear_stream_state on completion, abort, and scheduler stop."""
         del request_id, state
-
-    def on_serving_start(self) -> None:
-        """Runs once before the serving loop."""
 
     def on_serving_stop(self) -> None:
         """Session teardown; runs after the serving loop exits (or on stop

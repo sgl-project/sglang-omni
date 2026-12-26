@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 
 import pytest
 
@@ -426,6 +427,65 @@ class ReadyStepScheduler(StreamingSchedulerUnderTest):
     ) -> list[OutgoingMessage]:
         self.events.append(f"chunk:{request_id}")
         return super().on_stream_chunk(request_id, item)
+
+
+def test_stop_before_start_skips_queued_chunks_and_ready_work() -> None:
+    """A late worker start must not resume a stopped scheduler."""
+    scheduler = ReadyStepScheduler()
+    scheduler.ready = True
+    scheduler.inbox.put(make_chunk("request", "late"))
+    scheduler.stop()
+    scheduler.start()
+    assert scheduler.events == []
+
+
+def test_stop_after_receive_skips_dispatch() -> None:
+    """A receive racing with shutdown must not start another stream."""
+
+    class StoppingScheduler(StreamingSchedulerUnderTest):
+        def next_message(self) -> IncomingMessage | None:
+            message = super().next_message()
+            self.stop()
+            return message
+
+    scheduler = StoppingScheduler()
+    scheduler.inbox.put(make_chunk("request", "late"))
+    scheduler.start()
+    assert scheduler.stream_state == set()
+    assert drain_results(scheduler) == []
+
+
+def test_stop_during_batch_collection_skips_compute() -> None:
+    """Stop must wake a worker waiting for another row without computing the partial batch."""
+    waiting_for_row = threading.Event()
+
+    class StoppingScheduler(StreamingSchedulerUnderTest):
+        def get_batch_message(self, *, timeout: float = 0.0) -> IncomingMessage:
+            if timeout > 0 and self.inbox.empty():
+                waiting_for_row.set()
+            else:
+                pass
+            return super().get_batch_message(timeout=timeout)
+
+    scheduler = StoppingScheduler(max_batch_size=2, max_batch_wait_ms=60000)
+    scheduler.inbox.put(IncomingMessage("first", "new_request", make_payload("first")))
+    worker = threading.Thread(target=scheduler.start, daemon=True)
+    worker.start()
+    try:
+        assert waiting_for_row.wait(timeout=2.0)
+        scheduler.stop()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive()
+    finally:
+        if worker.is_alive():
+            scheduler.stop()
+            scheduler.inbox.put(IncomingMessage("", "wakeup"))
+            worker.join(timeout=2.0)
+        else:
+            pass
+    assert scheduler.batch_calls == []
+    assert scheduler.single_calls == []
+    assert drain_results(scheduler) == []
 
 
 def test_serving_loop_drains_pending_then_inbox_before_the_ready_step() -> None:

@@ -698,6 +698,23 @@ def test_direct_chunk_entry_rejected_for_coalescing_schedulers() -> None:
     assert scheduler.stream_states == {}
 
 
+def test_stop_during_vocoder_startup_defers_teardown_until_startup_returns() -> None:
+    """Shutdown must not release a codec mid-initialization or tear it down twice."""
+
+    class StoppingVocoder(FakeStreamingVocoder):
+        def on_serving_start(self) -> None:
+            self.stop()
+            self.calls.append("startup_finished")
+
+        def has_ready_work(self) -> bool:
+            raise AssertionError("serving loop started after stop")
+
+    scheduler = StoppingVocoder()
+    scheduler.start()
+    scheduler.stop()
+    assert scheduler.calls == ["startup_finished", "serving_stop"]
+
+
 def test_stop_releases_live_streams_then_calls_serving_stop_hook() -> None:
     scheduler = FakeStreamingVocoder(threshold=10)
     scheduler.handle_stream_chunk("a", item([1]))
