@@ -3,6 +3,9 @@ package main
 import (
 	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func TestHomeDemoActionControls(t *testing.T) {
@@ -98,5 +101,69 @@ func TestHomeDemoHidesFeatureTry(t *testing.T) {
 	tester := newMeetingDemoTester(t, host)
 	if tester.HasText("Try it") {
 		t.Fatal("the feature-owned Try card leaked into the Home demo")
+	}
+}
+
+// TestHomeModelButtonsFit: in the Models card a button stays in its model's cell, clear of both models' text, which keeps its room.
+func TestHomeModelButtonsFit(t *testing.T) {
+	host, err := loadMeetingDemoHost("testdata/meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for index, fixture := range host.fixtures {
+		home := fixture.state.Home
+		if home == nil || !slices.ContainsFunc(home.Models, func(model homeModelViewState) bool { return model.Action != "" }) {
+			continue
+		}
+		home.Steps = nil // in the narrowest page they push the card out of the window
+		host.selectMeetingFixture(index - host.selected)
+		tester := newMeetingDemoTester(t, host)
+		// The page beside the sidebar in the default window and in one 800 wide, beside the rail in the smallest, and beside the widest sidebar there at 125 %, as wide as this one at 100 %.
+		for _, width := range []int{windowWidth - sidebarWidth, 800 - sidebarWidth, windowMinWidth - railWidth, windowMinWidth*4/5 - settings.MaxSidebarWidth} {
+			tester.SetSize(width, 1600)
+			frames(tester)
+			find := func(label string) ui.Rect {
+				t.Helper()
+				box, ok := tester.Find(label)
+				if !ok {
+					t.Fatalf("%s: no %q in %q", fixture.name, label, tester.Texts())
+				}
+				return box
+			}
+			for _, model := range home.Models {
+				if model.Action == "" {
+					continue
+				}
+				checked++
+				button, text := find(model.Role+": "+model.Action), find(model.Role+": "+model.Name)
+				// Where the cell's content must end: inside its padding, at the card's edge or before the cell beside it. Find's boxes end where the card cuts them off.
+				right := float32(width+min(width, pageMaxW))/2 - pagePadX - sp1 - sp3
+				for _, other := range home.Models {
+					box := find(other.Role + ": " + other.Name)
+					if box.Y == text.Y && box.X > text.X {
+						right = box.X - 2*sp3
+					}
+					if button.X < box.X+box.W && box.X < button.X+button.W && button.Y < box.Y+box.H && box.Y < button.Y+button.H {
+						t.Errorf("%s, %d wide: %q %v lies over %q %v", fixture.name, width, model.Action, button, other.Name, box)
+					}
+				}
+				if end := max(button.X+button.W, text.X+text.W); end > right+.5 {
+					t.Errorf("%s, %d wide: the cell with %q ends at %.0f, past %.0f", fixture.name, width, model.Action, end, right)
+				}
+				if text.W < min(148, right-text.X-.5) {
+					t.Errorf("%s, %d wide: %q leaves %q %.0f points", fixture.name, width, model.Action, model.Name, text.W)
+				}
+				if button.H > text.H && button.W < text.W-.5 {
+					t.Errorf("%s, %d wide: %q is squeezed to %.0f by %.0f points", fixture.name, width, model.Action, button.W, button.H)
+				}
+				if model.Action == "设置…" && button.Y >= text.Y+text.H && width > 500 {
+					t.Errorf("%s, %d wide: the short %q left its place beside the text", fixture.name, width, model.Action)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no fixture has a button in the Models card")
 	}
 }
