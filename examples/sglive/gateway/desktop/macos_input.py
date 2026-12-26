@@ -330,9 +330,10 @@ def window_frames(
     )
     frames = []
     for window in windows or []:
-        if window.get("kCGWindowOwnerPID") == pid and window.get(
-            "kCGWindowName"
-        ) not in ("SGLive Agent Pointer", "SGLive Agent Subtitle"):
+        if (
+            window.get("kCGWindowOwnerPID") == pid
+            and window.get("kCGWindowName") != "SGLive Agent Pointer"
+        ):
             rect = window["kCGWindowBounds"]
             frames.append(
                 (

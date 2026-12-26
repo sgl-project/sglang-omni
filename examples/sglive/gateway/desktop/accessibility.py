@@ -322,14 +322,17 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
-            children = visible_children(element)
             raw_role = role_of(element)
-            if not in_page and raw_role in ("AXOutline", "AXTable"):
-                # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
-                on_screen = attribute(element, "AXVisibleRows")
-                if on_screen:
-                    header = attribute(element, "AXHeader")
-                    children = [*on_screen, *([] if header is None else [header])]
+            # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
+            if (
+                not in_page
+                and raw_role in ("AXOutline", "AXTable")
+                and (on_screen := attribute(element, "AXVisibleRows"))
+            ):
+                header = attribute(element, "AXHeader")
+                children = [*on_screen, *([] if header is None else [header])]
+            else:
+                children = visible_children(element)
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])

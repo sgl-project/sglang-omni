@@ -33,7 +33,11 @@ if MACOS:
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
-    from gateway.desktop.windows import DesktopPage, on_physical_input
+    from gateway.desktop.windows import (
+        DesktopPage,
+        on_physical_input,
+        system_is_chinese,
+    )
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
 # Comma-separated: one browser tab per URL.
@@ -42,7 +46,7 @@ START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 STATUS_BAR = settings.status_bar
 HEADED = settings.headed
 BROWSER_PROFILE = settings.browser_profile
-NATIVE_CLIENT = MACOS and settings.native_client
+NATIVE_CLIENT = settings.native_client
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
@@ -152,15 +156,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
                 page.monitor = listeners
+                page.pointer_bar = gateway.bar
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
                 else None
             )
             if NATIVE_CLIENT:
-                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
-                system_language = Foundation.NSLocale.preferredLanguages()[0]
-                chinese = system_language.startswith("zh")
+                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow the system.
+                if MACOS:
+                    system_language = Foundation.NSLocale.preferredLanguages()[0]
+                    chinese = system_language.startswith("zh")
+                else:
+                    chinese = system_is_chinese()
                 gateway.chinese = chinese
                 if gateway.bar:
                     gateway.bar.send(
@@ -331,8 +339,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_ending = False
             gateway.composing = False
             gateway.mic_active = gateway.mic_pending = False
-            gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
-            if MACOS and gateway.bar is not None and not gateway.native_controls_active:
+            gateway.native_controls_active = gateway.bar_is_available()
+            if gateway.bar is not None and not gateway.native_controls_active:
                 await gateway.close_bar()
             await gateway.broadcast(
                 {

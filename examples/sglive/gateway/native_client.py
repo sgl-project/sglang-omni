@@ -1,4 +1,4 @@
-"""Connect macOS controls and microphone capture without a browser window."""
+"""Connect the desktop controls and microphone capture without a browser window."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -90,6 +91,10 @@ class NativeDesktopClient:
             self.helper_protocol = True
             return configured
         self.helper_protocol = False
+        if sys.platform == "win32":
+            return sys.executable
+        else:
+            pass
         # Voxt's build puts it here, signed with the app.
         built = Path(__file__).with_name("sglive-native-mic")
         if built.is_file():
@@ -308,11 +313,17 @@ class NativeDesktopClient:
         self.audio_ready.clear()
         self.capture_stopped.clear()
         self.ready = asyncio.get_running_loop().create_future()
-        arguments = (
-            []
-            if self.helper_protocol or NATIVE_MIC_VOICE_PROCESSING
-            else ["--no-voice-processing"]
-        )
+        if self.helper_protocol:
+            arguments = []
+        elif sys.platform == "win32":
+            arguments = [
+                str(Path(__file__).with_name("native_mic_windows.py")),
+                *(["--chinese"] if self.chinese else []),
+            ]
+        elif NATIVE_MIC_VOICE_PROCESSING:
+            arguments = []
+        else:
+            arguments = ["--no-voice-processing"]
         self.process = await asyncio.create_subprocess_exec(
             executable,
             *arguments,

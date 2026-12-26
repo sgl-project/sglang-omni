@@ -165,10 +165,17 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    reply_seconds: float | None = option(
+        None,
+        "screen",
+        "seconds a finished reply stays beside the pointer or over the status bar (default: until the next reply)",
+        gt=0,
+        allow_inf_nan=False,
+    )
     native_client: bool = option(
         False,
         "screen",
-        "macOS desktop without a web page; --desktop turns it on unless another setting needs the page",
+        "desktop without a web page; --desktop turns it on unless another setting needs the page",
     )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
@@ -274,10 +281,9 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def default_native_client(self) -> Settings:
-        """A macOS desktop needs no web page, except for audio playback, a Voxt client or a setup that the native client refuses."""
+        """A desktop needs no web page, except for audio playback, a Voxt client or a setup that the native client refuses."""
         if (
             "native_client" not in self.model_fields_set
-            and sys.platform == "darwin"
             and self.desktop
             and self.status_bar
             and self.port != 0

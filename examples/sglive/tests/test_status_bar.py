@@ -654,7 +654,8 @@ def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
     assert sizes[-1] == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
     assert deleted == [101, 102, 103] and selected == [99]
     gdi.DeleteDC.assert_called_once()
-    user.ReleaseDC.assert_called_once()
+    # The window needs no device context of the screen, so none can leak.
+    user.GetDC.assert_not_called()
     user.SetForegroundWindow.assert_not_called()
     assert (
         user.SetWindowDisplayAffinity.call_args.args[1]
@@ -812,7 +813,7 @@ def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
     patch_all(monkeypatch, "session", "DESKTOP", True)
     pipe = Pipe()
     gateway = Gateway()
-    gateway.bar = BarProcess(Mock(stdin=pipe))
+    gateway.bar = BarProcess(Mock(stdin=pipe, poll=Mock(return_value=None)))
 
     async def run() -> None:
         await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
@@ -1242,7 +1243,7 @@ def test_pending_question_survives_phase_and_ignored_until_terminal_ignored(
     assert ended.assistant_kind is None and not bar.is_looking
 
 
-def test_terminal_ignored_clears_progress_subtitle() -> None:
+def test_terminal_ignored_ends_the_task() -> None:
     bar = Bar(chinese=True)
     bar.apply(LOOK)
     bar.apply({"type": "assistant_message", "kind": "progress", "text": "正在观察"})

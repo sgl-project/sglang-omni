@@ -366,9 +366,13 @@ def test_progress_phrase_inside_an_instruction_still_routes(
         async with progress_dialogue(monkeypatch) as (gateway, router):
             router.return_value = {"action": "look"}
             gateway.task = original = asyncio.create_task(asyncio.Event().wait())
-            replacement = Mock(
-                may_act=asyncio.Event(), run=AsyncMock(return_value="Done")
-            )
+            replacement = Mock(may_act=asyncio.Event(), stopped=asyncio.Event())
+
+            async def accept(task: str) -> str:
+                await replacement.accept_request()
+                return "Done"
+
+            replacement.run = AsyncMock(side_effect=accept)
             gateway.make_executor = Mock(return_value=replacement)
             await submit_reply(gateway, "text", words)
             router.assert_awaited_once()
@@ -1523,7 +1527,9 @@ def test_a_task_waits_after_words_that_no_model_could_read(
                 for call in gateway.broadcast.await_args_list
                 if call.args[0]["type"] == "error"
             ]
-            assert event["terminal"] is False and "say stop" in event["message"]
+            assert event["terminal"] is False
+            assert "Would you like to resume it?" in event["message"]
+            assert "no to stop" in event["message"]
             assert not may_act.is_set() and not task.done()
 
             gateway.transcribe = AsyncMock(return_value="")
@@ -1532,6 +1538,9 @@ def test_a_task_waits_after_words_that_no_model_could_read(
 
             router.side_effect, router.return_value = None, {"action": "ignore"}
             gateway.transcribe = AsyncMock(return_value="没事，继续")
+            await (await speak(gateway))
+            assert not may_act.is_set() and not task.done()
+            gateway.transcribe = AsyncMock(return_value="继续原任务")
             await (await speak(gateway))
             assert may_act.is_set() and not task.done()
             task.cancel()
