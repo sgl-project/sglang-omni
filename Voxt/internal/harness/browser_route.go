@@ -46,7 +46,8 @@ func browserRequest(words string) (app string, personal, direct bool) {
 func BrowserProblem(words string, enabled, extension bool) string {
 	words = strings.TrimSpace(words)
 	app, personal, direct := browserRequest(words)
-	if app == "" && !personal && !(direct && enabled && extension) {
+	// Standalone inbox requests use the same browser-only route as links.
+	if app == "" && !personal && !(enabled && extension && (direct || mailboxRequest.MatchString(words))) {
 		return ""
 	}
 	if !enabled {

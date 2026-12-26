@@ -25,6 +25,11 @@ func TestBrowserBridgePreflight(t *testing.T) {
 		words, want string
 	}{
 		{0666, "Use Chrome to check Gmail", "missing"},
+		{0666, "查看 Gmail 收件箱", "missing"},
+		{0666, "Check my Outlook inbox", "missing"},
+		{0666, "Check Gmail API tests", ""},
+		{0666, "Translate 'Check Gmail' into French", ""},
+		{0600, "Check my Outlook inbox", ""},
 		{0600, "Use Chrome to check Gmail", ""},
 		{0600, "Open https://example.org/archive", ""},
 		{0600, "Open https://example.org/ and do not fill the form", ""},
