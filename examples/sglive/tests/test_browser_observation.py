@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Literal
@@ -513,12 +514,85 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
     asyncio.run(run())
 
 
+@pytest.fixture
+def fresh_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repeated click must be planned on the released frame, even on a slow Chromium host."""
+    capture = browser.WaitCapture.capture
+
+    async def capture_fresh(
+        frame: browser.WaitCapture, deadline: float
+    ) -> ScreenSample | None:
+        sample = await capture(frame, deadline)
+        if sample is not None:
+            frame.started_at = time.monotonic()
+        else:
+            pass
+        return sample
+
+    # These pages update synchronously on click. Leave the full settle interval for capture.
+    monkeypatch.setattr(browser, "ANSWERED_AT_S", 0)
+    monkeypatch.setattr(browser.WaitCapture, "capture", capture_fresh)
+
+
+@pytest.mark.usefixtures("fresh_observation")
+@pytest.mark.parametrize("ready", [True, False])
+def test_repeat_after_early_settle_checks_controls(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    """A second Refresh ran after Finish appeared while the model was answering."""
+
+    async def run() -> None:
+        html = """<style>
+        body{margin:0;background:#222}
+        button{position:absolute;left:150px;top:380px;width:100px;height:40px;outline:none}
+        #panel{position:absolute;left:760px;right:0;top:0;bottom:0}
+        </style>
+        <script>window.refreshes=0</script>
+        <button onclick="panel.style.background='navy';if(++window.refreshes===2)finish.hidden=false">Refresh</button>
+        <section id="panel"><button id="finish" hidden>Finish</button></section>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            settle = create_autospec(runner.settle, side_effect=runner.settle)
+            screenshot = create_autospec(
+                runner.screenshot, side_effect=runner.screenshot
+            )
+            turn = 0
+
+            async def deltas(
+                self: Executor, client: httpx.AsyncClient, image: str, text: str
+            ) -> AsyncIterator[str]:
+                nonlocal turn
+                turn += 1
+                if turn == 2:
+                    # Initial look and first dispatch. A fallback capture would be a third.
+                    assert screenshot.await_count == 2
+                    await page.evaluate(
+                        "ready => {panel.style.background='purple'; finish.hidden=!ready}",
+                        ready,
+                    )
+                else:
+                    pass
+                yield "click 156 500 Refresh\n" if turn < 3 else "done finished\n"
+
+            monkeypatch.setattr(runner, "settle", settle)
+            monkeypatch.setattr(runner, "screenshot", screenshot)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Refresh until Finish appears") == "finished"
+            assert await page.evaluate("window.refreshes") == (1 if ready else 2)
+            assert await page.locator("#finish").is_visible()
+            assert settle.await_count == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("fresh_observation")
 @pytest.mark.parametrize(
     "scenario",
     [
         "weak-ready",
         "weak-ticker",
         "strong-animation",
+        "strong-ready",
         "weak-structured-periodic",
         "weak-structured-random",
         "weak-structured-ready",
@@ -565,8 +639,8 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
             wait_capture_end = None
             real_screenshot = page.screenshot
             adaptive = wait.WaitPace.wait
-            stale = scenario in ("weak-ready", "weak-structured-ready")
-            strong_wake = scenario == "strong-animation"
+            stale = scenario.endswith("-ready")
+            strong_wake = scenario.startswith("strong-")
             moved_on, place = runner.moved_on, runner.place
             context_checks, context_results = [], []
             settle_misses = []
@@ -655,6 +729,7 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                         assert image_from_request(image).getpixel((1200, 600))[0] < 100
                         await page.evaluate(
                             """() => {
+                            document.querySelector('#panel').style.background = '';
                             document.querySelector('#panel').classList.add('ready');
                             document.querySelector('#finish').hidden = false;
                         }"""

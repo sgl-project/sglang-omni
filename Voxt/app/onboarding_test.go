@@ -124,7 +124,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	readyASROnly(a2)
 	a2.obGo(obRewrite)
 	frames(tt2)
-	if !has(tt2, "No AI service is set up. Ask needs one.") {
+	if !has(tt2, "No AI service is set up. Rewrite needs one.") {
 		t.Errorf("rewrite without LLM: %q", tt2.Texts())
 	}
 }
@@ -435,7 +435,7 @@ func TestOnboardingStepsExplainTheFeature(t *testing.T) {
 		obPermissions: "Voxt needs the microphone to hear you",
 		obTranscribe:  "Transcribe writes down what you say",
 		obTranslate:   "Translate turns the selected text",
-		obRewrite:     "Ask writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
+		obRewrite:     "Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
 	} {
 		a.obGo(step)
 		if !has(tt, want) {
@@ -497,7 +497,7 @@ func TestOnboardingTryStepLeaves(t *testing.T) {
 	for _, c := range []struct {
 		step  int
 		title string
-	}{{obTranslate, "Translate"}, {obRewrite, "Ask"}} {
+	}{{obTranslate, "Translate"}, {obRewrite, "Rewrite"}} {
 		a, tt := obTester(t)
 		readyASROnly(a)
 		a.obGo(c.step)

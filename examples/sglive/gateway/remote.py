@@ -116,6 +116,27 @@ def is_named(control: dict, element: str) -> bool:
     return said in (name, f"{name} {role}")
 
 
+def client_click_target(
+    action: dict, number: int | None, look: ClientLook
+) -> tuple[int | None, str]:
+    """Check that a requested click names a control, without sending a client call."""
+    if action["action"] != "click" or "modifiers" in action:
+        return None, "only click works on this screen yet"
+    elif number is not None:
+        return number, ""
+    else:
+        message = "only a control in the Controls list can be clicked, with click #N"
+        number = control_at(action, look)
+        if number is None:
+            return None, message
+        control = look.controls[number - 1]
+        element = str(action.get("element", ""))
+        if not is_named(control, element):
+            return None, f"\"{control['name']}\" is there; {message}"
+        else:
+            return number, ""
+
+
 class ClientScreen:
     """Stands in for the page of a browser. Each call to the client has an id, and the client answers it once."""
 
@@ -140,6 +161,15 @@ class ClientScreen:
         name = ACTIONS.get(action["action"], action["action"])
         return await self.call("act", {**action, "action": name})
 
+    async def wait_idle(self) -> None:
+        """A follow-up must not ask for a view while the held task still has a client call in flight."""
+        try:
+            async with asyncio.timeout(LOOK_TIMEOUT_S):
+                while self.waiting:
+                    await asyncio.wait(tuple(self.waiting.values()))
+        except TimeoutError:
+            raise PlaywrightError("The previous client call is still running") from None
+
     async def look(self) -> ClientLook:
         try:
             async with asyncio.timeout(LOOK_TIMEOUT_S):
@@ -155,18 +185,11 @@ class ClientScreen:
     async def click(self, action: dict, number: int | None, look: ClientLook) -> dict:
         """Clicks control number of look, or the listed control of the action's name at its position."""
         element = str(action.get("element", ""))
+        number, message = client_click_target(action, number, look)
         if number is None:
-            # TODO (Jiaxin Deng): send the position once the client can click there.
-            message = (
-                "only a control in the Controls list can be clicked, with click #N"
-            )
-            number = control_at(action, look)
-            if number is None:
-                return {"result": "failed", "message": message}
-            control = look.controls[number - 1]
-            if not is_named(control, element):
-                message = f"\"{control['name']}\" is there; {message}"
-                return {"result": "failed", "message": message}
+            return {"result": "failed", "message": message}
+        else:
+            pass
         return await self.call(
             "act",
             {

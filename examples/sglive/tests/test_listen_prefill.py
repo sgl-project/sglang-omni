@@ -17,7 +17,7 @@ from gateway.session import options, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.listen_ahead import AsrPartials, ListenAhead
 from gateway.session.memory import EventKind
-from patching import judge_by, patched
+from patching import judge_by, patched, unfocused_page
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -55,7 +55,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.patch("executor", "DRAFT_STEPS", False)
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
         self.page.screenshot.return_value = jpeg(100)
         # Nothing focused: no label, no form, not disabled.
         self.page.evaluate.return_value = ["", False, False]
@@ -524,12 +524,14 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.silence(5)
         await self.until(lambda: self.gateway.executor is not held)
         await asyncio.wait_for(asyncio.shield(self.gateway.task), 5)
-        # The interruption is recorded after the last prefill, so only the text before it is shared.
         text = text_of(self.steps[1])
-        self.assertIn("(interrupted: superseded)", text)
+        self.assertIn('  (interrupted: superseded)\nThe user now says: "', text)
+        self.assertEqual(
+            self.gateway.memory.lines().count("  (interrupted: superseded)"), 1
+        )
         shared = text_of(self.warm[-2]).removesuffix('The user now says: "')
         self.assertTrue(text.startswith(shared))
-        self.assertEqual(self.prefilled(), [True])
+        self.assertEqual(self.prefilled(), [None])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_off_while_dictating_confirming_or_asking(self) -> None:

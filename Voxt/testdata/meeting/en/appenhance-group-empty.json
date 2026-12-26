@@ -33,7 +33,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": false
         }
       ],
