@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +42,7 @@ func settingsFixtureApplyInput(t *testing.T, a *app, input settingsFixtureInput)
 	a.settingsRevision++
 	a.settingsOpen = true
 	a.setRouter.Replace("/" + input.section)
-	if input.privacy.HasUpdateFeed || input.updates.Available {
+	if input.section == "privacy" || input.updates.Available {
 		a.upd = newFakeUpdates()
 	}
 
@@ -74,20 +74,18 @@ func settingsFixtureApplyInput(t *testing.T, a *app, input settingsFixtureInput)
 		a.sounds.playingEnd = meetingFixtureNow.Add(input.sounds.Remaining)
 	case "shortcuts":
 		a.prefs.Features = input.shortcuts.Features
-		a.famConflicts = input.shortcuts.FamilyConflicts
 		a.hotkeys.Installed = input.shortcuts.AccessibilityInstalled
 	case "privacy":
 		a.prefs.Privacy = input.privacy.Privacy
 		a.prefs.Privacy.HistoryAccess = input.historyAccess.On
-		a.prefs.Privacy.HistorySelection = input.historyAccess.Selection
 		a.clearHistoryAsk = input.privacy.ClearHistoryAsk
 		a.histAccessUI = historyAccessLocalUI{
-			historyAccess: input.historyAccess.On, historySelection: input.historyAccess.Selection,
-			ask: input.historyAccess.Ask, listOpen: input.historyAccess.ListOpen,
+			historyAccess: input.historyAccess.On, ask: input.historyAccess.Ask,
 		}
-		a.histAccess.exe = input.historyAccess.Exe
 		a.histAccess.reads = input.historyAccess.Reads
 	case "storage":
+		a.prefs.Privacy = input.privacy.Privacy
+		a.clearHistoryAsk = input.privacy.ClearHistoryAsk
 		storage := input.storage
 		a.homeDir = storage.HomeDir
 		a.prefs.History.AudioDir = storage.RecordingsDirectory
@@ -147,8 +145,9 @@ func buildSettingsFixture(t *testing.T, input settingsFixtureInput) settingsDial
 	t.Helper()
 	a := newSettingsFixtureApp(t)
 	settingsFixtureApplyInput(t, a, input)
-	a.prefs.Features.TasksOn = !input.ask && (input.section == "tasks" || input.section == "experimental")
-	a.tasks.sglive, a.tasks.askSGLive = input.sglive, input.ask
+	if input.sglive != nil {
+		input.sglive.apply(t, a)
+	}
 	previousWindow := a.win
 	if input.section == "storage" && input.storage.CanOpen {
 		a.win = new(mygo.Window)
@@ -183,11 +182,7 @@ func buildMeetingSettingsFixture(t *testing.T, input settingsMeetingStateInput) 
 	if a.modelStatus == nil {
 		a.modelStatus = map[string]models.Status{}
 	}
-	speakerStatus := models.Status{Installed: input.SpeakerReady, Downloading: input.SpeakerDownloading, Done: int64(input.SpeakerProgress), Total: 100}
-	if input.SpeakerFailed {
-		speakerStatus.Err = errors.New("fixture speaker download failed")
-	}
-	a.modelStatus[models.SpeakerDiarization] = speakerStatus
+	maps.Copy(a.modelStatus, input.ANE.Status)
 	return a.meetingSettingsModel()
 }
 

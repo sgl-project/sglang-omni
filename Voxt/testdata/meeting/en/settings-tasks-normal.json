@@ -7,29 +7,14 @@
     "shown_path": "/settings/tasks",
     "sections": [
       {
+        "id": "models",
+        "title": "Models",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,14 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
-        "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
       },
       {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -53,99 +43,134 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting instructions rules test"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Tasks",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "How it works",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "App rules",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "Experiments",
+        "english": "Experiments Lab sessions early"
       }
     ],
+    "lab": {
+      "features": [
+        {
+          "feature": "transcribe",
+          "title": "Transcribe",
+          "note": "Needs a speech model"
+        },
+        {
+          "feature": "translate",
+          "title": "Translate",
+          "note": "Needs a speech model. Needs an AI service"
+        },
+        {
+          "feature": "rewrite",
+          "title": "Ask",
+          "note": "Needs a speech model. Needs an AI service"
+        },
+        {
+          "feature": "meetings",
+          "title": "Meetings",
+          "note": "Needs a speech model. Needs an AI service"
+        },
+        {
+          "feature": "tasks",
+          "title": "Tasks",
+          "note": "Works in ~/Voxt Tasks"
+        }
+      ],
+      "hears": [
+        {
+          "name": "Not set up"
+        }
+      ],
+      "polishes": [
+        {
+          "name": "Not set up"
+        }
+      ],
+      "words": "None",
+      "notes": "None",
+      "about": "None",
+      "rules": "None",
+      "hints": true
+    },
     "tasks": {
-      "model": "deepseek-flash",
+      "model": "DeepSeek",
       "models": [
         {
           "code": "",
-          "label": "deepseek-flash"
+          "label": "DeepSeek"
         }
       ],
-      "keys": "Off",
-      "recorder": {
-        "helper_records_keys": false,
-        "displayed_keys": "",
-        "typed": {
-          "valid": false,
-          "canonical_keys": "",
-          "formatted_keys": "",
-          "error_text": "Type the keys, as in Control+Option+Space."
-        },
-        "raw_keys": "",
-        "custom": false,
-        "typing": false,
-        "edited": false,
-        "unknown": false,
-        "record_denied": false,
-        "focused": false
-      },
-      "key_options": [
-        {
-          "label": "Off",
-          "keys": ""
-        },
-        {
-          "label": "Right ⌥",
-          "keys": "RightOption"
-        },
-        {
-          "label": "Right ⌥ ⇧",
-          "keys": "RightOption+Shift"
-        },
-        {
-          "label": "⌃ Right ⌥",
-          "keys": "Control+RightOption"
-        },
-        {
-          "label": "Right ⌘",
-          "keys": "RightCommand"
-        },
-        {
-          "label": "Right ⇧",
-          "keys": "RightShift"
-        },
-        {
-          "label": "fn",
-          "keys": "Fn"
-        },
-        {
-          "label": "fn ⇧",
-          "keys": "Fn+Shift"
-        },
-        {
-          "label": "fn ⌃",
-          "keys": "Fn+Control"
-        },
-        {
-          "label": "⌥Space",
-          "keys": "Option+Space"
-        },
-        {
-          "label": "⌃⌥Space",
-          "keys": "Control+Option+Space"
-        },
-        {
-          "label": "Custom…",
-          "keys": ""
-        }
-      ],
-      "problems": null,
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "Ask before changes",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "Ask before changes"
+        },
+        {
+          "code": "critical",
+          "label": "Ask before overwrites"
+        },
+        {
+          "code": "all",
+          "label": "Allow document changes"
+        }
+      ],
+      "permission_note": "Ask before changes outside the task and temporary folders."
     }
   }
 }

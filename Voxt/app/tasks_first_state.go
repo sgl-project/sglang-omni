@@ -108,7 +108,7 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 		if destination == "" {
 			destination = "DeepSeek"
 		}
-		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Settings.")
+		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can change files in task and temporary folders and may write documents in your home folder without asking. Review Task permissions in Settings.")
 		if input.Ask {
 			notice = translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
 		}
@@ -121,7 +121,7 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 // sgliveNotice says what an SGLive gateway sends and does, before anything
 // is sent to it: in the composer, and in Settings when tasks are turned on.
 func sgliveNotice(translator *i18n.Translator) string {
-	return translator.T("During a task, the SGLive gateway can take pictures of your whole screen. It sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. The gateway can also click and type in your apps.")
+	return translator.T("During a task, SGLive can take pictures of your whole screen. Its gateway sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. SGLive can also click and type in your apps.")
 }
 
 func taskDesktopProblem(translator *i18n.Translator, err error) *taskFixViewState {

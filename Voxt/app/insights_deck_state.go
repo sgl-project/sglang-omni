@@ -114,6 +114,11 @@ type insightsDeckViewState struct {
 	Posted string `json:"posted,omitempty"`
 }
 
+// insightsPickerViewState is the six cards Share offers.
+type insightsPickerViewState struct {
+	Faces []insightsFaceViewState `json:"faces"`
+}
+
 // buildInsightsFace is card kind of the log as of now, in theme.
 func buildInsightsFace(translator *i18n.Translator, log activity.Log, now time.Time, kind string, theme int) insightsFaceViewState {
 	ins := buildInsightsViewState(translator, log, now)
@@ -143,7 +148,7 @@ func buildInsightsFace(translator *i18n.Translator, log activity.Log, now time.T
 		face.Number, face.Known = stats.Streak, true
 		face.Unit = translator.N(stats.Streak, "day", "days")
 		face.Week = insightsLastWeek(translator, log, now)
-		face.Notes = []string{ins.Days[2].Label + " · " + insightsJoin(ins.Days[2].Parts)}
+		face.Notes = []string{translator.T("%s: %s", ins.Days[2].Label, insightsJoin(ins.Days[2].Parts))}
 	case insightsCardSpeed:
 		face.Title = translator.T("Average speed")
 		face.Number, face.Known = stats.PerMinute, stats.PerMinute > 0

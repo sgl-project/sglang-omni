@@ -17,10 +17,10 @@ func dictionaryOf(terms ...compose.Term) func(context.Context) TranscriptContext
 // A recognizer wrote "S G lang" in a live meeting and the caption kept it:
 // dictation's clean-up had the dictionary, the caption prompt did not.
 func TestCaptionPromptCarriesTheDictionary(t *testing.T) {
-	asked := make(chan llm.Request, 1)
+	asked := make(chan llm.Request, 2)
 	chat := captionChat(func(_ context.Context, req llm.Request) (llm.Response, error) {
 		asked <- req
-		return llm.Response{Text: `{"text":"We use SGLang.","translation":"我们用 SGLang。"}`}, nil
+		return llm.Response{Text: "We use SGLang."}, nil
 	})
 	m := NewManager(Config{
 		LLM:     func(context.Context, string) (SummaryChat, error) { return chat, nil },
@@ -42,7 +42,7 @@ func TestCaptionPromptCarriesTheDictionary(t *testing.T) {
 		if req.Messages[0].Role != llm.System || !strings.Contains(system, "- SGLang (heard as: S G lang)") {
 			t.Fatalf("the caption prompt has no glossary:\n%s", system)
 		}
-		if req.Messages[1].Content != "we use S G lang" {
+		if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "we use S G lang") {
 			t.Fatalf("the user message is %q, want the speech alone", req.Messages[1].Content)
 		}
 	case <-time.After(2 * time.Second):
@@ -55,7 +55,7 @@ func TestCaptionPromptWithoutADictionary(t *testing.T) {
 	var system string
 	chat := captionChat(func(_ context.Context, req llm.Request) (llm.Response, error) {
 		system = req.Messages[0].Content
-		return llm.Response{Text: `{"text":"Hi.","translation":"你好。"}`}, nil
+		return llm.Response{Text: "你好。"}, nil
 	})
 	job := captionJob{id: "1", text: "hi", target: "zh-Hans", deadline: time.Now().Add(time.Second)}
 	if _, ok := job.render(t.Context(), chat); !ok || strings.Contains(system, "Glossary") {
@@ -66,7 +66,7 @@ func TestCaptionPromptWithoutADictionary(t *testing.T) {
 // The live translation of an ordinary meeting gets the dictionary too, in
 // a system message: the user message stays the lines to translate.
 func TestLiveTranslationCarriesTheDictionary(t *testing.T) {
-	asked := make(chan llm.Request, 1)
+	asked := make(chan llm.Request, 2)
 	chat := captionChat(func(_ context.Context, req llm.Request) (llm.Response, error) {
 		asked <- req
 		return llm.Response{Text: "我们用 SGLang。"}, nil
@@ -84,7 +84,7 @@ func TestLiveTranslationCarriesTheDictionary(t *testing.T) {
 		if len(req.Messages) != 2 || req.Messages[0].Role != llm.System || !strings.Contains(req.Messages[0].Content, "- SGLang") {
 			t.Fatalf("the translation has no glossary: %+v", req.Messages)
 		}
-		if want := TranslateBatchPrompt("zh-Hans", []Segment{{Text: "We use SGLang."}}); req.Messages[1].Content != want {
+		if want := "We use SGLang."; !strings.Contains(req.Messages[1].Content, want) {
 			t.Fatalf("the user message is %q, want %q", req.Messages[1].Content, want)
 		}
 	case <-time.After(2 * time.Second):

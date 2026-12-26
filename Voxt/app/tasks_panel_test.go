@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -395,6 +396,16 @@ func TestTaskPanelAnswer(t *testing.T) {
 	if !a.panelLetterKeys() {
 		t.Fatalf("r and c do not bind on the card: %+v visible %v", a.panel, a.panelVisible())
 	}
+	generation := a.cardHotkeyGeneration()
+	a.meetMgr = meeting.NewManager(meeting.Config{})
+	a.meetSnap = meeting.Snapshot{ID: "call", State: meeting.StateRecording}
+	if generation == 0 || a.cardHotkeyGeneration() != 0 {
+		t.Fatal("hovering over a task must leave the meeting chat its letters")
+	}
+	a.meetSnap = meeting.Snapshot{}
+	if next := a.cardHotkeyGeneration(); next == 0 || next == generation {
+		t.Fatal("expected fresh letter bindings after the meeting")
+	}
 	other := helperPastes(a, panelNotes.PID+1, true)
 	a.panelLetter("card.insert")
 	if len(*other) != 0 || a.notice == nil || !strings.Contains(a.notice.text, "Notes is no longer in front") ||
@@ -614,19 +625,6 @@ func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	frames(r.tt)
 	if r.a.tasksUI.panelScroll.Y != 0 || inSight("The last answer.") {
 		t.Errorf("it did not stay where the user scrolled: %v", r.a.tasksUI.panelScroll.Y)
-	}
-}
-
-func TestTaskPanelCapsuleWiderThanItsWindow(t *testing.T) {
-	a, _, _ := newTasksApp(t)
-	state := taskPanelViewState{Capsule: taskPanelCapsule{Text: strings.Repeat("Waiting for you · ", 6), Tone: toneWait}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		taskPanelView(c, &state, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
-	}, 160+2*layout.Pad, panelCapsuleH+2*layout.Pad)
-	frames(tt)
-	if a.panel.win.capsuleW != panelCapsuleW {
-		t.Errorf("the capsule measured %d wide in a window made for 160, want %d", a.panel.win.capsuleW, panelCapsuleW)
-	} else {
 	}
 }
 

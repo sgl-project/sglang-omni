@@ -202,7 +202,7 @@ func (a *app) drawTaskResults() {
 	}
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
-			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 		})
 		opts := floatingWindowOptions("Voxt", frame.Width, frame.Height, content)
 		opts.HoverWhileInactive = true

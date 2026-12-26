@@ -808,7 +808,11 @@ struct NegatedChangeTests {
     #expect(Dictation.insertText("Your lead told you the ingress is fine, and you already ran the update. Can you help me check it?", input: input, keepMeaning: false).1 == "person flipped")
     #expect(Dictation.insertText("My lead told me the ingress is fine, and I ran the update. Can you help me check it?", input: input, keepMeaning: false).0 != nil)
     #expect(Dictation.insertText("你觉得你们可以先试。", input: "我觉得我们可以先试。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("我在实验里先做了预训练，想问问您怎么调学习率。", input: "我想请教一下，您在实验里先做了预训练，想问问您怎么调学习率。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("你在实验里先做了预训练，帮我检查一下。", input: "您在实验里先做了预训练，你检查一下，帮我检查一下。", keepMeaning: false).1 == nil)
     #expect(Dictation.insertText("我觉得可以先试。", input: "嗯，我觉得我们可以先试。", keepMeaning: false).0 != nil)
+    #expect(Dictation.insertText("你觉得怎么样？我觉得有点高。", input: "你觉得怎么样？然后我觉得有点高。", keepMeaning: false).1 == nil)
+    #expect(Dictation.insertText("我觉得怎么样？有点高。", input: "你觉得怎么样？然后有点高。", keepMeaning: false).1 == "person flipped")
 }
 
     /// QUAL-01: an answer that leaves out a whole name or expansion is refused; respacing one or keeping most of it is not.
@@ -1220,6 +1224,7 @@ extension LocalEnginesTests {
             ("unit changed: km", .number), ("Chinese translated", .language), ("English translated", .language),
             ("term translated: POST", .language), ("term changed: GitHub", .term), ("name dropped: Ann", .name),
             ("correction reversed: wrote 3, said 4", .correction), ("taken-back words kept", .correction),
+            ("correction repeats one value", .correction), ("correction dropped: 李园", .correction), ("code prefix dropped: ship", .number),
             ("question dropped", .meaning), ("uncertainty dropped", .meaning), ("negation dropped", .meaning),
             ("negation added", .meaning), ("exclusion dropped: put", .meaning), ("designator dropped: B", .meaning), ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
             ("last sentence dropped", .omission), ("empty answer", nil), ("no </output>", nil),

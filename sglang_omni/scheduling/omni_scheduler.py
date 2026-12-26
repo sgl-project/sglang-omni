@@ -5943,6 +5943,15 @@ class OmniScheduler(Generic[RequestDataT]):
             checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
         )
 
+    def drain_ready_requests(self) -> None:
+        received_requests = self.recv_requests()
+        # note (wangzihao): A local stop must not leave peers alone in this step's collectives.
+        if self.running or self.tp_size > 1:
+            received_requests.extend(self.take_deferred_request_payloads())
+            self.process_input_requests(received_requests)
+        else:
+            pass
+
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
     def event_loop_normal(self) -> None:
@@ -5955,10 +5964,22 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
-            recv_reqs = self.recv_requests()
-            recv_reqs.extend(self.take_deferred_request_payloads())
-            self.process_input_requests(recv_reqs)
-            if self.pause_state.paused:
+            self.recheck_inbox_before_prefill: bool = False
+            self.drain_ready_requests()
+            # note (wangzihao): A second receive on TP ranks would require another coordinated broadcast.
+            if (
+                self.recheck_inbox_before_prefill
+                and self.tp_size == 1
+                and self.running
+                and not self.pause_state.paused
+                and not self.inbox.empty()
+            ):
+                self.drain_ready_requests()
+            else:
+                pass
+            if not self.running and self.tp_size == 1:
+                break
+            elif self.pause_state.paused:
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue

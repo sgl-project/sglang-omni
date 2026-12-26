@@ -18,6 +18,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -102,7 +103,7 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, ok := tt.Find("More text for the rewrite")
+	editor, ok := tt.Find("More text for Ask")
 	if !ok {
 		t.Fatalf("texts %q", firstTexts(tt))
 	}
@@ -117,15 +118,15 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	frames(tt)
 	asked, ok1 := tt.Find("make it shorter")
 	answer, ok2 := tt.Find("Shorter.")
-	after, ok3 := tt.Find("More text for the rewrite")
+	after, ok3 := tt.Find("More text for Ask")
 	if !ok1 || !ok2 || !ok3 {
 		t.Fatalf("the answered card's texts %q", firstTexts(tt))
 	}
 	if asked.Y >= answer.Y || answer.Y >= after.Y || after.Y != editor.Y {
 		t.Errorf("asked at %.0f, the answer at %.0f, the text box at %.0f (was %.0f)", asked.Y, answer.Y, after.Y, editor.Y)
 	}
-	if _, ok := tt.Find("Insert"); !ok {
-		t.Errorf("no Insert in the card's header: %q", firstTexts(tt))
+	if !has(tt, "Insert") || !has(tt, "Send") || !has(tt, "Copy") || has(tt, "Save as note") {
+		t.Errorf("unexpected answer actions: %q", firstTexts(tt))
 	}
 }
 
@@ -382,7 +383,7 @@ func TestRewriteTypedFollowUpSurvivesNoLLM(t *testing.T) {
 
 // TestRewriteKeepsTheLiveTextWhileRecognising: once the shortcut ends, the
 // card keeps the words heard so far until the recognition finishes; it shows
-// "Recognising…" only when nothing was heard live (VX-141).
+// "Cleaning up" when nothing was heard live (VX-141).
 func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
@@ -392,21 +393,21 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 		t.Errorf("recognising replaced the live text with %q", got)
 	}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing})
-	if got := a.boxVoiceLine(); got != i18n.T("Recognising…") {
+	if got := a.boxVoiceLine(); got != i18n.T("Cleaning up") {
 		t.Errorf("with nothing heard live the card shows %q", got)
 	}
 }
 
 // TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
 // through Transcribe's clean-up, the card says so instead of
-// "Recognising…" (wall 162: the words as heard looked like no polish);
+// what was heard (wall 162: the words as heard looked like no polish);
 // when the clean-up failed, the answer card says the instruction went as
 // heard.
 func TestRewriteCardSaysThePolish(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
-	if got := a.boxVoiceLine(); got != i18n.T("Polishing the instruction…") {
+	if got := a.boxVoiceLine(); got != i18n.T("Cleaning up") {
 		t.Errorf("while the instruction is polished the card shows %q", got)
 	}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})
@@ -437,13 +438,13 @@ func TestRewriteCardDrags(t *testing.T) {
 	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
 	t.Cleanup(func() { newBoxNativeWindow = previous })
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
-	a.box.win = newBoxWindow(a.boxViewState, a.boxActions(), &a.box.ui, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
+	a.box.win = newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &a.box.ui }, a.boxActions(), floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
 	anchored := a.boxFrame()
 	a.box.frame = anchored
 	if native.onMove == nil {
 		t.Fatal("the window reports no move")
 	}
-	native.bounds = mygo.Rectangle{X: anchored.X - 300, Y: anchored.Y - 200, Width: anchored.Width, Height: anchored.Height}
+	native.bounds = mygo.Rectangle{X: anchored.X - 300, Y: anchored.Y - 60, Width: anchored.Width, Height: anchored.Height}
 	native.onMove()
 	if f := a.boxFrame(); f != native.bounds {
 		t.Fatalf("dragged to %+v, the card's frame is %+v", native.bounds, f)
@@ -451,11 +452,11 @@ func TestRewriteCardDrags(t *testing.T) {
 
 	a.setCardSize(string(store.KindRewrite), 1)
 	a.boxSync()
-	if f := a.boxFrame(); f.Width == anchored.Width || f.Y != anchored.Y-200 {
+	if f := a.boxFrame(); f.Width == anchored.Width || f.Y != anchored.Y-60 {
 		t.Errorf("another size moved the dragged card: %+v, anchored %+v", f, anchored)
 	}
 	a.boxKeep() // the answer is in: the card takes the follow-up where it is
-	if f := a.boxFrame(); f.Y != anchored.Y-200 {
+	if f := a.boxFrame(); f.Y != anchored.Y-60 {
 		t.Errorf("the follow-up moved the dragged card: %+v", f)
 	}
 	current := a.boxFrame()
@@ -480,8 +481,8 @@ func TestRewriteCardDrags(t *testing.T) {
 // window: macOS keeps an ordinary window of an app that is not in front
 // under the front app's. The card now floats above every window at once,
 // and VoxtNew comes in front with it once the selection of the app in
-// front is read (it may get a ⌘C); the card is at the windows' level then,
-// where the user's next app covers it and a window manager moves it. A
+// front is read (it may get a ⌘C); it stays above the user's next app,
+// where they select text for it. A
 // refresh does not raise it, and a user who went to another app while the
 // selection was read keeps the front.
 func TestRewriteCardTakesTheFront(t *testing.T) {
@@ -505,7 +506,7 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	}
 	a.sess.ReadingSelection = false
 	a.boxSync()
-	if native.onTop || native.focused != 1 {
+	if !native.onTop || native.focused != 1 {
 		t.Fatalf("once it is read: on top %v, focused %d", native.onTop, native.focused)
 	}
 	a.boxSync()
@@ -514,8 +515,8 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	}
 
 	a.sess = session.Snapshot{}
-	a.boxShortcutSend() // the shortcut again (or its hold let go): it sends
-	if native.onTop || native.raised != 2 || native.focused != 2 {
+	a.boxShortcutSend(a.box.target) // the shortcut again (or its hold let go): it sends
+	if !native.onTop || native.raised != 2 || native.focused != 2 {
 		t.Errorf("the shortcut's send: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
@@ -524,7 +525,7 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	frontmostPID = func() int { return 77 } // the user went to another app
 	a.sess.ReadingSelection = false
 	a.boxSync()
-	if native.onTop || native.focused != 2 {
+	if !native.onTop || native.focused != 2 {
 		t.Errorf("the user went elsewhere: on top %v, focused %d", native.onTop, native.focused)
 	}
 }
@@ -574,11 +575,12 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 		t.Fatalf("once the selection is read the panel takes the keyboard and floats: focused %d, on top %v, text focus %v", panel.focused, panel.onTop, a.box.focusText)
 	}
 	a.boxKeep() // the answer is in: the follow-up stays in the panel
-	a.boxShortcutSend()
+	a.boxShortcutSend(a.box.target)
 	if len(made) != 2 || !a.box.panel || panel.raised != 2 || !panel.onTop {
 		t.Errorf("a follow-up: %d windows, panel %v, raised %d, on top %v", len(made), a.box.panel, panel.raised, panel.onTop)
 	}
 
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.ReduceMotion = true }) // it rolls up otherwise (TestAskCardRollsUp)
 	a.closeBox()
 	if !panel.destroyed || a.box.panel {
 		t.Errorf("closing: panel destroyed %v, still a panel %v", panel.destroyed, a.box.panel)
@@ -587,13 +589,13 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 	a.sess = session.Snapshot{}
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
 	a.showBox(proto.App{PID: 42}, "r2")
-	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || made[2].onTop {
+	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || !made[2].onTop {
 		t.Fatalf("the next card on a desktop: %d windows, panel %v/%v, focused %d, on top %v", len(made), options[len(options)-1].Panel, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop)
 	}
 
 	fullScreen, made[2].offSpace = true, true // the user went to a full-screen app, the card open
 	a.box.focusText = false                   // the text box had taken the focus
-	a.boxShortcutSend()
+	a.boxShortcutSend(a.box.target)
 	if len(made) != 4 || !made[2].destroyed || !options[3].Panel || !a.box.panel || made[3].focused != 1 || !made[3].onTop || !a.box.focusText {
 		t.Errorf("the shortcut in full screen: %d windows, old destroyed %v, panel %v, focused %d, on top %v, text focus %v",
 			len(made), made[2].destroyed, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop, a.box.focusText)

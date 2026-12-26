@@ -373,15 +373,13 @@ func (rt *Runtime) Warm(spec Spec, dir, draft string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.StartTimeout+time.Second)
 		defer cancel()
-		l, err := s.acquire(ctx)
+		err := s.load(ctx)
 		if errors.Is(err, errRetired) {
 			rt.logf("info", "stopped warming %s: %v", spec.ID, err)
 			return
 		}
 		if err != nil {
 			rt.logf("warning", "warming %s: %v", spec.ID, err)
-			return
 		}
-		l.release()
 	}()
 }

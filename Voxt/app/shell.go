@@ -28,29 +28,30 @@ import (
 // the logic file it is (the settings demo's settingsDemoRouter does the
 // same).
 type (
-	uiContext    = ui.Context
-	uiRoute      = ui.Route
-	uiRouter     = ui.Router
-	uiServices   = ui.Services
-	uiRect       = ui.Rect
-	uiInputKind  = ui.InputKind
-	uiInputEvent = ui.InputEvent
-	uiModifiers  = ui.Modifiers
+	uiContext     = ui.Context
+	uiRoute       = ui.Route
+	uiRouter      = ui.Router
+	uiScrollState = ui.ScrollState
+	uiServices    = ui.Services
+	uiRect        = ui.Rect
+	uiInputKind   = ui.InputKind
+	uiInputEvent  = ui.InputEvent
+	uiModifiers   = ui.Modifiers
 )
 
 // The main window's size, DIPs: by default and at the least. A size the
 // window remembers (StateKey "main") wins over the default, so a window
 // left larger by an older version keeps its size.
 const (
-	windowWidth     = 800
-	windowHeight    = 520
+	windowWidth     = 1120
+	windowHeight    = 740
 	windowMinWidth  = 680
 	windowMinHeight = 440
 )
 
 const (
 	titleBarHeight = 52
-	sidebarWidth   = 200
+	sidebarWidth   = 214
 )
 
 // baseFontSize is the platform's text size at 100 %: px scales sizes
@@ -105,6 +106,7 @@ func shellView(c *ui.Context, state *shellViewState, actions shellActions, local
 		defer c.Root().Background(ui.Transparent)
 	}
 	t := c.Theme()
+	c.Root().LetterSpacing(-.003 * t.FontSize)
 	if state.Still {
 		// Tests and snapshots show every change at once, as does the
 		// user's Reduce motion.
@@ -116,6 +118,9 @@ func shellView(c *ui.Context, state *shellViewState, actions shellActions, local
 	}
 	for _, m := range state.Toasts {
 		c.Toast(m)
+	}
+	for _, m := range state.Undos {
+		c.ToastAction(m.Text, i18n.T("Undo"), m.Undo)
 	}
 	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
 		sidebarFrame(c, state.Nav, state.Notices, state.Update, actions, actions, actions, local.nav, func() { // shell_nav.go: the sidebar or the icon rail
@@ -138,12 +143,8 @@ func shellView(c *ui.Context, state *shellViewState, actions shellActions, local
 	toastsView(c, state, local) // last: over dialogs too
 }
 
-// toastsView gives the toasts their place and look: small ink toasts in
-// the middle of the page's header (between its title and its actions,
-// where it is empty), centred over the page; more stack under it. At the
-// window's bottom (MyGo's place) they covered the bars and cards there.
-// While the Settings dialog shows, they go to the foot of the dialog
-// instead.
+// toastsView gives the toasts their place and look: small ink toasts at
+// the foot of the page, in its middle; more stack over it.
 func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 	t := c.Theme()
 	k := tok(t)
@@ -154,26 +155,25 @@ func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 			page = w - px(t, railWidth)
 		}
 		vp.AlignItems(ui.Center).Gap(px(t, sp2))
-		if state.SettingsOpen {
-			// Over the Settings dialog's foot: its title row is at the top.
-			vp.Justify(ui.End).Padding(0, px(t, sp4), px(t, sp6+sp8))
-		} else {
-			vp.Justify(ui.Start).Padding(max(px(t, 4), (titleBarHeight-px(t, 36))/2), px(t, sp4), 0, w-page+px(t, sp4))
-		}
+		// At the foot of the page, as the design's: the top bar has the search and the actions.
+		vp.Justify(ui.End).Padding(0, px(t, sp4), px(t, 18), w-page+px(t, sp4))
 		for _, ts := range toasts {
 			p := ui.ToastBase(c, ts)
-			box := p.Root.Row().AlignItems(ui.Center).Gap(px(t, sp3)).Padding(px(t, 9), px(t, 14)).Radius(px(t, radiusControl)).
-				MaxWidth(min(px(t, 480), page-px(t, sp8))).Background(k.Ink).TextColor(k.OnInk).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.22))
+			box := p.Root.Row().AlignItems(ui.Center).Gap(px(t, sp3)).Padding(px(t, 8), px(t, 14)).Radius(px(t, radiusCard)).
+				MaxWidth(min(px(t, 480), page-px(t, sp8))).Background(k.PopWindow).TextColor(k.Text).Border(hairline, k.PopLine).Shadow(0, 12, 32, 0, k.Shade(.45))
 			// The exit transition starts only after MyGo's paused lifetime ends.
-			box.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Exit: &ui.Motion{}})
+			box.Transition(ui.ElementTransition{Duration: 180 * time.Millisecond, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
+			if ts.Action != "" {
+				box.Padding(px(t, 8), px(t, 10), px(t, 8), px(t, 14))
+			}
 			box.Children(func() {
 				ui.Text(c, ts.Title).MinWidth(0).Shrink(1)
 				if ts.Action == "" {
 					return
 				}
-				b := p.ActionButton().Padding(px(t, 3), px(t, 8)).Radius(px(t, 6)).TextColor(k.OnInk).FontWeight(600).Label(ts.Action).Shrink(0)
+				b := p.ActionButton().Padding(px(t, 3), px(t, 8)).Radius(px(t, 6)).TextColor(k.AccentInk).Label(ts.Action).Shrink(0)
 				if b.Hovered() {
-					b.Background(k.OnInk.Alpha(0.14))
+					b.Background(k.Hover)
 				}
 				b.Children(func() { ui.Text(c, ts.Action).SingleLine() })
 			})
@@ -181,18 +181,9 @@ func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 	})
 }
 
-// dialogDoneButton is a dialogFrame footer: a Done button at the right,
-// closing the dialog.
-func dialogDoneButton(c *ui.Context, key string, open *bool) {
-	ui.Spacer(c)
-	if primaryButton(c.Key(key), i18n.T("Done")).Clicked() {
-		*open = false
-	}
-}
-
 // notFoundPage is the router's fallback: no page at the path.
 func notFoundPage(c *ui.Context, path string, actions navActions) {
-	pageHeader(c, i18n.T("Not found"), nil)
+	topBar(c, i18n.T("Not found"), "", nil)
 	emptyState(c, icons.Magnifer, i18n.T("There is no page at %s.", path), "", func() {
 		if ui.Button(c.Key("go-home"), i18n.T("Go to Home")).Clicked() {
 			actions.navigate("/home")

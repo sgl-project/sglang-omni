@@ -17,7 +17,7 @@ HISTORY_LINES = 12
 
 
 class ModelServer(ThreadingHTTPServer):
-    """Answers a router call with look, and a step with the lines written for its words that come after the actions in its history."""
+    """Answers a router call with look, words said during a task with change, and a step with the lines written for its words that come after the actions in its history."""
 
     daemon_threads = True
 
@@ -85,8 +85,14 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(content, str):
             self.server.routed.append(content)
             time.sleep(ROUTE_S)
-            call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
-            message = {"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}
+            if "\nHeard now: " in content:
+                message = {"message": {"content": "change"}, "finish_reason": "stop"}
+            else:
+                call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
+                message = {
+                    "message": {"tool_calls": [call]},
+                    "finish_reason": "tool_calls",
+                }
             self.reply("application/json", json.dumps({"choices": [message]}).encode())
             return
         text = content[-1]["text"]
@@ -98,8 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             1
         ].splitlines()
         lines = self.server.next_lines(words, history)
-        if lines == "HTTP 500":
-            self.reply("text/plain", b"broken", 500)
+        if lines in ("HTTP 400", "HTTP 500"):
+            self.reply("text/plain", b"broken", int(lines.split()[1]))
             return
         time.sleep(STEP_S)
         chunk = {"choices": [{"delta": {"content": lines}}], "usage": usage}
