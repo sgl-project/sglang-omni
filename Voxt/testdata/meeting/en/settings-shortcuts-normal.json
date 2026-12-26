@@ -7,29 +7,14 @@
     "shown_path": "/settings/shortcuts",
     "sections": [
       {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,18 +43,43 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "shortcuts": {
@@ -87,7 +107,7 @@
           {
             "id": "mouseMiddle",
             "title": "Middle mouse + fn ⇧",
-            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, double-click to rewrite. Mouse shortcuts need Accessibility."
+            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to ask. Mouse shortcuts need Accessibility."
           }
         ],
         "selected": "Right ⌥ (default)",
@@ -98,12 +118,23 @@
         {
           "feature": "transcribe",
           "index": 0,
-          "path": "/transcribe",
+          "while_recording": false,
           "title": "Transcribe",
-          "page_title": "Transcribe",
           "icon": "transcribe",
           "key_text": "Right ⌥",
           "trigger_text": "Tap",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "transcribe/0",
+            "label": "Transcribe",
+            "text": "Right ⌥"
+          },
+          "second": {
+            "id": "transcribe/0/second",
+            "label": "Shortcut 1: Transcribe",
+            "text": "Right ⌥"
+          },
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": null
@@ -111,12 +142,23 @@
         {
           "feature": "translate",
           "index": 0,
-          "path": "/translate",
+          "while_recording": false,
           "title": "Translate",
-          "page_title": "Translate",
           "icon": "translate",
           "key_text": "Right ⌥ ⇧",
           "trigger_text": "Tap",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "translate/0",
+            "label": "Translate",
+            "text": "Right ⌥ ⇧"
+          },
+          "second": {
+            "id": "translate/0/second",
+            "label": "Shortcut 1: Translate",
+            "text": "Right ⌥ ⇧"
+          },
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": null
@@ -124,38 +166,23 @@
         {
           "feature": "rewrite",
           "index": 0,
-          "path": "/rewrite",
-          "title": "Rewrite",
-          "page_title": "Rewrite",
+          "while_recording": false,
+          "title": "Ask",
           "icon": "rewrite",
           "key_text": "⌃ Right ⌥",
           "trigger_text": "Tap",
-          "has_shortcut": true,
-          "needs_accessibility": true,
-          "problems": null
-        },
-        {
-          "feature": "paste-last",
-          "index": 0,
-          "path": "/transcribe",
-          "title": "Paste the last result",
-          "page_title": "Transcribe",
-          "icon": "paste",
-          "key_text": "⌃⌥V",
-          "trigger_text": "Tap",
-          "has_shortcut": true,
-          "needs_accessibility": false,
-          "problems": null
-        },
-        {
-          "feature": "cancel",
-          "index": 0,
-          "path": "/transcribe",
-          "title": "Cancel recording",
-          "page_title": "Transcribe",
-          "icon": "cancel",
-          "key_text": "Esc",
-          "trigger_text": "Tap",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "rewrite/0",
+            "label": "Ask",
+            "text": "⌃ Right ⌥"
+          },
+          "second": {
+            "id": "rewrite/0/second",
+            "label": "Shortcut 1: Ask",
+            "text": "⌃ Right ⌥"
+          },
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": null
@@ -163,17 +190,136 @@
         {
           "feature": "note",
           "index": 0,
-          "path": "/notes",
-          "title": "Notes",
-          "page_title": "Notes",
+          "while_recording": false,
+          "title": "Save a note",
           "icon": "note",
           "key_text": "Right ⌘",
           "trigger_text": "Tap",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "Save a note",
+            "text": "Right ⌘"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "Shortcut 1: Save a note",
+            "text": "Right ⌘"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": null
+        },
+        {
+          "feature": "meeting",
+          "index": 0,
+          "while_recording": false,
+          "title": "Start or end a meeting",
+          "icon": "transcribe",
+          "key_text": "Not set",
+          "trigger_text": "",
+          "trigger": 0,
+          "key": {
+            "id": "meeting/0",
+            "label": "Start or end a meeting",
+            "text": "Not set"
+          },
+          "second": {
+            "id": "meeting/0/second",
+            "label": "Shortcut 1: Start or end a meeting",
+            "text": "Not set"
+          },
+          "has_shortcut": false,
+          "needs_accessibility": false,
+          "problems": null
+        },
+        {
+          "feature": "task",
+          "index": 0,
+          "while_recording": false,
+          "title": "Speak a task",
+          "icon": "transcribe",
+          "key_text": "Not set",
+          "trigger_text": "",
+          "trigger": 0,
+          "key": {
+            "id": "task/0",
+            "label": "Speak a task",
+            "text": "Not set"
+          },
+          "second": {
+            "id": "task/0/second",
+            "label": "Shortcut 1: Speak a task",
+            "text": "Not set"
+          },
+          "has_shortcut": false,
+          "needs_accessibility": false,
+          "problems": null
+        },
+        {
+          "feature": "paste-last",
+          "index": 0,
+          "while_recording": true,
+          "title": "Paste the last result",
+          "icon": "paste",
+          "key_text": "⌃⌥V",
+          "trigger_text": "Tap",
+          "trigger": 0,
+          "key": {
+            "id": "paste-last/0",
+            "label": "Paste the last result",
+            "text": "⌃⌥V"
+          },
+          "second": {
+            "id": "paste-last/0/second",
+            "label": "Shortcut 1: Paste the last result",
+            "text": "⌃⌥V"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": false,
+          "problems": null
+        },
+        {
+          "feature": "cancel",
+          "index": 0,
+          "while_recording": true,
+          "title": "Cancel",
+          "icon": "cancel",
+          "key_text": "Esc",
+          "trigger_text": "Tap",
+          "trigger": 0,
+          "key": {
+            "id": "cancel/0",
+            "label": "Cancel",
+            "text": "Esc"
+          },
+          "second": {
+            "id": "cancel/0/second",
+            "label": "Shortcut 1: Cancel",
+            "text": "Esc"
+          },
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": null
         }
-      ]
+      ],
+      "added": {
+        "rewrite": {
+          "id": "rewrite/1/new",
+          "label": "Ask",
+          "text": ""
+        },
+        "transcribe": {
+          "id": "transcribe/1/new",
+          "label": "Transcribe",
+          "text": ""
+        },
+        "translate": {
+          "id": "translate/1/new",
+          "label": "Translate",
+          "text": ""
+        }
+      }
     }
   }
 }

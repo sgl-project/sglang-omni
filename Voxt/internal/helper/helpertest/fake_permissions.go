@@ -9,7 +9,7 @@ import "github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 func (f *fake) permissions() proto.PermissionsResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return proto.PermissionsResult{Microphone: f.mic, Accessibility: f.trusted, SpeechRecognition: f.speechPerm, ScreenRecording: f.screen}
+	return proto.PermissionsResult{Microphone: f.mic, Accessibility: f.trusted, SpeechRecognition: f.speechPerm, ScreenRecording: f.screen, InputMonitoring: f.listens}
 }
 
 func (f *fake) requestPermission(m proto.Message) {
@@ -26,6 +26,10 @@ func (f *fake) requestPermission(m proto.Message) {
 	case proto.PermissionScreenRecording:
 		f.mu.Lock()
 		f.screen = true
+		f.mu.Unlock()
+	case proto.PermissionInputMonitoring:
+		f.mu.Lock()
+		f.listens = true
 		f.mu.Unlock()
 	case proto.PermissionSpeechRecognition:
 		f.mu.Lock()

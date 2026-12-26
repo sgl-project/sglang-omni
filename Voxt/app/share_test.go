@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"image"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -37,7 +36,7 @@ func TestShareCardPhases(t *testing.T) {
 		t.Errorf("another session's recording took the card: %+v", other)
 	}
 	said := buildShareCardViewState(tr, shareCardInput{Text: "hi", Audio: 11 * time.Second, Said: now})
-	if said.Phase != sharePhaseSaid || said.Meta != "0:11 · Feb 6, 2027" {
+	if said.Phase != sharePhaseSaid || said.Meta != "0:11, Feb 6, 2027" {
 		t.Errorf("said card: %+v", said)
 	}
 }
@@ -114,9 +113,9 @@ func TestShareCardShortcutsOnHome(t *testing.T) {
 	if got := a.tryPlace(store.KindRewrite, *selfFront()); got == placeShare {
 		t.Error("the card, not shown off Home, takes the Rewrite shortcut")
 	}
-	a.navigate("/rewrite")
-	if got := a.tryPlace(store.KindRewrite, *selfFront()); got != placeFeature {
-		t.Errorf("Rewrite's page with the card left open: %v, want its own try", got)
+	a.navigate("/lab-rewrite")
+	if got := a.tryPlace(store.KindRewrite, *selfFront()); got != placeNone {
+		t.Errorf("Rewrite's page with the card left open: %v, want a normal session", got)
 	}
 	a.navigate("/home")
 	if got := a.tryPlace(store.KindTranscribe, *selfFront()); got != placeShare {
@@ -289,8 +288,7 @@ func TestInsightsNumbers(t *testing.T) {
 	}
 }
 
-// TestShareClickThrough clicks the cards' controls as a user does: Home's
-// Share, the corner buttons, the prompt, the studio's board and tools,
+// TestShareClickThrough clicks the cards' controls as a user does: the corner buttons, the prompt, the studio's board and tools,
 // the wardrobe, Put on, then the insights card's Copy and a click
 // outside each card.
 func TestShareClickThrough(t *testing.T) {
@@ -309,11 +307,8 @@ func TestShareClickThrough(t *testing.T) {
 		}
 		frames(tt)
 	}
-	control("Share a card of Voxt and you")
-	if a.share.open {
-		t.Error("Share opened the card before its stars flew")
-	}
-	tt.Advance(shareSparkleLength)
+	a.openShare()
+	frames(tt)
 	if !a.share.open {
 		t.Fatal("Share did not open the card")
 	}
@@ -330,10 +325,8 @@ func TestShareClickThrough(t *testing.T) {
 	if a.share.tryID == "" && a.share.block == nil {
 		t.Error("the prompt neither started a try nor said why not")
 	}
-	control("Draw a hat")
-	if a.share.studio == nil {
-		t.Fatal("Draw a hat did not open the studio")
-	}
+	a.openStudio() // no button opens it now
+	frames(tt)
 	r, ok := tt.Find("My Voxt!")
 	if !ok {
 		t.Fatal("no board")
@@ -368,25 +361,13 @@ func TestShareClickThrough(t *testing.T) {
 	}
 	a.openInsightsShare()
 	insights := &a.share.insights
-	control("Next card")
-	control("Card 4 of 6")
-	control("Previous card")
-	if insights.card != 2 || insights.slide != -1 {
-		t.Errorf("Next, the fourth dot and Previous show card %d from side %d, want the third from the left", insights.card, insights.slide)
+	frames(tt)
+	if insights.picking || insights.card != 0 || slices.Contains(tt.AccessLabels(), "Next card") {
+		t.Errorf("Share is not one card: card %d, picking %v, %q", insights.card, insights.picking, tt.AccessLabels())
 	}
-	tt.Key(0, ui.KeyRight)
-	frames(tt)
-	tt.Key(0, ui.KeyLeft)
-	frames(tt)
-	tt.Key(0, ui.KeyLeft)
-	frames(tt)
-	if insights.card != 1 {
-		t.Errorf("→ ← ← from the third card show card %d, want the second", insights.card)
-	}
-	control("Next card")
-	theme := insights.themes[2]
+	theme := insights.themes[0]
 	control("Another color")
-	if insights.themes[2] == theme || insights.themes[3] != 3 {
+	if insights.themes[0] == theme || insights.themes[3] != 3 {
 		t.Errorf("Another color left the themes %v", insights.themes)
 	}
 	control("Copy picture")
@@ -396,7 +377,7 @@ func TestShareClickThrough(t *testing.T) {
 	saved := filepath.Join(t.TempDir(), "streak.png")
 	defer func(old func(*app, string, func(string))) { chooseInsightsFile = old }(chooseInsightsFile)
 	chooseInsightsFile = func(_ *app, name string, then func(string)) {
-		if want := "Voxt-streak-" + activity.DayKey(a.now()) + ".png"; name != want {
+		if want := "Voxt-highlights-" + activity.DayKey(a.now()) + ".png"; name != want {
 			t.Errorf("Save offers the name %q, want %q", name, want)
 		}
 		then(saved)
@@ -542,86 +523,5 @@ func TestInsightsEntrance(t *testing.T) {
 	}
 	if state := a.insightsModel(now, true); state.Elapsed != insightsSettled {
 		t.Errorf("Reduce motion shows the card %v into its entrance", state.Elapsed)
-	}
-}
-
-// TestLookingBackFolds: a click on Looking back's title folds its totals
-// away and leaves the title's row, Share on it; the settings keep the
-// choice, so the next start shows it folded; a click opens it again. The
-// title's arrow shows only under the pointer, which leaves the title's
-// words as they are.
-func TestLookingBackFolds(t *testing.T) {
-	dir := testDir(t)
-	a, _, tt := newTestAppIn(t, dir)
-	tt.SetSize(windowWidth, 1600)
-	a.navigate("/home")
-	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
-	totals := func(tt *ui.Tester) bool {
-		tt.Advance(time.Second) // the fold's motion
-		return hasExact(tt, "Characters dictated")
-	}
-	if !totals(tt) {
-		t.Fatalf("no totals at first: %q", firstTexts(tt))
-	}
-	// The arrow's room is the end of the title's button: empty until the
-	// pointer is over the title.
-	title, _ := tt.Find("Looking back")
-	arrow := func() bool {
-		frames(tt)
-		img := tt.Image()
-		box := image.Rect(int(title.X+title.W)-12, int(title.Y), int(title.X+title.W), int(title.Y+title.H))
-		for y := box.Min.Y; y < box.Max.Y; y++ {
-			for x := box.Min.X; x < box.Max.X; x++ {
-				if img.RGBAAt(x, y) != img.RGBAAt(box.Min.X, box.Min.Y) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	words := func() []byte {
-		frames(tt)
-		box := image.Rect(int(title.X), int(title.Y), int(title.X+title.W)-12, int(title.Y+title.H))
-		img, pix := tt.Image(), []byte(nil)
-		for y := box.Min.Y; y < box.Max.Y; y++ {
-			pix = append(pix, img.Pix[img.PixOffset(box.Min.X, y):img.PixOffset(box.Max.X, y)]...)
-		}
-		return pix
-	}
-	if arrow() {
-		t.Error("the arrow shows without the pointer")
-	}
-	resting := words()
-	tt.Move(title.X+4, title.Y+title.H/2)
-	if !arrow() {
-		t.Error("no arrow under the pointer")
-	}
-	if !bytes.Equal(words(), resting) {
-		t.Error("the pointer changed the title's words")
-	}
-	clickControl(t, tt, "Looking back")
-	if !a.prefs.Appearance.LookingBackClosed || totals(tt) {
-		t.Fatalf("a click on the title: closed %v, totals %v", a.prefs.Appearance.LookingBackClosed, totals(tt))
-	}
-	clickControl(t, tt, "Share a look back")
-	tt.Advance(shareSparkleLength) // Share opens once its stars have flown
-	if !a.share.insights.open {
-		t.Error("folded, Share did not open the card")
-	}
-	a.closeInsightsShare()
-	untilActivity(t, tt, "choice saved", func() bool { return a.settings.Get().Appearance.LookingBackClosed })
-
-	a.quit()
-	a.lib.close()
-	b, _, bt := newTestAppIn(t, dir)
-	bt.SetSize(windowWidth, 1600)
-	b.navigate("/home")
-	untilActivity(t, bt, "log read again", func() bool { return b.act.loaded })
-	if !hasExact(bt, "Looking back") || totals(bt) {
-		t.Fatalf("after a restart: title %v, totals %v", hasExact(bt, "Looking back"), totals(bt))
-	}
-	clickControl(t, bt, "Looking back")
-	if b.prefs.Appearance.LookingBackClosed || !totals(bt) {
-		t.Fatalf("a second click: closed %v, totals %v", b.prefs.Appearance.LookingBackClosed, totals(bt))
 	}
 }

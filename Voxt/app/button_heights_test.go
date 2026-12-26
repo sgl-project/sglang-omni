@@ -23,7 +23,6 @@ func TestButtonHeights(t *testing.T) {
 			els = append(els,
 				ui.Button(c.Key("a"), "Secondary"),
 				primaryButton(c.Key("b"), "Primary"),
-				primaryIconButton(c.Key("c"), icons.Play, "Primary icon"),
 				secondaryIconButton(c.Key("d"), icons.Refresh, "Secondary icon"),
 				ghostButton(c.Key("e"), "Ghost"),
 				ghostIconButton(c.Key("f"), icons.Refresh, "Ghost icon"),

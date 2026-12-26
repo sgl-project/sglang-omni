@@ -290,12 +290,10 @@ func (a *app) dismissMoveFailure() {
 func (a *app) resetLook() {
 	d := settings.Defaults()
 	a.paletteRevision.Add(1)
-	a.transparencyRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
-	a.paletteSavePending, a.transparencySavePending = false, false
+	a.paletteSavePending = false
 	a.updateSettings(lookResetUpdate(d, revision, &a.historyWidthRevision))
-	a.loadAppearancePreview()
-	a.navUI.sideW, a.navUI.sections = 0, nil
+	a.navUI.sideW = 0
 	a.histUI.panelWidth = 0
 	a.toast(i18n.T("The look is back to its defaults"))
 }
@@ -315,13 +313,18 @@ func lookResetUpdate(d settings.Settings, revision uint64, current *atomic.Uint6
 
 // resetSettings restores every setting (the setup stays done).
 func (a *app) resetSettings() {
+	if a.tasksBusy() {
+		a.toast(i18n.T("Finish setup and stop tasks and background services before resetting settings."))
+		return
+	}
+	if a.prefs.Features.TasksOn {
+		a.closeIdleTaskRuns()
+	}
 	a.paletteRevision.Add(1)
-	a.transparencyRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
-	a.paletteSavePending, a.transparencySavePending = false, false
+	a.paletteSavePending = false
 	a.updateSettings(settingsResetUpdate(revision, &a.historyWidthRevision))
-	a.loadAppearancePreview()
-	a.navUI.sideW, a.navUI.sections = 0, nil
+	a.navUI.sideW = 0
 	a.histUI.panelWidth = 0
 	a.toast(i18n.T("Every setting is back to its default"))
 }
@@ -355,6 +358,7 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		ModelMoving: a.modelMoving, ModelMoveTo: a.modelMoveTo, CanCancelModelMove: a.modelMoveCancel != nil,
 	})
 	state.Transfer = a.transferViewState()
+	state.Network = a.storageNetworkModel() // models_network_controller.go
 	return state
 }
 

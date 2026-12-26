@@ -41,6 +41,37 @@ class StreamVocoderState:
     total_tokens: int = 0
 
 
+def stable_codec_sample_count(
+    frame_count: int, *, boundary_holdback_frames: int, samples_per_frame: int
+) -> int:
+    """Samples that no later frame can change."""
+    return max(frame_count - boundary_holdback_frames, 0) * samples_per_frame
+
+
+def plan_codec_sample_ranges(
+    emitted_sample_counts: list[int],
+    frame_counts: list[int],
+    *,
+    exact_prefix_count: int,
+    boundary_holdback_frames: int,
+    samples_per_frame: int,
+) -> list[tuple[int, int]]:
+    """Flush final prefixes to the end and withhold unstable frames on continuing streams."""
+    sample_ranges: list[tuple[int, int]] = []
+    for row, (start_sample, frame_count) in enumerate(
+        zip(emitted_sample_counts, frame_counts, strict=True)
+    ):
+        stop_sample = stable_codec_sample_count(
+            frame_count,
+            boundary_holdback_frames=(
+                0 if row < exact_prefix_count else boundary_holdback_frames
+            ),
+            samples_per_frame=samples_per_frame,
+        )
+        sample_ranges.append((start_sample, stop_sample))
+    return sample_ranges
+
+
 def resolve_stream_overlap_tokens(
     codec: AudioCodec, requested_overlap_tokens: int | None
 ) -> int:

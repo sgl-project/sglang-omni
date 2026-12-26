@@ -19,22 +19,19 @@ type featureOptionViewState struct {
 	// Note is a line on what the option costs and gives, shown under the
 	// row while it is chosen.
 	Note string `json:"note,omitempty"`
-	// Short names it in the Transcribe page's picture: "Fastest".
-	Short string `json:"short,omitempty"`
-	// Effects: what choosing it does, from the clean-up evaluation (the
-	// Transcribe page's picture lists them under it).
-	Effects []string `json:"effects,omitempty"`
 }
 
 type featureSelectViewState struct {
 	Value    string                   `json:"value"`
 	Options  []featureOptionViewState `json:"options"`
 	Disabled bool                     `json:"disabled"`
+	Note     string                   `json:"note,omitempty"`
 }
 
 type featureModelNoticeViewState struct {
 	Key         string `json:"key"`
 	Text        string `json:"text"`
+	Note        string `json:"note,omitempty"`
 	Warning     bool   `json:"warning"`
 	Action      string `json:"action"`
 	ActionLabel string `json:"action_label"`
@@ -103,6 +100,7 @@ type featureModelsStateInput struct {
 	ReadyASR []local.Model
 	ShownASR []local.Model
 	ReadyLLM []local.Model
+	Fallback string // the model asked next when the feature's language model fails
 	Local    *featureUI
 	// ASRStatus, LLMStatus: the pickers' models; ModelDeciding is the
 	// model whose deletion is being weighed.
@@ -126,49 +124,52 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 			When:      featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
 		},
 	}
+	if input.Fallback != "" && enhance {
+		state.LLM.Note = translator.T("Then %s if it fails", input.Fallback)
+	}
 	state.ASRStatus = buildFeatureModelStatus(translator, state.Prefix+"-asr", input.ASRStatus, input.ModelDeciding)
 	state.LLMStatus = buildFeatureModelStatus(translator, state.Prefix+"-llm", input.LLMStatus, input.ModelDeciding)
 	if input.Local != nil {
 		state.ASR.Value = selectValue(input.Local.asr, state.ASR)
 		state.LLM.Value = selectValue(input.Local.llm, state.LLM)
 	}
-	openModels := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-asr", Action: "models", ActionLabel: translator.T("Open Speech models")}
+	openModels := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-asr", Action: "models", ActionLabel: translator.T("Choose a model…")}
 	if len(input.ReadyASR) == 0 {
 		openModels.Warning = true
 		switch feature {
 		case hotkey.Translate:
-			openModels.Text = translator.T("No speech model is installed, so only selected text can be translated.")
+			openModels.Text, openModels.Note = translator.T("Translate can’t hear you yet"), translator.T("It still translates text you select. Download a speech model to speak")
 			openModels.Warning = false
 		case hotkey.Rewrite:
-			openModels.Text = translator.T("No speech model is installed. Install one to rewrite.")
+			openModels.Text, openModels.Note = translator.T("Ask needs a speech model"), translator.T("Download one, and your voice stays on this device")
 		default:
-			openModels.Text = translator.T("No speech model is installed. Install one to transcribe.")
+			openModels.Text, openModels.Note = translator.T("Transcribe needs a speech model"), translator.T("Download one, and your voice stays on this device")
 		}
 		state.Before = append(state.Before, openModels)
 	}
-	setUpLLM := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-llm", Action: "language", ActionLabel: translator.T("Set up a language model"), Warning: true}
+	setUpLLM := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-llm", Action: "language", ActionLabel: translator.T("Set up…"), Warning: true}
 	if len(input.ReadyLLM) == 0 {
 		switch feature {
 		case hotkey.Translate:
-			setUpLLM.Text = translator.T("No language model is set up. Set one up to translate.")
+			setUpLLM.Text, setUpLLM.Note = translator.T("Translate needs an AI service"), translator.T("Connect one, and it works here and for your dictation")
 			state.Before = append(state.Before, setUpLLM)
 		case hotkey.Rewrite:
-			setUpLLM.Text = translator.T("No language model is set up. Set one up to rewrite.")
+			setUpLLM.Text, setUpLLM.Note = translator.T("Ask needs an AI service"), translator.T("Connect one, and it works here and for your dictation")
 			state.Before = append(state.Before, setUpLLM)
 		}
 	}
 	switch feature {
 	case hotkey.Translate:
-		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Translate"), translator.T("Language model for Translate")
+		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Translate"), translator.T("AI service for Translate")
 	case hotkey.Rewrite:
-		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Rewrite"), translator.T("Language model for Rewrite")
+		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Ask"), translator.T("AI service for Ask")
 	default:
-		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Transcribe"), translator.T("Language model for Transcribe")
+		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Transcribe"), translator.T("AI service for Transcribe")
 	}
 	if feature == hotkey.Transcribe && len(input.ReadyLLM) == 0 && enhance {
 		setUpLLM.Key = "tr-no-llm"
 		setUpLLM.Warning = false
-		setUpLLM.Text = translator.T("No language model is set up, so the text is typed as recognised, without clean-up.")
+		setUpLLM.Text, setUpLLM.Note = translator.T("Your words are typed as heard"), translator.T("Connect an AI service to remove ums and false starts")
 		state.After = append(state.After, setUpLLM)
 	}
 	return state
@@ -183,7 +184,7 @@ func buildFeatureModelStatus(translator *i18n.Translator, key string, input feat
 		}
 		state := &featureModelStatusViewState{
 			Key: key + "-model", ModelID: model.ID,
-			Text:     uitext.ModelNameFor(translator, model.ID) + " · " + sizeText,
+			Text:     uitext.JoinFor(translator, uitext.ModelNameFor(translator, model.ID), sizeText),
 			Actions:  buildModelActions(translator, modelsViewStateInput{ModelDeciding: deciding}, *model, status),
 			Progress: buildModelProgress(translator, *model, status),
 		}
@@ -198,7 +199,7 @@ func buildFeatureModelStatus(translator *i18n.Translator, key string, input feat
 	}
 	card := buildRemoteProviderCardState(translator, *input.Service)
 	return &featureModelStatusViewState{
-		Key: key + "-service", Text: card.Name + " · " + card.StatusText,
+		Key: key + "-service", Text: uitext.JoinFor(translator, card.Name, card.StatusText),
 		Service: &featureServiceViewState{
 			Kind: card.Kind, ID: card.ID, Status: card.Status,
 			EditLabel: translator.T("Edit…"), EditAccessibilityLabel: translator.T("Edit %s", card.Name),
@@ -238,7 +239,7 @@ type featureEndWordViewState struct {
 type featureEndWordStateInput struct {
 	Current   string
 	Streaming bool
-	Local     *keyRow
+	Local     *endWordEdit
 }
 
 func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndWordStateInput) *featureEndWordViewState {
@@ -275,27 +276,12 @@ func normalizeFeatureEndWord(word string) string {
 // runs (settings.Transcribe.CleanWhen), fastest and costliest first.
 func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("Fastest: clean up at each pause"), Short: translator.T("Fastest"), Value: settings.CleanAhead,
-			Note: translator.T("The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."),
-			Effects: []string{
-				translator.T("After you stop: well under a second, however long you spoke."),
-				translator.T("Up to 20 requests a recording."),
-				translator.T("Past 45 s: about 12 times the input tokens, and some models leave more fillers in."),
-			}},
-		{Label: translator.T("Balanced: clean up finished sentences"), Short: translator.T("Balanced"), Value: settings.CleanTurns,
-			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later."),
-			Effects: []string{
-				translator.T("After you stop: about a second, however long you spoke."),
-				translator.T("Clean-up within 2 points of Fewest requests in the evaluation."),
-				translator.T("One request per block of sentences."),
-			}},
-		{Label: translator.T("Fewest requests: clean up once you stop"), Short: translator.T("Fewest requests"), Value: settings.CleanAtStop,
-			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."),
-			Effects: []string{
-				translator.T("One request: the fewest tokens."),
-				translator.T("The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model."),
-				translator.T("The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."),
-			}},
+		{Label: translator.T("Fastest"), Value: settings.CleanAhead,
+			Note: translator.T("The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests.")},
+		{Label: translator.T("Balanced"), Value: settings.CleanTurns,
+			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later.")},
+		{Label: translator.T("After you stop"), Value: settings.CleanAtStop,
+			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.")},
 	}}
 	for _, option := range state.Options {
 		if option.Value == when {

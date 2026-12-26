@@ -10,17 +10,12 @@
       {
         "id": "go/models",
         "group": "设置",
-        "title": "语音识别模型"
+        "title": "AI 与语音"
       },
       {
         "id": "go/language-models",
         "group": "设置",
-        "title": "语言模型"
-      },
-      {
-        "id": "llm-debug",
-        "group": "显示",
-        "title": "语言模型调试"
+        "title": "AI 服务"
       }
     ]
   }

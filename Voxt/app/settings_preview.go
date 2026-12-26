@@ -1,0 +1,102 @@
+package main
+
+// Settings' previews: the recording bar as it is set, over a picture of a
+// desktop; and a small window with the reading font, the interface's size
+// and the sidebar. A change shows at once.
+
+import (
+	"math"
+	"time"
+
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+)
+
+const (
+	barPreviewH = 170
+	// barPreviewNear and barPreviewFar are how far from its edge the bar
+	// is at the least and at the most Distance from the edge.
+	barPreviewNear, barPreviewFar = 10, 44
+	previewMove                   = 200 * time.Millisecond
+)
+
+// previewWall is the picture behind the previews: the prototype's --wall.
+func previewWall(e ui.Element, dark bool) ui.Element {
+	from, mid, to := ui.Hex("#CFE5DF"), ui.Hex("#E3ECE9"), ui.Hex("#D5E5EA")
+	if dark {
+		from, mid, to = ui.Hex("#0E2A27"), ui.Hex("#061010"), ui.Hex("#10302C")
+	}
+	return e.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: from, At: 0}, {Color: mid, At: .5}, {Color: to, At: 1}}})
+}
+
+// overlayPreview is the recording bar's face, drawn by the bar's own code
+// at its own size.
+func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overlayForm) {
+	t := c.Theme()
+	view, style := form.preview(state)
+	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, Measure: func(key ovSized) (ovMeasured, bool) {
+		w, h := c.MeasureText(key.wrap, key.span())
+		return ovMeasured{w, h}, true
+	}})
+	w, h := float32(overlay.Width), float32(overlay.Height)
+	least, most := overlayMargins[0], overlayMargins[len(overlayMargins)-1]
+	off := barPreviewNear + (barPreviewFar-barPreviewNear)*float32(min(max((style.Margin-least)/(most-least), 0), 1))
+	box := ui.Column(c.Key("ov-preview")).Height(barPreviewH).Shrink(0).Radius(px(t, radiusCard)).Border(hairline, tok(t).Ink(.08)).Clip().Label(i18n.T("Preview of the recording bar"))
+	previewWall(box, t.Dark).Children(func() {
+		// Lines of a document, to see how much shows through.
+		ui.Column(c).Absolute().Fill().Padding(16, 40).Gap(13).Children(func() {
+			for i, width := range []float32{.82, .94, .7, .9, .55, .86, .64} {
+				ui.Box(c.Key(i)).Height(8).Width(float32(math.Round(float64(560 * width)))).Radius(4).Background(tok(t).Ink(.16)).Shrink(0)
+			}
+		})
+		y := barPreviewH - h - off
+		if overlay.Top {
+			y = off
+		}
+		row := ui.Row(c.Key("place")).Absolute().Left(0).Right(0).Height(h).Justify(ui.Center)
+		row.Top(row.Animate("y", y, previewMove)).Children(func() {
+			c.SetTheme(overlayTheme(state.Palette, style.Dark))
+			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
+				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
+				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)
+				faceStyle(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove)).Children(func() {
+					overlayPill(c, &view, pillLook{lines: overlay.LiveLines, font: style.ReadingFont, w: overlay.Width}, nil)
+				})
+			})
+			c.SetTheme(t)
+		})
+	})
+}
+
+// windowPreview is a small window: its sidebar and a line in the reading font, at the interface's size.
+func windowPreview(c *ui.Context, font string) {
+	t := c.Theme()
+	k := tok(t)
+	stage := ui.Column(c.Key("window-preview")).Shrink(0).Padding(px(t, 14)).AlignItems(ui.Center).Radius(px(t, radiusCard)).Border(hairline, k.Ink(.08)).Clip().Label(i18n.T("Preview of the window"))
+	previewWall(stage, t.Dark).Children(func() {
+		ui.Row(c).FillWidth().MaxWidth(px(t, 440)).Radius(px(t, 9)).Border(hairline, k.PopLine).Background(k.Bg).Clip().Children(func() {
+			side := ui.Column(c.Key("side")).Shrink(0).Padding(px(t, 9), px(t, 7)).Gap(px(t, 3)).Background(k.Sidebar).Clip()
+			side.Width(px(t, 116)).Children(func() {
+				for i, item := range []struct {
+					icon icons.Icon
+					name string
+				}{{icons.LineHistory, i18n.T("History")}, {icons.LineBook, i18n.T("Dictionary")}, {icons.LineNotes, i18n.T("Notes")}} {
+					row := ui.Row(c.Key(i)).Gap(px(t, 7)).AlignItems(ui.Center).Height(px(t, 24)).Padding(0, px(t, 6)).Radius(px(t, 6))
+					if i == 0 {
+						row.Background(k.AccentSoft)
+					}
+					row.Children(func() {
+						ui.Icon(c, item.icon.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text70).Shrink(0)
+						truncText(c, item.name)
+					})
+				}
+			})
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(px(t, 12), px(t, 14)).Gap(px(t, 4)).Children(func() {
+				caption(c, i18n.T("Today"))
+				readingFont(ui.Text(c, i18n.T("Tuesday’s design review is moved to Thursday at 3 pm. I’ll send the agenda tonight.")), font).LineHeight(1.5)
+			})
+		})
+	})
+}

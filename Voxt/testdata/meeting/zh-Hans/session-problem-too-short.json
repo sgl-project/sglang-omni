@@ -10,7 +10,7 @@
     "pill": {
       "kind": "",
       "title": "转录",
-      "working_label": "识别中…",
+      "working_label": "转录中",
       "elapsed_text": "0:00",
       "levels": [
         0,
@@ -33,16 +33,16 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
-      "can_think": false
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }
