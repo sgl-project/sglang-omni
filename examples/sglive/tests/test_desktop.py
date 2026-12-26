@@ -8766,6 +8766,8 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
         ("the Green button", "Green", "button", "AXButton", "Blue"),
         ("Green按钮", "Green", "button", "AXButton", "Blue"),
         ("绿色按钮", "绿色", "button", "AXButton", "Blue"),
+        ("綠色按鈕", "綠色", "button", "AXButton", "Blue"),
+        ("绿色单选按钮", "绿色", "radio", "AXRadioButton", "Blue"),
         ("the + button", "+", "button", "AXButton", "-"),
         ("+按钮", "+", "button", "AXButton", "-"),
         ("Search text box", "Search", "field", "AXButton", "Blue"),

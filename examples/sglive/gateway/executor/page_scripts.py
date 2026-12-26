@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gateway.executor.targets import BOXES
+from gateway.executor.targets import BOXES, KINDS
 
 # Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
 MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
@@ -11,9 +11,10 @@ m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:2
 border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 CONTROLS = "a,button,input,select,textarea,label,[role=button]"
 # A checkbox or radio without a label of its own is named by the row it stands in.
+ROW = "(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||c)"
 ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
-    "((c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||{}).innerText||''):'')"
+    f"({ROW}.innerText||''):'')"
 )
 CONTROL_TEXT = (
     "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
@@ -24,18 +25,43 @@ CONTROL_TEXT = (
 DESCRIBE_JS = (
     f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
     f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
-    f"holds_control:!!c.querySelector('{CONTROLS}'),"
     f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
 )
+# Note (if212): these read the label of a control for a name with a Chinese role word.
+LABEL_JS = (
+    f"const any=kind+',{CONTROLS}',whole=new RegExp(pattern,'i'),"
+    # The text of a control inside a label element or a card names only that control, such as the link in 我已阅读并同意《用户协议》 (I agree to the Terms), and an option names its dropdown only while it shows.
+    "own=c=>[...c.querySelectorAll(kind+',option:not(:checked)')]"
+    ".reduceRight((t,e)=>t.replace(e.innerText,' '),c.innerText||c.value||c.placeholder||''),"
+    # A box shows a tick, a switch on or off and a dropdown its value, so only a label element shows which one it is.
+    f"shown=c=>[c.matches('{BOXES},{KINDS['dropdown']},[role=switch]')?'':own(c),...[...c.labels||[]].map(own)].join(' '),"
+    # The text of a row names its box only if it has no other one.
+    f"row=c=>c.matches('{BOXES}')&&{ROW}.querySelectorAll('{BOXES}').length<2?{ROW_TEXT}:'',"
+    "text=c=>[own(c),shown(c),row(c),c.title,c.getAttribute('aria-label'),...[...c.querySelectorAll('img')].map(i=>i.alt)].join(' '),"
+    # A count is no label, such as 120 or 1.2万条 (12,000 comments).
+    "uncounted=t=>t.replace(/\\d+([a-z]+| ?[万亿]?[\\u4e00-\\u9fff]?(?![\\u4e00-\\u9fff]))/gi,' ');"
+)
+# Note (if212): a wrong move opens a link and a miss costs a retry, so the click stays on anything that has the label, and on a control that shows no other one.
+STAY_JS = (
+    "const e=document.elementFromPoint(x,y),near=e.closest(any),"
+    # Any element can be drawn as a button, so the text at the click counts too.
+    f"here=near||!e.querySelector('{CONTROLS}')?text(near||e):[...e.childNodes].map(n=>n.nodeType===3?n.data:'').join(' '),"
+    "said=near?shown(near):e.innerText||'';"
+    # An answer is read whole, as 不同意 (Disagree) is not 同意 (Agree), but 立即登录 (Log in now) is 登录 (Log in).
+    "if((/checkbox|radio/.test(kind)?whole:new RegExp(label,'i')).test(here)"
+    # A Latin text is no other label for a Chinese one, as an icon font writes a bin as delete.
+    "||!(/[\\u4e00-\\u9fff]/.test(label)?/[\\u4e00-\\u9fff]/:/[\\p{L}\\d]/u).test(/\\d/.test(label)?said:uncounted(said)))return null;"
+)
 SNAP_JS = (
-    f"([x,y,words,radius,kind,label])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
+    f"([x,y,words,radius,kind,label,pattern])=>{{{LABEL_JS}if(label){{{STAY_JS}}}let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
     "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
     f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
-    "if(label?!new RegExp(label).test(t):!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    "if(label?!whole.test(text(c)):!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
     "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
-    "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
+    "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(label?h.closest(any)===c:c===h||c.contains(h)))continue;"
     # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
-    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
+    "const more=label?/\\p{L}/u.test(uncounted((shown(c)+row(c)).replace(whole,' '))):!k.filter(w=>w.length>2).every(w=>words.includes(w));"
+    "const sc=d+(more?radius:0);"
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.

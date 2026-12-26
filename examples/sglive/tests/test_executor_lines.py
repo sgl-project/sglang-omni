@@ -467,7 +467,7 @@ def snapped(html: str, action: dict) -> str:
                     (box["y"] + box["height"] / 2 + action.pop("dy")) * 1000 / height
                 ),
             )
-            await runner.snap(action)
+            await asyncio.wait_for(runner.snap(action), timeout=5)
             found = await page.evaluate(
                 "([x,y])=>{const e=document.elementFromPoint(x,y);return e.tagName.toLowerCase()+' '+(e.id||e.hash)}",
                 list(runner.pixel(action)),
@@ -528,19 +528,19 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
 @pytest.mark.parametrize(
     "html,name,dy,found",
     [
-        # The link says only 下一步 (Next), so no control had this name and the click stayed below the link.
-        ('<a id="mom" href="#next">下一步</a>', "下一步按钮", 25, "a mom"),
-        # On an English page only the role word is Chinese, and the nearer button has a word more.
+        # The link says only 更多 (More), so no control had this name and the click stayed below the link.
+        ('<a id="mom" href="#all">更多+</a>', "更多按钮", 25, "a mom"),
+        # On an English page only the role word is Chinese, and the row of the nearer checkbox has a word more.
         (
-            '<button>Call mom later</button><button id="mom" style="position:fixed;left:8px;top:70px">Call mom</button>',
-            "Call mom按钮",
+            '<li><input type="checkbox">Call mom later</li><li style="position:fixed;left:8px;top:70px"><input type="checkbox" id="mom">Call mom</li>',
+            "Call mom复选框",
             -45,
-            "button mom",
+            "input mom",
         ),
-        # The click is on 确定 (OK) and meant for 取消 (Cancel), which is drawn with a space more than the name has.
+        # The click is in the field 手机号 (Phone) and meant for 下载PDF (2) (Download PDF), which has its space in another place than the name.
         (
-            '<button>确定</button><button id="mom" style="position:fixed;left:8px;top:48px">取消 (Esc)</button>',
-            "取消(Esc)按钮",
+            '<input placeholder="手机号"><button id="mom" style="position:fixed;left:8px;top:48px">下载PDF (2)</button>',
+            "下载 PDF(2)按钮",
             -40,
             "button mom",
         ),
@@ -553,7 +553,7 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
         ),
         # This icon has an English id and counts, 30,000 and 12,000, which do not show that the click missed 点赞 (Like).
         (
-            '<button id="mom">👁 3 万 👍 1.2万</button><button>点赞</button>',
+            '<button id="mom">👁 3 万 👍 1.2万次</button><button>点赞</button>',
             "点赞按钮",
             0,
             "button mom",
@@ -565,17 +565,17 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
             0,
             "button mom",
         ),
-        # The click is on 下载PDF (Download PDF) already, a button drawn with a div and without the space of the name.
+        # The click is on the button already, which is drawn with a div and has its space in another place than the name.
         (
-            '<div id="mom" style="display:inline-block">下载PDF</div><button>下载 PDF 手册</button>',
-            "下载 PDF按钮",
+            '<div id="mom" style="display:inline-block">下载PDF 手册</div><button>下载 PDF 手册</button>',
+            "下载 PDF手册按钮",
             0,
             "div mom",
         ),
-        # None of these is the button 2T: 起 means from.
+        # None of these is the button 200: 起 means from.
         (
-            '<b id="mom">套餐</b><br><button>12T</button><br><button>2TB</button><br><button>2T起</button>',
-            "2T按钮",
+            '<b id="mom">套餐</b><br><button>1200</button><button>200GB</button><br><button>1,200</button><button>200.5</button><br><button>-200</button><button>200起</button>',
+            "200按钮",
             0,
             "b mom",
         ),
@@ -598,7 +598,7 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
         # The click is in the search box already, and not meant for the Search button beside it.
         (
             '<input id="mom" placeholder="热搜"><button>搜索</button>',
-            "搜索框",
+            "搜索输入框",
             0,
             "input mom",
         ),
@@ -622,6 +622,160 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
             "登录",
             25,
             "button mom",
+        ),
+        # The click is on the answer to question 10 already, and moved to question 9.
+        (
+            '<label><input type="radio" name="q9">是</label><br><label><input type="radio" name="q10"><b id="mom">是</b></label>',
+            "是单选按钮",
+            0,
+            "b mom",
+        ),
+        # Below question 10, question 9 won because the name q10 is a character longer.
+        (
+            '<label><input type="radio" name="q9">是</label><br><label><input type="radio" name="q10" id="mom">是</label>',
+            "是单选按钮",
+            20,
+            "input mom",
+        ),
+        # Below 1,200 likes, the button without a like won in the same way.
+        (
+            '<button>赞</button><br><button id="mom">赞 1.2k</button>',
+            "赞按钮",
+            20,
+            "button mom",
+        ),
+        # The click is on 不同意 (Disagree), which has 同意 (Agree) in it.
+        (
+            '<label><input type="radio" id="agree">同意</label><br><label><input type="radio"><b id="mom">不同意</b></label>',
+            "同意单选按钮",
+            0,
+            "input agree",
+        ),
+        # The link is in the label of the checkbox, so the text under the click has its name too.
+        (
+            '<label><input type="checkbox"><b id="mom">我已阅读并同意</b><a href="#terms">《用户协议》</a></label>',
+            "用户协议链接",
+            0,
+            "a #terms",
+        ),
+        # The click is on the card 下一步 (Next) already, and 详情 (Details) is at its middle.
+        (
+            '<div role="link" id="mom" style="width:90px;height:120px">下一步<br><br><button style="width:90px">详情</button></div>',
+            "下一步链接",
+            50,
+            "div mom",
+        ),
+        # The click is on this box already, and its input takes the text of the box for its own.
+        (
+            '<div role="checkbox" style="display:inline-block"><input type="checkbox"> 记住我的账号和<b id="mom">密码</b></div><input type="checkbox" aria-label="记住我的账号和密码">',
+            "记住我的账号和密码复选框",
+            0,
+            "b mom",
+        ),
+        # The click is on 关 注 (Follow) already, a button of two characters, and the name has its space too.
+        (
+            '<button id="mom">关 注</button> <button>已 关 注</button>',
+            "关 注按钮",
+            0,
+            "button mom",
+        ),
+        # The click is above a card that is a link, and 关注 (Follow) is a button in it.
+        (
+            '<a href="#card" style="display:block;width:90px;margin-top:40px">张三<br>学生<br><button id="mom">+关注</button></a>',
+            "关注按钮",
+            -70,
+            "button mom",
+        ),
+        # The click is on the box of 订单 (Orders) in the column 查看 (View) already, and the one in the head ticks them all.
+        (
+            '<table><tr><th>模块<th><label><input type="checkbox">查看</label><tr><td>订单<td><input type="checkbox" id="mom"></table>',
+            "查看复选框",
+            0,
+            "input mom",
+        ),
+        # The click is below 同意 (Agree), the box of 不同意 (Disagree) is nearer, and the text of the row is the same for both.
+        (
+            '<p><input type="radio" name="terms">同意<b id="mom"></b> <input type="radio" name="terms">不同意</p>',
+            "同意单选按钮",
+            25,
+            "body undefined",
+        ),
+        # The dropdown under the click shows 不限 (Any) and not its name 价格 (Price), which is what the other one sorts by.
+        (
+            '排序 <select><option>价格</select><br>价格 <select id="mom"><option>不限</select>',
+            "价格下拉框",
+            0,
+            "select mom",
+        ),
+        # The click is on the switch of 邮件通知 (Email alerts) already, and the button around it folds the panel.
+        (
+            '<div role="button" style="width:300px">邮件通知 <button role="switch" id="mom">开</button></div>',
+            "邮件通知按钮",
+            0,
+            "button mom",
+        ),
+        # The click is on this icon already: its tooltip says 移除 (Remove), and delete is how its font writes it.
+        (
+            '<button title="移除"><i id="mom" class="material-icons">delete</i></button><button>删除</button>',
+            "删除按钮",
+            0,
+            "i mom",
+        ),
+        # The click is on 10元 (10 yuan) and meant for 20元, so here the number is not a count.
+        (
+            '<input type="button" value="10元"><button id="mom" style="position:fixed;left:8px;top:48px">20元</button>',
+            "20元按钮",
+            -40,
+            "button mom",
+        ),
+        # The click is on the button already, which is drawn with a div and has a hidden input for the files.
+        (
+            '<div id="mom" style="display:inline-block">上传<input type="file" hidden></div><button>上传</button>',
+            "上传按钮",
+            0,
+            "div mom",
+        ),
+        # The nearer button deletes all files.
+        (
+            '<button>删除（全部）</button><button id="mom" style="position:fixed;left:8px;top:70px">删除</button>',
+            "删除按钮",
+            -35,
+            "button mom",
+        ),
+        # The nearer links are Google+ and one that has the name only in its id.
+        (
+            '<a id="google" href="#star">★ 120</a><b id="mom">谷歌</b><a href="#plus">Google+</a><br><br><a href="#home">Google</a>',
+            "Google链接",
+            0,
+            "a #home",
+        ),
+        # The nearer button is another language.
+        (
+            '<b id="mom">语言</b><button>C</button><button id="next">C++</button>',
+            "C++按钮",
+            0,
+            "button next",
+        ),
+        # The click is on the phone 小米 14 already, which only the picture names, and the other link is a case for it.
+        (
+            '<a href="#phone"><img alt="小米 14" width="80" height="60"><b id="mom">包邮</b></a><a href="#case">小米 14 手机壳</a>',
+            "小米 14链接",
+            0,
+            "b mom",
+        ),
+        # The middle of the card 张三 is a button that follows this person, so the click does not go there.
+        (
+            '<b id="mom">推荐</b><a href="#user" style="display:block;width:90px">张三<br><button style="width:90px">关注</button><br>学生</a>',
+            "张三链接",
+            0,
+            "b mom",
+        ),
+        # Each word of a title doubled the time to tell it from one that differs in the last word, and these took a minute.
+        (
+            f'<a id="mom">{"la " * 30}two</a>',
+            f"{'la ' * 30}one链接",
+            0,
+            "a mom",
         ),
     ],
 )
@@ -650,11 +804,13 @@ def test_a_chinese_name_finds_its_control(
     ],
 )
 def test_a_chinese_role_word_picks_the_kind_of_control(name: str, found: str) -> None:
+    # The click is on 3个步骤 (3 steps), which is no count, and the nearer dropdown has 下一步 only as an option.
     html = (
-        '<p id="mom" style="display:inline-block">第一页</p><br><button id="next">下一步</button>'
-        '<br><a id="next" href="#next">下一步</a><br><select id="next" aria-label="下一步"></select>'
+        '<a id="next" href="#next">下一步</a><br><button id="next">下一步</button><br>'
+        '<b id="mom">3个步骤</b><br><select><option>上一步<option>下一步</select><br>'
         '<input type="checkbox" id="checkbox" aria-label="下一步">'
-        '<input type="radio" id="radio" aria-label="下一步">'
+        '<input type="radio" id="radio" title="下一步">'
+        '<select id="next"><option>下一步</select>'
     )
     action = {"action": "click", "element": name, "dx": 0, "dy": 0}
     assert snapped(html, action) == found
