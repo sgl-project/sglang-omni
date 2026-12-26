@@ -266,6 +266,11 @@ class ARSessionAdapter:
         """
         return None
 
+    def on_history_cut(
+        self, session_identity: SessionIdentity, cut: HistoryCut
+    ) -> None:
+        """Rebase model-owned frame history after the native session has been shortened."""
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
@@ -639,6 +644,7 @@ class ARSessionBridge:
             )
         if history_cut is not None:
             self.drop_history(session, native_session, history_cut)
+            self.adapter.on_history_cut(unit.session_identity, history_cut)
             history_length -= history_cut.length
         else:
             pass
