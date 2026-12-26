@@ -387,6 +387,10 @@ class WaitCapture:
         )
 
 
+class TextTooLong(PlaywrightError):
+    """The focused field cannot take this text without truncating it."""
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
@@ -477,6 +481,45 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
+    async def check_text_length(self, text: str, *, append: bool) -> None:
+        """Check the native limit before selecting or typing, including for each new part."""
+        generation = self.may_act.generation
+        page = self.page
+        # note (Songyi Li): A one-character box can pass focus to the next box while the browser types a code.
+        limits = await self.answered(
+            self.read_pressed(
+                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&field.maxLength!==1&&"
+                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+                "?[field.localName,field.maxLength,field.value.length]:[]"
+            )
+        )
+        if (
+            self.stopped.is_set()
+            or generation != self.may_act.generation
+            or page is not self.page
+        ):
+            raise PlaywrightError("Typing interrupted while checking the field")
+        else:
+            pass
+        # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
+        match limits:
+            case ["input", maximum, used]:
+                text = text.rstrip("\r\n")
+            case ["textarea", maximum, used]:
+                pass
+            case _:
+                return
+        normalized = text.replace("\r\n", "\n")
+        required = len(normalized.encode("utf-16-le", errors="surrogatepass")) // 2
+        available = max(0, maximum - used) if append else maximum
+        if required > available:
+            raise TextTooLong(
+                f"Field maxlength={maximum}. This text needs {required} UTF-16 units "
+                f"but only {available} are available. It was not entered."
+            )
+        else:
+            pass
+
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
@@ -490,6 +533,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
+            await self.check_text_length(action["text"], append=True)
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
@@ -605,17 +649,20 @@ class BrowserActions:
             self.page, action["text"]
         ):
             pass
-        elif kind == "type":
+        elif kind in ("type", "append"):
+            inserted = action.pop("inserted", False)
             if not DESKTOP:
+                await self.check_text_length(action["text"], append=kind == "append")
                 await self.page.keyboard.press("ControlOrMeta+a")
-            await self.enter_text(action["text"], action.pop("inserted", False))
-        elif kind == "append":
-            if DESKTOP:
+            else:
+                pass
+            if kind == "append" and DESKTOP:
                 if hasattr(self.page.keyboard, "check_focus"):
                     await self.page.keyboard.check_focus()
+                else:
+                    pass
                 await self.page.keyboard.press("Control+End")
-            else:
-                await self.page.keyboard.press("ControlOrMeta+a")
+            elif kind == "append":
                 # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
                 field = await self.answered(self.innermost())
                 if field is None:
@@ -635,7 +682,9 @@ class BrowserActions:
                     await self.page.keyboard.press("ArrowRight")
                 else:
                     pass
-            await self.enter_text(action["text"], action.pop("inserted", False))
+            else:
+                pass
+            await self.enter_text(action["text"], inserted)
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select" and DESKTOP:
