@@ -228,6 +228,30 @@ def test_streaming_simple_scheduler_abort_clears_all_stream_state() -> None:
     assert "req" in scheduler.aborted_request_ids
 
 
+@pytest.mark.parametrize("message", ["payload", "chunk", "done"])
+def test_abort_before_stream_handler_keeps_state_released(message: str) -> None:
+    """A message already dispatched when abort finished could recreate stream state."""
+    scheduler = StreamingSchedulerUnderTest()
+    scheduler.handle_streaming_new_request("live", make_payload("live", stream=True))
+    scheduler.abort("cancelled")
+
+    if message == "payload":
+        scheduler.handle_streaming_new_request(
+            "cancelled", make_payload("cancelled", stream=True)
+        )
+    elif message == "chunk":
+        scheduler.handle_stream_chunk("cancelled", make_chunk("cancelled", "x").data)
+    else:
+        scheduler.handle_stream_done("cancelled")
+
+    assert scheduler.is_aborted("cancelled")
+    assert scheduler.stream_state == {"live"}
+    assert list(scheduler.stream_payloads) == ["live"]
+    assert not scheduler.pending_done
+    scheduler.handle_stream_done("live")
+    assert [msg.request_id for msg in drain_results(scheduler)] == ["live"]
+
+
 def test_streaming_simple_scheduler_keeps_queued_control_message_out_of_batch() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
