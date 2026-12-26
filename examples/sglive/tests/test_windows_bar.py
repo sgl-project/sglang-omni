@@ -458,7 +458,10 @@ def test_a_windows_microphone_that_does_not_open_is_not_ready() -> None:
 @pytest.mark.parametrize(
     "changes, chinese, english",
     [
+        ({}, "轻点开始输入", "Click to type"),
         ({"mic_active": True}, "正在监听", "Listening"),
+        # A reason that the microphone is off is worth more than the invitation.
+        ({"mic_message": "麦克风已断开"}, "麦克风已断开", "麦克风已断开"),
         ({"question_id": 1}, "等待回复", "Waiting for your reply"),
         ({"confirming": True}, "等待确认", "Waiting for your confirmation"),
     ],

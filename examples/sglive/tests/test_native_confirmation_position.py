@@ -204,6 +204,7 @@ def test_every_text_of_the_capsule_has_both_languages(
             assert one == other or chinese_character.search(one), (one, other)
             seen.add((one, other))
     assert ("正在监听", "Listening") in seen
+    assert ("轻点开始输入", "Click to type") in seen
     assert len({one for one, other in seen if one != other}) > 30
 
 
@@ -384,11 +385,11 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
 @pytest.mark.parametrize(
     "chinese, expected_notice, expected_idle_status, expected_reply_status",
     [
-        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "等待指令", "等待回复"),
+        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "轻点开始输入", "等待回复"),
         (
             False,
             f"Max {MAX_TEXT_CHARACTERS:,} characters",
-            "Ready",
+            "Click to type",
             "Waiting for your reply",
         ),
     ],
@@ -499,7 +500,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
             "步骤 1 · ✓ 点击 Notes",
             "等待确认",
             "已取消： 点击 Delete",
-            "等待指令",
+            "轻点开始输入",
         ),
         (
             False,
@@ -507,7 +508,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
             "Step 1 · ✓ click Notes",
             "Waiting for your confirmation",
             "Cancelled: click Delete",
-            "Ready",
+            "Click to type",
         ),
     ],
 )

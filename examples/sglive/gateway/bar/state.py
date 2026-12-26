@@ -126,6 +126,14 @@ def reply_hint(view: BarView) -> str:
         return "点击输入条回复" if view.chinese else "Click the bar to reply"
 
 
+def idle_status(view: BarView) -> str:
+    """How to begin, while there is nothing to report."""
+    if view.mic_active:
+        return "正在监听" if view.chinese else "Listening"
+    else:
+        return "轻点开始输入" if view.chinese else "Click to type"
+
+
 def capsule_lines(view: BarView, status: str) -> tuple[str, str]:
     """The task and the step it is at, or the status alone while there is no task."""
     if view.is_status_reply and status == view.status:

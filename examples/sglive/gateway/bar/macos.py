@@ -26,6 +26,7 @@ from gateway.bar.state import (
     Phase,
     box_content,
     capsule_lines,
+    idle_status,
     panel_anchor,
     panel_origin,
     start_reading,
@@ -825,12 +826,10 @@ def main() -> None:
             task_status = current_view.mic_message
         else:
             pass
-        if (
-            current_view.phase is Phase.IDLE
-            and current_view.mic_active
-            and task_status == ("等待指令" if chinese else READY)
+        if current_view.phase is Phase.IDLE and task_status == (
+            "等待指令" if chinese else READY
         ):
-            task_status = "正在监听" if chinese else "Listening"
+            task_status = idle_status(current_view)
         else:
             pass
         name, step_text = capsule_lines(current_view, task_status)

@@ -33,6 +33,7 @@ from gateway.bar.state import (
     box_content,
     button_command,
     capsule_lines,
+    idle_status,
     wave_heights,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -98,12 +99,10 @@ def controls_status(view: BarView) -> str:
         return "等待回复" if view.chinese else "Waiting for your reply"
     elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
         return view.mic_message
-    elif (
-        view.phase is Phase.IDLE
-        and view.mic_active
-        and view.status == ("等待指令" if view.chinese else READY)
+    elif view.phase is Phase.IDLE and view.status == (
+        "等待指令" if view.chinese else READY
     ):
-        return "正在监听" if view.chinese else "Listening"
+        return idle_status(view)
     else:
         return view.status
 
