@@ -756,27 +756,21 @@ class PendingInsert:
     state: tuple[int | None, tuple[int, int] | None]
     text: str | None
 
-    def state_changed(self) -> bool:
-        current = text_state(self.element)
-        if any(
-            old is not None and new is None for old, new in zip(self.state, current)
-        ):
-            raise Unanswered(
-                "The app stopped reporting the text state; not repeating the insertion"
-            )
-        else:
-            return current != self.state
-
     def needs_paste(self, focus: AXUIElementRef | None, text: str) -> bool:
         if focus != self.element:
             raise PlaywrightError("Text focus changed before paste")
         else:
             check_input(self.element, for_typing=True)
-        changed = self.state_changed()
-        current = attribute(self.element, "AXValue")
+        state = text_state(self.element)
+        if any(old is not None and new is None for old, new in zip(self.state, state)):
+            raise Unanswered(
+                "The app stopped reporting the text state; not repeating the insertion"
+            )
+        else:
+            current = attribute(self.element, "AXValue")
         if self.text is None or not isinstance(current, str):
             pass
-        elif changed or current != self.text:
+        elif state != self.state or current != self.text:
             return False
         elif self.state[1] is not None or text not in current:
             return True
@@ -793,7 +787,8 @@ async def wait_for_insert(pending: PendingInsert) -> bool:
     else:
         pass
     for _ in range(40):
-        if pending.state_changed():
+        # Note (ethanzhao): An app can replace the field after an edit, leaving the old one unreadable.
+        if text_state(pending.element) != pending.state:
             return True
         else:
             await asyncio.sleep(0.025)

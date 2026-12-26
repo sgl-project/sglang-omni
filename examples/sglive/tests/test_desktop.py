@@ -5129,7 +5129,9 @@ def test_text_the_app_did_not_answer_for_may_have_been_typed(
     "states,error",
     [
         ([(0, (0, 0))] * 99, "did not enter it"),
-        ([(5, (0, 5)), (5, None)], "not repeating"),
+        ([(5, (0, 5)), (5, None)], None),
+        ([(5, (0, 5)), (None, (0, 5))], None),
+        ([(5, (0, 5)), (None, None)], None),  # the app rebuilt the field
         ([(0, (0, 0)), (0, (0, 0)), (5, (5, 0))], None),  # the app is slow
         ([(5, (0, 5)), (5, (5, 0))], None),  # the same text over a selection
         ([(None, None)] * 2, None),  # the app does not say
@@ -5139,6 +5141,8 @@ def test_text_that_does_not_appear_may_still_be_typed(
     quartz_page, monkeypatch: pytest.MonkeyPatch, states: list, error: str | None
 ) -> None:
     page, target, log = quartz_page
+    paste = MagicMock()
+    monkeypatch.setattr(ax, "Paste", paste)
     answers = iter(states)
     monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
     monkeypatch.setattr(ax, "focus", lambda pid: 1)
@@ -5150,6 +5154,8 @@ def test_text_that_does_not_appear_may_still_be_typed(
             asyncio.run(typing)
     else:
         asyncio.run(typing)
+    paste.assert_not_called()
+    assert "key" not in log
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
