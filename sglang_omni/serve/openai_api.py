@@ -1477,6 +1477,12 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
     if req.stage_sampling:
         stage_sampling = {}
         for stage_name, params_dict in req.stage_sampling.items():
+            stage_stop = params_dict.get("stop")
+            if isinstance(stage_stop, str):
+                # note (Yanchuan): the client copies this field as a list, which would split a string into its characters.
+                params_dict = {**params_dict, "stop": [stage_stop]}
+            else:
+                pass
             stage_sampling[stage_name] = SamplingParams(**params_dict)
     else:
         pass

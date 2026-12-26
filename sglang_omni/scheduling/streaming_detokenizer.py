@@ -279,6 +279,10 @@ class StreamingDetokenizeScheduler:
         else:
             pass
 
+    def finish_text(self, request_id: str, pending_text: str) -> str:
+        """The last text of a request, from what its pending tokens decode to."""
+        return pending_text
+
     def finalize(self, request_id: str) -> None:
         with self.state_lock:
             if self.is_aborted_locked(request_id):
@@ -298,6 +302,7 @@ class StreamingDetokenizeScheduler:
             )
         else:
             pass
+        leftover = self.finish_text(request_id, leftover)
         is_streaming = bool(
             (request_state.payload.request.params or {}).get("stream", False)
         )

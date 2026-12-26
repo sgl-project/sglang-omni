@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The weights of the LLaVA-OneVision-2.5 language model."""
+"""The language model of LLaVA-OneVision-2.5: its weights, and what a prefill runs on."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -15,10 +16,22 @@ from sglang.srt.runtime_context import get_context, get_parallel
 from torch import nn
 from transformers import Qwen3_5ForCausalLM, Qwen3_5TextConfig
 
+from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
+from sglang_omni.models.llava_onevision2_5 import language_model_runner
 from sglang_omni.models.llava_onevision2_5.hf_config import LlavaOnevision25Config
 from sglang_omni.models.llava_onevision2_5.language_model import (
     LlavaOnevision25LanguageModel,
 )
+from sglang_omni.models.llava_onevision2_5.language_model_runner import (
+    LlavaOnevision25ModelRunner,
+)
+from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.sglang_backend.request_data import (
+    EmbeddingSpan,
+    splice_embedding_spans,
+)
+from sglang_omni.scheduling.types import SchedulerRequest
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "unexpected"])
@@ -82,3 +95,49 @@ def test_the_checkpoint_loads_whole_or_not_at_all(
         message = re.escape(f"{fault} weights {names}")
         with pytest.raises(RuntimeError, match=message):
             model.load_weights(iter(weights.items()))
+
+
+@pytest.fixture
+def runner(monkeypatch: pytest.MonkeyPatch) -> LlavaOnevision25ModelRunner:
+    monkeypatch.setattr(
+        current_platform, "get_device", lambda index: torch.device("cpu")
+    )
+    embedding = nn.Embedding(20, 4, dtype=torch.bfloat16).requires_grad_(False)
+    model = SimpleNamespace(get_input_embeddings=lambda: embedding)
+    return LlavaOnevision25ModelRunner(
+        SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=model)),
+        SGLangOutputProcessor(),
+    )
+
+
+def test_a_prefill_takes_the_frames_in_its_window_and_looks_at_no_others(
+    runner: LlavaOnevision25ModelRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cached prefix of a prompt can end inside a frame, and most of its frames can lie before that."""
+    frame_count, pad = 1024, 9
+    frames = torch.randn(frame_count, 3, 4)
+    history = [
+        EmbeddingSpan(start=4 * index + 1, end=4 * index + 4, input_embeds=frame)
+        for index, frame in enumerate(frames)
+    ]
+    splice = Mock(wraps=splice_embedding_spans)
+    monkeypatch.setattr(language_model_runner, "splice_embedding_spans", splice)
+    data = SimpleNamespace(session_embedding_spans=history)
+    forward_batch = SimpleNamespace(
+        input_ids=torch.tensor([pad, 1, pad, pad, pad, 5]),
+        extend_prefix_lens_cpu=[4 * frame_count - 5, 4 * frame_count],
+        extend_seq_lens_cpu=[5, 1],
+        replace_embeds=None,
+    )
+
+    runner.before_prefill(
+        forward_batch,
+        None,
+        [SchedulerRequest(request_id=name, data=data) for name in ("step", "answer")],
+    )
+
+    tokens = runner.model.get_input_embeddings().weight.float()
+    expected = [frames[-2, 2:], tokens[1:2], frames[-1], tokens[5:6]]
+    rows = get_omni_prefill_inputs(forward_batch).input_embeds
+    assert torch.equal(rows, torch.cat(expected).bfloat16())
+    assert [len(call.args[2]) for call in splice.call_args_list] == [2, 0]
