@@ -341,7 +341,8 @@ class Client:
                 arrays = [to_numpy(c) for c in audio_chunks]
                 axis = -1 if arrays[0].ndim > 1 else 0
                 combined = np.concatenate(arrays, axis=axis)
-            audio_b64 = audio_to_base64(
+            audio_b64 = await asyncio.to_thread(
+                audio_to_base64,
                 combined,
                 sample_rate=sample_rate or DEFAULT_SAMPLE_RATE,
                 output_format=audio_format,
@@ -411,7 +412,8 @@ class Client:
             async for chunk in generate_stream:
                 audio_b64: str | None = None
                 if chunk.modality == "audio" and chunk.audio_data is not None:
-                    audio_b64 = audio_to_base64(
+                    audio_b64 = await asyncio.to_thread(
+                        audio_to_base64,
                         chunk.audio_data,
                         sample_rate=chunk.sample_rate or DEFAULT_SAMPLE_RATE,
                         output_format=audio_format,
