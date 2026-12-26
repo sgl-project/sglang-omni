@@ -5,7 +5,7 @@ package main
 // every app of the family has and VoxtNew's own: Audio
 // (settings_audio.go), Overlay style (settings_overlay.go) and the table
 // of Shortcuts (settings_shortcuts.go), and a section for each feature
-// (feature_page.go). What is written rather than chosen is in Lab.
+// (feature_page.go).
 
 import (
 	"strings"
@@ -63,8 +63,16 @@ func settingsSectionIcon(id string) icons.Icon {
 		return rewriteIcon
 	case "meetings":
 		return meetingIcon
+	case labTasks:
+		return tasksIcon
 	case "sglive":
 		return sgliveIcon
+	case "how-it-works":
+		return icons.LineFlask
+	case "app-enhancement":
+		return appEnhancementIcon
+	case "experiments":
+		return icons.LineSliders
 	case "appearance":
 		return icons.LineContrast
 	case "privacy":
@@ -112,6 +120,9 @@ type settingsDialogLocalUI struct {
 	Remote        remoteLocalUI
 	Feature       func(feature string) *featureUI
 	Meeting       *meetingSettingsUI
+	Lab           *labLocalUI
+	Test          *llmDebugUI // of the section's instructions
+	AppRules      *appEnhancementLocalUI
 }
 
 // settingsPage is Settings (⌘,): a page over the one shown before, its
@@ -196,8 +207,8 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
-		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", "sglive"}},
-		{i18n.T("Voice and AI"), []string{"audio", "models"}},
+		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}},
+		{i18n.T("Voice and AI"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
 	}
@@ -222,8 +233,16 @@ func settingsSectionNote(id string) string {
 		return i18n.T("Select text and say what to change, or ask it to write")
 	case "meetings":
 		return i18n.T("Records both sides of a call, then writes the summary")
+	case labTasks:
+		return i18n.Platform("Speak a task, and it works in a folder on your Mac", "Speak a task, and it works in a folder on your PC")
 	case "sglive":
 		return i18n.T("Control this Mac with your voice")
+	case "how-it-works":
+		return i18n.T("Each feature: one model hears, one model polishes")
+	case "app-enhancement":
+		return i18n.T("Write differently in the apps you choose")
+	case "experiments":
+		return i18n.T("Not settled yet. They may change or go away")
 	case "languages":
 		return i18n.T("What you speak, and the language of Voxt’s menus")
 	case "appearance":
@@ -324,14 +343,24 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 		case "shortcuts":
 			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
 		case "transcribe", "translate", "rewrite":
-			featureSettings(c, state.Feature, *state.Choice, actions, local.Feature(s.ID))
+			featureSettings(c, state.Feature, *state.Choice, state.Lab, state.Test, actions, local.Feature(s.ID), local.Lab, local.Test)
 		case "meetings":
 			meetingSettings(c, *state.Meeting, *state.Choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
-			if !state.HideLab {
-				settingGroup(c, "", func() {
-					navRow(c, "open-lab", i18n.T("Change how summaries are written"), "", i18n.T("Lab"), func() { actions.navigate("/lab-meetings") })
-				})
-			}
+			labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
+		case labTasks:
+			settingGroup(c, "", func() {
+				if len(state.Tasks.Models) > 0 {
+					taskModelRow(c, state.Tasks, actions)
+				}
+				tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
+			})
+			labHear(c, state.Lab, actions, local.Lab, nil)
+		case "how-it-works":
+			labOverview(c, state.Lab, actions, local.Lab)
+		case "app-enhancement":
+			appEnhancementSection(c, state.AppRules, actions, local.AppRules)
+		case "experiments":
+			labExperiments(c, *state.Experiments, actions, &local.Form.settingsExperimentalLocalUI)
 		case "sglive":
 			sgliveSection(c, *state.SGLive, actions)
 		case "appearance":
@@ -435,4 +464,15 @@ func configuredServices(cards *remoteCardsViewState) []remoteProviderCardState {
 		}
 	}
 	return services
+}
+
+// settingsSheets are the section's own dialogs, over all of Settings.
+func settingsSheets(c *ui.Context, state settingsDialogViewState, sheet *labSheetViewState, actions settingsDialogActions, lab *labLocalUI, rules *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
+	labTextSheet(c, sheet, &lab.sheet, actions.saveLabText, actions.restoreLabText)
+	if state.Lab != nil {
+		labChangesDialog(c, state.Lab, actions, lab)
+	}
+	if state.AppRules != nil {
+		appEnhancementDialogs(c, state.AppRules, actions, rules, iconSource)
+	}
 }

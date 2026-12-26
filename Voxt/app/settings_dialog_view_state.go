@@ -31,11 +31,15 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
 		{"language-models", translator.T("AI services"), "Language models services providers API"},
-		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word"},
-		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting"},
-		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting"},
-		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording"},
+		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
+		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
+		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting instructions rules test"},
+		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
 		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
+		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},
+		{"how-it-works", translator.T("How it works"), "How it works Lab changes defaults dictionary about the speech"},
+		{"app-enhancement", translator.T("App rules"), "App rules enhancement instructions websites browsers"},
+		{"experiments", translator.T("Experiments"), "Experiments Lab sessions early"},
 	}
 }
 
@@ -61,7 +65,11 @@ type settingsDialogViewState struct {
 	Choice      *modelChoiceViewState            `json:"choice,omitempty"` // the feature's models
 	Meeting     *settingsMeetingViewState        `json:"meeting,omitempty"`
 	SGLive      *settingsSGLiveViewState         `json:"sglive,omitempty"`
-	HideLab     bool                             `json:"hide_lab,omitempty"`
+	Lab         *labViewState                    `json:"lab,omitempty"`
+	Test        *labTestViewState                `json:"lab_test,omitempty"` // the instructions the section shows
+	Tasks       *settingsTasksViewState          `json:"tasks,omitempty"`
+	Experiments *settingsExperimentalViewState   `json:"experiments,omitempty"`
+	AppRules    *appEnhancementViewState         `json:"app_rules,omitempty"`
 	Appearance  *settingsAppearanceViewState     `json:"appearance,omitempty"`
 	Privacy     *settingsPrivacyViewState        `json:"privacy,omitempty"`
 	Storage     *settingsStorageViewState        `json:"storage,omitempty"`

@@ -1,6 +1,6 @@
 package main
 
-// The instructions a feature's Lab page shows as layers: what the AI service
+// The instructions a feature's section shows as layers: what the AI service
 // is sent, in the order compose and meeting build it.
 
 import (
@@ -17,7 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// The meetings' two sets of instructions, as Lab's test names them.
+// The meetings' two sets of instructions, as their test names them.
 const (
 	labCorrection = "meetings.correction"
 	labSummary    = "meetings.summary"

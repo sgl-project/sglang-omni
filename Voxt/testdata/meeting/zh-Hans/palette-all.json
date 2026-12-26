@@ -47,49 +47,9 @@
         "title": "片段"
       },
       {
-        "id": "go/app-enhancement",
-        "group": "前往",
-        "title": "应用规则"
-      },
-      {
         "id": "go/logs",
         "group": "前往",
         "title": "日志"
-      },
-      {
-        "id": "go/lab",
-        "group": "前往",
-        "title": "Lab"
-      },
-      {
-        "id": "go/lab-transcribe",
-        "group": "前往",
-        "title": "Lab：转录"
-      },
-      {
-        "id": "go/lab-translate",
-        "group": "前往",
-        "title": "Lab：翻译"
-      },
-      {
-        "id": "go/lab-rewrite",
-        "group": "前往",
-        "title": "Lab：提问"
-      },
-      {
-        "id": "go/lab-meetings",
-        "group": "前往",
-        "title": "Lab：会议"
-      },
-      {
-        "id": "go/lab-tasks",
-        "group": "前往",
-        "title": "Lab：任务"
-      },
-      {
-        "id": "go/lab-experiments",
-        "group": "前往",
-        "title": "Lab：实验"
       },
       {
         "id": "go/settings",
@@ -171,6 +131,26 @@
         "id": "go/settings/meetings",
         "group": "设置",
         "title": "会议"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "设置",
+        "title": "任务"
+      },
+      {
+        "id": "go/settings/how-it-works",
+        "group": "设置",
+        "title": "工作原理"
+      },
+      {
+        "id": "go/settings/app-enhancement",
+        "group": "设置",
+        "title": "应用规则"
+      },
+      {
+        "id": "go/settings/experiments",
+        "group": "设置",
+        "title": "实验"
       },
       {
         "id": "palette",

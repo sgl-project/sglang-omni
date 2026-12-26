@@ -353,9 +353,9 @@ func TestTasksShowsByDefault(t *testing.T) {
 		}
 	}
 	check(true)
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
-	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != labExperimentsPath {
+	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != "/settings/experiments" {
 		t.Fatalf("Experiments: %q", tt.Texts())
 	}
 	a.navigate("/home")

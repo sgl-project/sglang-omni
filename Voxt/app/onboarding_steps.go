@@ -231,7 +231,7 @@ func obMoreStep(c *ui.Context, state onboardingMoreViewState, actions onboarding
 	}
 	feature("ob-ae", appEnhancementIcon, i18n.T("App enhancement"),
 		i18n.T("Rules for each app or website: a casual tone in chats, a formal one in mail, or pressing Return after inserting in a messenger. The overlay shows which group applies."),
-		i18n.T("Open App enhancement"), "/app-enhancement")
+		i18n.T("Open App enhancement"), appRulesPath)
 	feature("ob-dict", dictionaryIcon, i18n.T("Dictionary"),
 		i18n.T("Names and jargon the speech model should expect and the language model should keep as written."),
 		i18n.T("Open Dictionary"), "/dictionary")

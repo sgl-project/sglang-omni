@@ -1,6 +1,6 @@
 package main
 
-// The texts Lab edits, all in one sheet (lab_sheet.go): a feature's rules, a
+// The texts of the instructions, all in one sheet (lab_sheet.go): a feature's rules, a
 // meeting's two, About the speech, and an app rule's instruction.
 
 import (

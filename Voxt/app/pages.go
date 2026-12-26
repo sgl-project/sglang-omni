@@ -1,7 +1,7 @@
 package main
 
 // The pages of the sidebar: Home (home_page.go), History
-// (history_page.go), App enhancement (appenhance_page.go), Dictionary
+// (history_page.go), Dictionary
 // (dictionary_page.go) and Logs (shell_logs.go). Permissions and the
 // model resources are sections of the settings dialog.
 
@@ -17,13 +17,6 @@ func (a *app) pages(c *uiContext) {
 	defer func() { pageScrolls.at = nil }()
 	a.router.View(c, func(r *uiRoute) {
 		pageScrolls.path, pageScrolls.at = r.Path(), a.scrolls
-		for _, p := range labPages {
-			if r.Match(p.path) {
-				r.Title(pageTitle(p.path))
-				a.labPage(c, p.path)
-				return
-			}
-		}
 		for _, p := range pages {
 			if r.Match(p.path) {
 				r.Title(pageTitle(p.path))
@@ -65,10 +58,6 @@ func (a *app) pageShown(path string) {
 		a.loadHome() // home_controller.go
 	case "/history":
 		a.historyShown() // history_page.go
-	case "/lab", "/lab-transcribe", "/lab-translate", "/lab-rewrite", "/lab-meetings":
-		a.loadGlossaryTerms() // its count, and the prompt's preview
-	case "/app-enhancement":
-		a.aeShown() // appenhance_page.go
 	case "/dictionary":
 		a.dictShown() // dictionary_page.go
 	case "/snippets":
@@ -109,11 +98,6 @@ func (a *app) page(c *uiContext, p navPage) {
 			historySettingsDialog(c, &settingsModel, a, &a.histSetUI)
 		}
 		return
-	case "/app-enhancement":
-		model := a.appEnhancementModel()
-		appEnhancementPage(c, &model, a, &a.aeUI, a.pageWidth(c), a)
-		a.flushIcons()
-		return
 	case "/dictionary":
 		a.prepareDictionaryPage()
 		model := a.dictionaryPageModel()
@@ -147,24 +131,4 @@ func (a *app) page(c *uiContext, p navPage) {
 	}
 	topBar(c, pageTitle(p.path), "", nil)
 	emptyState(c, p.icon, pageTitle(p.path), "", nil)
-}
-
-func (a *app) labPage(c *uiContext, path string) {
-	switch path {
-	case "/lab":
-		labOverview(c, a.labModel(), a, &a.lab.ui)
-	case "/lab-meetings":
-		part := labMeetingPart(&a.lab.ui)
-		labMeetings(c, a.meetingSettingsModel(), a.labModel(), a, &a.lab.ui, a.labTestModel(part), &a.labTestFor(part).llmDebugUI)
-	case labTasksPath:
-		labTasksPage(c, a.tasksSettingsModel(), a.labModel(), a, &a.lab.ui, &a.settingsForm.settingsTasksLocalUI)
-	case labExperimentsPath:
-		labExperiments(c, a.experimentalSettingsModel(), a, &a.settingsForm)
-	default:
-		feature := path[len("/lab-"):]
-		state := a.featurePageModel(feature)
-		state.KeyNotice = a.keyNotice(feature)
-		labFeature(c, &state, a.labModel(), labFeatureActions{featurePackDownloads{a}, a}, a.fui(feature), &a.lab.ui, a.labTestModel(feature), &a.labTestFor(feature).llmDebugUI)
-	}
-	labTextSheet(c, a.labSheetModel(), &a.lab.ui.sheet, a.saveLabText, a.restoreLabText)
 }

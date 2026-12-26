@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -25,7 +24,7 @@ func TestLabFullTextIsWhatIsSent(t *testing.T) {
 	group.Enabled, group.Features.Transcribe, group.Prompt = true, true, "MY-APP-RULE"
 	a.setRules(appctx.Rules{Groups: []appctx.Group{group}})
 	a.glossaryTerms = nil
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
 	click(t, tt, "Show the full text")
 	frames(tt)
@@ -122,33 +121,14 @@ func TestLabOneDictionary(t *testing.T) {
 	}
 }
 
-// TestLabCountsTheLayersSent: the chain counts the layers that are sent, not
-// those the list marks as off or empty.
-func TestLabCountsTheLayersSent(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	for feature, list := range map[string]string{labTranscribe: labTranscribe, "translate": "translate", labAsk: labAsk, labMeeting: labCorrection} {
-		sent := 0
-		for _, layer := range a.labTestModel(list).Layers {
-			if !layer.Unsent {
-				sent++
-			}
-		}
-		want := fmt.Sprintf("%d layers sent", sent)
-		steps := labSteps(i18n.NewTranslator("en"), labViewStateInput{Settings: a.prefs}, feature, nil)
-		if steps[1].Note != want {
-			t.Errorf("%s: the chain says %q, the list has %s", feature, steps[1].Note, want)
-		}
-	}
-}
-
 // TestLabPictureShowsModelsInUse: the picture has the chosen models, by
 // feature when they differ.
 func TestLabPictureShowsModelsInUse(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	prefs := settings.Defaults()
 	models := map[string]labModels{}
-	for _, page := range labFeaturePages {
-		models[strings.TrimPrefix(page.path, "/lab-")] = labModels{ASR: "Chosen ASR (8bit)", LLM: "Chosen LLM"}
+	for _, feature := range labFeatures {
+		models[feature] = labModels{ASR: "Chosen ASR (8bit)", LLM: "Chosen LLM"}
 	}
 	view := buildLabViewState(translator, labViewStateInput{Settings: prefs, Models: models})
 	if want := []labModelUse{{Name: "Chosen ASR"}}; !reflect.DeepEqual(view.Hears, want) {

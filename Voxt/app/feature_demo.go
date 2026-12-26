@@ -1,7 +1,6 @@
 package main
 
 type featureDemoState struct {
-	lab   bool
 	local featureUI
 }
 
@@ -51,8 +50,7 @@ func (host *meetingDemoHost) transcriptResult(*uiContext, string, string, bool, 
 	return false
 }
 
-func (host *meetingDemoHost) revertLabChange(id string) { host.record("revertLabChange %s", id) }
-func (host *meetingDemoHost) runLabTest(feature string) { host.record("runLabTest %s", feature) }
-func (host *meetingDemoHost) openLabLayer(feature, layer string) {
-	host.record("openLabLayer %s %s", feature, layer)
-}
+func (host *meetingDemoHost) revertLabChange(id string)   { host.record("revertLabChange %s", id) }
+func (host *meetingDemoHost) runLabTest(feature string)   { host.record("runLabTest %s", feature) }
+func (host *meetingDemoHost) saveLabText(id, text string) { host.record("saveLabText %s %q", id, text) }
+func (host *meetingDemoHost) restoreLabText(id string)    { host.record("restoreLabText %s", id) }

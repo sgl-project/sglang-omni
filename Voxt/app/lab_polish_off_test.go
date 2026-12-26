@@ -12,10 +12,10 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestLabWithPolishOff: with AI polish off, Lab lists no layer, no full text
+// TestLabWithPolishOff: with AI polish off, Settings lists no layer, no full text
 // and no test, as nothing is sent, and the switch there brings them back.
 func TestLabWithPolishOff(t *testing.T) {
-	a, tt := pageTester(t, "/lab-transcribe")
+	a, tt := pageTester(t, "/settings/transcribe")
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.Enhance, s.Features.Transcribe.Prompt = false, "MY-RULES"
 	})
@@ -25,12 +25,6 @@ func TestLabWithPolishOff(t *testing.T) {
 		if hasExact(tt, gone) {
 			t.Errorf("%q shows with AI polish off", gone)
 		}
-	}
-	steps := func() labStepViewState {
-		return labSteps(i18n.NewTranslator("en"), labViewStateInput{Settings: a.prefs, Groups: a.aeRules.Groups}, labTranscribe, nil)[stepPolish]
-	}
-	if step := steps(); step.Title != "Off" || step.Note != "Typed as heard" {
-		t.Errorf("the chain says %q, %q", step.Title, step.Note)
 	}
 	clickControl(t, tt, "AI polish")
 	frames(tt)
@@ -46,15 +40,15 @@ func TestLabWithPolishOff(t *testing.T) {
 		s.Features.Transcribe.Enhance, s.AppEnhancement.Enabled = false, true
 	})
 	frames(tt)
-	if !hasExact(tt, "Instructions") || !has(tt, "only in the apps whose rule turns it on") || steps().Title != "Only in some apps" {
-		t.Errorf("an app rule turns it on: %q, %q", steps().Title, tt.Texts())
+	if !hasExact(tt, "Instructions") || !has(tt, "only in the apps whose rule turns it on") {
+		t.Errorf("an app rule turns it on: %q", tt.Texts())
 	}
 }
 
 // TestLabCleanupSwitch: Voxt's clean-up rules can be left out for good, so
 // that only the user's own are sent.
 func TestLabCleanupSwitch(t *testing.T) {
-	a, tt := pageTester(t, "/lab-transcribe")
+	a, tt := pageTester(t, "/settings/transcribe")
 	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Prompt = "MY-RULES" })
 	frames(tt)
 	rules := strings.SplitN(compose.CleanupRules(compose.Input{MainLanguage: "en"}), "\n", 2)[0]
@@ -79,7 +73,7 @@ func TestLabCleanupSwitch(t *testing.T) {
 		return slices.ContainsFunc(buildLabChanges(i18n.NewTranslator("en"), a.prefs, nil), func(change labChangeViewState) bool { return change.ID == id })
 	}
 	if !changed() {
-		t.Error("Lab does not list it as changed")
+		t.Error("How it works does not list it as changed")
 	}
 	a.revertLabChange(id)
 	if !a.prefs.Features.Transcribe.Cleanup || changed() {
@@ -90,7 +84,7 @@ func TestLabCleanupSwitch(t *testing.T) {
 // TestLabTextSheetIsLarge: the box a long text is edited in takes the room
 // the window has.
 func TestLabTextSheetIsLarge(t *testing.T) {
-	a, tt := pageTester(t, "/lab-transcribe")
+	a, tt := pageTester(t, "/settings/transcribe")
 	a.lab.ui.sheet.edit(labRulesPrefix + labTranscribe)
 	for _, height := range []int{windowHeight, windowMinHeight} {
 		tt.SetSize(windowWidth, height)
@@ -119,7 +113,7 @@ func TestMeetingCorrectionWithoutSpeechContext(t *testing.T) {
 	}
 	for _, layer := range a.labTestModel(labCorrection).Layers {
 		if strings.Contains(layer.Text, "MY-SPEECH") {
-			t.Errorf("Lab lists it in %s", layer.ID)
+			t.Errorf("Settings lists it in %s", layer.ID)
 		}
 	}
 }

@@ -103,10 +103,10 @@ type Input struct {
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
 	// KeepVariables leaves {{TARGET_LANGUAGE}} and the user's languages as
-	// written, for the built-in rules Lab lets the user edit.
+	// written, for the built-in rules Settings lets the user edit.
 	KeepVariables bool
 	// NoRules leaves the feature's own rules out, the user's and the
-	// built-in ones: Lab's test without them.
+	// built-in ones: the test without them.
 	NoRules bool
 	// Scene is the matched app enhancement group; nil for none.
 	Scene *Scene

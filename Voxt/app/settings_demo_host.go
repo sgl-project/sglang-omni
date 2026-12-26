@@ -67,6 +67,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{dialog: &host.remoteDialogUI},
 		Feature: func(string) *featureUI { return &host.feature.local }, Meeting: &host.settingsMeetingUI,
+		Lab: &host.lab, Test: &host.labTest.llmDebugUI, AppRules: &host.appEnhancementUI,
 	}
 }
 

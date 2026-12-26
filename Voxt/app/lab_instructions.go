@@ -1,6 +1,6 @@
 package main
 
-// The instructions of a feature's Polish step, a row for each layer, and
+// The instructions of a feature's polish, a row for each layer, and
 // their test on the user's own text.
 
 import (
@@ -13,7 +13,6 @@ import (
 )
 
 // labInstructions are what the AI service is told, in the order it is sent.
-// flash is the row to light up for a moment, 0 to 1.
 func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, local *labLocalUI, trailing func(), open func(id string)) {
 	t := c.Theme()
 	k := tok(t)
@@ -34,11 +33,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 			groupCard(c.Key("lab-layer-card")).Children(func() {
 				for i := range state.Layers {
 					layer := &state.Layers[i]
-					if local.flash == layer.ID {
-						defer func() { local.flash = "" }()
-						c.AnimationFrame() // it fades from the next frame on
-					}
-					labLayer(c, i+1, layer, local.flash == layer.ID, func() { open(layer.ID) }, func() {
+					labLayer(c, i+1, layer, func() { open(layer.ID) }, func() {
 						if form.skipped == nil {
 							form.skipped = map[string]bool{}
 						}
@@ -76,7 +71,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 	})
 }
 
-func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, skip func()) {
+func labLayer(c *ui.Context, n int, layer *labLayerViewState, open, skip func()) {
 	t := c.Theme()
 	k := tok(t)
 	row := ui.Row(c.Key("layer-" + layer.ID)).AlignItems(ui.Center).Shrink(0)
@@ -84,12 +79,8 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, 
 		row.BorderWidth(hairline, 0, 0, 0).BorderColor(k.Ink(.08))
 	}
 	hovered := row.Hovered()
-	row.Transition(ui.ElementTransition{Duration: 800 * time.Millisecond, Colors: true})
-	switch {
-	case flash:
-		row.Background(labColor(t).Alpha(.18))
-	case hovered:
-		row.Background(k.Ink(.035)).Transition(ui.ElementTransition{})
+	if hovered {
+		row.Background(k.Ink(.035))
 	}
 	if layer.Skipped {
 		row.Opacity(.4)

@@ -31,7 +31,7 @@ type llmDebugUI struct {
 	filled             string // the preset the prompt was filled from
 	prompt             string // as edited here
 	input, instruction string
-	skipped            map[string]bool // Lab's test: the layers left out, by id
+	skipped            map[string]bool // the instructions' test: the layers left out, by id
 }
 
 // llmDebugState adds the controller's in-flight and completed run state.
@@ -40,7 +40,7 @@ type llmDebugState struct {
 	running bool
 	res     *llmDebugResult
 	run     int // counts up to drop the answer of a run that no longer matters
-	// Lab's test: the app it was in, and what its answer is of.
+	// The instructions' test: the app it was in, and what its answer is of.
 	app, ran string
 }
 

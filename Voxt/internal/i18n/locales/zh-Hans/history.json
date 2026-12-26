@@ -146,5 +146,6 @@
   "The recording is kept until %s, so you can retry.": "录音保留到 %s，期间可以重试",
   "Can retry": "可以重试",
   "Typed in": "输入到",
-  "Drag to widen": "拖动调整宽度"
+  "Drag to widen": "拖动调整宽度",
+  "Typed as heard": "按听到的内容输入"
 }

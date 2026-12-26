@@ -1,6 +1,6 @@
 package main
 
-// Lab's view state: how each feature hears, polishes and delivers in one line, and what the user changed from Voxt's defaults.
+// How it works' view state: how each feature hears, polishes and delivers in one line, and what the user changed from Voxt's defaults.
 
 import (
 	"cmp"
@@ -13,7 +13,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -26,20 +25,19 @@ type labChangeViewState struct {
 	Text    string `json:"text"`    // "When to polish: After you stop"
 }
 
+// The features with instructions.
+const (
+	labTranscribe = hotkey.Transcribe
+	labMeeting    = settings.HideMeetings
+	labTasks      = "tasks"
+)
+
+var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labTasks}
+
 type labFeatureViewState struct {
 	Feature string `json:"feature"`
 	Title   string `json:"title"`
 	// Note says what the feature does its own way, or where its text goes when that is nothing.
-	Note    string `json:"note"`
-	Changed bool   `json:"changed,omitempty"`
-	// Steps are Hear, Polish and Result as they are now.
-	Steps [3]labStepViewState `json:"steps"`
-}
-
-// labStepViewState is one node of a feature's chain.
-type labStepViewState struct {
-	Step    string `json:"step"`
-	Title   string `json:"title"`
 	Note    string `json:"note"`
 	Changed bool   `json:"changed,omitempty"`
 }
@@ -80,7 +78,6 @@ type labViewStateInput struct {
 	Models   map[string]labModels
 	Words    int
 	Groups   []appctx.Group
-	Terms    []store.Term
 	// SpeechContextUnused: every feature's speech model takes no hint.
 	SpeechContextUnused bool
 	// TaskFolder is where tasks work
@@ -124,8 +121,7 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	if n := len(state.Changes); n > 0 {
 		state.Title = translator.N(n, "You changed %d thing from Voxt’s defaults", "You changed %d things from Voxt’s defaults", n)
 	}
-	for _, page := range labFeaturePages {
-		feature := page.path[len("/lab-"):]
+	for _, feature := range labFeatures {
 		if prefs.Features.IsHidden(feature) {
 			continue
 		}
@@ -144,8 +140,7 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 func labModelUses(translator *i18n.Translator, input labViewStateInput, pick func(string, labModels) (string, bool)) []labModelUse {
 	var uses []labModelUse
 	features := map[string][]string{}
-	for _, page := range labFeaturePages {
-		feature := page.path[len("/lab-"):]
+	for _, feature := range labFeatures {
 		if feature == labTasks || input.Settings.Features.IsHidden(feature) {
 			continue
 		}
@@ -189,7 +184,6 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature)}
 	if feature == labTasks {
 		state.Note = translator.T("Works in %s", input.TaskFolder)
-		state.Steps = labSteps(translator, input, feature, changes)
 		return state
 	}
 	result := translator.T("Typed at your cursor")
@@ -219,17 +213,11 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		notes = []string{translator.T("Uses %s", uses), result}
 	}
 	state.Note = uitext.JoinSentences(translator, notes...)
-	state.Steps = labSteps(translator, input, feature, changes)
 	state.Changed = slices.ContainsFunc(changes, func(change labChangeViewState) bool { return change.Feature == feature })
 	return state
 }
 
-// labRules is how many of the app rules apply to feature.
-func labRules(prefs settings.Settings, groups []appctx.Group, feature string) int {
-	return len(labGroups(prefs, groups, feature))
-}
-
-// buildLabChanges lists what differs from the defaults on Lab's pages.
+// buildLabChanges lists what differs from Voxt's defaults.
 func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, models map[string]labModels) []labChangeViewState {
 	var changes []labChangeViewState
 	add := func(changed bool, feature, id, path, title, value string) {
@@ -252,57 +240,30 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		own := featureOf(prefs, feature)
 		add(own.ASR != "", feature, "asr", "/settings/"+feature, translator.T("Speech model"), models[feature].ASR)
 		if feature == hotkey.Transcribe {
-			add(now.EndWord != "", feature, "endword", "/lab-transcribe", translator.T("Say a word to stop"), now.EndWord)
+			add(now.EndWord != "", feature, "endword", "/settings/transcribe", translator.T("Say a word to stop"), now.EndWord)
 		}
 		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("AI service"), models[feature].LLM)
 		if feature == hotkey.Transcribe {
-			add(!now.Transcribe.Cleanup, feature, "cleanup", "/lab-transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
-			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/lab-transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
-			add(now.Transcribe.Structure, feature, "structure", "/lab-transcribe", translator.T("Paragraphs and lists"), onOff(true))
+			add(!now.Transcribe.Cleanup, feature, "cleanup", "/settings/transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
+			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
+			add(now.Transcribe.Structure, feature, "structure", "/settings/transcribe", translator.T("Paragraphs and lists"), onOff(true))
 		}
-		add(own.Prompt != "", feature, "prompt", "/lab-"+feature, translator.T("Your own instructions"), "")
+		add(own.Prompt != "", feature, "prompt", "/settings/"+feature, translator.T("Your own instructions"), "")
 	}
-	add(now.SessionsOn, hotkey.Rewrite, "sessions", labExperimentsPath, translator.T("Sessions"), onOff(true))
+	add(now.SessionsOn, hotkey.Rewrite, "sessions", "/settings/experiments", translator.T("Sessions"), onOff(true))
 	meeting := now.Meeting
 	add(meeting.ASR != "", settings.HideMeetings, "asr", "/settings/meetings", translator.T("Speech model"), models[settings.HideMeetings].ASR)
 	add(meeting.LiveSpeakers, settings.HideMeetings, "livespeakers", "/settings/meetings", translator.T("Live speaker labels"), onOff(true))
 	add(meeting.Speakers, settings.HideMeetings, "speakers", "/settings/meetings", translator.T("Speaker labels"), onOff(true))
 	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("AI service"), models[settings.HideMeetings].LLM)
-	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/lab-meetings", translator.T("Your own instructions"), "")
-	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/lab-meetings", translator.T("Your own summary template"), "")
+	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
+	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))
-	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/lab-transcribe", translator.T("Use your dictionary as hints"), onOff(false))
-	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/lab-transcribe", translator.T("Personal dictionary"), onOff(false))
-	add(!prefs.AppEnhancement.Enabled, hotkey.Transcribe, "apprules", "/lab-transcribe", translator.T("App rules"), onOff(false))
-	add(!prefs.Dictionary.Glossary, hotkey.Transcribe, "glossary", "/lab-transcribe", translator.T("Dictionary in the instructions"), onOff(false))
+	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/settings/transcribe", translator.T("Use your dictionary as hints"), onOff(false))
+	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/settings/transcribe", translator.T("Personal dictionary"), onOff(false))
+	add(!prefs.AppEnhancement.Enabled, hotkey.Transcribe, "apprules", "/settings/transcribe", translator.T("App rules"), onOff(false))
+	add(!prefs.Dictionary.Glossary, hotkey.Transcribe, "glossary", "/settings/transcribe", translator.T("Dictionary in the instructions"), onOff(false))
 	return append(changes, fileOnlyChanges(translator, prefs)...)
-}
-
-// buildFeatureCustomised is what Lab changed about Transcribe's polish: its
-// settings, its rules, and the app rules for it.
-func buildFeatureCustomised(translator *i18n.Translator, prefs settings.Settings, groups []appctx.Group, builtin string) []featureCustomisedViewState {
-	var items []featureCustomisedViewState
-	for _, change := range buildLabChanges(translator, prefs, nil) {
-		switch change.ID {
-		case "transcribe.cleanup", "transcribe.when", "transcribe.structure":
-			items = append(items, featureCustomisedViewState{Text: change.Text})
-		case "transcribe.prompt":
-			what := translator.T("edited")
-			for _, line := range strings.Split(prefs.Features.Transcribe.Prompt, "\n") {
-				if line = strings.TrimSpace(line); line != "" && !strings.Contains(builtin, line) {
-					what = translator.T("added “%s”", firstWords(line, 60))
-					break
-				}
-			}
-			items = append(items, featureCustomisedViewState{Layer: layerRules, Text: translator.T("%s: %s", translator.T("Rules for %s", pageTitleFor(translator, "/"+hotkey.Transcribe)), what)})
-		}
-	}
-	for _, group := range labGroups(prefs, groups, hotkey.Transcribe) {
-		if strings.TrimSpace(group.Prompt) != "" {
-			items = append(items, featureCustomisedViewState{Layer: layerApp, Text: translator.T("%s: %s", translator.T("App rule “%s”", group.Name), firstWords(group.Prompt, 60))})
-		}
-	}
-	return items
 }
 
 // revertLabChange puts a change's setting back to the default.

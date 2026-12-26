@@ -72,7 +72,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
 			{"⌘K", translator.T("Command palette")},
-			{"⌘1 … ⌘6", translator.T("Home, History, Notes, Meetings, Dictionary, Lab")},
+			{"⌘1 … ⌘5", translator.T("Home, History, Notes, Meetings, Dictionary")},
 			{"⌘,", translator.T("Settings")},
 			{"⌘[  ⌘]", translator.T("Back, forward")},
 			{"⇧⌘L", translator.T("Show or hide the logs panel")},

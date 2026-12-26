@@ -52,7 +52,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 }
 
-// taskModelRow is Settings → General's Model for tasks.
+// taskModelRow chooses the model for tasks.
 func taskModelRow(c *ui.Context, state *settingsTasksViewState, actions interface{ setTaskModel(id string) }) {
 	model := state.Model
 	title := i18n.T("Model for tasks")

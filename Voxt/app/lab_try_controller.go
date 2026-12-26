@@ -1,6 +1,6 @@
 package main
 
-// Lab's test: the user's own text through a feature's instructions as they
+// The instructions' test: the user's own text through a feature's instructions as they
 // are saved, less the layers the test leaves out. The debug page
 // (llm_debug.go) also changes the instructions.
 
@@ -23,7 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-// labTestFor is feature's test, started over with the sample text when Lab
+// labTestFor is feature's test, started over with the sample text when Settings
 // shows another one.
 func (a *app) labTestFor(feature string) *llmDebugState {
 	if a.lab.test == nil || a.lab.testFeature != feature {
@@ -213,7 +213,7 @@ type labTestStateInput struct {
 	Layers          labLayersInput
 }
 
-// labTestViewState is a feature's instructions in Lab, and their test.
+// labTestViewState is a feature's instructions, and their test.
 type labTestViewState struct {
 	Layers []labLayerViewState `json:"layers"`
 	// Off: nothing is sent. OnlyInApps: it is, in the apps whose rule says so.

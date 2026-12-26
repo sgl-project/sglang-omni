@@ -1,6 +1,6 @@
 package main
 
-// The sheet that slides from under the toolbar: Lab's one editor of a text
+// The sheet that slides from under the toolbar: the one editor of a text
 // (labTextSheet), and an app rule's settings (appenhance_group.go).
 
 import (

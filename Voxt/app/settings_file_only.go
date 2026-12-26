@@ -1,7 +1,7 @@
 package main
 
 // The settings that have no control in the window: numbers and switches most
-// people cannot judge. docs/settings.md lists them; Lab shows the ones that
+// people cannot judge. docs/settings.md lists them; How it works shows the ones that
 // are not Voxt's, so each can be put back.
 
 import (
@@ -92,7 +92,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	}
 }
 
-// fileOnlyChanges are the ones that are not the default, as Lab's list shows them.
+// fileOnlyChanges are the ones that are not the default, as How it works lists them.
 func fileOnlyChanges(translator *i18n.Translator, prefs settings.Settings) []labChangeViewState {
 	defaults := settings.Defaults()
 	was := fileOnlySettings(translator, &defaults)

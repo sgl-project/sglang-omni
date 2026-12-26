@@ -80,7 +80,6 @@ type General struct {
 
 // Appearance: the main window's visual settings.
 type Appearance struct {
-	HideLab            bool    `json:"hideLab,omitempty"`
 	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode

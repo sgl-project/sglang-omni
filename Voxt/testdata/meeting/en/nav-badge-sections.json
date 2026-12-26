@@ -4,13 +4,6 @@
   "shell_nav": {
     "footer": [
       {
-        "path": "/lab",
-        "title": "Lab",
-        "keys": "⌘6",
-        "changed": true,
-        "selected": false
-      },
-      {
         "path": "/settings",
         "title": "Settings",
         "keys": "⌘,",
@@ -83,10 +76,6 @@
       {
         "path": "/dictionary",
         "num": 5
-      },
-      {
-        "path": "/lab",
-        "num": 6
       }
     ],
     "settings": {

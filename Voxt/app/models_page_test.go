@@ -606,7 +606,7 @@ func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.ASR, s.Features.Translate.ASR, s.Features.Rewrite.ASR = models.ASRCohere, models.ASRCohere, models.ASRCohere
 	})
-	a.navigate("/lab")
+	a.navigate("/settings/how-it-works")
 	frames(tt)
 	const note = "The speech models in use don’t take it"
 	if !has(tt, note) {

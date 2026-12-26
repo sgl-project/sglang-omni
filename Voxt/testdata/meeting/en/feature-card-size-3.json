@@ -87,7 +87,6 @@
         "show": true,
         "size": 3
       }
-    },
-    "lab_note": "Say what to change in the selected text, or what to write"
+    }
   }
 }

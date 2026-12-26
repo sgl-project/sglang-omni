@@ -54,7 +54,7 @@ func TestOnboardingDemoActionControls(t *testing.T) {
 		{name: "try language action", fixture: "en/problem-noLLM", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction language"}},
 		{name: "try speech wait action", fixture: "en/problem-speechWait", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try skip", fixture: "en/step-transcribe", steps: historySteps("Skip this step"), want: []string{"obGo 4"}},
-		{name: "more app enhancement", fixture: "en/step-more", steps: historySteps("Open App enhancement"), want: []string{"finishOnboarding /app-enhancement"}},
+		{name: "more app enhancement", fixture: "en/step-more", steps: historySteps("Open App enhancement"), want: []string{"finishOnboarding /settings/app-enhancement"}},
 		{name: "more dictionary", fixture: "en/step-more", steps: historySteps("Open Dictionary"), want: []string{"finishOnboarding /dictionary"}},
 		{name: "more preset", fixture: "en/step-more", steps: []historyDemoStep{{label: "Shortcut preset", click: true}, {label: "fn (Auralink's keys)", click: true}}, want: []string{"applyShortcutPreset fn"}},
 		{name: "more finish", fixture: "en/step-more", steps: historySteps("Start using Voxt"), want: []string{"finishOnboarding /home"}},
