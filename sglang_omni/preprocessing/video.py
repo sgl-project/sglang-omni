@@ -448,6 +448,10 @@ def extract_audio_from_path(
             )
             if audio_stream is None:
                 return None
+            elif audio_stream.layout.nb_channels == 0:
+                raise VideoDecodeError(
+                    f"Invalid media data while extracting embedded audio from {video_path}: audio track has no channels"
+                )
             else:
                 pass
 
