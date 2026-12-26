@@ -9,7 +9,7 @@ from typing import Callable
 
 import torch
 
-from .base import CreditAllocator, Relay, RelayOperation, register_relay
+from .base import CreditAllocator, RelayOperation, SlotRelay, register_relay
 
 logger = logging.getLogger(__name__)
 try:
@@ -275,6 +275,17 @@ class PutOperation(MooncakeOperation):
         self.transfer_id = transfer_id
         self.tensor_ref = tensor_ref
         self.on_completion_cb = on_completion_cb
+        self.notified = MooncakeRelay.notification_registry[transfer_id]
+        self.receiver_error: BaseException | None = None
+        self.can_release = True
+
+    def mark_receiver_done(self) -> None:
+        self.notified.set()
+
+    def mark_receiver_failed(self, exc: BaseException) -> None:
+        self.receiver_error = exc
+        self.can_release = self.notified.is_set() or not isinstance(exc, TimeoutError)
+        self.notified.set()
 
     async def wait_for_completion(self, timeout: float = 30.0) -> None:
         """
@@ -292,10 +303,14 @@ class PutOperation(MooncakeOperation):
             )
         finally:
             self.completed = True
-            if self.on_completion_cb:
+            if self.can_release and self.notified.is_set():
                 self.on_completion_cb()
             else:
                 pass
+        if self.receiver_error is not None:
+            raise self.receiver_error
+        else:
+            pass
 
 
 class GetOperation(MooncakeOperation):
@@ -349,7 +364,7 @@ class GetOperation(MooncakeOperation):
 
 
 @register_relay("mooncake")
-class MooncakeRelay(Relay):
+class MooncakeRelay(SlotRelay):
     """
     Mooncake Transfer Engine based Relay for high-performance data transfer.
 
@@ -387,6 +402,7 @@ class MooncakeRelay(Relay):
             protocol: Transfer protocol ("tcp", "rdma", "nvlink")
             device_name: RDMA device name (e.g., "mlx5_0")
         """
+        super().__init__(credits)
         self.engine_id = engine_id
         self.device = device
         self.torch_device = torch.device(device)
@@ -468,7 +484,6 @@ class MooncakeRelay(Relay):
         logger.debug(
             f"[{self.engine_id}] put_async: transfer_id={transfer_id}, size={size_bytes}"
         )
-        await self.register_notification(transfer_id)
         credit_id = await self.allocator.acquire_async()
         try:
             pool_slice = self.pool_tensor[credit_id : credit_id + size_bytes]
@@ -492,6 +507,7 @@ class MooncakeRelay(Relay):
             def cleanup_callback():
                 self.allocator.release(credit_id)
 
+            await self.register_notification(transfer_id)
             return PutOperation(
                 connection=self.connection,
                 metadata=metadata,
@@ -499,9 +515,9 @@ class MooncakeRelay(Relay):
                 tensor_ref=self.pool_tensor,
                 on_completion_cb=cleanup_callback,
             )
-        except Exception as e:
+        except BaseException:
             self.allocator.release(credit_id)
-            raise e
+            raise
 
     async def get_async(
         self,
@@ -634,7 +650,7 @@ class MooncakeRelay(Relay):
         Wait for a Mooncake notification with timeout.
         The notification will be received via get_notifies() in the listener loop.
         """
-        event = await cls.register_notification(transfer_id)
+        event = cls.notification_registry[transfer_id]
         logger.debug(f"Waiting for Mooncake notification: {transfer_id}")
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)

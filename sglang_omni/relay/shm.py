@@ -18,7 +18,7 @@ from typing import Callable, TypedDict
 import numpy as np
 import torch
 
-from .base import Relay, RelayOperation, register_relay
+from .base import RelayOperation, SlotRelay, register_relay
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +190,7 @@ class ShmGetOperation(ShmOperation):
 
 
 @register_relay("shm")
-class ShmRelay(Relay):
+class ShmRelay(SlotRelay):
     def __init__(
         self,
         engine_id: str,
@@ -198,6 +198,7 @@ class ShmRelay(Relay):
         credits: int = 2,
         device: str = "cpu",
     ):
+        super().__init__(credits)
         self.engine_id = engine_id
         self.device = device
         self.sem = asyncio.Semaphore(credits)

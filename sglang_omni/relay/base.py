@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager, suppress
 
 import torch
 
@@ -150,6 +151,33 @@ class Relay(ABC):
     @abstractmethod
     def close(self) -> None:
         """Shuts down the relay and releases global resources."""
+
+
+class SlotRelay(Relay):
+    """A data tensor and its metadata hold separate slots until one shared ACK."""
+
+    def __init__(self, credits: int) -> None:
+        self.credits = credits
+        self.stream_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def prepare_stream(
+        self, slot_count: int, operations: list[RelayOperation]
+    ) -> AsyncIterator[None]:
+        if slot_count > self.credits:
+            raise ValueError("Stream data and metadata exceed available credits")
+        else:
+            async with self.stream_lock:
+                try:
+                    yield
+                except BaseException:
+                    for operation in operations:
+                        operation.mark_receiver_failed(
+                            RuntimeError("Unpublished stream chunk")
+                        )
+                        with suppress(RuntimeError):
+                            await operation.wait_for_completion()
+                    raise
 
 
 class CreditAllocator:
