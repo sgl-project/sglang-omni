@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from sglang_omni.models.fun_cosyvoice3 import stages
+from sglang_omni.models.fun_cosyvoice3 import stages, streaming_vocoder
 from sglang_omni.models.fun_cosyvoice3.model_runner import FunCosyVoice3ModelRunner
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
@@ -343,7 +343,7 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
         [request],
     )
     assert runner.outbox.empty()
-    assert all(code.item() < VOCAB_SIZE for code in data.output_codes)
+    assert all(code < VOCAB_SIZE for code in data.output_codes)
 
     runner.collect_tokens(
         SimpleNamespace(next_token_ids=torch.tensor([7])),
@@ -356,6 +356,7 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
     assert message.target == "vocoder"
     assert message.metadata["stream"] is True
     assert message.metadata["flow_embedding"].shape == (1, 192)
+    assert message.data.dtype == torch.long
     assert tuple(message.data.tolist()) == tuple(range(AR_INITIAL_FLUSH_TOKENS - 1)) + (
         7,
     )
@@ -364,6 +365,24 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
     )
 
     runner.on_request_finished("req-ar", data)
+    assert runner.outbox.empty()
+
+
+def test_speculative_silence_spans_a_chunk_and_keeps_the_last_speech_token() -> None:
+    runner = model_runner()
+    data = CosyVoice3SGLangRequestData(stream_metadata={"stream": True})
+    request = SimpleNamespace(request_id="stream", data=data)
+    speech = [7] * (AR_INITIAL_FLUSH_TOKENS - 5)
+    assert feed_tokens(runner, request, speech + [1, 2, 28]) == []
+    runner.on_speculative_tokens(request, [29, 55, 248, 494, 8, EOS_ID])
+    runner.on_request_finished(request.request_id, data)
+
+    first = runner.outbox.get_nowait()
+    last = runner.outbox.get_nowait()
+    assert first.data.tolist() == speech + [1, 2, 28, 29, 55]
+    assert last.data.tolist() == [8]
+    assert first.data.dtype == last.data.dtype == torch.long
+    assert data.output_codes == speech + [1, 2, 28, 29, 55, 248, 494, 8]
     assert runner.outbox.empty()
 
 
@@ -1053,6 +1072,85 @@ def test_finals_share_one_non_streaming_flow_batch() -> None:
         (30 - TOKEN_HOP_LEN) * TOKEN_MEL_RATIO + scheduler.vocoder.hift_hold_frames
     }
     assert scheduler.stream_states == {}
+
+
+@pytest.mark.parametrize(("has_prefix_pool", "step_count"), [(True, 1), (False, 2)])
+def test_a_last_chunk_and_a_hop_share_a_step_with_the_prefix_pool(
+    has_prefix_pool: bool, step_count: int
+) -> None:
+    _, scheduler = make_scheduler()
+    scheduler.handle_streaming_new_request("req-a", stream_payload("req-a"))
+    scheduler.ingest_stream_item("req-a", item(list(range(30))))
+    assert serve(scheduler) == 1
+    drain(scheduler)
+    if has_prefix_pool:
+        # No row finds room, so the last chunk and the hop each keep their own Flow call.
+        scheduler.vocoder.flow.prefix_pool = SimpleNamespace(prompts={})
+        scheduler.vocoder.prefix_cache_rows = lambda total_frames: None
+        scheduler.shared_prompt_frames = lambda state, is_final: 0
+    else:
+        assert scheduler.vocoder.flow.prefix_pool is None
+    scheduler.handle_streaming_new_request("req-b", stream_payload("req-b"))
+    scheduler.ingest_stream_item("req-b", item(list(range(28))))
+    scheduler.handle_stream_done("req-a")
+
+    assert serve(scheduler) == step_count
+    messages = drain(scheduler)
+    assert [(m.request_id, m.type) for m in messages] == [
+        ("req-a", "stream"),
+        ("req-a", "result"),
+        ("req-b", "stream"),
+    ]
+    assert waveform(messages[0].data).shape[0] == (
+        (30 - TOKEN_HOP_LEN) * TOKEN_MEL_RATIO + scheduler.vocoder.hift_hold_frames
+    )
+    assert set(scheduler.stream_states) == {"req-b"}
+
+
+def test_a_step_starts_new_streams_before_buffered_ones_up_to_its_frame_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, scheduler = make_scheduler()
+    scheduler.clock = Clock()
+    for request_id in ("buffered", "behind"):
+        scheduler.handle_streaming_new_request(request_id, stream_payload(request_id))
+        scheduler.ingest_stream_item(request_id, item(list(range(28))))
+    serve(scheduler)
+    for request_id in ("buffered", "behind"):
+        scheduler.ingest_stream_item(request_id, item(list(range(25)) * 4))
+    for request_id in ("new", "newer"):
+        scheduler.handle_streaming_new_request(request_id, stream_payload(request_id))
+        scheduler.ingest_stream_item(request_id, item(list(range(28))))
+    states = dict(scheduler.stream_state_items())
+    states["buffered"].speech_offset = 10 * scheduler.sample_rate
+    states["behind"].speech_offset = 0
+    for request_id in ("buffered", "behind"):
+        states[request_id].flow_cache = object()
+
+    def step() -> list[str]:
+        return [request_id for request_id, _ in scheduler.select_step_participants()]
+
+    order = ["behind", "new", "newer", "buffered"]
+    assert step() == order
+    scheduler.vocoder.flow.prefix_pool = SimpleNamespace(prompts={})
+    ratio = scheduler.vocoder.flow.token_mel_ratio
+    prompt_tokens = int(states["new"].prompt_token.shape[1])
+    hop_frames = states["behind"].hop_len * ratio
+    first_frames = (prompt_tokens + TOKEN_HOP_LEN) * ratio
+    for limit, count in (
+        (0, 1),
+        (hop_frames + first_frames, 2),
+        (hop_frames + 2 * first_frames, 3),
+        (2 * hop_frames + 2 * first_frames, 4),
+    ):
+        monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
+        assert step() == order[:count]
+    # A prompt the cache already holds leaves only its last chunk to solve.
+    scheduler.vocoder.flow.prefix_pool.prompts[None] = object()
+    monkeypatch.setattr(
+        streaming_vocoder, "STEP_FRAME_LIMIT", hop_frames + 4 * TOKEN_HOP_LEN * ratio
+    )
+    assert step() == order[:3]
 
 
 def test_a_wide_row_shares_one_step_with_short_rows_at_their_own_lengths() -> None:

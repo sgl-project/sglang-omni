@@ -144,7 +144,6 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
                 # Note (chenyang): Adjacent length-sorted requests may share a Flow solve
                 # when their mel-length gap and total added padding stay within these limits.
                 max_batch_size=16,
-                max_batch_wait_ms=30,
                 enable_flow_cuda_graph=True,
                 enable_flow_prefix_cuda_graph=True,
                 enable_flow_whole_history_cuda_graph=True,
@@ -223,7 +222,7 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
             enable_flow_estimator_trt=bool(extras.get("enable_flow_estimator_trt")),
         )
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | str]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | str | int]:
         if stage_name != "vocoder":
             return {}
         else:
@@ -231,10 +230,12 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
         vocoder_factory = self.stage_named("vocoder").factory
         # note(ratish): the resolver reads a stage literal back as an explicit choice;
         # a set enable_dit_torch_compile overrides this default.
-        kwargs: dict[str, bool | str] = {
+        kwargs: dict[str, bool | str | int] = {
+            "load_vocoder_only": current_platform.is_cuda(),
+            "max_batch_wait_ms": 2 if current_platform.is_cuda() else 30,
             "enable_dit_torch_compile": not bool(
                 vocoder_factory.model_extra.get("enable_flow_estimator_trt")
-            )
+            ),
         }
         return kwargs
 

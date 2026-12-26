@@ -384,13 +384,6 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             else:
                 pass
 
-    def append_speech_code(
-        self, scheduler_request: SchedulerRequest, token_id: int
-    ) -> None:
-        token = torch.tensor([token_id], dtype=torch.long)
-        scheduler_request.data.output_codes.append(token)
-        self.queue_or_emit_code_chunk(scheduler_request, token)
-
     def redraw_repeated_tokens(
         self,
         result: GenerationBatchResult,
@@ -457,21 +450,22 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         self.stage_token_ids(result, redrawn_ids)
         return self.resolve_host_token_ids(result).tolist()
 
-    def queue_or_emit_code_chunk(
+    def append_speech_code(
         self,
         sched_req: SchedulerRequest,
-        token: torch.Tensor,
+        token_id: int,
     ) -> None:
         data: CosyVoice3SGLangRequestData = sched_req.data
+        data.output_codes.append(token_id)
         if self.outbox is None or data.stream_metadata is None:
             return
         else:
             pass
-        if not accept_cosyvoice3_stream_token(data, token):
+        if not accept_cosyvoice3_stream_token(data, token_id):
             return
         else:
             pass
-        data.stream_code_buffer.append(token)
+        data.stream_code_buffer.append(token_id)
         data.stream_code_seen += 1
         if int(data.stream_code_next_flush) <= 0:
             # note (guozhihao-224): first flush is hop+lookahead. Prompt hop
@@ -499,7 +493,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             return
         else:
             pass
-        payload = pending[0] if len(pending) == 1 else torch.cat(pending, dim=0)
+        payload = torch.tensor(pending, dtype=torch.long)
         pending.clear()
         if not force:
             data.stream_code_next_flush = (
