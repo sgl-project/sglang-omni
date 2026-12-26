@@ -21,6 +21,7 @@ from sglang_omni.platforms import current_platform
 PACKAGE = "sglang_omni.models.gpt_sovits"
 MAX_REQUEST_CHARACTERS = 10_000
 DEFAULT_FLOW_STEPS: dict[SoVITSVersion, int] = {"v5dev": 32, "v5turbo": 4}
+DEFAULT_GUIDANCE_RATES: dict[SoVITSVersion, float] = {"v5dev": 1.3, "v5turbo": 0.0}
 DEFAULT_BLOCK_CACHE_THRESHOLD = 0.02
 DEFAULT_BLOCK_CACHE_WARMUP_STEPS = 8
 # note (XXXXRT666): the throughput settings measured on H200 apply only to V5dev with NVIDIA float16 graphs.
@@ -76,7 +77,7 @@ class GPTSoVITSEngineStageConfig(EngineStageConfig):
 
 
 class GPTSoVITSVocoderFactoryArgs(FactoryArgs):
-    """SoVITS waveform and flow precision. V5 keeps the first waveform stage in float32."""
+    """SoVITS waveform and flow precision. Without the CuTe DSL kernels V5 keeps the first waveform stage in float32."""
 
     # note (XXXXRT666): against fp32 on one H200, v2 waveform SNR is 52 dB with an fp16 generator and 35 dB in bf16; V5 mel SNR is 61-64 dB with an fp16 flow model and 42-44 dB in bf16
     dtype: ModelDtype = "float16"

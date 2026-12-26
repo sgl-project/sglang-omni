@@ -181,7 +181,7 @@ Each stage takes a `dtype`. The following precision settings apply by default.
 - Preprocessing: float16 for the BERT, HuBERT and speaker verification encoders (HuBERT codes matched float32 on 3962 of 3986 frames, against 3779 in bfloat16).
 - Text-to-semantic engine: float16. Greedy decoding gave the float32 engine's tokens on 10 of 11 cases in float16 and on 2 of 11 in bfloat16.
 - Vocoder, v2 family: a float16 SoVITS waveform generator (52 dB waveform SNR against float32, 35 dB in bfloat16) with the rest of SoVITS in float32.
-- For V5, the flow model defaults to float16. The content encoders, mel projection and first waveform upsampling stage use float32. With float16 selected on NVIDIA GPUs of compute capability 8.0 or later, subsequent waveform stages and the output convolution use float16 in channels-last layout. Other configurations keep the waveform generator in float32.
+- For V5, the flow model defaults to float16. The content encoders, mel projection and first waveform upsampling stage use float32. With float16 selected on NVIDIA GPUs of compute capability 8.0 or later, subsequent waveform stages and the output convolution use float16 in channels-last layout. Other configurations keep the waveform generator in float32. With the CuTe DSL kernels described below, the whole V5 waveform generator uses float16.
 
 The stages leave PyTorch's TF32 settings as they are, so on GPUs with TF32 the float32 parts may run their convolutions in TF32. Override a stage from the command line, for example:
 
@@ -237,9 +237,11 @@ For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float
 
 On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. V2 Pro and ProPlus replay CUDA graphs for batches of one to eight sentences, up to the vocoder batch size, at 128, 192, 256, 320, 384, 448 or 544 latent frames at 50 Hz. Each row writes zeros past its own length, and the two Triton convolutions skip tiles that hold only padding. Other V2 models replay single sentences at the same frame counts. V5 replays single sentences at 384, 640 or 896 mel frames at 100 Hz. Each replay copies only the requested output length. Clips under 32 frames, longer clips and larger batches use the ordinary length buckets.
 
-With the CuTe DSL kernels, V2 Pro and ProPlus also run the text encoder, inverse flow and waveform generator on them at the same frame counts, for batches of up to 16 sentences. A batch uses the next larger graph, and its unused rows end at once. Longer sentences and very short stream tails run the same waveform kernels without a graph.
+With the CuTe DSL kernels, V2 Pro and ProPlus also run the text encoder, inverse flow and waveform generator on them at the same frame counts, for batches of up to 16 sentences. A batch uses the next larger graph, and its unused rows end at once. The V5 waveform generator uses the same kernels at 384, 640, 896 or 1280 mel frames, for up to the vocoder batch size. Longer sentences and very short stream tails run the same waveform kernels without a graph.
 
-The first start on a machine compiles the CuTe DSL kernels. Later starts load them from `gpt_sovits_cute` under `SGLANG_CACHE_DIR`. Each GPU architecture has its own files. Keep that directory on persistent storage when servers run in containers.
+V5's content encoder, bridge and WaveNet run on CuTe DSL kernels too, for content of up to 640 frames and 320 phones. [V5 flow model on CuTe DSL kernels](#v5-flow-model-on-cute-dsl-kernels) describes its flow model.
+
+The first start on a machine compiles the CuTe DSL kernels, which took about a minute on an H200 host. Later starts load them from `gpt_sovits_cute` under `SGLANG_CACHE_DIR`. Each GPU architecture has its own files. Keep that directory on persistent storage when servers run in containers.
 
 The kernels come in four variants:
 
@@ -250,7 +252,7 @@ The kernels come in four variants:
 | 10.x | B200 | Multiplies within a warp, overlapping launches |
 | 12.x | RTX 50 series | Multiplies within a warp, sums partly in FP16, overlapping launches |
 
-At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step and the attention of the V2 Pro content encoder into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
+At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step, the attention of the V2 Pro and V5 content encoders and the V5 flow model into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
 
 The 8.x variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, and the 12.x variant on an RTX 5090 and 5060 Ti. The 10.x variant was only tested on an H200 that ran its kernels without `wgmma`, so its speed on a B200 is not known yet.
 
@@ -258,7 +260,19 @@ The 8.x variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, 
 
 On hosts that let idle cores enter deep C-states such as Intel C6, each wakeup of a stage thread can take about 150 µs, so the GPU waits between steps. Disabling those states in firmware or with `cpupower idle-set -D 10` is the preferred fix. Without root access, `--tts_engine.factory.keep_cpus_awake true` starts one lowest-priority (SCHED_IDLE) busy process for each CPU the stage may run on. Serving threads preempt them at once, and they exit when the stage process does. Those CPUs stay at full load, so pin the server to the CPUs it should use, ideally one logical CPU per physical core, for example with `taskset`. Do not combine it with a CPU quota such as Kubernetes `limits.cpu` or `docker --cpus`. The busy processes spend the same quota and get the serving threads throttled, so the server refuses to start when its cgroup or a parent has one. Limit CPUs with a cpuset or `taskset` instead. The option is Linux only and off by default.
 
+## V5 flow model on CuTe DSL kernels
+
+With float16 on NVIDIA GPUs with compute capability 8.0 or later, CuTe DSL kernels run the V5 flow model in place of the captured block graphs that the next section describes. The two paths share the default steps and guidance and the `--vocoder.factory.block_cache` settings. The FP8 projections of the next section run on H100 and H200 only. The kernels of the other GPUs keep float16.
+
+- Sentences of different lengths lie next to each other in tiles of 64 frames, so a batch computes no padding beyond each sentence's last tile. The graphs are captured by the total number of tiles instead of by rows and frames.
+- One CUDA graph embeds the text and places the noise of a chunk. A second one covers all its steps, including the block cache's decisions, which stay on the GPU. The graphs are captured for the default steps and guidance. Other values run the same kernels without a graph.
+- The reference's attention keys and values are computed once for a voice and reused by its later requests. They take 45 MiB for V5turbo and 352 MiB for V5dev. The server keeps up to 2 GiB of them, or a twelfth of the GPU's memory if that is less.
+- Noise is drawn for the generated frames only, so a seed gives different audio than without these kernels.
+- Guidance on V5turbo doubles its rows, and a full batch then takes two rounds.
+
 ## V5 block cache
+
+This section describes the path without the CuTe DSL kernels, which GPUs with another major compute capability and environments without the `nvidia-cutlass-dsl` package take.
 
 On NVIDIA GPUs with compute capability 8.0 or later, the default float16 V5 flow model captures CUDA graphs for 1, 2, 4, 8 and 16 rows at startup. A positive `cfg_rate` adds an unconditional row per sentence. The largest graph accommodates twice the configured sentence batch size, rounded up to a power of two. V5turbo also captures 3, 5, 6 and 7 rows for partially filled batches, plus 9 through 12 rows up to the configured sentence limit. V5dev adds 6, 10 and 12 rows when the batch limit allows them. These graphs also serve partial cache misses. Both variants rotate the leading query and key heads in place and reuse the default schedule's time modulation vectors across voices and chunks. Explicit step counts use their own schedule.
 

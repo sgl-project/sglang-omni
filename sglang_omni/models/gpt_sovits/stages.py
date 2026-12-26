@@ -29,6 +29,7 @@ from sglang_omni.models.gpt_sovits.config import (
     DEFAULT_BLOCK_CACHE_THRESHOLD,
     DEFAULT_BLOCK_CACHE_WARMUP_STEPS,
     DEFAULT_FLOW_STEPS,
+    DEFAULT_GUIDANCE_RATES,
     ModelDtype,
 )
 from sglang_omni.models.gpt_sovits.encoders.bert import ChineseBertEncoder
@@ -61,7 +62,6 @@ from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
     VoiceReference,
 )
 from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import (
-    FRONT_BLOCK_COUNTS,
     BlockCacheConfig,
     BlockCacheMode,
 )
@@ -914,12 +914,8 @@ def create_vocoder_executor(
             device=resolved_device,
             dtype=torch_dtype,
             max_batch_size=sentence_batch_size,
-            cache_front_blocks=(
-                FRONT_BLOCK_COUNTS[block_cache]
-                if block_cache != "auto" and block_cache_config.threshold > 0
-                else 0
-            ),
-            block_cache_downsample=block_cache_config.downsample,
+            guidance_rate=DEFAULT_GUIDANCE_RATES[sovits_config.version],
+            block_cache_config=block_cache_config,
         )
     else:
         synthesizer = SoVITSSynthesizer.from_directory(
