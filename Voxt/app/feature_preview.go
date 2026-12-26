@@ -11,9 +11,9 @@ import (
 // featureCardSetting is the switch the preview below it follows.
 func featureCardSetting(c *ui.Context, state *featureViewState, actions featureActions) {
 	card := state.Prompt.Card.Show
-	title, note := i18n.T("Show the result in a card"), i18n.T("Read it first, then insert or copy it. When this is off, it is typed where your cursor is.")
+	title, note := i18n.T("Show the result in a card"), i18n.T("Review the result before inserting it. When off, Voxt types at the cursor. If text is selected, choose Replace in the card.")
 	if state.Feature == "rewrite" {
-		note = i18n.T("Read it first, then insert or copy it. When this is off, it replaces what you selected, or is typed where your cursor is.")
+		note = i18n.T("Review the result before inserting it. When off, Voxt tries to replace selected text or type at the cursor. If it can’t, the result stays in the card.")
 	}
 	settingRow(c, state.Prefix+"-card", title, note, func() {
 		if toggle(c.Key(state.Prefix+"-card-switch"), &card).Label(title).Changed() {

@@ -22,27 +22,72 @@ let package = Package(
     // The local models need Core ML state (iOS 18, macOS 15); the default build keeps iOS 17.
     platforms: local ? [.iOS("18.0"), .macOS("15.0")] : [.iOS(.v17), .macOS(.v14)],
     products: [
+        .library(name: "VoxtDesign", targets: ["VoxtDesign"]),
+        .library(name: "VoxtBridge", targets: ["VoxtBridge"]),
         .library(name: "VoxtKit", targets: ["VoxtKit"]),
         .library(name: "VoxtUI", targets: ["VoxtUI"]),
         // The keyboard extension's: no Go core, to stay small.
         .library(name: "VoxtKeyboard", targets: ["VoxtKeyboard"]),
     ] + (local ? [.library(name: "VoxtLocal", targets: ["VoxtLocal"])] : []),
+    dependencies: [
+        .package(url: "https://github.com/jt-wang/kotocore.git", exact: "0.7.0"),
+    ],
     targets: [
         .target(
             name: "CVoxtCore",
             linkerSettings: [
                 .linkedLibrary("voxtcore"),
                 .linkedLibrary("resolv"),
+                .linkedLibrary("sqlite3", .when(platforms: [.iOS])),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security"),
                 .unsafeFlags(["-L", macLibraries], .when(platforms: [.macOS])),
             ]
         ),
-        .target(name: "VoxtBridge"),
-        .target(name: "VoxtKit", dependencies: ["CVoxtCore", "VoxtBridge"]),
-        .target(name: "VoxtUI", dependencies: ["VoxtKit", "VoxtBridge"], resources: [.process("Resources")]),
-        .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge"], resources: [.process("Resources")]),
-        .testTarget(name: "VoxtKitTests",
-                    dependencies: ["VoxtKit", "VoxtUI", "VoxtBridge", "VoxtKeyboard"] + (local ? ["VoxtLocal"] : [])),
+        // Pure SwiftUI design tokens and shared components (no Go core),
+        // usable by both the app (VoxtUI) and the keyboard extension (VoxtKeyboard).
+        .target(name: "VoxtDesign"),
+        .target(
+            name: "VoxtBridge",
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
+        ),
+        .target(
+            name: "VoxtKit",
+            dependencies: [
+                "CVoxtCore",
+                "VoxtBridge",
+                .product(name: "KotoLiveActivityKit", package: "kotocore"),
+                .product(name: "KotoSessionKit", package: "kotocore"),
+            ],
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
+        ),
+        .target(
+            name: "VoxtUI",
+            dependencies: [
+                "VoxtKit",
+                "VoxtBridge",
+                "VoxtDesign",
+                .product(name: "KotoLiveActivityKit", package: "kotocore"),
+                .product(name: "KotoSessionKit", package: "kotocore"),
+            ],
+            resources: [.process("Resources")]
+        ),
+        .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge", "VoxtDesign"], resources: [.process("Resources")]),
+        .testTarget(
+            name: "VoxtKitTests",
+            dependencies: [
+                "VoxtKit",
+                "VoxtUI",
+                "VoxtBridge",
+                "VoxtKeyboard",
+                "VoxtDesign",
+                .product(name: "KotoLiveActivityKit", package: "kotocore"),
+                .product(name: "KotoSessionKit", package: "kotocore"),
+            ] + (local ? ["VoxtLocal"] : [])
+        ),
     ] + localTargets
 )
