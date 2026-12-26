@@ -299,7 +299,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	a.newTaskRun = nil
 	run := a.taskRunFor(cfg)
 	t.Cleanup(run.Close)
-	if err := run.SayWithBackup("hello", "", ""); err != nil {
+	if err := run.SayWithBackup("hello", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	timeout := time.After(15 * time.Second)

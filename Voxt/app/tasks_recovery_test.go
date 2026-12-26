@@ -214,8 +214,8 @@ func TestTaskResumeFromStoppedCard(t *testing.T) {
 	if len(*runs) != 1 || len((*runs)[0].said) != 2 {
 		t.Fatal("resume did not reuse the stopped conversation")
 	}
-	want := []harness.ResumeTools{harness.ResumeToolsFor(request)}
-	if run := (*runs)[0]; !slices.Equal(run.resume, want) || strings.Contains(run.said[1].words, request) {
+	want := harness.ResumeFrom(request)
+	if run := (*runs)[0]; run.resume != want || strings.Contains(run.said[1].words, request) {
 		t.Fatal("resume lost the browser restriction or replayed the action")
 	}
 	// The generated continuation is hidden from the saved conversation.
@@ -223,7 +223,7 @@ func TestTaskResumeFromStoppedCard(t *testing.T) {
 	restored := item.saved(time.Now()).item()
 	a.tasks.items = []*taskItem{restored}
 	a.continueTask(restored.id)
-	if len(*runs) != 2 || !slices.Equal((*runs)[1].resume, want) {
+	if len(*runs) != 2 || (*runs)[1].resume != want {
 		t.Fatal("second resume lost the browser restriction")
 	}
 }

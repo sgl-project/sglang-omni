@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { compactReads, promptHistory } from './index.mjs';
+import { promptHistory } from './index.mjs';
+
+const { project: compactReads } = promptHistory();
 
 const doc = 'Read fixture. '.repeat(100);
 function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') {

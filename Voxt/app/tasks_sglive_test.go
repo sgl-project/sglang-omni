@@ -260,7 +260,7 @@ func TestSGLiveStopBeforeTheWordsGoOut(t *testing.T) {
 	r.link.endpoint = sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
 		`< {"request": "a", "type":"confirm_request","id":1}`, `> {"type":"stop"}`, `< {"request": "a", "type":"ended"}`})
 	r.snap.State = harness.Waiting
-	if err := r.SayWithBackup("send the form", "", ""); err != nil {
+	if err := r.SayWithBackup("send the form", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	sgliveUntil(t, r, harness.Asking)
@@ -269,7 +269,7 @@ func TestSGLiveStopBeforeTheWordsGoOut(t *testing.T) {
 	r.turn.Ask = sglive.Ask{} // answered: words may follow
 	r.showAsk()
 	r.link.mu.Unlock()
-	err := r.SayWithBackup("and print it", "", "")
+	err := r.SayWithBackup("and print it", "", "", "")
 	r.Stop()
 	r.link.wire.Unlock()
 	if err != nil {
@@ -290,7 +290,7 @@ func TestSGLiveComposingAfterAReconnect(t *testing.T) {
 		words string
 		end   harness.State
 	}{{"one", harness.Failed}, {"two", harness.Waiting}} {
-		if err := r.SayWithBackup(step.words, "", ""); err != nil {
+		if err := r.SayWithBackup(step.words, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		sgliveUntil(t, r, step.end)
@@ -382,7 +382,7 @@ func TestSGLiveConfirmationOpensBeforeTheWordsGoOut(t *testing.T) {
 	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
 	run := item.run.(*sgliveRun)
 	run.link.wire.Lock()
-	err := run.SayWithBackup("yes, and print it", "", "")
+	err := run.SayWithBackup("yes, and print it", "", "", "")
 	request, _, _ := strings.Cut(item.snap.Steps[0].ID, "/")
 	run.link.mu.Lock()
 	client := run.link.client

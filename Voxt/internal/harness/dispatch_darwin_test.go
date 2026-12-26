@@ -512,10 +512,12 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 	if data, err := os.ReadFile(report); err != nil || string(data) != "fixture conclusion 934" {
 		t.Fatalf("unexpected report %q (%v)", data, err)
 	}
-	if err := s.SayWithBackup("Go on from where you stopped.", "", "", ResumeToolsFor("Use Firefox to open https://unreplayed.example/")); err != nil {
+	const continuation = "Go on from where you stopped."
+	if err := s.SayWithBackup(continuation, "", "", "Use Firefox to open https://unreplayed.example/"); err != nil {
 		t.Fatal(err)
 	}
-	if now := until(t, s, "resumed", rested); now.State != Waiting || now.Result != "done" {
+	now := until(t, s, "resumed", rested)
+	if now.State != Waiting || now.Result != "done" || len(now.Words) != 1 || now.Words[0] != continuation {
 		t.Fatalf("resume: %+v", now)
 	}
 	if calls.Load() != 11 {

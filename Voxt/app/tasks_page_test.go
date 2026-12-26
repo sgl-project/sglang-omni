@@ -33,7 +33,7 @@ type fakeTask struct {
 	changes chan struct{}
 	said    []fakeWords
 	sayErr  error
-	resume  []harness.ResumeTools
+	resume  harness.ResumeFrom
 
 	services         []harness.Service
 	stopErr, listErr error
@@ -65,7 +65,7 @@ func (f *fakeTask) StopService(service harness.Service) error {
 	f.services = slices.Delete(f.services, i, i+1)
 	return nil
 }
-func (f *fakeTask) SayWithBackup(words, context, backupDir string, resume ...harness.ResumeTools) error {
+func (f *fakeTask) SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error {
 	f.mu.Lock()
 	f.cfg.BackupDir = backupDir
 	f.resume = resume

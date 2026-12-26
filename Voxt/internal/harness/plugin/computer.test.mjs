@@ -154,7 +154,7 @@ test('a named browser turn cannot target another app or continue after a refusal
     }
 });
 
-test('ending the turn invalidates pending Mac approvals before the helper can run', async t => {
+test('ending the turn invalidates pending Mac approvals before the helper can run', { timeout: 3000 }, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'voxt-approval-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     for (const [pkg, name] of [['tools', 'defineTool'], ['scope', 'scopeTarget']]) {
@@ -162,16 +162,21 @@ test('ending the turn invalidates pending Mac approvals before the helper can ru
         await mkdir(lib, { recursive: true });
         await writeFile(join(lib, 'index.js'), 'exports.' + name + ' = x => x;');
     }
-    let tool;
+    let tool, reply = true;
+    const turn = {};
     const end = await connect({
         effect() {},
         tools: { register(t) { if (t.name === 'voxt_computer') tool = t; } },
         async waterfall() {
             await end();
-            return 'allowed-once';
+            return reply ? 'allowed-once' : new Promise(() => {});
         },
-    }, [join(dir, 'missing-helper'), '', join(dir, 'sdk/lib/cli.js')]);
-    await assert.rejects(tool.execute({ action: 'read', app: 'org.example.Notes' }, {
-        agent: { session: { header: {} } }, callId: 'pending', signal: new AbortController().signal,
-    }), /Task ended/);
+    }, [join(dir, 'missing-helper'), '', join(dir, 'sdk/lib/cli.js')], {}, turn);
+    for (reply of [true, false]) {
+        turn.stopped = false; // new turn
+        await assert.rejects(tool.execute({ action: 'read', app: 'org.example.Notes' }, {
+            agent: { session: { header: {} } }, callId: 'pending', signal: new AbortController().signal,
+        }), /Task ended/);
+        assert.equal(turn.busy, false);
+    }
 });

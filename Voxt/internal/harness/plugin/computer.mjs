@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { approval } from './approval.mjs';
 
 // AX numbers are transient. Bind the control and its ancestor chain to the last read.
 // A focus change and the caret position may vary while the user is approving.
@@ -121,23 +122,7 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                 if (turn.busy) throw Error('Wait for the previous computer action');
                 active = new AbortController();
                 const signal = AbortSignal.any([exec.signal, active.signal]);
-                const approve = async (reason) => {
-                    signal.throwIfAborted();
-                    const decision = await ctx.waterfall(
-                        scopeTarget(exec.agent, exec.agent),
-                        'approval/request',
-                        {
-                            agent: exec.agent,
-                            signal,
-                            toolName: 'voxt_computer',
-                            callId: exec.callId,
-                            reason,
-                        },
-                        () => Promise.resolve('unavailable'),
-                    );
-                    signal.throwIfAborted();
-                    return decision === 'allowed-once';
-                };
+                const approve = approval(ctx, scopeTarget, exec, signal, 'voxt_computer');
                 turn.busy = true;
                 try {
                     const previous = lastRead;
@@ -145,6 +130,7 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                     const code = program(args, previous, turn);
                     turn.stopped = true;
                     if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
+                    signal.throwIfAborted();
                     client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, signal);
