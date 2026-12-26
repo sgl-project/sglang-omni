@@ -4,10 +4,19 @@ import pytest
 from gateway.executor import executor
 from test_executor_lines import run_script
 
-PAGE = """<button style="position:absolute;left:0;top:0;width:640px;height:400px"
-onclick="this.textContent='Sent '+(window.presses=(window.presses||0)+1)">Send</button>"""
-CLICK = "click 250 250 Send\n"
+BUTTON = """<button style="position:absolute;left:0;top:0;width:640px;height:400px"
+onclick="window.presses=(window.presses||0)+1;{after}">{name}</button>"""
+PAGE = BUTTON.format(name="Send", after="this.textContent='Sent '+window.presses")
+PLAIN = BUTTON.format(name="Save", after="this.textContent='Saved '+window.presses")
+# Its Delete opens a dialog of the page, whose own Delete button does it.
+DIALOG = BUTTON.format(
+    name="Delete", after="this.onclick=()=>window.deleted=true;this.append(' it?')"
+)
+CLICK, SAVE = "click 250 250 Send\n", "click 250 250 Save\n"
 ASKED = "WHAT THE SCREENSHOT SHOWS NOW"
+MISSING = "- send it | Send | no\n" + CLICK
+UNFOUND = "- find it | not here | no\nscroll 100\n"
+UNSAVED = "- save it | Save | no\n" + SAVE
 
 
 @pytest.fixture(autouse=True)
@@ -53,20 +62,175 @@ def test_a_missing_part_is_done_and_stays_in_the_history(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.presses") == 1
-        assert "done   NOT YET, still missing: send it | Send | no\n" in texts[2]
+        assert "done   NOT YET, still missing: save it | Save | no\n" in texts[2]
         assert [ASKED in text for text in texts] == [False, True, False, True]
-        assert answer == "Now it is sent."
+        assert answer == "Now it is saved."
 
     run_script(
         monkeypatch,
         [
-            "done It is sent.",
-            "- the page | Send | yes\n- send it | Send | no\n" + CLICK,
-            "done Now it is sent.",
-            "- send it | Sent 1 | yes\ndone",
+            "done It is saved.",
+            "- the page | Save | yes\n" + UNSAVED,
+            "done Now it is saved.",
+            "- save it | Saved 1 | yes\ndone",
+        ],
+        check,
+        PLAIN,
+    )
+
+
+def test_what_was_not_sent_yet_is_sent_once_the_user_confirms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert runner.confirm.await_count == 1
+        assert answer == "It is sent."
+
+    run_script(
+        monkeypatch,
+        ["done", MISSING, "done It is sent.", "- send it | Sent 1 | yes\ndone"],
+        check,
+        PAGE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("replies", "told"),
+    [
+        ([CLICK, "done", MISSING], "Missing: send it."),
+        ([CLICK, "done", "- send it | Sent 1 | yes\n" + CLICK], "Done: send it."),
+        (
+            [CLICK, "done", "- a copy | no | no\nask click 250 250 it"],
+            "Missing: a copy.",
+        ),
+        ([CLICK, "done", UNFOUND, "done", MISSING], "Missing: send it."),
+        ([CLICK, "done", UNFOUND, CLICK], "Missing: find it."),
+        (["done", MISSING, CLICK], "Missing: send it."),
+        (["done", MISSING, "done", MISSING], "Missing: send it."),
+    ],
+)
+def test_a_rejected_done_leads_to_no_second_confirmation(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str], told: str
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert runner.confirm.await_count == 1
+        assert answer is None
+        assert events[-1]["type"] == "done"
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"].startswith("Not finished: ")
+        assert told in events[-1]["answer"]
+        assert not any(event["type"] == "declined" for event in events)
+
+    run_script(monkeypatch, replies, check, PAGE, events=events)
+
+
+def test_the_dialog_of_the_page_is_left_open_and_the_user_is_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("[window.presses, window.deleted]") == [1, None]
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == (
+            'Not finished: "Delete it?" was not done, ask again if you want it. '
+            "Done: open the folder. Missing: delete the old one."
+        )
+
+    run_script(
+        monkeypatch,
+        [
+            "click 250 250 Delete\ndone I deleted the old one.",
+            "- open the folder | open | yes\n- delete the old one | Delete it? | no\nclick 250 250 Delete",
+        ],
+        check,
+        DIALOG,
+        events=events,
+    )
+
+
+def test_a_list_without_an_action_is_continued(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            "ended after this list, so nothing was done:\n- save it | Save | no\n"
+            in (texts[2])
+        )
+        assert "still missing: save it | Save | no\n" in texts[3]
+        assert await page.evaluate("window.presses") == 1
+        assert answer == "It is saved."
+
+    run_script(
+        monkeypatch,
+        [
+            "done",
+            "- save it | Save | no\n",
+            SAVE,
+            "done It is saved.",
+            "- save it | Saved 1 | yes\ndone",
+        ],
+        check,
+        PLAIN,
+    )
+
+
+def test_not_given_is_missing_when_an_action_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "still missing: the price | not on this page | not given\n" in texts[2]
+        assert answer == "The page does not say the price."
+
+    run_script(
+        monkeypatch,
+        [
+            "done I found no price.",
+            "- the price | not on this page | not given\nscroll 500",
+            "done The page does not say the price.",
+            "- the price | on no page | not given\ndone",
+        ],
+        check,
+        PLAIN,
+    )
+
+
+def test_what_the_page_does_not_say_counts_once_the_user_is_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) == 2
+        assert answer == "The page does not say the price."
+
+    run_script(
+        monkeypatch,
+        [
+            "done I found no price.",
+            "- the price | not on the page | not given\ndone The page does not say the price.",
         ],
         check,
         PAGE,
+    )
+
+
+def test_without_the_list_nothing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert [ASKED in text for text in texts] == [False, True, True]
+        assert "had no such lines" in texts[2]
+        assert events[-1]["status"] == "stuck"
+        assert events[-1]["answer"] == "Not confirmed: It is saved."
+
+    run_script(
+        monkeypatch,
+        [SAVE + "done It is saved.", SAVE, SAVE],
+        check,
+        PLAIN,
+        events=events,
     )
 
 
@@ -75,12 +239,11 @@ def test_the_done_after_the_last_check_counts(monkeypatch: pytest.MonkeyPatch) -
         assert len(texts) == 2 * executor.MAX_CHECKS + 1
         assert answer == "Giving up."
 
-    missing = "- send it twice | Send | no\n" + CLICK
     run_script(
         monkeypatch,
-        ["done", missing] * executor.MAX_CHECKS + ["done Giving up."],
+        ["done", UNSAVED] * executor.MAX_CHECKS + ["done Giving up."],
         check,
-        PAGE,
+        PLAIN,
     )
 
 

@@ -33,6 +33,7 @@ from gateway.executor.prompts import (
     MOUSE_HOLD_HELP,
     NO_ACTION_NOTE,
     SYSTEM_PROMPT,
+    UNFINISHED_LIST,
     app_note,
     pixel_coords_sentence,
     tools_definitions,
@@ -144,6 +145,40 @@ def wait_after(error: Exception, lost_replies: int) -> float | None:
             LOST_REPLY_WAITS_S[lost_replies], int(asked) if asked.isdecimal() else 0
         )
         return wait_s if wait_s <= LONGEST_WAIT_S else None
+
+
+def list_rows(reply: str) -> list[str]:
+    """The lines of a check in a reply, one for each part of the request."""
+    return [
+        row.strip()
+        for row in reply.splitlines()
+        if row.lstrip().startswith("-") and "|" in row
+    ]
+
+
+def missing_rows(rows: list[str]) -> list[str]:
+    """The lines of a check that do not end in a clean yes; not given counts only with a done, so before an action it is missing too."""
+    return [
+        row
+        for row in rows
+        if not re.fullmatch(r"\s*yes\b(?!.*\bnot?\b).*", row.rpartition("|")[2].lower())
+    ]
+
+
+def progress_report(rows: list[str], held: str) -> str:
+    """What the user is told when the request ends before an action that a rejected done may not lead to."""
+    missing = missing_rows(rows)
+    answer = f'Not finished: "{held}" was not done, ask again if you want it.'
+    for label, part in (
+        ("Done", [row for row in rows if row not in missing]),
+        ("Missing", missing),
+    ):
+        if part:
+            asked = "; ".join(row.split("|")[0].strip(" -") for row in part)
+            answer += f" {label}: {asked}."
+        else:
+            pass
+    return answer
 
 
 class ModelCalls:
@@ -610,7 +645,8 @@ class ModelCalls:
         """ask_model, asked once more when the reply has no action."""
         # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same empty reply, so the second one
         # adds a note. It is not in the history, so later steps never see it.
-        for note in ("", NO_ACTION_NOTE):
+        note, rows = "", ""
+        for retry in (False, True):
             answered = False
             # The desktop checks the focus once per action; a draft is compared with the whole first action.
             in_parts = not DESKTOP and self.drafted is None
@@ -619,12 +655,19 @@ class ModelCalls:
             )
             async with aclosing(reply) as stream:
                 async for action, call in stream:
+                    if rows and not answered:
+                        # The caller reads the list of a check from the reply with the action.
+                        self.last_reply = f"{rows}\n{self.last_reply}"
+                    else:
+                        pass
                     answered = True
                     yield action, call
             if answered or self.stopped.is_set():
                 return
             else:
-                self.log_no_command("retry" if note else "first try")
+                self.log_no_command("retry" if retry else "first try")
+                rows = "\n".join(list_rows(self.last_reply))
+                note = UNFINISHED_LIST.format(rows=rows) if rows else NO_ACTION_NOTE
 
     async def offers(self, task: str) -> tuple[str, str]:
         """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""

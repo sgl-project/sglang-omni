@@ -316,8 +316,9 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
+        may_ask: bool = True,
     ) -> bool:
-        """Gate both routed actions and streamed actions, including after a confirmation."""
+        """Gate both routed actions and streamed actions, including after a confirmation; without may_ask, what needs one is refused."""
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -358,7 +359,9 @@ class PageChecks:
         deletes_text = (
             MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
-        if sensitive:
+        if sensitive and not may_ask:
+            return False
+        elif sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
                 # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
@@ -373,6 +376,10 @@ class PageChecks:
             if not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
+            else:
+                self.confirmed = True
+        else:
+            pass
         await self.may_act.wait()
         if self.stopped.is_set():
             return False

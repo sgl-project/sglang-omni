@@ -30,7 +30,14 @@ from gateway.executor.browser import (
 )
 from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
-from gateway.executor.model import REQUEST, ModelCalls, wait_after
+from gateway.executor.model import (
+    REQUEST,
+    ModelCalls,
+    list_rows,
+    missing_rows,
+    progress_report,
+    wait_after,
+)
 from gateway.executor.options import (
     CHECKS,
     CLIENT,
@@ -43,7 +50,7 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import CHECK_DONE, NOTE_PLACE
+from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SMALL_CHANGE_REPEATS,
@@ -66,7 +73,7 @@ WAIT_ACTION_RADIUS_PX = 48
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 # How often one request is compared with the screen; the done after the last check counts as it is.
-MAX_CHECKS = 3
+MAX_CHECKS = 2
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -189,6 +196,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    # Whether the user has confirmed an action; every request has its own executor.
+    confirmed: bool = False
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -308,6 +317,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         checks = 0
         # The history line of the done that this step compares with the screen.
         checked_done: int | None = None
+        # The lines of the last check that went on with actions; empty while no done was rejected.
+        rows: list[str] = []
+        list_asked_again = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -920,17 +932,31 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         if checked_done is not None and action["action"] != "done":
-                            # Without the list the model put one part right and then wrote done for all of them.
-                            missing = "; ".join(
-                                row.strip(" -")
-                                for row in self.last_reply.splitlines()
-                                if "|" in row
-                                and row.rpartition("|")[2].strip().startswith("no")
-                            )
-                            history[checked_done] = "done   NOT YET" + (
-                                f", still missing: {missing}" if missing else ""
-                            )
-                            checked_done = None
+                            listed = list_rows(self.last_reply)
+                            if listed:
+                                rows = listed
+                                # Without them the model put one part right and then wrote done for all of them.
+                                missing = "; ".join(
+                                    row.strip(" -") for row in missing_rows(rows)
+                                )
+                                history[checked_done] = "done   NOT YET" + (
+                                    f", still missing: {missing}" if missing else ""
+                                )
+                                checked_done = None
+                            elif list_asked_again:
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "stuck",
+                                        "answer": f"Not confirmed: {guessed}",
+                                    }
+                                )
+                                return None
+                            else:
+                                # Without the list the model did again what was already done, such as a second booking.
+                                history[checked_done] = CHECK_DONE + NO_LIST_NOTE
+                                list_asked_again = True
+                                break
                         else:
                             pass
                         entry, number = None, None
@@ -1066,6 +1092,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             checked_done = len(history) - 1 if can_check else None
                             checks += can_check
+                            list_asked_again = False
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
                             last_screen_history_index = len(history) - 1
@@ -1238,7 +1265,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            if not await self.allowed(action, fence, focus, entry):
+                            # A check may finish what was not submitted yet, but not send the same message twice.
+                            may_ask = not (rows and self.confirmed)
+                            if not await self.allowed(
+                                action, fence, focus, entry, may_ask=may_ask
+                            ):
+                                if not may_ask and not self.stopped.is_set():
+                                    held = action.get("target") or planned
+                                    await self.emit(
+                                        {
+                                            "type": "done",
+                                            "status": "stuck",
+                                            "answer": progress_report(rows, held),
+                                        }
+                                    )
+                                else:
+                                    pass
                                 return None
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.

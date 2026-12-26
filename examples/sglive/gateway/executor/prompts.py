@@ -142,8 +142,13 @@ NOTE_RULE = (
 )
 # Told only to check again, the model repeats its done, right or wrong; writing down what the screen shows makes it look.
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
-- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | yes or no
-Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send anything twice. If every line says yes, end with the line done ANSWER. After a no, end with the action lines that put it right"""
+- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER
+ANSWER is yes or no. Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send or create anything twice. Only for a question of the user it can also be not given: the page that should have the fact does not say it, and telling the user so is the answer. If no line says no, end with the line done ANSWER. After a no, end with the action lines that put it right, or if you cannot, with done and what is missing"""
+NO_LIST_NOTE = "\nYour last reply had no such lines, so nothing in it was done. Write the lines first"
+UNFINISHED_LIST = """
+Your last reply ended after this list, so nothing was done:
+{rows}
+Go on from there: the action lines that put it right, or done and what the user should know"""
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
