@@ -18,6 +18,7 @@ from sglang_omni.models.personaplex.architecture import (
 )
 from sglang_omni.models.personaplex.components.mimi import MimiCodec, MimiEncodeState
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import MimiEncodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.timeline import no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -108,9 +109,17 @@ class PreprocessingHooks(SessionHooks):
 class MimiEncodeHooks(SessionHooks):
     """Encodes each unit with the session's streaming encoder state."""
 
-    def __init__(self, codec: MimiCodec, device: torch.device) -> None:
+    def __init__(
+        self,
+        codec: MimiCodec,
+        device: torch.device,
+        *,
+        encode_slots: MimiEncodeSlots | None = None,
+    ) -> None:
         self.codec = codec
         self.device = device
+        self.encode_slots = encode_slots
+        self.slot_indices: dict[SessionIdentity, int] = {}
         self.states: dict[SessionIdentity, MimiEncodeState] = {}
 
     @torch.inference_mode()
@@ -123,7 +132,10 @@ class MimiEncodeHooks(SessionHooks):
         )
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
+        if self.encode_slots is None:
+            self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
+        else:
+            self.slot_indices[session_identity] = self.encode_slots.acquire()
 
     @torch.inference_mode()
     def append(
@@ -140,19 +152,27 @@ class MimiEncodeHooks(SessionHooks):
         if is_empty_end_of_input(chunk):
             state.user_codes = no_codes()
         else:
-            codes = self.codec.encode_step(
-                state.waveform.to(device=self.device, dtype=torch.float32).view(
-                    1, 1, -1
-                ),
-                self.states[context.session_identity],
+            waveform = state.waveform.to(device=self.device, dtype=torch.float32).view(
+                1, 1, -1
             )
+            if self.encode_slots is None:
+                codes = self.codec.encode_step(
+                    waveform, self.states[context.session_identity]
+                )
+            else:
+                codes = self.encode_slots.encode_step(
+                    waveform, self.slot_indices[context.session_identity]
+                )
             state.user_codes = codes[0].T.cpu()
         state.waveform = None
         payload.data = state.to_dict()
         return payload
 
     def close(self, session_identity: SessionIdentity) -> None:
-        self.states.pop(session_identity)
+        if self.encode_slots is None:
+            self.states.pop(session_identity)
+        else:
+            self.encode_slots.release(self.slot_indices.pop(session_identity))
 
 
 @dataclass(kw_only=True)
