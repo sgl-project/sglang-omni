@@ -71,6 +71,48 @@ python replay.py programs/windows/qwen3-asr-0.6b
 
 With ExecuTorch 1.6 the programs crashed on Windows while they loaded a CUDA graph. Version 1.7 fixed that, which testers confirmed on RTX 30, RTX 40 and RTX 50 cards. At the end it prints `Failed to remove temporary shared library`, which does no harm.
 
+## Without Python
+
+`native/` is the same recognizer in C++: one server program of 0.8 MB, which needs the exported programs and the ExecuTorch and CUDA libraries, but neither Python nor PyTorch. It writes the texts of `benchmark.py` except where a rounding difference in the spectrogram, which it computes on the CPU, tips a close decision. The pip packages from above bring the headers and libraries, so it needs only a C++20 compiler and three more packages:
+
+```bash
+uv pip install cmake ninja "nvidia-cuda-crt==13.2.*"
+```
+
+```bash
+SITE=$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+```
+
+```bash
+cmake -G Ninja -S native -B build "-DCMAKE_PREFIX_PATH=$SITE/executorch;$SITE/nvidia/cu13" && cmake --build build
+```
+
+```bash
+build/executorch_asr_server programs/qwen3-asr-0.6b --port 8000
+```
+
+It listens on 127.0.0.1 only and takes 16 kHz mono WAV files of up to 115 seconds:
+
+```bash
+curl -F file=@recording.wav http://127.0.0.1:8000/v1/audio/transcriptions
+```
+
+The server is made for one user who dictates. It remembers the last recording, and if the next one starts with the same samples, it continues from there. So a client gets previews by sending the recording so far with the field `preview=true`, and the final text by sending the whole recording. A new request stops a preview that still runs. It has not been built on Windows yet.
+
+### Compare it with MLX
+
+`compare_servers.py` sends the same clips to this server and to Voxt's MLX server (`sglang_omni_mlx/native`, built with MLX's CUDA backend) and measures both from outside, HTTP included. Each server gets its previews in its own fastest way: this one as above, the MLX one over its realtime socket, as Voxt does it. Start both on the same GPU, then:
+
+```bash
+uv pip install websockets
+```
+
+```bash
+python compare_servers.py --executorch 127.0.0.1:8000 --mlx 127.0.0.1:8001
+```
+
+Add `--moss` for MOSS-Transcribe-Diarize. It plays 28 clips at normal speed, because the MLX server schedules part of its preview work by the clock and would lose by a faster playback, so a run takes about 15 minutes. `--every 1 --no-previews` times all 448 clips from scratch in about two minutes. Without `--mlx` it measures only this server.
+
 ## Export the programs
 
 The downloaded programs hold code for several architectures, all tuned by timing kernels on an H100. An export on your own GPU times them there, so comparing both shows how much that matters. It takes about ten minutes, runs on Linux only and also needs `g++`, a CUDA toolkit (12.8 was used here) and, with the system's Python, its headers (`libpython3.12-dev` on Ubuntu):

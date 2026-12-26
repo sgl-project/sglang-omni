@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "programs.h"
+
+#include <stdexcept>
+
+#include <executorch/runtime/backend/interface.h>
+#include <executorch/runtime/backend/options.h>
+
+namespace executorch_asr {
+
+namespace {
+
+using executorch::aten::Device;
+using executorch::aten::DeviceType;
+using executorch::aten::ScalarType;
+using executorch::runtime::Error;
+
+void Check(Error error, const std::string &action) {
+  if (error != Error::Ok) {
+    throw std::runtime_error("cannot " + action + ": ExecuTorch error " +
+                             std::to_string(static_cast<int>(error)));
+  }
+}
+
+} // namespace
+
+void CheckCuda(cudaError_t error) {
+  if (error != cudaSuccess) {
+    throw std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(error));
+  }
+}
+
+void CopyToDevice(void *device, const void *host, size_t byte_count) {
+  CheckCuda(cudaMemcpyAsync(device, host, byte_count, cudaMemcpyHostToDevice,
+                            cudaStreamPerThread));
+}
+
+void CopyToHost(void *host, const void *device, size_t byte_count) {
+  CheckCuda(cudaMemcpyAsync(host, device, byte_count, cudaMemcpyDeviceToHost,
+                            cudaStreamPerThread));
+  WaitForDevice();
+}
+
+void CopyOnDevice(void *output, const void *input, size_t byte_count) {
+  CheckCuda(cudaMemcpyAsync(output, input, byte_count, cudaMemcpyDeviceToDevice,
+                            cudaStreamPerThread));
+}
+
+void WaitForDevice() { CheckCuda(cudaStreamSynchronize(cudaStreamPerThread)); }
+
+DeviceMemory AllocateOnDevice(size_t byte_count) {
+  void *memory = nullptr;
+  CheckCuda(cudaMalloc(&memory, byte_count));
+  return DeviceMemory(memory);
+}
+
+PinnedMemory AllocatePinned(size_t byte_count) {
+  void *memory = nullptr;
+  CheckCuda(cudaMallocHost(&memory, byte_count));
+  return PinnedMemory(memory);
+}
+
+executorch::extension::TensorPtr
+DeviceTensor(const void *data, std::vector<int> sizes, ElementType type) {
+  return executorch::extension::from_blob(
+      const_cast<void *>(data), {sizes.begin(), sizes.end()},
+      type == ElementType::kInt64 ? ScalarType::Long : ScalarType::BFloat16,
+      Device(DeviceType::CUDA, 0));
+}
+
+void ConfigureCudaBackend(const std::vector<std::string> &graph_methods) {
+  std::string names;
+  for (const std::string &method : graph_methods) {
+    names += (names.empty() ? "" : ",") + method;
+  }
+  executorch::runtime::BackendOptions<2> options;
+  Check(options.set_option("weight_sharing_across_methods", true),
+        "share weights");
+  Check(options.set_option("enable_cuda_graph_for_method", names.c_str()),
+        "choose the CUDA graphs");
+  Check(executorch::runtime::set_option("CudaBackend", options.view()),
+        "configure the CUDA backend");
+}
+
+Program::Program(const std::filesystem::path &folder, const std::string &name)
+    : module_((folder / (name + ".pte")).string(),
+              (folder / (name + ".ptd")).string(),
+              executorch::extension::Module::LoadMode::Mmap) {
+  Check(module_.load(), "load " + (folder / name).string());
+}
+
+void Program::LoadMethod(const std::string &method) {
+  Check(module_.load_method(method), "load the method " + method);
+  const auto meta = module_.method_meta(method);
+  Check(meta.error(), "describe the method " + method);
+  const auto output = meta->output_tensor_meta(0);
+  Check(output.error(), "describe the output of " + method);
+  DeviceMemory memory = AllocateOnDevice(output->nbytes());
+  const auto tensor = executorch::extension::from_blob(
+      memory.get(), {output->sizes().begin(), output->sizes().end()},
+      output->scalar_type(), Device(DeviceType::CUDA, 0));
+  Check(module_.set_output(method, tensor), "set the output of " + method);
+  outputs_.push_back(std::move(memory));
+}
+
+executorch::aten::Tensor
+Program::Run(const std::string &method,
+             const std::vector<executorch::extension::TensorPtr> &inputs) {
+  const auto outputs = module_.execute(
+      method,
+      std::vector<executorch::runtime::EValue>(inputs.begin(), inputs.end()));
+  Check(outputs.error(), "run the method " + method);
+  return outputs->at(0).toTensor();
+}
+
+} // namespace executorch_asr
