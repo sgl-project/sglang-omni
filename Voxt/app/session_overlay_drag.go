@@ -32,13 +32,32 @@ func (a *app) overlayDragged() {
 	if a.ov.win == nil || !a.ov.shown || a.ov.resize.edges != 0 {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.hold.on, a.ov.area)
+	a.cardDragged(a.ov.win, a.ov.frame, a.ov.area, a.overlayDraggedTo)
+}
+
+// cardDragged gives draggedTo where the user moved a card's window to, and
+// keeps the place once they let go: Voxt's cards share one.
+func (a *app) cardDragged(window draggedWindow, frame, area mygo.Rectangle, draggedTo func(mygo.Rectangle)) {
+	bounds, moved, dragging := draggedBounds(window, frame, a.hold.on, area)
 	if moved {
-		a.overlayDraggedTo(bounds)
+		draggedTo(bounds)
 	}
 	if !dragging {
 		a.releaseVoice()
 	}
+}
+
+// holdCard keeps a card's frame at bounds, in the area of the display it was
+// dragged to, and reports whether that is another display.
+func (a *app) holdCard(bounds mygo.Rectangle, frame, area *mygo.Rectangle) bool {
+	from := *area
+	*area = ovTestArea
+	if a.overlayNative() {
+		*area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
+	}
+	a.holdVoice(bounds, from, *area)
+	frame.X, frame.Y = bounds.X, bounds.Y
+	return from != *area
 }
 
 // draggedBounds is where window is, whether frame did not put it there, and
