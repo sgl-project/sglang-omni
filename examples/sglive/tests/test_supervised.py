@@ -17,7 +17,12 @@ from types import ModuleType
 
 import pytest
 from gateway import config
-from gateway.executor.requests import LINE_MAX_TOKENS, line_body, with_reasoning
+from gateway.executor.requests import (
+    LINE_MAX_TOKENS,
+    REASONING_TOKENS,
+    line_body,
+    with_reasoning,
+)
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
@@ -404,3 +409,46 @@ def test_a_request_shape_keeps_its_token_field_for_openai_models(
     assert body.get("temperature") == temperature
     assert body["max_tokens"] == LINE_MAX_TOKENS
     assert "max_completion_tokens" not in body
+
+
+@pytest.mark.parametrize(
+    ("model", "reasoning", "thinking", "effort", "sent"),
+    [
+        ("kimi-k3", None, "disabled", "low", None),
+        ("moonshotai/Kimi-K3.1-Pro", "high", "disabled", "high", None),
+        ("kimi-k3", None, "enabled", None, "enabled"),
+        ("kimi-k2.6", None, "disabled", None, "disabled"),
+    ],
+)
+def test_kimi_k3_thinks_at_low_effort_where_voxt_turns_thinking_off(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    reasoning: str | None,
+    thinking: str,
+    effort: str | None,
+    sent: str | None,
+) -> None:
+    """Voxt sends the same switch for all of Moonshot's models, and the older ones follow it."""
+    shape = config.RequestShape(extra_body={"thinking": {"type": thinking}})
+    monkeypatch.setattr(config, "request_shape", shape)
+    for _ in range(2):
+        body = with_reasoning(line_body(model, "image", "text"), reasoning)
+        assert body.get("reasoning_effort") == effort
+        assert body.get("thinking") == ({"type": sent} if sent else None)
+        assert body["max_tokens"] == LINE_MAX_TOKENS + bool(effort) * REASONING_TOKENS
+
+
+def test_an_effort_set_in_voxt_wins_for_kimi_k3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extra_body = {"thinking": {"type": "disabled"}, "reasoning_effort": "max"}
+    shape = config.RequestShape(extra_body=extra_body)
+    monkeypatch.setattr(config, "request_shape", shape)
+    body = with_reasoning(line_body("kimi-k3", "image", "text"), None)
+    assert body["reasoning_effort"] == "max"
+
+
+def test_kimi_k3_keeps_its_own_effort_when_nothing_is_set() -> None:
+    """At low effort it finished a third sooner, but fewer tasks succeeded."""
+    body = with_reasoning(line_body("kimi-k3", "image", "text"), None)
+    assert "reasoning_effort" not in body
