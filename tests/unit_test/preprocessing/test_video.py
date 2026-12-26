@@ -451,6 +451,31 @@ def test_video_requests_over_the_server_budget_are_rejected(
     assert is_bad_request_error(excinfo.value)
 
 
+def test_local_video_decodes_the_path_resolved_by_the_connector(
+    mpeg4_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A home-relative video passed the directory check but failed to open for decoding."""
+    monkeypatch.setenv("HOME", str(mpeg4_video.parent))
+    monkeypatch.setenv("USERPROFILE", str(mpeg4_video.parent))
+    connector = MultiModalResourceConnector(allowed_local_media_path=mpeg4_video.parent)
+    videos, frame_rates, audio_tracks = asyncio.run(
+        video.ensure_video_list_async(
+            [f"~/{mpeg4_video.name}"],
+            fps=2,
+            extract_audio=True,
+            resource_connector=connector,
+            video_decode_threads=16,
+        )
+    )
+
+    expected_frames, expected_rate = video.load_video_path(
+        mpeg4_video, fps=2, decode_threads=16
+    )
+    assert torch.equal(videos[0], expected_frames)
+    assert frame_rates == [expected_rate]
+    assert audio_tracks == [None]
+
+
 @pytest.mark.parametrize("tensor_index", [0, 1, 2])
 @pytest.mark.parametrize("extract_audio", [False, True])
 def test_a_processed_video_before_a_file_keeps_every_video_in_place(
