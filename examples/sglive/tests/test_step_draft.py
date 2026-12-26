@@ -257,17 +257,16 @@ def test_drafted_wait_uses_adaptive_observation(
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
-@pytest.mark.parametrize("end", ["done", "hang"])
 @pytest.mark.parametrize("event_driven", [False, True])
 def test_changed_frame_gets_a_fresh_reply(
-    monkeypatch: pytest.MonkeyPatch, end: str, event_driven: bool
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
-    draft = Reply("done stale", end)
+    draft = Reply("done stale")
     run = Run([FIRST, "done fresh"], draft=draft, moving=True)
     assert asyncio.run(run.answer()) == "fresh"
-    assert len(run.bodies) >= 3
-    assert draft in run.streams and draft.closed
+    assert len(run.bodies) == 2
+    assert draft not in run.streams
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 

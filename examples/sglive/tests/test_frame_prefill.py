@@ -140,12 +140,12 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
-    async def test_moving_screen_costs_two_prefills_a_settle(self) -> None:
+    async def test_moving_screen_does_not_draft_unmatched_previews(self) -> None:
         # Each screen is seen by the step and again right before its click; the three early frames between two are of neither.
         shades = (0, 0, 25, 50, 75, 100, 100, 125, 150, 175, 200)
         shots = iter([jpeg(shade) for shade in shades])
         early, steps, metrics = await self.run_task(shots=shots)
-        self.assertEqual((len(early), len(steps)), (4, 3))
+        self.assertEqual((len(early), len(steps)), (0, 3))
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
@@ -339,8 +339,12 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         tabs = Tabs([page])
         agent = Executor("", "test", tabs, AsyncMock(), AsyncMock())
         agent.prefill = MagicMock(
-            frames_at_s=executor_prefill.PREFILL_AT_S, waits_for_still_page=False
+            frames_at_s=executor_prefill.PREFILL_AT_S,
+            waits_for_still_page=False,
+            drafts=True,
         )
+        self.warm = agent.prefill.warm
+        self.close = agent.prefill.close
         for request, _ in requests:
             tabs.expect(request)
         with patch.object(browser, "SETTLE_S", 0.4):
@@ -348,6 +352,7 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_page_that_has_answered_gets_no_more_time(self) -> None:
         self.assertEqual(await self.settle([50, 100, 100]), jpeg(100))
+        self.warm.assert_not_called()
 
     async def test_a_page_that_has_not_answered_gets_the_whole_time(self) -> None:
         request = MagicMock()
@@ -364,3 +369,10 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(tabs_module, "ANSWER_S", 0):
             shot = await self.settle([50, 50, 50], [(MagicMock(), 0)])
         self.assertEqual(shot, jpeg(50))
+        self.warm.assert_called_once()
+        self.assertEqual(
+            self.warm.call_args.args[0]["messages"][1]["content"][0]["image_url"][
+                "url"
+            ],
+            executor_requests.data_url(jpeg(50)),
+        )

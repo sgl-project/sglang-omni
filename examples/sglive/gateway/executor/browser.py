@@ -23,7 +23,7 @@ from gateway.executor.page_scripts import (
 )
 from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
-from gateway.executor.requests import is_own_server
+from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
     CONTROL_NOTES,
     OPEN_NOTE,
@@ -903,6 +903,7 @@ class BrowserActions:
         """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
         started = time.perf_counter()
         shot = None
+        previous_key = None
         for at_s in self.prefill.frames_at_s if self.prefill else ():
             if at_s > SETTLE_S:
                 break
@@ -937,15 +938,41 @@ class BrowserActions:
                 seen[changed_line(seen)] += f"   {change}"
             else:
                 pass
-            self.prefill.warm(await self.step_request(task, seen, shot))
+            body = await self.step_request(task, seen, shot)
+            if self.prefill.drafts:
+                key = request_key(body)
+                if previous_key is None or key == previous_key:
+                    self.prefill.warm(body)
+                else:
+                    self.prefill.close()
+                previous_key = key
+            else:
+                self.prefill.warm(body)
             if self.prefill.waits_for_still_page:
                 # Its reply takes longer than the rest of the wait, so the page gets all of it.
                 break
             else:
                 pass
+        return shot
+
+    async def settle(
+        self,
+        task: str,
+        history: list[str],
+        previous_shot: ScreenSample | None,
+        clicked_at: tuple[int, int] | None,
+        last_batch: Sequence[tuple[int, int]] = (),
+        repetitions: int = 0,
+    ) -> bytes | None:
+        """Waits SETTLE_S after an action, or less if the page has already answered."""
+        started = time.monotonic()
+        shot = await self.prefill_previews(
+            task, history, previous_shot, clicked_at, last_batch, repetitions, started
+        )
         if (
             self.prefill
             and not self.prefill.waits_for_still_page
+            and shot is not None
             and previous_shot is not None
             and SETTLE_S > ANSWERED_AT_S
         ):
