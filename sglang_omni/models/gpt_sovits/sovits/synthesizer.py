@@ -13,6 +13,10 @@ from safetensors.torch import load_file
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    supports_cute_dsl,
+)
 from sglang_omni.models.gpt_sovits.frontend.symbols import SYMBOLS
 from sglang_omni.models.gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
@@ -28,11 +32,17 @@ from sglang_omni.models.gpt_sovits.sovits.style_encoder import MelStyleEncoder
 from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
     HUBERT_CHANNELS,
     MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS,
+    ContentBatch,
     TextEncoder,
     speed_adjusted_lengths,
 )
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
+
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.prior import PriorChain, PriorChainGraph
+else:
+    pass
 
 CODEBOOK_SIZE = 1024
 SPEAKER_EMBEDDING_CHANNELS = 20480
@@ -43,6 +53,7 @@ TIMBRE_CACHE_BYTES = 1024 * 1024
 # note (XXXXRT666): Finer buckets avoid running the 640x upsampler over long padded tails.
 WAVEFORM_FRAME_CAPACITIES = (128, 192, 256, 320, 384, 448, 544)
 PRIOR_FRAME_CAPACITIES = (192, 320, 448, 544)
+PRIOR_ROW_CAPACITIES = (1, 4, 8, 16)
 
 
 @dataclass(kw_only=True)
@@ -63,16 +74,6 @@ def shared_voice(references: list[VoiceReference]) -> bool:
         ref is first or (first.key is not None and ref.key == first.key)
         for ref in references
     )
-
-
-@dataclass(kw_only=True)
-class ContentBatch:
-    """Padded ids and unpadded lengths in 50 Hz frames and phones."""
-
-    semantic_ids: torch.Tensor
-    phone_ids: torch.Tensor
-    content_lengths: list[int]
-    phone_lengths: list[int]
 
 
 def batch_content(
@@ -174,7 +175,7 @@ class SoVITSSynthesizer(SemanticCodec):
     def __init__(self, config: SoVITSConfig) -> None:
         super().__init__()
         self.config = config
-        self.prior_graphs: list[PriorGraph] = []
+        self.prior_graphs: list[PriorGraph | PriorChainGraph] = []
         self.version = config.version
         self.sample_rate = config.sampling_rate
         self.reference_cache = StageOutputCache[
@@ -248,15 +249,7 @@ class SoVITSSynthesizer(SemanticCodec):
                     ),
                 )
                 if config.uses_speaker_embedding:
-                    stream = torch.cuda.Stream(device=device)
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                    pool = torch.cuda.graph_pool_handle()
-                    model.prior_graphs = [
-                        PriorGraph(model, rows, frames, stream, pool)
-                        for rows in (16, 8, 4, 1)
-                        for frames in reversed(PRIOR_FRAME_CAPACITIES)
-                    ]
-                    model.prior_graphs.reverse()
+                    model.capture_priors(device)
                 else:
                     pass
             else:
@@ -264,6 +257,46 @@ class SoVITSSynthesizer(SemanticCodec):
         else:
             pass
         return model.eval().requires_grad_(False)
+
+    def capture_priors(self, device: torch.device) -> None:
+        """Graphs of the V2 Pro prior and inverse flow in ascending capacity."""
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        pool = torch.cuda.graph_pool_handle()
+        # note (XXXXRT666): the largest graph comes first so that the others reuse its blocks in the shared pool.
+        capacities = [
+            (rows, frames)
+            for rows in reversed(PRIOR_ROW_CAPACITIES)
+            for frames in reversed(PRIOR_FRAME_CAPACITIES)
+        ]
+        if supports_cute_dsl(device):
+            chain = PriorChain(
+                self.enc_p,
+                self.flow,
+                self.quantizer.codebook,
+                frames=PRIOR_FRAME_CAPACITIES[-1],
+                phones=prior_phone_capacity(PRIOR_FRAME_CAPACITIES[-1]),
+            )
+            voice = self.enc_p.ssl_proj.weight.new_zeros(1, self.config.gin_channels, 1)
+            conditioning_shape = self.flow.condition(voice).shape[1:3]
+            self.prior_graphs = [
+                PriorChainGraph(
+                    chain,
+                    rows,
+                    frames,
+                    prior_phone_capacity(frames),
+                    conditioning_shape,
+                    stream,
+                    pool,
+                )
+                for rows, frames in capacities
+            ]
+        else:
+            self.prior_graphs = [
+                PriorGraph(self, rows, frames, stream, pool)
+                for rows, frames in capacities
+            ]
+        self.prior_graphs.reverse()
 
     def condition(
         self, reference: VoiceReference
@@ -323,11 +356,12 @@ class SoVITSSynthesizer(SemanticCodec):
             self.config.inter_channels, frame_counts, generators, device
         )
         for graph in self.prior_graphs:
+            rows, frames, phones = graph.capacity
             if (
                 speed == 1
-                and len(frame_counts) <= graph.phones.shape[0]
-                and noise.shape[-1] <= graph.noise.shape[-1]
-                and batch.phone_ids.shape[-1] <= graph.phones.shape[-1]
+                and len(frame_counts) <= rows
+                and noise.shape[-1] <= frames
+                and batch.phone_ids.shape[-1] <= phones
             ):
                 latent = graph.replay(
                     batch, content_timbre, flow_bias, noise, noise_scale
@@ -362,6 +396,10 @@ class SoVITSSynthesizer(SemanticCodec):
         ]
 
 
+def prior_phone_capacity(frames: int) -> int:
+    return 64 if frames <= 192 else 128
+
+
 class PriorGraph:
     """Capture the V2 Pro prior and inverse flow without consuming padded random draws."""
 
@@ -374,14 +412,13 @@ class PriorGraph:
         stream: torch.cuda.Stream,
         pool: tuple[int, int],
     ) -> None:
+        self.capacity = rows, frames, prior_phone_capacity(frames)
         weight = model.enc_p.ssl_proj.weight
         with torch.cuda.stream(stream):
             self.codes = weight.new_zeros(
                 (1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long
             )
-            self.phones = weight.new_zeros(
-                (rows, 64 if frames <= 192 else 128), dtype=torch.long
-            )
+            self.phones = weight.new_zeros((rows, self.capacity[2]), dtype=torch.long)
             self.timbre = weight.new_zeros(
                 rows, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1
             )
