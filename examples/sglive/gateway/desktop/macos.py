@@ -835,6 +835,16 @@ class DesktopPage:
         else:
             chromium = is_chromium(target.pid)
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
+        # Note (ethanzhao): Numbers accepts AXSelectedText in the cell editor but leaves the text unchanged.
+        if role == "AXTextArea" and bundle_id(target.pid) == "com.apple.iWork.Numbers":
+            _, parent = ax.optional_attribute(element, "AXParent", for_typing=True)
+            is_numbers_editor = (
+                parent is not None
+                and ax.optional_attribute(parent, "AXRole", for_typing=True)[1]
+                == "AXCell"
+            )
+        else:
+            is_numbers_editor = False
         if role in (
             *ax.PRESSED_ROLES,
             *ax.TEXT_ROLES,
@@ -850,7 +860,7 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
-        elif not chromium and not ax.is_in_page(element):
+        elif not chromium and not is_numbers_editor and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
             if ax.insert(element, text):
@@ -860,12 +870,17 @@ class DesktopPage:
                 pass
         else:
             pass
-        before = ax.selection(element)
-        if before is None and ARITHMETIC.fullmatch(text):
+        if (
+            not is_numbers_editor
+            and ax.selection(element) is None
+            and ARITHMETIC.fullmatch(text)
+        ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
             type_characters(text)
             return element != approved_focus
+        else:
+            pass
         with ax.Paste(text) as paste:
             self.check(target)
             element = ax.focus(target.pid)

@@ -5188,6 +5188,70 @@ def test_a_field_of_a_page_in_safari_takes_a_paste(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
+    "application,role,parent_role,text,slow_parent,uses_paste",
+    [
+        ("com.apple.iWork.Numbers", "AXTextArea", "AXCell", "pear", False, True),
+        ("com.apple.iWork.Numbers", "AXTextArea", "AXCell", "pear", True, True),
+        ("com.apple.iWork.Numbers", "AXTextArea", "AXCell", "123", False, True),
+        ("com.apple.iWork.Numbers", "AXTextArea", "AXGroup", "pear", False, False),
+        ("com.apple.iWork.Numbers", "AXTextField", "AXCell", "pear", False, False),
+        ("com.apple.TextEdit", "AXTextArea", "AXCell", "pear", False, False),
+    ],
+)
+def test_typing_in_a_numbers_cell_editor(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    application: str,
+    role: str,
+    parent_role: str,
+    text: str,
+    slow_parent: bool,
+    uses_paste: bool,
+) -> None:
+    """Typing timed out and left the text unchanged after double-clicking a Numbers cell."""
+    page, target, events = quartz_page
+    delayed = {(1, "AXParent"), (2, "AXRole")} if slow_parent else set()
+    editor: dict[str, str | int | None] = {
+        "AXRole": role,
+        "AXParent": 2,
+        "AXNumberOfCharacters": 5 if uses_paste else None,
+    }
+
+    def read(element: int, name: str, out: None) -> tuple[int, str | int | None]:
+        if (element, name) in delayed:
+            delayed.remove((element, name))
+            return ax.AX.kAXErrorCannotComplete, None
+        elif element == 1:
+            return 0, editor.get(name)
+        else:
+            return 0, parent_role if name == "AXRole" else None
+
+    paste = MagicMock()
+    write = Mock(return_value=0)
+    press = Mock(wraps=macos.keypress)
+    monkeypatch.setattr(macos, "keypress", press)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: application)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read)
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", write)
+    monkeypatch.setattr(ax, "Paste", paste)
+    asyncio.run(page.act(target, {"action": "type", "text": text}))
+    if uses_paste:
+        write.assert_not_called()
+        paste.assert_called_once_with(text)
+        press.assert_called_once_with("Command+v")
+        assert events.count("key") == 1
+    else:
+        write.assert_called_once_with(1, "AXSelectedText", text)
+        paste.assert_not_called()
+        assert "key" not in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
     "action_kind,role,initial_focus",
     [
         ("type", "AXTextField", "first"),
