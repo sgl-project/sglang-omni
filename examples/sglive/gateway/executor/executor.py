@@ -22,6 +22,8 @@ from gateway.executor import browser
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
 from gateway.executor.browser import (
     BrowserActions,
+    TextTooLong,
+    TextUnconfirmed,
     WaitCapture,
     changed_line,
     page_change,
@@ -828,6 +830,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if action.get("typed"):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
+                            failure = ""
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -845,14 +848,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
+                            except TextTooLong as error:
+                                failure = f"FAILED: {error} The earlier part was already typed."
                             except PlaywrightError:
                                 moved = True
                             metric.exec_ms += (
                                 time.perf_counter() - typing_started
                             ) * 1000
-                            if moved:
+                            if failure or moved:
                                 history.append(
-                                    "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
+                                    failure
+                                    or "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
                                     "was not typed; look at where it ends and continue from there"
                                 )
                                 results.append(history[-1])
@@ -861,7 +867,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         "type": "action_feedback",
                                         "action_id": action_id,
                                         "action": metric.action,
-                                        "status": "skipped",
+                                        "status": "failed" if failure else "skipped",
                                         "message": history[-1],
                                     }
                                 )
@@ -1511,7 +1517,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
-                                        await self.execute(action)
+                                        try:
+                                            await self.execute(action)
+                                        except TextTooLong:
+                                            # note (Songyi Li): Only a complete command can be checked against all the fields before the first key.
+                                            if (
+                                                unfinished
+                                                or not await self.type_across_fields(
+                                                    action["text"]
+                                                )
+                                            ):
+                                                raise
+                                            else:
+                                                pass
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
@@ -1525,6 +1543,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except TextUnconfirmed as error:
+                            status = "uncertain"
+                            message = str(error)
+                            history.append(f"{line}   UNSURE: {message}")
+                            results.append(history[-1])
                         except Unanswered:
                             status = "uncertain"
                             message = "The app did not answer in time."

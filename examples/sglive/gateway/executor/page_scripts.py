@@ -192,6 +192,80 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+
+# note (Songyi Li): Keep the original nodes so a replacement or a jump past the next box cannot redirect the remaining keys.
+AUTO_ADVANCE_JS = """(first, text) => {
+    if (!first.matches('input:focus')) return null;
+    const type = first.type, form = first.form;
+    const usable = field => field?.matches('input:enabled') && !field.readOnly &&
+        field.type === type && field.form === form && field.maxLength > 0 &&
+        field.isConnected && field.checkVisibility({visibilityProperty:true, opacityProperty:true});
+    const nextBox = field => {
+        const wrapper = field.parentElement;
+        if (!wrapper?.matches('div,span,label') || wrapper.childElementCount !== 1)
+            return field.nextElementSibling;
+        const next = wrapper.nextElementSibling;
+        return next?.localName === wrapper.localName && next.childElementCount === 1 ? next.firstElementChild : null;
+    };
+    const steps = [], filled = [];
+    let field = first, value = '';
+    for (const character of text) {
+        if (value && value.length === field.maxLength) {
+            filled.push({field, value});
+            field = nextBox(field);
+            value = '';
+        }
+        if (!value && (!usable(field) || field.value)) return null;
+        if (value.length + character.length > field.maxLength) return null;
+        steps.push({field, value, limit:field.maxLength, character});
+        value += character;
+    }
+    if (field === first) return null;
+    steps.push({field, value, limit:field.maxLength});
+    const next = value.length === field.maxLength ? nextBox(field) : null;
+    const following = usable(next) && !next.value ? next : null;
+    let blockRedirect;
+    return async ([index, timeout]) => {
+        if (blockRedirect) window.removeEventListener('beforeinput', blockRedirect, true);
+        const {field, value, limit, character} = steps[index];
+        const previous = steps[index - 1];
+        if (previous && previous.field !== field) {
+            if (previous.field.matches(':focus')) {
+                await new Promise(resolve => {
+                    const root = previous.field.getRootNode();
+                    function finish() {
+                        clearTimeout(timer);
+                        root.removeEventListener('focus', finish, true);
+                        resolve();
+                    }
+                    const timer = setTimeout(finish, timeout);
+                    root.addEventListener('focus', finish, true);
+                });
+            }
+            if (nextBox(previous.field) !== field ||
+                previous.field.value !== previous.value + previous.character) return false;
+        }
+        if (index === steps.length - 1 && !filled.every(box =>
+            box.field.isConnected && box.field.value === box.value)) return false;
+        if (!usable(field) || field.maxLength !== limit || field.value !== value) return false;
+        if (!field.matches(':focus')) {
+            // A shorter code can leave focus in the next empty box after the last requested digit.
+            return !character && following && nextBox(field) === following && usable(following) &&
+                following.matches(':focus') && !following.value;
+        }
+        if (character) {
+            // A keydown handler can redirect the browser's default insertion before the next focus check.
+            blockRedirect = event => {
+                if (event.isTrusted && event.inputType === 'insertText' && event.data === character &&
+                    event.composedPath()[0] !== field) event.preventDefault();
+            };
+            window.addEventListener('beforeinput', blockRedirect,
+                {capture:true, once:true, signal:AbortSignal.timeout(timeout)});
+        }
+        return true;
+    };
+}"""
+
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
 # Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
