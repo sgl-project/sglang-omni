@@ -109,7 +109,10 @@ def test_mamba_steps_follow_the_recurrence() -> None:
     # Each row is (sequence, slot, tokens); sequences 2 and 3 take over the slots 0 and 1 left.
     schedule: list[tuple[bool, list[tuple[int, int, int]]]] = [
         (True, [(0, 2, SCAN_CHUNK_TOKENS + 5), (1, 0, 3)]),
+        (True, [(0, 2, 1), (1, 0, 2)]),
         (False, [(0, 2, 1), (1, 0, 1)]),
+        (True, [(2, 2, 1)]),
+        (True, [(1, 0, 5), (2, 2, 1)]),
         (True, [(2, 2, 1), (3, 0, 2)]),
         (False, [(3, 0, 1), (2, 2, 1)]),
     ]

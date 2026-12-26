@@ -87,17 +87,42 @@ class VoiceChatCPUMamba2Backend(Mamba2AttnBackend):
         if metadata.num_decodes == 0:
             has_initial_states = metadata.mixed_metadata.has_initial_states
             sequence_lengths = metadata.mixed_metadata.extend_seq_lens_cpu
-            convolved = causal_conv1d_fn_cpu(
-                convolution_input.T,
+            # SGLang 1.0.0's variable-length convolution ignores the saved state, so a continued sequence replays the inputs it holds.
+            replayed_lengths = [
+                convolution_state.shape[-1] if continued else 0
+                for continued in has_initial_states.tolist()
+            ]
+            replayed_inputs = [
+                torch.cat([convolution_state[slot].T[:replayed], inputs])
+                for slot, replayed, inputs in zip(
+                    state_slots.tolist(),
+                    replayed_lengths,
+                    convolution_input.split(sequence_lengths),
+                    strict=True,
+                )
+            ]
+            convolution_lengths = [len(inputs) for inputs in replayed_inputs]
+            replayed_outputs = causal_conv1d_fn_cpu(
+                torch.cat(replayed_inputs).T,
                 mixer.conv1d.weight,
                 convolution_bias,
                 mixer.activation,
                 convolution_state,
                 has_initial_states,
                 state_slots,
-                torch.tensor([0, *accumulate(sequence_lengths)], dtype=torch.int32),
-                sequence_lengths,
+                torch.tensor([0, *accumulate(convolution_lengths)], dtype=torch.int32),
+                convolution_lengths,
             ).T
+            convolved = torch.cat(
+                [
+                    outputs[replayed:]
+                    for outputs, replayed in zip(
+                        replayed_outputs.split(convolution_lengths),
+                        replayed_lengths,
+                        strict=True,
+                    )
+                ]
+            )
             scan_state[state_slots[~has_initial_states]] = 0
         else:
             assert metadata.num_prefills == 0
