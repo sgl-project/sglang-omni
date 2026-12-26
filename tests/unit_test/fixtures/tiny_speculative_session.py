@@ -32,6 +32,7 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    RetainedKeys,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV, HistoryCut
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -103,6 +104,7 @@ class TinyTextAdapter(ARSessionAdapter):
         request_data: SGLangARRequestData,
         history_length: int,
         history_capacity: int,
+        retained_keys: RetainedKeys,
     ) -> HistoryCut | None:
         self.history_capacities.append(history_capacity)
         cut = self.next_cut

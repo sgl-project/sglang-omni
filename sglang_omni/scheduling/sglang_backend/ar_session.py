@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -20,6 +20,7 @@ from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
+from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.session.session_controller import Session, SessionController
 from sglang.srt.utils.common import ceil_align
 
@@ -44,6 +45,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     SessionRows,
     cut_retained_kv,
     cut_token_ids,
+    read_retained_keys,
     retained_history_length,
     truncate_kv_row,
 )
@@ -88,7 +90,7 @@ class TokenToKVPoolAllocator(Protocol):
     def available_size(self) -> int:
         pass
 
-    def get_kvcache(self) -> LayerKVCache:
+    def get_kvcache(self) -> LayerKVCache | HybridLinearKVPool:
         pass
 
 
@@ -173,6 +175,32 @@ class ARSessionPreparation:
     kept_token_count: int | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class RetainedKeys:
+    """A session's cached full-attention keys, read only when a drop policy asks for them."""
+
+    tree_cache: SessionTreeCache
+    kv_cache: LayerKVCache | HybridLinearKVPool
+    session_id: str
+    adapter: "ARSessionAdapter"
+
+    def read(self, start: int, end: int, layer_stride: int) -> Iterator[torch.Tensor]:
+        """Float32 keys of positions [start, end) rotated back to position zero, per layer_stride-th full-attention layer; none while the session holds no KV."""
+        record = self.tree_cache.session_records().get(self.session_id)
+        if record is None or not record.holds_kv:
+            return iter(())
+        else:
+            return read_retained_keys(
+                self.tree_cache,
+                self.kv_cache,
+                record,
+                start,
+                end,
+                layer_stride,
+                self.adapter.shift_key_positions,
+            )
+
+
 class ARSessionAdapter:
     """Convert unit inputs and outputs without mutating streaming session state."""
 
@@ -255,6 +283,7 @@ class ARSessionAdapter:
         request_data: SGLangARRequestData,
         history_length: int,
         history_capacity: int,
+        retained_keys: RetainedKeys,
     ) -> HistoryCut | None:
         """Choose whole units of retained history to drop before this unit joins the session.
 
@@ -468,9 +497,9 @@ class ARSessionBridge:
 
     def accept(self, payload: StagePayload, operation: SessionOperation) -> SessionUnit:
         chunk = operation.chunk
-        assert (
-            chunk is not None
-        ), f"session append {payload.request_id} requires a chunk"
+        assert chunk is not None, (
+            f"session append {payload.request_id} requires a chunk"
+        )
         session_identity = operation.session_identity
         session = self.sessions.get(session_identity.id)
         if session is None or session_identity != session.session_identity:
@@ -588,9 +617,9 @@ class ARSessionBridge:
         self.drain()
         unit = self.units_by_request_id[payload.request_id]
         adapter_request = request_data.req
-        assert (
-            adapter_request.rid == payload.request_id
-        ), f"session adapter changed request ID: expected {payload.request_id}, got {adapter_request.rid}"
+        assert adapter_request.rid == payload.request_id, (
+            f"session adapter changed request ID: expected {payload.request_id}, got {adapter_request.rid}"
+        )
         if (
             adapter_request.input_embeds is not None
             or adapter_request.multimodal_inputs is not None
@@ -632,7 +661,16 @@ class ARSessionBridge:
             history_cut = None
         else:
             history_cut = self.adapter.plan_history_cut(
-                unit.session_identity, request_data, history_length, history_capacity
+                unit.session_identity,
+                request_data,
+                history_length,
+                history_capacity,
+                RetainedKeys(
+                    tree_cache=self.bridge_scheduler.tree_cache,
+                    kv_cache=self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
+                    session_id=native_session.session_id,
+                    adapter=self.adapter,
+                ),
             )
         if history_cut is not None:
             self.drop_history(session, native_session, history_cut)
@@ -682,9 +720,9 @@ class ARSessionBridge:
             adapter_request.origin_input_ids
         )
         # note (0xtoward): A cut edits SGLang's session in place, so SGLang must put exactly the kept history ahead of the unit.
-        assert (
-            history_cut is None or offset == history_length
-        ), f"SGLang put {offset} history tokens ahead of the unit after a cut, not {history_length}"
+        assert history_cut is None or offset == history_length, (
+            f"SGLang put {offset} history tokens ahead of the unit after a cut, not {history_length}"
+        )
         unit.native_offset = offset
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
@@ -821,9 +859,9 @@ class ARSessionBridge:
                 self.bridge_scheduler.abort(request_id)
                 self.release_append_unit(request_id)
             else:
-                assert (
-                    session_request is not None
-                ), f"enqueued session request {request_id} has no Req"
+                assert session_request is not None, (
+                    f"enqueued session request {request_id} has no Req"
+                )
                 # note (bianyutong): handle_batch_failure marks a failed forward's request to finish before aborting it; a failed draft's slot may hold unwritten KV, so it takes the ordinary release, which drops the whole session slot.
                 is_failed = session_request.to_finish is not None
                 draft_keeps_session_kv = (
@@ -928,9 +966,9 @@ class ARSessionBridge:
     ) -> str | None:
         unit = self.units_by_request_id[request_id]
         session_request = unit.session_request
-        assert (
-            session_request is not None
-        ), f"session capacity check {request_id} requires a session request"
+        assert session_request is not None, (
+            f"session capacity check {request_id} requires a session request"
+        )
         cache = self.bridge_scheduler.tree_cache
         records = cache.session_records()
         record = records.get(unit.session_identity.id)
@@ -1056,9 +1094,9 @@ class ARSessionBridge:
         if should_flush:
             chunks = self.adapter.flush(unit.session_identity, request_data)
         else:
-            assert (
-                output is not None
-            ), f"session stream {request_id} requires request output"
+            assert output is not None, (
+                f"session stream {request_id} requires request output"
+            )
             chunks = self.adapter.stream(unit.session_identity, request_data, output)
         for chunk in chunks:
             yield OutgoingMessage(

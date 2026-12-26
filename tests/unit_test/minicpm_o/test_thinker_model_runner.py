@@ -334,9 +334,9 @@ def test_committed_verify_tokens_take_the_leading_rows_of_their_request_block() 
 
     torch.testing.assert_close(committed_rows(runner, "c"), block_rows[8:9])
     torch.testing.assert_close(committed_rows(runner, "b"), block_rows[4:7])
-    assert (
-        "a" not in runner.pending_hidden
-    ), "a request with no committed tokens gets no rows"
+    assert "a" not in runner.pending_hidden, (
+        "a request with no committed tokens gets no rows"
+    )
 
 
 def test_a_compact_verify_hands_each_request_its_packed_rows() -> None:
@@ -1724,7 +1724,8 @@ def test_drafts_use_remaining_capacity_without_forcing_an_extra_history_cut(
     prompt_token_ids = unit.input_ids.tolist()[: -len(draft_token_ids)]
     output_token_budget = unit.req.sampling_params.max_new_tokens
 
-    cut = adapter.plan_history_cut(SESSION, unit, history_length, history_capacity=950)
+    no_retained_keys = SimpleNamespace(read=lambda start, end, layer_stride: iter(()))
+    cut = adapter.plan_history_cut(SESSION, unit, history_length, 950, no_retained_keys)
 
     assert cut == expected_cut
     assert unit.draft_token_ids == draft_token_ids[:kept_draft_token_count]
@@ -2084,10 +2085,8 @@ def test_a_delegate_span_is_never_spoken_and_gives_its_task_once_closed(
 ) -> None:
     """The task the model writes inside a delegate span was spoken aloud and transcribed as part of the reply, and never reached the client as a task."""
     adapter, request = open_duplex_adapter(has_delegate_tokens=True)
-    adapter.tokenizer.decode.side_effect = (
-        lambda token_ids, skip_special_tokens: "".join(
-            WORDS.get(token_id, "") for token_id in token_ids
-        )
+    adapter.tokenizer.decode.side_effect = lambda token_ids, skip_special_tokens: (
+        "".join(WORDS.get(token_id, "") for token_id in token_ids)
     )
     results: list[dict[str, object]] = []
 
@@ -2678,7 +2677,9 @@ def test_a_drafted_prefill_commits_the_agreeing_tokens_and_hands_the_talker_thei
         lm_head=None,
         language_model=SimpleNamespace(
             logits_processor=SimpleNamespace(
-                _get_logits=lambda hidden_states, lm_head, logits_metadata, use_logits_buffer: hidden_states
+                _get_logits=lambda hidden_states, lm_head, logits_metadata, use_logits_buffer: (
+                    hidden_states
+                )
             )
         ),
     )
