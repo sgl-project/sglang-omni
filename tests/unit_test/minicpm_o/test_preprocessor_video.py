@@ -265,6 +265,27 @@ def test_inline_video_preserves_frame_audio_order_and_surrounding_text(
     assert video_processor.use_image_id is False
 
 
+def test_video_only_chat_keeps_interleaved_audio(
+    video_preprocessor: MiniCPMOPreprocessor,
+    decoded_video: TimedVideo,
+) -> None:
+    """A video with its audio track used to require an explicit user message."""
+    payload = StagePayload(
+        request_id="video-only",
+        request=OmniRequest(
+            inputs={"messages": [], "videos": ["clip.mp4"], "use_audio_in_video": True}
+        ),
+        data=None,
+    )
+
+    result = asyncio.run(video_preprocessor(payload))
+
+    assert result.data["prompt"]["prompt_text"].startswith(
+        "<|im_start|>user\n<image>./</image><audio>./</audio>"
+        "<image>./</image><audio>./</audio><|im_end|>\n"
+    )
+
+
 @pytest.mark.parametrize("include_explicit_audio", [False, True])
 def test_top_level_video_audio_follows_explicit_media(
     video_preprocessor: MiniCPMOPreprocessor,
