@@ -17,6 +17,7 @@ from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
 from gateway.executor.speculation import Speculation
+from gateway.executor.tabs import TITLE_TIMEOUT_S
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -68,8 +69,6 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
-# note (XXXXRT): a page that is loading or hangs answers late or never, and the router works without its title.
-TITLE_TIMEOUT_S = 0.2
 # The page chooses its title, and a very long one would slow every routing call.
 MAX_TITLE_LENGTH = 200
 # A yes long after the question was probably said to somebody else.
