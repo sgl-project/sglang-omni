@@ -8,7 +8,7 @@ import torch
 from sglang.srt.utils import cpu_has_amx_support
 from torch import nn
 
-from sglang_omni.models.minimax_music3 import amx_linear, engine_builder
+from sglang_omni.models.minimax_music3 import amx_linear, config, engine_builder
 from sglang_omni.models.minimax_music3.amx_linear import (
     AMXPackedLinear,
     pack_linear_layers,
@@ -79,6 +79,23 @@ def test_cpu_kv_pool_holds_one_context_per_cfg_row(
     MiniMaxMusic3EngineBuilder(enable_async_decode=True).adjust_overrides(overrides)
 
     assert overrides["max_total_tokens"] == expected_tokens
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [(CPUOmniPlatform(), False), (CUDAOmniPlatform(), True)],
+    ids=["cpu", "cuda"],
+)
+def test_acoustic_compile_defaults_off_only_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(config, "current_platform", platform)
+
+    acoustic_stage = config.colocated_stages()[-1]
+
+    assert acoustic_stage.factory.compile_acoustic is expected
 
 
 def test_window_is_emitted_from_cpu_hidden_states() -> None:
