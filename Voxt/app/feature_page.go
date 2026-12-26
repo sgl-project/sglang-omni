@@ -12,16 +12,16 @@ type featureUI struct {
 	lang     string
 
 	endWord endWordEdit
-	// custom shows what Lab changed about the polish.
-	custom bool
 }
 
-// featureSettings is a feature's section of Settings: what is chosen, and its
-// models. Its instructions, which are written, are in Lab; its keys in Shortcuts.
-func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, actions interface {
+// featureSettings is a feature's section of Settings: what is chosen, its
+// models, and its instructions (labFeature). Its keys are in Shortcuts.
+func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, lab *labViewState, test *labTestViewState, actions interface {
 	featureActions
 	settingsMeetingActions
-}, local *featureUI) {
+	labActions
+}, local *featureUI, dialogs *labLocalUI, form *llmDebugUI) {
+	keyNotice(c, state.KeyNotice, actions)
 	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
 		for _, item := range items {
 			featureModelNotice(c, state.Prefix, item, actions)
@@ -34,26 +34,26 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 			}
 		})
 	}
-	settingGroup(c, "", func() {
-		switch state.Feature {
-		case "transcribe":
-			polishSetting(c, &state.Models.Cleanup, state.Customised, actions, local)
-		case "translate":
-			translateSettings(c, &state.Prompt, actions, local)
-		}
-	})
+	switch state.Feature {
+	case labTranscribe:
+		ui.Column(c).Gap(px(c.Theme(), sp2)).Shrink(0).Children(func() {
+			settingGroup(c, "", func() {
+				polishSetting(c, &state.Models.Cleanup, actions)
+				if !test.Off {
+					polishTiming(c, &state.Models.Cleanup, actions)
+				}
+			})
+			if test.Off && settingsSearchQuery == "" {
+				groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
+			}
+		})
+	case "translate":
+		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
+	}
+	settingGroup(c, "", func() { featureCardSetting(c, state, actions) })
 	if settingsSearchQuery == "" {
 		featurePreview(c, state)
 	}
 	modelGroup(c, choice, actions)
-	if !state.HideLab {
-		settingsLabLink(c, state.Feature, actions)
-	}
-}
-
-// settingsLabLink ends a feature's section with the way to its instructions.
-func settingsLabLink(c *ui.Context, feature string, actions labNavigation) {
-	settingGroup(c, "", func() {
-		navRow(c, "open-lab", i18n.T("Instructions, words and app rules"), "", "", func() { actions.navigate("/lab-" + feature) })
-	})
+	labFeature(c, state, lab, actions, local, dialogs, test, form)
 }

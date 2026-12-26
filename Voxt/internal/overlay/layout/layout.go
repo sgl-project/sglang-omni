@@ -87,14 +87,15 @@ const (
 	LiveMaxW   = LiveTextW + 2*LivePadX
 	LiveH      = RowH + LiveGap + LineH + 2*LivePadY
 	FadeW      = 16 // the line's left edge fades out over this, scrolled
-	// With Overlay.LiveLines: the capture bar is at least LinesW wide
-	// (330); its text wraps at LinesTextW from the first word, and
+	// With Overlay.LiveLines: the capture bar is LinesW wide, or as wide
+	// as the user drags it, from LinesMinW; its text wraps at LinesTextW from the first word, and
 	// the bar grows by its lines up to LinesMax of them (LineH each); past
 	// that they scroll in it, the newest showing. With no text the bar is
 	// its row alone (PillH).
-	LinesW     = 330
-	LinesTextW = LinesW - 2*LivePadX
-	LinesMax   = 3
+	LinesTextW = 480
+	LinesW     = LinesTextW + 2*LivePadX
+	LinesMinW  = 330
+	LinesMax   = 10
 	// After the waveform in the row, Gap before the matched group's name
 	// (SceneSize, at most SceneMaxW wide).
 	SceneSize = 11
@@ -365,6 +366,19 @@ func CardFillW(wa mygo.Rectangle, margin float64) int {
 	return max(AnswerW, availableWidth, min(CardSizes[len(CardSizes)-2].W, fitWidth))
 }
 
+// FitFace is a saved face size, w by h, kept to what the card allows on the
+// work area: at least its least size (a smaller card shares Rewrite's size),
+// at most the fill width and the area's height (a size saved on a larger
+// display). An unknown area bounds only the least size.
+func FitFace(w, h, minW, minH int, area mygo.Rectangle, margin float64) (int, int) {
+	w, h = max(w, minW), max(h, minH)
+	if area.Width > 0 && area.Height > 0 {
+		w = min(w, CardFillW(area, margin))
+		h = min(h, max(area.Height-int(math.Round(margin))-Pad, minH))
+	}
+	return w, h
+}
+
 // Width is the size's width in the work area: the fixed one, or
 // CardFillW for fill.
 func (s CardSize) Width(wa mygo.Rectangle, margin float64) int {
@@ -496,12 +510,7 @@ const (
 	MicRingMax = RowH - 4
 )
 
-// PopAlpha is how opaque the design draws the overlays' face.
-const PopAlpha = 0.97
-
-// FaceAlpha is how opaque the face's fill is: the design's at the default
-// Overlay.Opacity, more or less see-through as the user chose, never past
-// solid.
+// FaceAlpha is how opaque the face's fill is: Overlay.Opacity.
 func FaceAlpha(opacity float64) float32 {
-	return float32(min(max(opacity, 0.5)/settings.DefaultOpacity*PopAlpha, 1))
+	return float32(min(max(opacity, 0.5), 1))
 }

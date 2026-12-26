@@ -19,12 +19,17 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
+// fakeFrame is the length of one of the fake microphone's frames.
+const fakeFrame = 100 * time.Millisecond
+
 // frame is 100 ms of a 16 kHz recording of a voice (a 220 Hz tone at
 // -20 dBFS, which the voice activity detection takes for speech);
-// quietFrame 100 ms of a quiet room.
+// quietFrame 100 ms of a quiet room; silentFrame 100 ms of exact digital
+// silence (all zero samples).
 var (
-	frame      = tone(asr.BytesPerSecond/10, 220, 0.14)
-	quietFrame = tone(asr.BytesPerSecond/10, 220, 0.0005)
+	frame       = tone(asr.BytesPerSecond/10, 220, 0.14)
+	quietFrame  = tone(asr.BytesPerSecond/10, 220, 0.0005)
+	silentFrame = make([]byte, asr.BytesPerSecond/10)
 )
 
 // tone is n bytes of PCM16 of a sine of freq Hz and amplitude amp (of
@@ -55,6 +60,16 @@ type fakeAudio struct {
 	voice []byte
 	// startWait: the microphone gives its first audio this late.
 	startWait time.Duration
+	// startGate and pcmGate, when non-nil, hold capture.started and the
+	// first PCM frame until closed (deterministic synchronization for tests).
+	startGate <-chan struct{}
+	pcmGate   <-chan struct{}
+	// silentLead: the first frames are digital silence, as a Bluetooth
+	// headset's while it changes to its call mode.
+	silentLead int
+	// soundFirst: that many frames of sound come before silentLead's
+	// silence (the headset's buffer from before the change).
+	soundFirst int
 	// file plays a fixed recording instead of the tone: its bytes go out
 	// in 100 ms frames (the last one may be short), drained closes once
 	// the last frame was delivered, and the recording then waits for
@@ -106,6 +121,15 @@ func (f *fakeAudio) Record(ctx context.Context, id string, p proto.CaptureParams
 			return proto.CaptureResult{Reason: proto.CaptureStopped}, nil
 		}
 	}
+	if f.startGate != nil {
+		select {
+		case <-f.startGate:
+		case <-ctx.Done():
+			return proto.CaptureResult{}, &proto.Error{Code: proto.CodeCancelled, Message: "cancelled"}
+		case <-stop:
+			return proto.CaptureResult{Reason: proto.CaptureStopped}, nil
+		}
+	}
 	fn(AudioEvent{Started: &proto.CaptureStartedParams{Job: id, DeviceName: "MacBook Air Microphone", SampleRate: 16000}})
 	n := 0
 	if len(f.file) > 0 {
@@ -151,6 +175,15 @@ func (f *fakeAudio) Record(ctx context.Context, id string, p proto.CaptureParams
 		case <-stop:
 			return proto.CaptureResult{Reason: proto.CaptureStopped, Frames: n}, nil
 		case <-t.C:
+			if n == 0 && f.pcmGate != nil {
+				select {
+				case <-f.pcmGate:
+				case <-ctx.Done():
+					return proto.CaptureResult{}, &proto.Error{Code: proto.CodeCancelled, Message: "cancelled"}
+				case <-stop:
+					return proto.CaptureResult{Reason: proto.CaptureStopped, Frames: n}, nil
+				}
+			}
 			fn(AudioEvent{Level: &proto.LevelParams{Job: id, RMS: -20}})
 			data := frame
 			if f.voice != nil {
@@ -158,6 +191,9 @@ func (f *fakeAudio) Record(ctx context.Context, id string, p proto.CaptureParams
 			}
 			if f.quiet || f.speaks != nil && !f.speaks(n) {
 				data = quietFrame
+			}
+			if n >= f.soundFirst && n < f.soundFirst+f.silentLead {
+				data = silentFrame
 			}
 			f.firstPCMOnce.Do(func() { close(f.firstPCM) })
 			fn(AudioEvent{PCM: &proto.PCMParams{Job: id, Seq: n, Data: data}})

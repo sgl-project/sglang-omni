@@ -1,11 +1,13 @@
 feature	level	check	gap
 Transcribe	L	TestSessionEndToEnd	Pasting into a real app is checked by hand only
+Voice input while playing audio	L	TestRecordingKeepsPlaybackByDefault	Real output routes require a manual check
+Voice input during a meeting	L	TestMicTeeMeetingEcho	Room echoes and double talk over real speakers need a hardware check
 Transcribe	M	TestMacE2ESessionLocal	none
 Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
-Lab lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
+How it works lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
@@ -14,7 +16,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
-Lab lists the settings changed in the settings file, and puts one back	L	TestLabPutsBackAFileSetting	none
+How it works lists the settings changed in the settings file, and puts one back	L	TestLabPutsBackAFileSetting	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPartsTogetherTuned	none
@@ -91,12 +93,17 @@ Opt-in dictionary aliases from corrections	L	TestLearnAutomaticAlias	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
+Tasks: voice input leaves meeting chat focused	L	TestTaskDuringMeetingLeavesChatFocused	Real Zoom and microphone routing need a Mac call
 Tasks: a spoken task waits for the user	L	TestSessionTask	none
 Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConversation	the real runtime is not driven
 Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
 Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
 Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
-Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	L	TestTaskFilePermissions	the real runtime is not driven
+Tasks: with Automatic on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: computer access is opt-in and missing Mac permissions are checked together	L	TestTaskComputerSetupSkipsGranted	Mac permission dialogs require a real helper and manual confirmation
+Tasks: same-origin browser reads require an explicit turn grant and stop on handoff, denial or revocation	L	TestTaskBrowserReadGrant	actual browser navigation needs Chrome
+Tasks: approve individual background browser actions	L	TestTaskBrowserApproval	window focus and browser cleanup need a real Chrome session
 Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
@@ -178,7 +185,7 @@ Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none
-Feature settings navigation	L	TestSettingsAndLabLinks	none
+Feature settings navigation	L	TestSettingsHoldLab	none
 Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
@@ -274,7 +281,10 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
+Tasks: video links and thumbnails	L	TestTaskVideoCard	real YouTube and Bilibili responses depend on network access
+Tasks: local video changes	L	TestTaskLocalVideoChanged	Quick Look needs a supported volume and video on macOS
 Lab: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
+Settings: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
 App rules: duplicate a rule	L	TestDuplicateAppRule	none
 Problem report preview without the home folder	L	TestReportPreviewHidesHome	GitHub itself
 Meeting list: number of speakers	L	TestMeetingSpeakerCounts	none

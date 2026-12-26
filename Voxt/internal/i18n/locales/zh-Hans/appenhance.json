@@ -53,7 +53,7 @@
   "This rule already has it": "这条规则里已经有它了",
   "Duplicate": "复制一份",
   "%s copy": "%s 副本",
-  "Every app uses the features’ own instructions. Put them back in Lab, How it works": "所有 App 都用功能自己的指令。可以在“实验室”的“工作原理”里恢复",
+  "Every app uses the features’ own instructions. Put them back in Settings, How it works": "所有 App 都用功能自己的指令。可以在“设置 › 工作原理”里恢复",
   "Added after your instructions": "加在你的指令后面",
   "Add rule": "添加规则",
   "no key is pressed\u0004Nothing": "不按键",

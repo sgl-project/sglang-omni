@@ -501,12 +501,10 @@ func TestBetaUpdates(t *testing.T) {
 	}
 }
 
-// TestMuteOutput: recordings mute the output unless the user turned it
-// off; older documents (none, or the P1 placeholder's false that was
-// never written) read as on, and a choice either way stays.
+// Mute is opt-in for new and existing installations. Preserve explicit choices.
 func TestMuteOutput(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4}`))
-	if err != nil || s.Audio.MuteOutput != nil || !s.Audio.MuteOn() || !Defaults().Audio.MuteOn() {
+	if err != nil || s.Audio.MuteOutput != nil || s.Audio.MuteOn() || Defaults().Audio.MuteOn() {
 		t.Fatalf("older document: %+v %v", s.Audio, err)
 	}
 	if data, _ := json.Marshal(Defaults()); strings.Contains(string(data), "muteOutput") {
@@ -528,17 +526,19 @@ func TestMuteOutput(t *testing.T) {
 	}
 }
 
-// TestMigrateShowCard: the card switches have left the settings window. A
-// document of before that starts at the default, whatever it had; one
-// written since keeps what the settings file says.
+// TestMigrateShowCard: the card switches of a document from before Panel stay
+// as they were, Translate's own included, and 2.0.3 betas' one switch for the
+// three turns each on.
 func TestMigrateShowCard(t *testing.T) {
 	type cards struct{ transcribe, translate, rewrite bool }
 	for _, tc := range []struct {
 		doc  string
 		want cards
 	}{
-		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, false, true}},
-		{`{"version":8,"features":{"showCard":true,"rewrite":{"showCard":false}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
+		{`{"version":8,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 		{`{"version":8,"panel":{},"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
 		{`{"version":8,"panel":{},"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 	} {

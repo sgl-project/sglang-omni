@@ -228,6 +228,7 @@ func (a *app) askRequired() {
 // openPrivacy opens a pane of System Settings.
 func (a *app) openPrivacy(services permissionServices, url string) {
 	a.perms.systemAudioOpened = url == privacyAudioCapture
+	url = systemSettingsURL(url)
 	if a.win == nil {
 		services.OpenURL(url)
 		return

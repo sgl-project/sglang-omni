@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.address",
       "text": "失败",
-      "long_text": "远程模型的地址没有响应。请到“设置 › AI 与语音”里检查地址。",
-      "tooltip": "远程模型的地址没有响应。请到“设置 › AI 与语音”里检查地址。\n\nredacted fixture detail",
-      "long_tooltip": "远程模型的地址没有响应。请到“设置 › AI 与语音”里检查地址。\n\nredacted fixture detail"
+      "long_text": "远程模型的地址没有响应。请到“设置 › 模型”里检查地址。",
+      "tooltip": "远程模型的地址没有响应。请到“设置 › 模型”里检查地址。\n\nredacted fixture detail",
+      "long_tooltip": "远程模型的地址没有响应。请到“设置 › 模型”里检查地址。\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

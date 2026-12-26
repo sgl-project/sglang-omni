@@ -1,7 +1,7 @@
 package main
 
 // The system's output, muted while a session records (Settings → Audio →
-// Mute system audio while recording, on by default; docs/behavior.md
+// Mute system audio while recording, off by default; docs/behavior.md
 // §9.3): internal/outmute decides, the helper's output.* do it. Here it is
 // wired to the app: the session's snapshots say when (with the cues: the
 // start cue plays first, to be heard, and the stop cue after the output is
@@ -137,8 +137,8 @@ func (a *app) muteNotified(m proto.Message) {
 // recordingAudio is what a change of the session does to the speakers
 // (events.go: onSession): its cue (Settings → Audio → Play sounds) and
 // the output's mute. Leaving the recording gives the output back first,
-// and the stop cue plays once it is back; entering it mutes the output
-// once the start cue played.
+// and the stop cue plays once it is back. Only an explicit opt-in outside
+// a meeting mutes the output after the start cue.
 func (a *app) recordingAudio(was, s session.Snapshot) {
 	cue := recordingCue(was, s)
 	sound := a.cueTarget(cue)
@@ -157,7 +157,7 @@ func (a *app) recordingAudio(was, s session.Snapshot) {
 			a.mute.Release(id, nil)
 		}
 	}
-	if s.State == session.Recording && (was.State != session.Recording || was.ID != s.ID) && a.prefs.Audio.MuteOn() && a.mute != nil {
+	if s.State == session.Recording && (was.State != session.Recording || was.ID != s.ID) && !a.meetingActive() && a.prefs.Audio.MuteOn() && a.mute != nil {
 		id := s.ID
 		a.muting = id
 		engage := func() {
@@ -249,7 +249,7 @@ func (a *app) clearPillNote(id, text string) {
 	}
 	a.pillNote.id, a.pillNote.text = "", ""
 	if a.ov.live.id == id {
-		a.ov.live.w = 0
+		a.ov.live.w, a.ov.live.h = 0, 0
 	}
 	a.overlaySync()
 }

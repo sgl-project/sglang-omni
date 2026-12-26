@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
+        "title": "模型",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -64,22 +64,42 @@
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "翻译",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
-        "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting"
+        "title": "改写",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "会议",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "shortcuts": {
@@ -107,7 +127,7 @@
           {
             "id": "mouseMiddle",
             "title": "鼠标中键 + fn ⇧",
-            "about": "鼠标中键 + fn ⇧：单击滚轮转录，fn ⌃ 提问。鼠标快捷键需要辅助功能权限。"
+            "about": "鼠标中键 + fn ⇧：单击滚轮转录，fn ⌃ 改写。鼠标快捷键需要辅助功能权限。"
           },
           {
             "id": "",
@@ -202,7 +222,7 @@
           "feature": "rewrite",
           "index": 0,
           "while_recording": false,
-          "title": "提问",
+          "title": "改写",
           "icon": "rewrite",
           "key_text": "A",
           "trigger_text": "点按",
@@ -210,12 +230,12 @@
           "triggers": true,
           "key": {
             "id": "rewrite/0",
-            "label": "提问",
+            "label": "改写",
             "text": "A"
           },
           "second": {
             "id": "rewrite/0/second",
-            "label": "快捷键 1: 提问",
+            "label": "快捷键 1: 改写",
             "text": "A"
           },
           "has_shortcut": true,
@@ -347,7 +367,7 @@
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",
-          "label": "提问",
+          "label": "改写",
           "text": ""
         },
         "transcribe": {

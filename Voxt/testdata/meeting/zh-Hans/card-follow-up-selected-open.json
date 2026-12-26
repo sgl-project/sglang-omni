@@ -37,7 +37,7 @@
     "card": {
       "id": "r4",
       "kind": "rewrite",
-      "title": "提问",
+      "title": "改写",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "就此提问 R",
@@ -183,10 +183,10 @@
       3
     ],
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_lines": false
     }

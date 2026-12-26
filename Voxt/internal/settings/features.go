@@ -36,6 +36,10 @@ type Features struct {
 	// file only). On by default since 12-2026: a document without it, from
 	// when it was off, turns on.
 	TasksOn bool `json:"tasksOn"`
+	// TaskComputer exposes the optional tool, without granting app access.
+	TaskExtension    bool `json:"taskExtension,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	TaskComputer     bool `json:"taskComputer,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
@@ -43,14 +47,11 @@ type Features struct {
 	// Tap, double tap or long press. Empty keys (the default) turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
-	TaskDir string `json:"taskDir,omitempty"`
-	// TaskAsk: a task asks before it writes outside TaskDir. On by
-	// default. When off, it asks for nothing and can change or delete anything the
-	// user's account can.
-	TaskAsk    bool      `json:"taskAsk"`
-	TaskBackup bool      `json:"taskBackup,omitempty"`
-	TaskModel  TaskModel `json:"taskModel,omitzero"`
-	SGLive     SGLive    `json:"sglive,omitzero"`
+	TaskDir        string    `json:"taskDir,omitempty"`
+	TaskPermission string    `json:"taskPermission,omitempty"`
+	TaskBackup     bool      `json:"taskBackup,omitempty"`
+	TaskModel      TaskModel `json:"taskModel,omitzero"`
+	SGLive         SGLive    `json:"sglive,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
@@ -144,6 +145,18 @@ func (f Features) ShowsCard(kind string) bool {
 		return f.Rewrite.ShowCard
 	}
 	return false
+}
+
+// SetShowsCard turns kind's card switch on or off.
+func (f *Features) SetShowsCard(kind string, on bool) {
+	switch kind {
+	case "transcribe":
+		f.Transcribe.ShowCard = on
+	case "translate":
+		f.Translate.ShowCard = on
+	case "rewrite":
+		f.Rewrite.ShowCard = on
+	}
 }
 
 // Feature is what every feature has: its shortcuts, the models it uses
@@ -376,4 +389,20 @@ func splitChord(keys string) (key string, mods map[string]string) {
 		key = part
 	}
 	return key, mods
+}
+
+const (
+	TaskAutomatic = "automatic"
+	TaskCritical  = "critical"
+	TaskAll       = "all"
+)
+
+// TaskMode also handles absent, legacy and unrecognized preferences.
+func TaskMode(mode string) string {
+	switch mode {
+	case TaskCritical, TaskAll:
+		return mode
+	default:
+		return TaskAutomatic
+	}
 }
