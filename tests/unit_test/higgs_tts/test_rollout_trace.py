@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for :func:`build_omni_rollout_trace` (meta_info.omni_rollout builder).
+"""Tests for build_omni_rollout_trace (meta_info.omni_rollout builder).
 
-Mask geometry itself is covered by ``test_action_mask``; here we pin the schema /
+Mask geometry itself is covered by test_action_mask; here we pin the schema /
 action count and the fail-loud input guards.
 """
 

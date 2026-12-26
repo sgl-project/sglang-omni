@@ -16,7 +16,6 @@ from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
     NEOChatModel,
-    _randn_with_seed,
     clear_flash_kv_cache,
     prepare_flash_kv_cache,
 )
@@ -284,7 +283,9 @@ def it2i_generate(
     del pixel_values, grid_shape, input_embeddings, indexes, attention_mask
     del prefix_output, reference_embeddings
     batch_size = 1
-    device = prefixes[0].cache.layers[0].keys.device
+    # The latent is subtracted from the flow-matching head output, which a spanned
+    # backbone keeps on its last device rather than on the first cache layer's.
+    device = next(model.fm_modules["fm_head"].parameters()).device
     dtype = prefixes[0].cache.layers[0].keys.dtype
     image_token_rows = image_size[1] // image_patch_size
     image_token_columns = image_size[0] // image_patch_size
@@ -318,7 +319,7 @@ def it2i_generate(
         else:
             pass
         noise_scale = min(noise_scale, model.noise_scale_max_value)
-        image_prediction = noise_scale * _randn_with_seed(
+        image_prediction = noise_scale * model.sample_image_noise(
             (batch_size, 3, image_size[1], image_size[0]),
             device=device,
             dtype=dtype,

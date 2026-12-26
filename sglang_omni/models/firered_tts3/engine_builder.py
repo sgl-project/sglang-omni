@@ -23,6 +23,7 @@ from sglang_omni.models.firered_tts3.flow_execution import (
 )
 from sglang_omni.models.firered_tts3.flow_graph import (
     DEFAULT_CAPTURE_SIZES,
+    FLOW_GRAPH_DEVICE_TYPES,
     FlowGraphRunner,
 )
 from sglang_omni.models.firered_tts3.hf_config import (
@@ -37,6 +38,7 @@ from sglang_omni.models.firered_tts3.request_builders import (
     build_stream_output,
 )
 from sglang_omni.models.firered_tts3.sglang_model import FireRedTTS3SGLangModel
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -45,6 +47,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_max_bs
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +162,7 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
     def adjust_overrides(
         self, overrides: dict[str, int | float | str | bool | None]
     ) -> None:
+        """Pin the talker's engine invariants and cap the host-RAM-sized CPU KV pool."""
         if int(overrides.get("tp_size", 1)) != 1:
             raise ValueError("FireRedTTS3 supports tp_size=1 only")
         else:
@@ -183,6 +187,14 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
         if not bool(overrides.get("disable_cuda_graph", True)):
             # note (kermit): Decode replay requires the captured and requested hidden modes to match.
             overrides["enable_return_hidden_states"] = True
+        else:
+            pass
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = requested * self.context_length
         else:
             pass
 
@@ -233,6 +245,18 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             return
         else:
             pass
+        device = next(model.dit.parameters()).device
+        if (
+            device.type not in FLOW_GRAPH_DEVICE_TYPES
+            or current_platform.get_device_graph_backend(device) is None
+        ):
+            logger.info(
+                f"FireRedTTS3 flow_mode={self.flow_mode} ignored: {device.type} "
+                "has no validated device graph backend"
+            )
+            return
+        else:
+            pass
         started = time.perf_counter()
         model.weights_locked = True
         self.flow_dit_stack = prepare_flow_dit(model.dit, self.flow_mode)
@@ -261,19 +285,12 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
 
     def capture_flow_graphs(self, model: FireRedTTS3SGLangModel) -> None:
         """Pre-capture the flow-loop CUDA graphs for the hot batch buckets."""
-        dit, dit_fallback = (
-            self.flow_dit_stack
-            if self.flow_dit_stack is not None
-            else (model.dit, model.dit)
-        )
-        device = next(model.dit.parameters()).device
-        if device.type != "cuda":
-            logger.warning(
-                "FireRedTTS3 flow CUDA graph needs a CUDA device; staying eager"
-            )
+        if self.flow_dit_stack is None:
             return
         else:
             pass
+        dit, dit_fallback = self.flow_dit_stack
+        device = next(model.dit.parameters()).device
         conditioning_channels = int(model.config.dit_hidden_size) + int(
             model.config.spk_in_dim or 0
         )
@@ -296,7 +313,8 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             mode=self.flow_mode,
             dit_fallback=dit_fallback,
         )
-        reserved_before_bytes = torch.cuda.memory_reserved(device)
+        device_module = torch.get_device_module(device)
+        reserved_before_bytes = device_module.memory_reserved(device)
         started = time.perf_counter()
         for batch_size in capture_batch_sizes:
             history_latents = torch.zeros(
@@ -331,7 +349,7 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
                 pass
         self.flow_graphs = runner
         reserved_mib = (
-            torch.cuda.memory_reserved(device) - reserved_before_bytes
+            device_module.memory_reserved(device) - reserved_before_bytes
         ) / 2**20
         logger.info(
             f"FireRedTTS3 flow CUDA graphs captured: sizes={capture_batch_sizes} "

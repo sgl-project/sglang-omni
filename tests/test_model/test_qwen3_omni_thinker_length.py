@@ -35,8 +35,8 @@ def post_chat(
         )
 
 
-# The short-context fixture serves 128 tokens; a request may use context_length - 1.
-MINICPMO_REQUEST_LIMIT = 127
+# The short-context fixture serves 128 tokens; the last sampled token is never forwarded, so a request may use all of them.
+MINICPMO_REQUEST_LIMIT = 128
 
 
 def assert_minicpmo_length_error(
@@ -54,10 +54,10 @@ def assert_minicpmo_length_error(
     assert requested_tokens == max_new_tokens, detail
     # note (wilsonzheng0327): the default DSpark draft widens the context by its KV
     # reserve and counts the reserve in required_tokens; without a draft it is 0.
-    speculative_reserve = capacity - MINICPMO_REQUEST_LIMIT
+    speculative_reserve = capacity - (MINICPMO_REQUEST_LIMIT - 1)
     assert speculative_reserve >= 0, detail
     assert (
-        required_tokens == input_tokens + requested_tokens + speculative_reserve
+        required_tokens == input_tokens + requested_tokens - 1 + speculative_reserve
     ), detail
     assert input_tokens + requested_tokens > MINICPMO_REQUEST_LIMIT, detail
     if overlong_prompt:

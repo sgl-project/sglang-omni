@@ -153,6 +153,16 @@ func (a *Archive) writer(src Source) (*wavWriter, error) {
 	return w, nil
 }
 
+// End is where src's file ends so far, in samples.
+func (a *Archive) End(src Source) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w, ok := a.w[src]; ok {
+		return w.samples
+	}
+	return 0
+}
+
 // Close finalises headers and closes files.
 func (a *Archive) Close() error {
 	a.mu.Lock()
