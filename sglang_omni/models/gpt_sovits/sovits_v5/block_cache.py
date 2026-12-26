@@ -124,6 +124,14 @@ class BlockCacheConfig:
     warmup_steps: int
     downsample: int
 
+    @property
+    def captured_front_blocks(self) -> int:
+        """Front blocks with graphs of their own. Only explicit modes get them."""
+        if self.mode == "auto" or self.threshold == 0:
+            return 0
+        else:
+            return FRONT_BLOCK_COUNTS[self.mode]
+
     def front_block_count(self, flow_steps: int) -> int:
         """Blocks that run on every step of a flow_steps sampling run; 0 turns the cache off."""
         if (

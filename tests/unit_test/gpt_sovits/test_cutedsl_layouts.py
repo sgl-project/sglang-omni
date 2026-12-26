@@ -23,6 +23,14 @@ if HAS_CUTE_DSL:
         logits_bytes,
     )
     from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import Layout, layout
+    from sglang_omni.models.gpt_sovits.cutedsl.flow_sampler import (
+        CAPACITIES,
+        EXPAND,
+        GATED_LAYOUTS,
+        POSITION_LAYOUTS,
+        QUERY_KEY_VALUE,
+        pick_layout,
+    )
     from sglang_omni.models.gpt_sovits.cutedsl.generator import warp_window
     from sglang_omni.models.gpt_sovits.cutedsl.residual import PairShape
     from sglang_omni.models.gpt_sovits.cutedsl.strips import STRIP_CHANNELS
@@ -175,3 +183,22 @@ def test_residual_windows_fit_and_hold_every_channel(taps: int, major: int) -> N
         assert window.threads <= MOST_THREADS
         assert shape.frames > 0
         assert 4 * shape.shared_words <= SMALL
+
+
+def test_flow_layouts_follow_the_number_of_processors() -> None:
+    choices = [
+        QUERY_KEY_VALUE.warpgroup_layouts,
+        EXPAND.warpgroup_layouts,
+        GATED_LAYOUTS,
+        POSITION_LAYOUTS,
+    ]
+    for layouts in choices:
+        measured = [
+            next(layout for limit, layout in layouts if tiles <= limit)
+            for tiles in CAPACITIES
+        ]
+        assert [pick_layout(layouts, tiles, H200) for tiles in CAPACITIES] == measured
+        for processors in PROCESSORS:
+            limits = BlockLimits(processors, LARGE)
+            for tiles in CAPACITIES:
+                assert pick_layout(layouts, tiles, limits) in dict(layouts).values()

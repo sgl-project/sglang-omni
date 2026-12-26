@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The CuTe DSL generator and prior chains against the PyTorch modules they stand in for."""
+"""The CuTe DSL generator, prior and V5 content chains against the PyTorch modules they stand in for."""
 
 from __future__ import annotations
 
@@ -24,8 +24,18 @@ from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
     LOG_MEL_MINIMUM,
     MEL_CHANNELS,
 )
+from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import (
+    ContentFeatureGraph,
+    SoVITSV5Config,
+    SoVITSV5Synthesizer,
+)
+from sglang_omni.models.gpt_sovits.sovits_v5.vocoder import VocoderConfig
 
 if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.features import (
+        FeatureChain,
+        FeatureChainGraph,
+    )
     from sglang_omni.models.gpt_sovits.cutedsl.prior import PriorChain, PriorChainGraph
 else:
     pass
@@ -125,6 +135,66 @@ def test_mel_generator_chain_pads_the_channels() -> None:
     longer = mel.repeat(1, 1, 2)
     actual = generator(longer, None)
     assert noise_ratio(actual, reference(longer, None)) > 40
+
+
+@torch.inference_mode()
+def test_feature_chain_matches_the_float32_graph() -> None:
+    torch.manual_seed(13)
+    config = SoVITSV5Config(
+        version="v5turbo",
+        sampling_rate=32000,
+        filter_length=2048,
+        hop_length=640,
+        win_length=2048,
+        inter_channels=LATENT_CHANNELS,
+        hidden_channels=LATENT_CHANNELS,
+        filter_channels=768,
+        n_heads=2,
+        n_layers=2,
+        kernel_size=3,
+        gin_channels=512,
+    )
+    vocoder = VocoderConfig(
+        resblock_kernel_sizes=[3],
+        resblock_dilation_sizes=[[1, 3, 5]],
+        upsample_rates=[2],
+        upsample_initial_channel=16,
+        upsample_kernel_sizes=[4],
+    )
+    model = SoVITSV5Synthesizer(config, vocoder).cuda().eval()
+    model.quantizer.codebook.normal_()
+    # note (XXXXRT666): the longest rows whose attention fits the shared memory of a block.
+    rows, frames, phones = 4, 640, 320
+    stream, pool = torch.cuda.Stream(), torch.cuda.graph_pool_handle()
+    stream.wait_stream(torch.cuda.current_stream())
+    expected_graph = ContentFeatureGraph(model, rows, frames, phones, stream, pool)
+    chain = FeatureChain(
+        model.enc_p,
+        model.quantizer.codebook,
+        bridge=model.bridge[0],
+        pre=model.wns1.pre,
+        net=model.wns1.enc,
+        post=model.wns1.proj,
+        frames=frames,
+        phones=phones,
+    )
+    graph = FeatureChainGraph(chain, rows, frames, phones, stream, pool)
+
+    def run(counts: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = batch_content(
+            [torch.randint(0, 1024, (count,), device="cuda") for count in counts],
+            [torch.randint(1, 300, (count,), device="cuda") for count in counts],
+        )
+        timbre = torch.randn(len(counts), config.gin_channels, 1, device="cuda")
+        inputs = batch, timbre, model.wns1.enc.cond_layer(timbre)
+        return graph.replay(*inputs), expected_graph.replay(*inputs)
+
+    run([320, 200, 150, 90])
+    counts = [311, 57, 8]
+    actual, expected = run(counts)
+    for row, count in enumerate(counts):
+        kept = slice(4 * count)
+        assert noise_ratio(actual[row, :, kept], expected[row, :, kept]) > 40
 
 
 @torch.inference_mode()
