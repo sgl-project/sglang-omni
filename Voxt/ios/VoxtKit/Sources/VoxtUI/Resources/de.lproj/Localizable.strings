@@ -1196,3 +1196,13 @@
 "Paste ClickUp list link or ID" = "ClickUp-Listenlink oder ID einfügen";
 "Paste monday.com board link or ID" = "monday.com-Board-Link oder ID einfügen";
 "Paste HubSpot record link or type:id" = "HubSpot-Link oder type:id einfügen";
+"Not configured" = "Nicht konfiguriert";
+"In-keyboard" = "In Tastatur";
+"Streaming" = "Streaming";
+"Re-clean" = "Neu bereinigen";
+"Choose speech model" = "Sprachmodell wählen";
+"Choose language model" = "Textmodell wählen";
+"No speech model is selected yet." = "Noch kein Sprachmodell gewählt.";
+"No language model is selected yet." = "Noch kein Textmodell gewählt.";
+"No speech or language model is selected yet." = "Noch kein Sprach- oder Textmodell gewählt.";
+"Choose a model below if you want to switch." = "Wähle unten ein Modell, wenn du wechseln möchtest.";

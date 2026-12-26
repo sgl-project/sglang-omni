@@ -1196,3 +1196,13 @@
 "Paste ClickUp list link or ID" = "粘贴 ClickUp 列表链接或 ID";
 "Paste monday.com board link or ID" = "粘贴 monday.com 看板链接或 ID";
 "Paste HubSpot record link or type:id" = "粘贴 HubSpot 记录链接或 type:id";
+"Not configured" = "未配置";
+"In-keyboard" = "键盘直录";
+"Streaming" = "流式";
+"Re-clean" = "重新整理";
+"Choose speech model" = "前往选择语音识别模型";
+"Choose language model" = "前往选择语言模型";
+"No speech model is selected yet." = "当前尚未选择语音识别模型。";
+"No language model is selected yet." = "当前尚未选择语言模型。";
+"No speech or language model is selected yet." = "当前尚未选择语音和语言模型。";
+"Choose a model below if you want to switch." = "如需切换，可前往选择模型。";

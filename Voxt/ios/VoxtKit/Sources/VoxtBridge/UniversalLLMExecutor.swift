@@ -470,6 +470,7 @@ public struct UniversalLLMExecutor: Sendable {
             session: session,
             allowExtras: true,
             allowPrediction: true,
+            allowReasoningEffort: true,
             forceOAuthRefresh: false
         )
     }
@@ -486,6 +487,7 @@ public struct UniversalLLMExecutor: Sendable {
         session: URLSession,
         allowExtras: Bool,
         allowPrediction: Bool,
+        allowReasoningEffort: Bool,
         forceOAuthRefresh: Bool
     ) async throws -> String {
         let useStream = plan.streamRequired || (onDelta != nil && plan.wireAPI != "anthropic_messages")
@@ -495,7 +497,8 @@ public struct UniversalLLMExecutor: Sendable {
             user: user,
             prediction: allowPrediction ? prediction : nil,
             stream: useStream,
-            allowExtras: allowExtras
+            allowExtras: allowExtras,
+            allowReasoningEffort: allowReasoningEffort
         )
         var req = URLRequest(url: url, timeoutInterval: 25)
         req.httpMethod = "POST"
@@ -550,26 +553,50 @@ public struct UniversalLLMExecutor: Sendable {
                     session: session,
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
                     forceOAuthRefresh: true
                 )
             }
-            if case .httpStatus(let code, _) = err,
-               (code == 400 || code == 422),
-               (allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs) {
-                return try await executeWithAuthRetry(
-                    url: url,
-                    plan: plan,
-                    secret: latestSecret,
-                    system: system,
-                    user: user,
-                    prediction: nil,
-                    onDelta: onDelta,
-                    onRotatedSecret: onRotatedSecret,
-                    session: session,
-                    allowExtras: false,
-                    allowPrediction: false,
-                    forceOAuthRefresh: forceOAuthRefresh
-                )
+            if case .httpStatus(let code, let detail) = err,
+               (code == 400 || code == 422) {
+                let lowerDetail = detail.lowercased()
+                let isReasoningRejection = allowReasoningEffort
+                    && Self.isReasoningModel(plan.model)
+                    && (lowerDetail.contains("reasoning_effort") || lowerDetail.contains("unsupported value"))
+                if isReasoningRejection {
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: session,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: false,
+                        forceOAuthRefresh: forceOAuthRefresh
+                    )
+                }
+                if (allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs) {
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: nil,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: session,
+                        allowExtras: false,
+                        allowPrediction: false,
+                        allowReasoningEffort: allowReasoningEffort,
+                        forceOAuthRefresh: forceOAuthRefresh
+                    )
+                }
             }
             throw err
         } catch is CancellationError {
@@ -583,7 +610,8 @@ public struct UniversalLLMExecutor: Sendable {
                     user: user,
                     prediction: nil,
                     stream: false,
-                    allowExtras: false
+                    allowExtras: false,
+                    allowReasoningEffort: allowReasoningEffort
                 )
                 var fallbackReq = req
                 fallbackReq.httpBody = try JSONSerialization.data(withJSONObject: fallbackBody)
@@ -661,7 +689,8 @@ public struct UniversalLLMExecutor: Sendable {
         user: String,
         prediction: String?,
         stream: Bool,
-        allowExtras: Bool
+        allowExtras: Bool,
+        allowReasoningEffort: Bool
     ) -> [String: Any] {
         var body: [String: Any] = [:]
         if allowExtras,
@@ -726,8 +755,10 @@ public struct UniversalLLMExecutor: Sendable {
             let usingPrediction = !isReasoning && prediction != nil && plan.supportsPredictedOutputs
             let maxField = (plan.maxTokensField?.isEmpty == false) ? (plan.maxTokensField ?? "max_tokens") : "max_tokens"
             if isReasoning {
-                if body["reasoning_effort"] == nil {
-                    body["reasoning_effort"] = "minimal"
+                if allowReasoningEffort,
+                   body["reasoning_effort"] == nil,
+                   let effort = Self.defaultReasoningEffort(for: plan.model) {
+                    body["reasoning_effort"] = effort
                 }
                 body["max_completion_tokens"] = 2048
             } else if usingPrediction, let prediction {
@@ -756,9 +787,10 @@ public struct UniversalLLMExecutor: Sendable {
             var errText = ""
             for try await line in bytes.lines {
                 errText += line
-                if errText.count >= 200 { break }
+                errText += "\n"
+                if errText.count >= 4096 { break }
             }
-            throw UniversalLLMError.httpStatus(status, String(errText.prefix(160)))
+            throw UniversalLLMError.httpStatus(status, Self.extractHTTPErrorDetail(from: errText))
         }
 
         if plan.wireAPI == "responses" {
@@ -858,8 +890,8 @@ public struct UniversalLLMExecutor: Sendable {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let detail = String(data: data.prefix(160), encoding: .utf8) ?? ""
-            throw UniversalLLMError.httpStatus(status, detail)
+            let raw = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+            throw UniversalLLMError.httpStatus(status, Self.extractHTTPErrorDetail(from: raw))
         }
         switch plan.wireAPI {
         case "responses":
@@ -907,7 +939,69 @@ public struct UniversalLLMExecutor: Sendable {
     }
 
     private static func isReasoningModel(_ model: String) -> Bool {
-        let m = model.lowercased()
-        return m.hasPrefix("gpt-5") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
+        let base = normalizedModelID(model)
+        return base.hasPrefix("gpt-5") || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
+    }
+
+    private static func normalizedModelID(_ model: String) -> String {
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let slash = lower.lastIndex(of: "/") {
+            return String(lower[lower.index(after: slash)...])
+        }
+        return lower
+    }
+
+    /// Selects the lowest-latency supported `reasoning_effort` per OpenAI model family.
+    /// `gpt-5.1` and newer (including `gpt-5.4-mini`) reject `"minimal"` and expect `"none"`.
+    internal static func defaultReasoningEffort(for model: String) -> String? {
+        let m = normalizedModelID(model)
+        if m == "gpt-5-pro" || m.hasPrefix("gpt-5-pro-")
+            || m == "gpt-5.2-pro" || m.hasPrefix("gpt-5.2-pro-")
+            || m == "gpt-5.2-codex" || m.hasPrefix("gpt-5.2-codex-") {
+            return nil
+        }
+        if m.hasPrefix("gpt-5."), m.count >= 7 {
+            let minor = m[m.index(m.startIndex, offsetBy: 6)]
+            if minor >= "1" && minor <= "9" {
+                return "none"
+            }
+        }
+        if m == "gpt-5" || m.hasPrefix("gpt-5-") {
+            return "minimal"
+        }
+        if m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4") {
+            return "low"
+        }
+        return nil
+    }
+
+    /// Extracts a clean, single-line human-readable error message from JSON API errors
+    /// (up to 400 characters) instead of returning truncated pretty-printed JSON braces.
+    public static func extractHTTPErrorDetail(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let errDict = obj["error"] as? [String: Any],
+               let msg = errDict["message"] as? String {
+                let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return String(clean.prefix(400)) }
+            }
+            if let errStr = obj["error"] as? String {
+                let clean = errStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return String(clean.prefix(400)) }
+            }
+            for key in ["message", "detail"] {
+                if let str = obj[key] as? String {
+                    let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return String(clean.prefix(400)) }
+                }
+            }
+        }
+        let collapsed = trimmed
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return String(collapsed.prefix(400))
     }
 }

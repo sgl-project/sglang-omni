@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import VoxtBridge
 @testable import VoxtKeyboard
@@ -464,6 +465,7 @@ struct SingleSourceOfTruthEvalTests {
         var providerCalls = 0
         var speechCalls = 0
         var testedSpeechModels: [String?] = []
+        var testedSpeechEndpoints: [String?] = []
         var providerResult: Result<TestResult, Error> = .success(TestResult(latencyMillis: 400))
         var speechResults: [Result<TestResult, Error>] = [.success(TestResult(latencyMillis: 320))]
 
@@ -476,6 +478,7 @@ struct SingleSourceOfTruthEvalTests {
         func testSpeech(_ provider: SpeechProvider) async throws -> TestResult {
             speechCalls += 1
             testedSpeechModels.append(provider.model)
+            testedSpeechEndpoints.append(provider.endpoint)
             let idx = min(speechCalls - 1, speechResults.count - 1)
             return try speechResults[idx].get()
         }
@@ -678,5 +681,412 @@ struct SingleSourceOfTruthEvalTests {
         #expect(resolved == "fun-asr-realtime" || resolved == "qwen3-asr-flash-realtime")
         #expect(resolved != "qwen-max")
         #expect(resolved != "fun-asr-flash-2026-06-15")
+    }
+
+    @Test @MainActor
+    func customSpeechOnlyProviderTestFallsBackToBaseURLAndHonorsExplicitModel() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.custom.speechonly.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let core = DualTestCore()
+        let app = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        var (acct, err) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechEndpoint: "",
+            apiKey: "sk-test",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err == nil)
+        acct.customModelIDs = ["moss-stt-v1"]
+        acct.enabledModels = ["moss-stt-v1"]
+        _ = app.saveProviderAccount(acct)
+
+        #expect(acct.effectiveSpeechEndpoint == "https://api.mosi.cn/v1/audio/transcriptions")
+        #expect(
+            ProviderAccountDetailView.resolvedTestSpeechEndpoint(
+                speechEndpoint: "",
+                llmBaseURL: "https://api.mosi.cn/v1/audio/transcriptions",
+                isCustom: true
+            ) == "https://api.mosi.cn/v1/audio/transcriptions"
+        )
+        #expect(
+            ProviderAccountDetailView.resolvedTestSpeechEndpoint(
+                speechEndpoint: "",
+                llmBaseURL: "https://api.openai.com/v1",
+                isCustom: false
+            ) == nil
+        )
+        #expect(app.resolvedTestSpeechModelID(for: acct) == "moss-stt-v1")
+
+        _ = try await app.testSpeechProviderWithModelFallback(
+            preset: "custom",
+            endpoint: nil,
+            model: "moss-stt-v1",
+            key: "sk-test",
+            appID: nil,
+            accountID: acct.id
+        )
+        #expect(core.testedSpeechEndpoints.last == "https://api.mosi.cn/v1/audio/transcriptions")
+    }
+
+    @Test @MainActor
+    func removingActiveRemoteSpeechAccountPromptsReselectionInsteadOfSilentFallback() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.reselect.speech.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        var (acct, err) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechEndpoint: "",
+            apiKey: "sk-moss",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err == nil)
+        acct.customModelIDs = ["moss-stt-v1"]
+        acct.enabledModels = ["moss-stt-v1"]
+        _ = app.saveProviderAccount(acct)
+
+        app.activateSpeechModel(account: acct, model: "moss-stt-v1")
+        #expect(app.settings.speech.engine == .remote)
+        #expect(app.settings.speech.preset == acct.id)
+        #expect(app.isActiveSpeechModelConfigured == true)
+        #expect(app.canSupportInKeyboardMic == true)
+
+        app.removeProviderAccount(id: acct.id)
+        #expect(app.settings.speech.preset == "")
+        #expect(app.isActiveSpeechModelConfigured == false)
+        #expect(app.canSupportInKeyboardMic == false)
+        #expect(app.pendingModelReselection == .speech)
+
+        // Simulate an already-stranded Build 145 user stuck on phantom "openai" with no OpenAI key.
+        app.pendingModelReselection = nil
+        app.settings.speech.engine = .remote
+        app.settings.speech.preset = "openai"
+        #expect(app.isActiveSpeechModelConfigured == false)
+        #expect(app.canSupportInKeyboardMic == false)
+        #expect(app.speechDisplayName == L("Not configured"))
+
+        app.activateLocalSpeech(.remote)
+        #expect(app.pendingModelReselection == .speech)
+
+        // Explicitly selecting Moss clears pendingModelReselection cleanly.
+        var (moss2, err2) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechEndpoint: "",
+            apiKey: "sk-moss-2",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err2 == nil)
+        moss2.customModelIDs = ["moss-stt-v1"]
+        moss2.enabledModels = ["moss-stt-v1"]
+        _ = app.saveProviderAccount(moss2)
+        app.activateSpeechModel(account: moss2, model: "moss-stt-v1")
+        #expect(app.pendingModelReselection == nil)
+        #expect(app.isActiveSpeechModelConfigured == true)
+        #expect(app.settings.speech.preset == moss2.id)
+
+        // Deleting an active speech provider even when a SECOND remote speech provider exists
+        // must clear preset and prompt reselection instead of silently switching behind the user's back.
+        let (backup, err3) = app.createCustomOpenAICompatibleAccount(
+            label: "Backup ASR",
+            llmBaseURL: "https://asr.backup.test/v1/audio/transcriptions",
+            speechEndpoint: "",
+            apiKey: "sk-backup",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err3 == nil)
+        #expect(backup.id != moss2.id)
+        app.removeProviderAccount(id: moss2.id)
+        #expect(app.settings.speech.preset == "")
+        #expect(app.pendingModelReselection == .speech)
+    }
+
+    @Test @MainActor
+    func customSpeechOnlyAccountExposesExplicitModelsInCatalogAndPicker() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.custom.catalog.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        var (acct, err) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechEndpoint: "",
+            apiKey: "sk-moss",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err == nil)
+        acct.customModelIDs = ["moss-stt-v1"]
+        acct.enabledModels = ["moss-stt-v1"]
+        _ = app.saveProviderAccount(acct)
+
+        #expect(app.suggestedSpeechModels(for: acct).contains("moss-stt-v1"))
+        #expect(app.enabledSpeechModels(for: acct).contains("moss-stt-v1"))
+    }
+
+    @Test @MainActor
+    func deletingParentProviderPurgesAllDerivedSelectionsHistoryAndZombieKeys() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.ssot.delete.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let keys = MemoryKeyStore()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: keys, recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        let openAI = try #require(AIProviderCatalog.entry(id: "openai"))
+        let (acct, err) = app.createProviderAccount(for: openAI, apiKey: "sk-openai-dual")
+        #expect(err == nil)
+        #expect(app.providerStore.accounts.contains(where: { $0.id == acct.id }))
+        #expect(keys.key(KeyAccount.languageModel("openai")) == "sk-openai-dual")
+        #expect(keys.key(KeyAccount.speech("openai")) == "sk-openai-dual")
+
+        // Track fine-grained Observation updates on providerStore.accounts.
+        var accountsObservedChanged = false
+        withObservationTracking {
+            _ = app.providerStore.accounts
+        } onChange: {
+            accountsObservedChanged = true
+        }
+        // Unrelated mutation must NOT fire providerStore.accounts observation.
+        app.settings.general.mainLanguage = "ja"
+        #expect(!accountsObservedChanged)
+
+        // Activate BOTH Speech and Language on the same dual-capability parent provider,
+        // plus recent/pinned shortcuts and scenario overrides.
+        app.activateSpeechModel(account: acct, model: "gpt-4o-mini-transcribe")
+        app.activateLanguageModel(account: acct, model: "gpt-5.4-mini")
+        app.recordRecentSpeechModel(AppModel.modelRefKey(accountID: acct.id, modelID: "gpt-4o-mini-transcribe"))
+        app.recordRecentLanguageModel(AppModel.modelRefKey(accountID: acct.id, modelID: "gpt-5.4-mini"))
+        app.settings.pinnedSpeechModels = [AppModel.modelRefKey(accountID: acct.id, modelID: "gpt-4o-mini-transcribe")]
+        app.settings.pinnedLanguageModels = [AppModel.modelRefKey(accountID: acct.id, modelID: "gpt-5.4-mini")]
+        app.setSpeechLongOverride(.remote(accountID: acct.id, modelID: "gpt-4o-mini-transcribe"))
+        app.setSummaryLLMOverride(.remote(accountID: acct.id, modelID: "gpt-5.4-mini"))
+        // Equatable diffing: selecting models/overrides on the same account must NOT invalidate accounts observers.
+        #expect(!accountsObservedChanged)
+
+        // Delete parent provider: BOTH speech & language slots, overrides, recents, pins, and Keychain keys vanish.
+        app.removeProviderAccount(id: acct.id)
+        #expect(accountsObservedChanged)
+        #expect(app.settings.speech.preset == "")
+        #expect(app.settings.activeSpeechServiceID == "")
+        #expect(app.settings.languageModel.preset == "")
+        #expect(app.settings.activeLanguageModelID == "")
+        #expect(app.settings.speechLongOverride == nil)
+        #expect(app.settings.summaryLLMOverride == nil)
+        #expect(app.settings.recentSpeechModels.isEmpty)
+        #expect(app.settings.pinnedSpeechModels.isEmpty)
+        #expect(app.settings.recentLanguageModels.isEmpty)
+        #expect(app.settings.pinnedLanguageModels.isEmpty)
+        #expect(app.speechDisplayName == L("Not configured"))
+        #expect(app.llmDisplayName == L("Not configured"))
+        #expect(app.providerStore.accounts.filter { $0.id == acct.id }.isEmpty)
+        #expect(app.providerStore.speechAccounts.filter { $0.id == acct.id }.isEmpty)
+        #expect(app.providerStore.languageAccounts.filter { $0.id == acct.id }.isEmpty)
+        #expect(app.providerStore.validRecentSpeechRefs.isEmpty)
+        #expect(app.providerStore.validRecentLanguageRefs.isEmpty)
+
+        // Stale override read-side SSOT: if an override references a deleted account, label must NOT show the dead model.
+        app.settings.speechLongOverride = AppSettings.SpeechRoleOverride(engine: .remote, localModel: .appleSpeech, accountID: "deleted-acct", slotID: "openai", model: "gpt-4o-mini-transcribe")
+        app.settings.summaryLLMOverride = AppSettings.LanguageRoleOverride(accountID: "deleted-acct", slotID: "openai", model: "gpt-5.4-mini")
+        #expect(app.speechLongOverrideLabel == L("Same as default"))
+        #expect(app.summaryLLMOverrideLabel == L("Same as default"))
+        app.settings.speechLongOverride = nil
+        app.settings.summaryLLMOverride = nil
+
+        // Zombie Keychain test: create built-in dual provider, toggle supportsSpeech off, then delete parent.
+        let (acct2, err2) = app.createProviderAccount(for: openAI, apiKey: "sk-openai-zombie")
+        #expect(err2 == nil)
+        var disabledSpeech = acct2
+        disabledSpeech.supportsSpeech = false
+        _ = app.saveProviderAccount(disabledSpeech)
+        app.removeProviderAccount(id: acct2.id)
+        #expect((keys.key(KeyAccount.languageModel("openai")) ?? "").isEmpty)
+        #expect((keys.key(KeyAccount.speech("openai")) ?? "").isEmpty)
+        #expect(app.configuredProviderAccounts.filter { $0.providerID == "openai" }.isEmpty)
+
+        // Deleting a speech provider while local speech is active must clear speech.preset (never mutate to "openai").
+        let (acct3, err3) = app.createProviderAccount(for: openAI, apiKey: "sk-openai-local")
+        #expect(err3 == nil)
+        app.activateSpeechModel(account: acct3, model: "gpt-4o-mini-transcribe")
+        app.activateLocalSpeech(.onDevice)
+        app.removeProviderAccount(id: acct3.id)
+        #expect(app.settings.speech.preset == "")
+
+        // Disabling the active defaultModel must NOT restore that disabled defaultModel.
+        var (acct4, err4) = app.createProviderAccount(for: openAI, apiKey: "sk-openai-disable")
+        #expect(err4 == nil)
+        acct4.enabledModels = ["gpt-5.4-mini"]
+        _ = app.saveProviderAccount(acct4)
+        app.activateLanguageModel(account: acct4, model: "gpt-5.4-mini")
+        app.setModelEnabled(false, modelID: "gpt-5.4-mini", accountID: acct4.id)
+        #expect(app.settings.languageModel.model != "gpt-5.4-mini")
+    }
+
+    @Test func clearedActiveSlotsSurviveColdDecodeAndICloudMergeWithoutResurrectingOpenAI() throws {
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.speech.preset = ""
+        settings.activeSpeechServiceID = ""
+        settings.savedSpeechServices = []
+        settings.languageModel = AppSettings.LanguageModel(preset: "")
+        settings.activeLanguageModelID = ""
+        settings.savedLanguageModels = []
+
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        #expect(decoded.speech.preset == "")
+        #expect(decoded.activeSpeechServiceID == "")
+        #expect(decoded.languageModel.preset == "")
+        #expect(decoded.activeLanguageModelID == "")
+        #expect(decoded.activeSpeechProfile.id == "")
+        #expect(decoded.activeLanguageModelProfile.id == "")
+
+        // Legacy payload missing savedSpeechServices/savedLanguageModels and empty presets must NOT resurrect "openai".
+        let legacyJSON = """
+        {
+          "speech": { "engine": "remote", "preset": "" },
+          "languageModel": { "preset": "", "baseURL": "", "model": "" }
+        }
+        """.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
+        #expect(legacyDecoded.speech.preset == "")
+        #expect(legacyDecoded.activeSpeechServiceID == "")
+        #expect(legacyDecoded.languageModel.preset == "")
+        #expect(legacyDecoded.activeLanguageModelID == "")
+
+        // iCloud merge with empty remote active slots must NOT resurrect "openai".
+        let payload = ICloudSettingsPayload(from: settings, updatedAt: Date(timeIntervalSince1970: 20))
+        let merged = ICloudSettingsSync.merge(
+            local: AppSettings(),
+            localUpdatedAt: Date(timeIntervalSince1970: 10),
+            remote: payload
+        )
+        #expect(merged.speech.preset == "")
+        #expect(merged.activeSpeechServiceID == "")
+        #expect(merged.languageModel.preset == "")
+        #expect(merged.activeLanguageModelID == "")
+    }
+
+    @Test @MainActor
+    func customSpeechOnlySetPrimaryModelPersistsIntoSavedSpeechService() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.custom.speech.primary.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        let (acct, err) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1",
+            speechEndpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+            apiKey: "sk-moss",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err == nil)
+        app.setCustomPrimaryModelID("moss-transcribe-diarize", for: acct.id)
+        let savedSpeech = app.settings.savedSpeechServices.first(where: { $0.id == acct.id })
+        #expect(savedSpeech?.model == "moss-transcribe-diarize")
+        let fresh = try #require(app.configuredProviderAccounts.first(where: { $0.id == acct.id }))
+        #expect(app.enabledSpeechModels(for: fresh).contains("moss-transcribe-diarize"))
+    }
+
+    @Test @MainActor
+    func providerDetailPostSaveNudgeMatchesActiveStateWithoutGuessingModels() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.postsave.nudge.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        // 1. Speech-only account while active speech slot is unconfigured -> .unconfigured speech nudge, no language nudge.
+        app.settings.speech.engine = .remote
+        app.settings.speech.preset = ""
+        let (moss, err) = app.createCustomOpenAICompatibleAccount(
+            label: "Moss",
+            llmBaseURL: "https://api.mosi.cn/v1",
+            speechEndpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+            apiKey: "sk-moss",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err == nil)
+        let n1 = ProviderAccountDetailView.postSaveNudgeTargets(for: moss, model: app)
+        #expect(n1.speech == .unconfigured)
+        #expect(n1.language == nil)
+
+        // 2. Activate Moss -> both nudges disappear.
+        app.activateSpeechModel(account: moss, model: "moss-transcribe-diarize")
+        let n2 = ProviderAccountDetailView.postSaveNudgeTargets(for: moss, model: app)
+        #expect(n2.speech == nil)
+        #expect(n2.language == nil)
+
+        // 3. Save a second speech-only account while Moss is active -> .switchAvailable.
+        let (backup, err2) = app.createCustomOpenAICompatibleAccount(
+            label: "Backup ASR",
+            llmBaseURL: "https://backup.test/v1",
+            speechEndpoint: "https://backup.test/v1/audio/transcriptions",
+            apiKey: "sk-backup",
+            supportsSpeech: true,
+            supportsLanguage: false
+        )
+        #expect(err2 == nil)
+        let n3 = ProviderAccountDetailView.postSaveNudgeTargets(for: backup, model: app)
+        #expect(n3.speech == .switchAvailable)
+        #expect(n3.language == nil)
+
+        // 4. Dual-capability account saved when neither is active on it -> both nudges returned independently.
+        app.settings.transcribe.cleanup = true
+        app.settings.speech.localCleanup = false
+        app.settings.languageModel.preset = ""
+        let (dual, err3) = app.createCustomOpenAICompatibleAccount(
+            label: "Dual",
+            llmBaseURL: "https://dual.test/v1",
+            speechEndpoint: "https://dual.test/v1/audio/transcriptions",
+            apiKey: "sk-dual",
+            supportsSpeech: true,
+            supportsLanguage: true
+        )
+        #expect(err3 == nil)
+        let n4 = ProviderAccountDetailView.postSaveNudgeTargets(for: dual, model: app)
+        #expect(n4.speech == .switchAvailable)
+        #expect(n4.language == .unconfigured)
     }
 }

@@ -213,6 +213,18 @@ struct VoiceView: View {
         session.feature == .transcribe && session.state == .idle && session.result.isEmpty
     }
 
+    private func startVoiceTake() {
+        if model.settings.speech.engine == .remote && !model.isActiveSpeechModelConfigured {
+            model.pendingModelReselection = .speech
+            return
+        }
+        if model.settings.transcribe.cleanup && !model.settings.speech.localCleanup && !model.isActiveLanguageModelConfigured {
+            model.pendingModelReselection = .language
+            return
+        }
+        Task { await session.start() }
+    }
+
     private func resetToTranscribe() {
         session.feature = .transcribe
         model.settings.lastFeature = .transcribe
@@ -585,7 +597,7 @@ struct VoiceView: View {
                             accessibilityLabel: L("Start recording")
                         ) {
                             editing = false
-                            Task { await session.start() }
+                            startVoiceTake()
                         }
                         .accessibilityIdentifier("voice.record")
                     }
@@ -636,7 +648,7 @@ struct VoiceView: View {
                             Button {
                                 editing = false
                                 VoxtHaptics.mediumImpact()
-                                Task { await session.start() }
+                                startVoiceTake()
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: "mic.fill")

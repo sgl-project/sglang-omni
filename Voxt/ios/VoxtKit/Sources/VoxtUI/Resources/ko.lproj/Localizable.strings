@@ -1196,3 +1196,13 @@
 "Paste ClickUp list link or ID" = "ClickUp 목록 링크 또는 ID 붙여 넣기";
 "Paste monday.com board link or ID" = "monday.com 보드 링크 또는 ID 붙여 넣기";
 "Paste HubSpot record link or type:id" = "HubSpot 레코드 링크 또는 type:id 붙여 넣기";
+"Not configured" = "미설정";
+"In-keyboard" = "키보드 내";
+"Streaming" = "스트리밍";
+"Re-clean" = "다시 정리";
+"Choose speech model" = "음성 인식 모델 선택";
+"Choose language model" = "언어 모델 선택";
+"No speech model is selected yet." = "아직 음성 인식 모델이 선택되지 않았습니다.";
+"No language model is selected yet." = "아직 언어 모델이 선택되지 않았습니다.";
+"No speech or language model is selected yet." = "아직 음성 및 언어 모델이 선택되지 않았습니다.";
+"Choose a model below if you want to switch." = "전환하려면 아래에서 모델을 선택하세요.";

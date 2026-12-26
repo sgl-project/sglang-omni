@@ -53,7 +53,7 @@ struct ProvidersHubView: View {
     }
 
     private var filteredConfiguredAccounts: [ProviderAccount] {
-        model.configuredProviderAccounts.filter { account in
+        model.providerStore.accounts.filter { account in
             guard !trimmedQuery.isEmpty else { return true }
             let name = model.accountDisplayName(account).lowercased()
             let entry = model.catalogEntry(for: account)
@@ -814,6 +814,8 @@ struct ProviderAccountDetailView: View {
     @State private var statusIsError = false
     @State private var testing = false
     @State private var showSaveAfterTestAlert = false
+    @State private var didSaveSuccessfully = false
+    @State private var postSavePickerSheet: AppModel.ModelReselectionTarget? = nil
     @State private var discoveringModels = false
     @State private var confirmRemove = false
     @Environment(\.openURL) private var openURL
@@ -1129,6 +1131,68 @@ struct ProviderAccountDetailView: View {
                 if let statusMessage {
                     VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
                 }
+
+                if didSaveSuccessfully && !statusIsError, let account = liveAccount {
+                    let nudge = Self.postSaveNudgeTargets(for: account, model: model)
+                    if nudge.speech != nil {
+                        Button {
+                            VoxtHaptics.selection()
+                            postSavePickerSheet = .speech
+                        } label: {
+                            HStack {
+                                Text(L("Choose speech model"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(theme.colors.ink.color)
+                                Spacer()
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(theme.colors.control.color)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("provider.detail.jumpSpeechPicker")
+                    }
+                    if nudge.language != nil {
+                        Button {
+                            VoxtHaptics.selection()
+                            postSavePickerSheet = .language
+                        } label: {
+                            HStack {
+                                Text(L("Choose language model"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(theme.colors.ink.color)
+                                Spacer()
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(theme.colors.control.color)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("provider.detail.jumpLanguagePicker")
+                    }
+                }
             } header: {
                 VoxtSectionHeader(L("Credentials"))
                     .textCase(nil)
@@ -1298,6 +1362,16 @@ struct ProviderAccountDetailView: View {
         } message: {
             Text(L("Connection succeeded. Save these updated settings?"))
         }
+        .sheet(item: $postSavePickerSheet) { target in
+            switch target {
+            case .speech:
+                ActiveSpeechPickerSheet(model: model)
+                    .voxtThemed()
+            case .language:
+                ActiveLanguagePickerSheet(model: model)
+                    .voxtThemed()
+            }
+        }
     }
 
     private var capabilityDescription: String {
@@ -1308,9 +1382,59 @@ struct ProviderAccountDetailView: View {
         }
     }
 
+    enum PostSaveNudgeKind: Equatable {
+        case unconfigured
+        case switchAvailable
+    }
+
+    @MainActor
+    static func postSaveNudgeTargets(
+        for account: ProviderAccount,
+        model: AppModel
+    ) -> (speech: PostSaveNudgeKind?, language: PostSaveNudgeKind?) {
+        var speechNudge: PostSaveNudgeKind? = nil
+        if account.supportsSpeech, let speechSlot = model.speechSlotID(for: account) {
+            let activeHere = model.settings.speech.engine == .remote
+                && model.settings.speech.preset == speechSlot
+                && model.isActiveSpeechModelConfigured
+            if !activeHere {
+                speechNudge = model.isActiveSpeechModelConfigured ? .switchAvailable : .unconfigured
+            }
+        }
+        var languageNudge: PostSaveNudgeKind? = nil
+        if account.supportsLanguage, let llmSlot = model.llmSlotID(for: account) {
+            let activeHere = model.settings.transcribe.cleanup
+                && !model.settings.speech.hasLocalCleanupActive
+                && model.settings.languageModel.preset == llmSlot
+                && model.isActiveLanguageModelConfigured
+            if !activeHere {
+                languageNudge = model.isActiveLanguageModelConfigured ? .switchAvailable : .unconfigured
+            }
+        }
+        return (speechNudge, languageNudge)
+    }
+
+    private func postSaveStatusMessage(base: String, account: ProviderAccount) -> String {
+        let nudge = Self.postSaveNudgeTargets(for: account, model: model)
+        if nudge.speech == .unconfigured && nudge.language == .unconfigured {
+            return base + " " + L("No speech or language model is selected yet.")
+        }
+        if nudge.speech == .unconfigured {
+            return base + " " + L("No speech model is selected yet.")
+        }
+        if nudge.language == .unconfigured {
+            return base + " " + L("No language model is selected yet.")
+        }
+        if nudge.speech != nil || nudge.language != nil {
+            return base + " " + L("Choose a model below if you want to switch.")
+        }
+        return base
+    }
+
     private func save() {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !isCustom, entry?.keyOptional != true, trimmedKey.isEmpty {
+            didSaveSuccessfully = false
             statusIsError = true
             statusMessage = L("Add the API key first.")
             return
@@ -1325,16 +1449,19 @@ struct ProviderAccountDetailView: View {
                 existing.supportsLanguage = supportsLanguage || !supportsSpeech
             }
             if let err = model.saveProviderAccount(existing, apiKey: entry?.keyOptional == true ? nil : trimmedKey) {
+                didSaveSuccessfully = false
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
                 let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if isCustom, supportsLanguage, !cleanModel.isEmpty {
+                if isCustom, !cleanModel.isEmpty {
                     model.setCustomPrimaryModelID(cleanModel, for: existing.id, replacing: initialSavedModelID)
                     initialSavedModelID = cleanModel
                 }
+                let base = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
+                didSaveSuccessfully = true
                 statusIsError = false
-                statusMessage = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
+                statusMessage = postSaveStatusMessage(base: base, account: model.configuredProviderAccounts.first(where: { $0.id == existing.id }) ?? existing)
             }
         } else if let entry {
             let (created, err) = model.createProviderAccount(
@@ -1347,11 +1474,13 @@ struct ProviderAccountDetailView: View {
             )
             currentAccountID = created.id
             if let err {
+                didSaveSuccessfully = false
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                didSaveSuccessfully = true
                 statusIsError = false
-                statusMessage = L("Saved to Keychain.")
+                statusMessage = postSaveStatusMessage(base: L("Saved to Keychain."), account: model.configuredProviderAccounts.first(where: { $0.id == created.id }) ?? created)
             }
         } else {
             let (created, err) = model.createCustomOpenAICompatibleAccount(
@@ -1364,16 +1493,18 @@ struct ProviderAccountDetailView: View {
             )
             currentAccountID = created.id
             if let err {
+                didSaveSuccessfully = false
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
                 let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if supportsLanguage, !cleanModel.isEmpty {
+                if !cleanModel.isEmpty {
                     model.setCustomPrimaryModelID(cleanModel, for: created.id)
                     initialSavedModelID = cleanModel
                 }
+                didSaveSuccessfully = true
                 statusIsError = false
-                statusMessage = L("Saved to Keychain.")
+                statusMessage = postSaveStatusMessage(base: L("Saved to Keychain."), account: model.configuredProviderAccounts.first(where: { $0.id == created.id }) ?? created)
             }
         }
     }
@@ -1600,6 +1731,18 @@ struct ProviderAccountDetailView: View {
         return updated != account || keyChanged || customModelChanged
     }
 
+    static func resolvedTestSpeechEndpoint(
+        speechEndpoint: String,
+        llmBaseURL: String,
+        isCustom: Bool
+    ) -> String? {
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSpeech.isEmpty { return cleanSpeech }
+        guard isCustom else { return nil }
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanBase.isEmpty ? nil : cleanBase
+    }
+
     private func testConnection() async {
         guard let account = liveAccount else { return }
         testing = true
@@ -1650,7 +1793,11 @@ struct ProviderAccountDetailView: View {
             do {
                 let outcome = try await model.testSpeechProviderWithModelFallback(
                     preset: canonical,
-                    endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
+                    endpoint: Self.resolvedTestSpeechEndpoint(
+                        speechEndpoint: cleanSpeechURL,
+                        llmBaseURL: cleanLLMURL,
+                        isCustom: isCustom
+                    ),
                     model: testModel.isEmpty ? nil : testModel,
                     key: key.isEmpty ? nil : key,
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,
@@ -2023,7 +2170,7 @@ struct AddProviderAccountSheet: View {
                 return
             }
             let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if supportsLanguage, !cleanModel.isEmpty {
+            if !cleanModel.isEmpty {
                 model.setCustomPrimaryModelID(cleanModel, for: created.id)
             }
             let createdID = created.id
