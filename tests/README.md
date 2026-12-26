@@ -75,6 +75,7 @@ tests/
     │   ├── test_review_docs.py
     │   └── test_xpu_ci_model_labels.py
     ├── vendor/
+    │   ├── test_sglang_compile_compat.py
     │   ├── test_sglang_layers_patch.py
     │   └── test_sglang_server_args.py
     ├── xpu/
@@ -1047,9 +1048,10 @@ that happened to contain an older version of the test.
 - `unit_test/sampling/`: Random, explicit, and deterministically derived
   per-row sampling-seed contracts.
 
-- `unit_test/vendor/`: Server-argument publication boundaries and the vendor
+- `unit_test/vendor/`: Server-argument publication boundaries, the vendor
   RMSNorm patch staying on the fused-op dispatch path (dtype fallback,
-  zero-token contract, kwargs passthrough).
+  zero-token contract, kwargs passthrough), and the Hopper FA3 / layer-boundary /
+  auxiliary hidden-state torch.compile fullgraph traceability patches.
 
 - `unit_test/whisper_asr/`: Whisper pipeline configuration, encoder CUDA Graph,
   decoder LayerNorm fast-path placement, and PyTorch fallback behavior
