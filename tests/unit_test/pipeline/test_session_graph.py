@@ -86,6 +86,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    TURN_WITHDRAWN,
     YIELD_OUTPUT,
     control_type,
 )
@@ -699,6 +700,20 @@ async def test_an_interrupted_node_publishes_only_the_end_of_the_interrupted_tur
         ({"type": "turn.interrupted"}, 1),
         ({"text": "next"}, 2),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_turn_holds_the_end_of_the_input_until_it_is_withdrawn():
+    """A client that hears of the turn hears of its end as well."""
+    sessions = NodeOutputsRunner([reply_output("session", {"type": TURN_QUEUED}, 1)])
+    graph = reply_runtime(sessions)
+    await sessions.route_graph_outputs(graph, "reply")
+    assert graph.open_turns == {1}
+
+    sessions.node_outputs = [reply_output("session", {"type": TURN_WITHDRAWN}, 1)]
+    await sessions.route_graph_outputs(graph, "reply")
+    assert graph.open_turns == set() and graph.eos_wake.is_set()
+    assert graph.outputs.qsize() == 2
 
 
 def bounded_reader_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
