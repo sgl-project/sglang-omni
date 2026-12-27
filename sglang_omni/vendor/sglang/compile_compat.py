@@ -37,8 +37,11 @@ from sglang.srt.models import qwen3 as sglang_qwen3
 try:
     import sgl_fa3
     import sgl_fa3.flash_attn as sgl_fa3_flash_attn
-except ModuleNotFoundError as import_failure:
-    if import_failure.name not in ("sgl_fa3", "sgl_fa3.flash_attn"):
+except (ImportError, OSError) as import_failure:
+    if isinstance(import_failure, ModuleNotFoundError) and import_failure.name not in (
+        "sgl_fa3",
+        "sgl_fa3.flash_attn",
+    ):
         raise
     else:
         sgl_fa3 = None
