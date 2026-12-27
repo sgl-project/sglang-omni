@@ -206,7 +206,10 @@ class VoxCPMModelRunner(ModelRunner):
                     )
                 logger.exception("VoxCPM background audio emitter failed")
             finally:
-                self.ring_host_free[queued_item.ring_slot_index].set()
+                host_free = self.ring_host_free[queued_item.ring_slot_index]
+                # note (shichangs): The next queue read can block indefinitely, and a flush alone leaves the last entry alive.
+                queued_item = entry = pcm_bytes = None
+                host_free.set()
 
     def flush_audio_queue(self) -> None:
         barrier = threading.Event()

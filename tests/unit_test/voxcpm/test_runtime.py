@@ -1224,6 +1224,44 @@ def test_vae_rolls_back_all_rows_after_batch_failure(monkeypatch) -> None:
     )
 
 
+@pytest.mark.parametrize("flush", [False, True])
+def test_idle_emitter_releases_request(runner: VoxCPMModelRunner, flush: bool) -> None:
+    """The idle audio thread kept a completed request alive even after a flush."""
+    data = engine_io.VoxCPMSGLangRequestData(feat=torch.ones(1, 1, 1))
+    request = weakref.ref(data)
+    outbox = Queue()
+    runner.set_stream_outbox(outbox, threading.RLock(), set())
+    runner.ring_audio_host[0].fill_(7)
+    runner.ring_latents_host[0].fill_(1)
+    runner.ring_stopped_host[0].fill_(True)
+    runner.ring_reached_limit_host[0].fill_(False)
+    runner.ring_host_free[0].clear()
+    runner.emit_queue.put(
+        PendingAudioBatch(
+            ring_slot_index=0,
+            request_count=1,
+            vae_done_event=Mock(),
+            request_entries=[
+                PendingRequestEmit(
+                    request_id="speech",
+                    request_data=data,
+                    step_count=1,
+                    is_streaming=True,
+                )
+            ],
+            sample_rate=16000,
+        )
+    )
+    del data
+    assert runner.ring_host_free[0].wait(timeout=5)
+    assert outbox.get_nowait().data["audio_data"] == array("h", [7]).tobytes()
+    if flush:
+        runner.flush_audio_queue()
+    else:
+        pass
+    assert request() is None
+
+
 def test_runner_reset_releases_request_and_decoder_state(runner: VoxCPMModelRunner):
     released = []
     model_resets = []
