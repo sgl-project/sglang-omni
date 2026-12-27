@@ -329,10 +329,44 @@ class NativeSample(ScreenSample):
         self.acquired_at = acquired_at
         self.quality = quality
         self.stream = stream
+        self.timestamp_kind = "screen_frame" if stream else "capture_started"
 
     @cached_property
     def cgimage(self):
         return self.stream.cgimage(self.image) if self.stream else self.image
+
+    @cached_property
+    def comparison_image(self) -> Image.Image:
+        width = Q.CGImageGetWidth(self.cgimage)
+        height = Q.CGImageGetHeight(self.cgimage)
+        context = Q.CGBitmapContextCreate(
+            None,
+            width,
+            height,
+            8,
+            width * 4,
+            Q.CGColorSpaceCreateDeviceRGB(),
+            Q.kCGImageAlphaPremultipliedLast | Q.kCGBitmapByteOrder32Big,
+        )
+        Q.CGContextDrawImage(context, ((0, 0), (width, height)), self.cgimage)
+        raw = Q.CGBitmapContextGetData(context).as_buffer(width * height * 4)
+        return Image.frombytes("RGBA", (width, height), bytes(raw)).convert("RGB")
+
+    @cached_property
+    def gray_image(self) -> Image.Image:
+        return self.comparison_image.convert("L")
+
+    def same_image(self, other: ScreenSample) -> bool:
+        if (
+            self is other
+            or isinstance(other, NativeSample)
+            and self.image is other.image
+        ):
+            return True
+        if isinstance(other, NativeSample):
+            a, b = self.comparison_image, other.comparison_image
+            return a.size == b.size and a.tobytes() == b.tobytes()
+        return False
 
     @cached_property
     def data(self) -> bytes:
@@ -457,6 +491,7 @@ def screenshot(
 
     with objc.autorelease_pool():
         image = None
+        key = None
         if stream is not None:
             # Window IDs are cheap to query and determine the exclusion filter.
             hidden_ids = tuple(
@@ -475,11 +510,9 @@ def screenshot(
                 if generation != stream.generation or time.monotonic() >= deadline:
                     raise PlaywrightTimeoutError("Capture session ended or timed out")
         if image is None:
-            capture, config = (
-                discover(deadline)
-                if stream is None or stream.configuration is None
-                else stream.configuration
-            )
+            if stream is not None and generation != stream.generation:
+                raise PlaywrightTimeoutError("Capture session ended")
+            capture, config = discover(deadline)
             result = Future()
             acquired = time.monotonic()
             SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
@@ -493,7 +526,13 @@ def screenshot(
             image_sample = NativeSample(image, acquired, quality, stream)
         if timings is not None:
             timings["capture_ms"] = (time.monotonic() - started) * 1000
-            timings["frame_acquired_ns"] = int(acquired * 1e9)
+            timings[
+                (
+                    "frame_acquired_ns"
+                    if image_sample.timestamp_kind == "screen_frame"
+                    else "capture_started_ns"
+                )
+            ] = int(acquired * 1e9)
             if stream is not None:
                 timings.update(
                     stream_starts=stream.starts,
@@ -624,9 +663,14 @@ class DesktopPage:
     ) -> NativeCapture:
         return NativeCapture(self, target, permission, is_current)
 
-    async def stop_capture(self) -> None:
-        self.screen_stream.generation += 1
-        await asyncio.to_thread(self.screen_stream.close)
+    def stop_capture(self, generation: int | None = None):
+        expired = self.screen_stream.invalidate(generation)
+        return self.finish_capture(expired)
+
+    async def finish_capture(self, expired: int | None) -> None:
+        if expired is None:
+            return
+        await asyncio.to_thread(self.screen_stream.close, expired)
         turn = TURN.get()
         if turn:
             asyncio.create_task(
@@ -1115,7 +1159,6 @@ class DesktopPage:
             or not AX.AXIsProcessTrusted()
             or not Q.CGPreflightScreenCaptureAccess()
         ):
-            self.screen_stream.generation += 1
             try:
                 asyncio.get_running_loop().create_task(self.stop_capture())
             except RuntimeError:
@@ -1871,7 +1914,9 @@ class NativeCapture:
     def __post_init__(self):
         self.session_generation = self.page.screen_stream.generation
 
-    async def capture(self, deadline: float) -> ScreenSample | None:
+    async def capture(
+        self, deadline: float, *, required: bool = False
+    ) -> ScreenSample | None:
         requested = time.monotonic_ns()
         if (
             time.monotonic() >= deadline
@@ -1891,6 +1936,8 @@ class NativeCapture:
                 )
                 self.page.check(self.target)
         except (PlaywrightError, TimeoutError):
+            if required:
+                raise
             return None
         if (
             not self.is_current()
@@ -1910,7 +1957,16 @@ class NativeCapture:
                     {
                         "type": "observation_timing",
                         "requested_ns": requested,
-                        "frame_acquired_ns": int(image.acquired_at * 1e9),
+                        "frame_acquired_ns": (
+                            int(image.acquired_at * 1e9)
+                            if image.timestamp_kind == "screen_frame"
+                            else None
+                        ),
+                        "capture_started_ns": (
+                            int(image.acquired_at * 1e9)
+                            if image.timestamp_kind != "screen_frame"
+                            else None
+                        ),
                         "ready_ns": time.monotonic_ns(),
                         "reused": False,
                     }

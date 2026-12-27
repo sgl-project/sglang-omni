@@ -35,6 +35,13 @@ class ScreenSample:
 
     data: bytes
 
+    def same_image(self, other: ScreenSample) -> bool:
+        return self.data == other.data
+
+    @cached_property
+    def gray_image(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L")
+
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
@@ -81,9 +88,7 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
 
 def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
     """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
-    first, second = (
-        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
-    )
+    first, second = a.gray_image, b.gray_image
     if first.size != second.size:
         return ""
     changed = ImageChops.difference(first, second).point(
@@ -108,7 +113,7 @@ def rgb_mean_difference(difference: Image.Image) -> float:
 def classify_wait_change(
     before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
 ) -> VisualChange:
-    if before.data == after.data:
+    if before.same_image(after):
         return VisualChange.UNCHANGED
     elif (
         not looks_same(before, after)
@@ -129,7 +134,7 @@ def action_visual_effect(
     after: ScreenSample,
     region: NormalizedRegion | None,
 ) -> bool:
-    if before.data == after.data or region is None:
+    if region is None or before.same_image(after):
         return False
     else:
         difference = ImageChops.difference(
@@ -153,7 +158,7 @@ def action_visual_effect(
 
 
 def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     else:
         pass
@@ -228,7 +233,7 @@ def ordinary_settle_ready(
 
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     """Detect localized structural or chromatic visual progress."""
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     elif localized_visual_change(before, after):
         return True

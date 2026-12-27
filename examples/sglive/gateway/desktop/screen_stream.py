@@ -52,11 +52,13 @@ class ScreenStream:
         self.context = None
         self.queue = libdispatch.dispatch_queue_create(b"sglive.capture", None)
         self.generation = 0
+        self.stream_generation = None
         self.starts = self.stops = self.reads = 0
 
     def _stop(self, deadline: float) -> None:
         stream = self.stream
         self.stream = self.output = self.key = self.configuration = None
+        self.stream_generation = None
         if stream is not None:
             self.stops += 1
             stopped = Future()
@@ -68,11 +70,19 @@ class ScreenStream:
             except TimeoutError:
                 pass
 
-    def close(self) -> None:
-        # Invalidate leases before waiting for an in-flight native operation.
+    def invalidate(self, generation: int | None = None) -> int | None:
+        if generation is not None and generation != self.generation:
+            return None
+        expired = self.generation
         self.generation += 1
+        return expired
+
+    def close(self, expired: int | None = None) -> None:
+        if expired is None:
+            expired = self.invalidate()
         with self.lock:
-            self._stop(time.monotonic() + 2)
+            if self.stream_generation == expired:
+                self._stop(time.monotonic() + 2)
         with self.condition:
             self.condition.notify_all()
 
@@ -84,7 +94,7 @@ class ScreenStream:
         try:
             if generation != self.generation or time.monotonic() >= deadline:
                 raise TimeoutError("Capture session ended")
-            if self.key != key:
+            if self.key != key or self.stream_generation != generation:
                 self._stop(deadline)
                 capture, configuration = discover(deadline)
                 if generation != self.generation or time.monotonic() >= deadline:
@@ -100,6 +110,7 @@ class ScreenStream:
                 if not added:
                     raise RuntimeError(f"Cannot add screen stream output: {error}")
                 self.stream, self.output, self.key = stream, output, key
+                self.stream_generation = generation
                 self.configuration = capture, configuration
                 started = Future()
                 stream.startCaptureWithCompletionHandler_(

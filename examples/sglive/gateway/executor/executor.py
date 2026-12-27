@@ -289,6 +289,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     prefill: FramePrefill | None = None
     native_draft_target: str | None = None
     native_draft_permission: int | None = None
+    native_observation: tuple | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
     remind_before_leaving: bool = field(default=False, init=False)
@@ -645,6 +646,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 pending = None
                 if MACOS:
                     self.image_size = fence.image_size
+                    if pending_frame is None and self.native_observation is not None:
+                        pending_frame, self.native_observation = (
+                            self.native_observation,
+                            None,
+                        )
                     if (
                         pending_frame is not None
                         and self.may_act.is_set()
@@ -658,22 +664,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         await self.emit({"type": "observation_timing", "reused": True})
                     else:
                         observed_at = monotonic() if wait_pace is not None else None
-                        screenshot_task = asyncio.create_task(
-                            self.page.screenshot(target=fence)
+                        permission = self.may_act.generation
+                        capture = self.page.observation(
+                            fence,
+                            permission,
+                            lambda: not self.stopped.is_set()
+                            and self.may_act.generation == permission,
                         )
-                        elements_task = asyncio.create_task(self.page.elements(fence))
-                        try:
-                            shot = await screenshot_task
-                            controls = await elements_task
-                        finally:
-                            for capture_task in (screenshot_task, elements_task):
-                                if not capture_task.done():
-                                    capture_task.cancel()
-                                else:
-                                    pass
-                            await asyncio.gather(
-                                screenshot_task, elements_task, return_exceptions=True
+                        native_sample = await capture.capture(
+                            monotonic() + 2, required=True
+                        )
+                        if native_sample is None or capture.controls is None:
+                            raise PlaywrightError(
+                                "Native observation is no longer valid"
                             )
+                        shot, controls = native_sample.data, capture.controls
                     pending_frame = None
                     if self.page.foreground() != fence:
                         repetitions = 0

@@ -1284,6 +1284,7 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
+        capture_generation = self.page.screen_stream.generation if MACOS else None
         if self.prefill is not None:
             pass
         elif (
@@ -1304,7 +1305,7 @@ class BrowserActions:
             else:
                 pass
             if MACOS:
-                await self.page.stop_capture()
+                await self.page.stop_capture(capture_generation)
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""

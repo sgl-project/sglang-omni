@@ -21,6 +21,13 @@ SCENARIOS = (
 
 class Fixture(F.NSObject):
     def write(self):
+        if self.scenario != "static":
+            marker = (
+                "SGLivePending"
+                if self.state["pending"]
+                else f"SGLiveStage{self.state['stage']}"
+            )
+            self.button.setTitle_(f"Advance {marker}")
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(self.state))
         temporary.replace(self.path)
@@ -78,7 +85,7 @@ class Fixture(F.NSObject):
         self.label = A.NSTextField.labelWithString_(instructions[self.scenario])
         self.label.setFrame_(((40, 170), (365, 26)))
         view.addSubview_(self.label)
-        button = A.NSButton.alloc().initWithFrame_(((40, 125), (140, 32)))
+        button = self.button = A.NSButton.alloc().initWithFrame_(((40, 125), (260, 32)))
         button.setTitle_("Advance")
         button.setTarget_(self)
         button.setAction_("advance:")

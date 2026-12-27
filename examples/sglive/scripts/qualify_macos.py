@@ -17,7 +17,11 @@ PHASES = {
         "tests/test_listen_ahead.py",
         "tests/test_listen_prefill.py",
     ],
-    "desktop": ["tests/test_desktop.py", "tests/test_desktop_stop.py"],
+    "desktop": [
+        "tests/test_desktop.py",
+        "tests/test_desktop_stop.py",
+        "tests/test_native_observation.py",
+    ],
 }
 
 
@@ -144,6 +148,8 @@ def live(root: Path, options) -> int:
                         scenario,
                         "--mode",
                         options.mode,
+                        "--phase",
+                        phase,
                         "--repeats",
                         str(options.repeats),
                         "--allow-desktop",

@@ -32,45 +32,8 @@ from gateway import config
 config.settings = config.from_command_line()
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
-from gateway.executor.prefill import FramePrefill
 import Quartz as Q
 import ApplicationServices as AX
-def draft_event(state):
-    turn = TURN.get()
-    if turn:
-        asyncio.create_task(turn.emit({"type": "qualification_draft", "state": state}))
-def discarded(replies, adopted=None):
-    for reply in replies:
-        if reply is not adopted and reply.is_sent and not getattr(reply, "reported", False):
-            reply.reported = True
-            draft_event("discarded")
-close = FramePrefill.close
-def measured_close(self):
-    if self.drafts:
-        discarded(list(self.replies.values()))
-    return close(self)
-FramePrefill.close = measured_close
-send = FramePrefill.send
-async def measured_send(self, key, body, reply, *args, **kwargs):
-    try:
-        return await send(self, key, body, reply, *args, **kwargs)
-    finally:
-        if self.drafts and reply.is_sent:
-            draft_event("sent")
-            if asyncio.current_task().cancelling():
-                draft_event("cancelled")
-FramePrefill.send = measured_send
-take = FramePrefill.take
-def measured_take(self, body):
-    replies = list(self.replies.values())
-    reply = take(self, body)
-    if self.drafts:
-        discarded(replies, reply)
-        if reply is not None and reply.is_sent and not getattr(reply, "reported", False):
-            reply.reported = True
-            draft_event("used")
-    return reply
-FramePrefill.take = measured_take
 posted = []
 post = Q.CGEventPost
 def measured_post(tap, event):
@@ -98,6 +61,42 @@ async def measured(self, *args, **kwargs):
                 "os_dispatch_ns": posted[0] if posted else None, "ended_ns": ended})
 DesktopPage.act = measured
 runpy.run_module("gateway", run_name="__main__")
+"""
+
+FEATURES = {
+    "baseline": {
+        "LISTEN_AHEAD": "0",
+        "LISTEN_PREFILL": "0",
+        "EXECUTOR_EVENT_DRIVEN": "0",
+    },
+    "candidate": {
+        "LISTEN_AHEAD": "1",
+        "LISTEN_PREFILL": "0",
+        "EXECUTOR_EVENT_DRIVEN": "1",
+    },
+}
+
+
+def arm_environment(arm: str) -> dict:
+    env = os.environ.copy()
+    for key in (*FEATURES[arm], "SGLIVE_REVIEW_REPEAT", "SGLIVE_CLICK_SEQUENCE_HINT"):
+        env.pop(key, None)
+    env.update(FEATURES[arm])
+    return env
+
+
+CONFIG_CHECK = """
+import json, os
+from gateway import config
+config.settings = config.from_command_line()
+from gateway.session import listen_ahead, speech
+from gateway.executor import executor
+print(json.dumps({
+    **config.settings.model_dump(mode="json"),
+    "LISTEN_AHEAD": listen_ahead.LISTEN_AHEAD,
+    "LISTEN_PREFILL": speech.LISTEN_PREFILL,
+    "EXECUTOR_EVENT_DRIVEN": executor.EVENT_DRIVEN,
+}))
 """
 
 
@@ -181,12 +180,39 @@ class ScriptedModel(BaseHTTPRequestHandler):
                 and self.fixture["transcript"] in messages
             ):
                 state = json.loads(self.state_path.read_text())
-                response = fixture_response(self.fixture["scenario"], state)
+                scenario = self.fixture["scenario"]
+                if "SGLivePending" in messages:
+                    stage, pending = 0, True
+                elif "SGLiveStage2" in messages:
+                    stage, pending = 2, False
+                elif "SGLiveStage1" in messages:
+                    stage, pending = 1, False
+                elif "SGLiveStage0" in messages:
+                    stage, pending = 0, False
+                elif scenario == "static":
+                    history = messages.partition(
+                        "Actions already done for what the user now says:"
+                    )[2]
+                    stage, pending = int("Advance" in history), False
+                else:
+                    stage, pending = None, False
+                if stage is not None:
+                    response = fixture_response(
+                        scenario,
+                        {"stage": stage, "pending": pending, "point": state["point"]},
+                    )
             elif (
                 "scripted_actions" in self.fixture
                 and self.fixture["transcript"] in messages
             ):
-                response = self.fixture["scripted_actions"][0] + "\n"
+                history = messages.partition(
+                    "Actions already done for what the user now says:"
+                )[2]
+                response = (
+                    "done Finished."
+                    if history and "none" not in history
+                    else self.fixture["scripted_actions"][0]
+                ) + "\n"
             else:
                 response = "done warm\n"
         if body.get("stream"):
@@ -298,34 +324,43 @@ def verify_fixture(scenario: str, state: Path, cancelled: bool) -> bool:
     return value["stage"] == 1
 
 
-def exposure(events: list, scenario: str | None) -> dict:
+def exposure(events: list, scenario: str | None, phase: str, previous: dict) -> dict:
+    snapshot = {
+        key: max(previous.get(key, 0), max((e.get(key, 0) for e in events), default=0))
+        for key in ("stream_starts", "stream_stops", "stream_reads")
+    }
+    snapshot["stream_reuses"] = max(
+        0, snapshot["stream_reads"] - snapshot["stream_starts"]
+    )
     counts = {
-        "stream_starts": max((e.get("stream_starts", 0) for e in events), default=0),
-        "stream_reads": max((e.get("stream_reads", 0) for e in events), default=0),
+        **{
+            key: max(0, value - previous.get(key, 0)) for key, value in snapshot.items()
+        },
         "observation_reuse": sum(bool(e.get("reused")) for e in events),
-        "draft_sent": sum(
-            e.get("state") == "sent"
-            for e in events
-            if e["type"] == "qualification_draft"
-        ),
-        "draft_adopted": sum(
-            e.get("state") == "used"
-            for e in events
-            if e["type"] == "qualification_draft"
-        ),
+        **{
+            f"{origin}_{state}": sum(
+                e.get("origin") == origin and e.get("state") == state
+                for e in events
+                if e["type"] == "draft_timing"
+            )
+            for origin in ("post_action", "listen_ahead")
+            for state in ("scheduled", "sent", "adopted", "discarded", "cancelled")
+        },
         "waits": sum(e["type"] == "wait_timing" for e in events),
     }
-    counts["stream_reuses"] = max(0, counts["stream_reads"] - counts["stream_starts"])
     required = ["stream_reads"] if scenario else []
     if scenario in ("pure_wait", "mixed_wait"):
         required = ["waits", "observation_reuse"]
         required += ["stream_reads"]
     elif scenario in ("delayed", "workflow"):
         required += ["observation_reuse", "stream_reuses"]
-    if scenario == "workflow":
-        required += ["draft_sent", "draft_adopted"]
+    if scenario == "workflow" and phase == "M3":
+        required += ["post_action_sent", "post_action_adopted"]
+    if phase == "M4" and scenario == "workflow":
+        required += ["listen_ahead_sent", "listen_ahead_adopted"]
     return {
         "counts": counts,
+        "snapshot": snapshot,
         "status": "PASS" if all(counts[key] for key in required) else "NOT_EXERCISED",
     }
 
@@ -443,8 +478,13 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                                 "ended_ns": event["ended_ns"],
                             }
                         )
-                    elif kind == "qualification_draft":
-                        record["events"].append({"type": kind, "state": event["state"]})
+                    elif kind == "draft_timing":
+                        record["events"].append(
+                            {
+                                key: event[key]
+                                for key in ("type", "state", "origin", "request_key")
+                            }
+                        )
                     elif kind in (
                         "capture_timing",
                         "ax_timing",
@@ -475,6 +515,7 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                             "stage",
                             "requested_ns",
                             "frame_acquired_ns",
+                            "capture_started_ns",
                             "ready_ns",
                             "completed_ns",
                         )
@@ -489,6 +530,7 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                         break
                     elif kind in ("done", "declined", "error"):
                         record["terminal"] = kind
+                        record["terminal_ns"] = time.monotonic_ns()
                         break
                     elif kind == "confirm_request":
                         break
@@ -528,6 +570,10 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
     )
     if end and record.get("injected_speech_end_ns"):
         record["speech_to_dispatch_ms"] = (end - record["injected_speech_end_ns"]) / 1e6
+    if record.get("terminal_ns") and record.get("injected_speech_end_ns"):
+        record["task_completion_ms"] = (
+            record["terminal_ns"] - record["injected_speech_end_ns"]
+        ) / 1e6
     return record
 
 
@@ -561,6 +607,10 @@ async def run(options) -> None:
             **({"cancel_after": 1} if options.scenario == "interrupt" else {}),
         }
     )
+    if fixture_path and options.mode == "scripted":
+        actions = fixture.get("scripted_actions", [])
+        if len(actions) != 1:
+            raise ValueError("Custom scripted fixtures support exactly one action")
     config = yaml.safe_load(options.config.read_text()) or {}
     roots = {
         "baseline": options.baseline.resolve(),
@@ -616,6 +666,34 @@ async def run(options) -> None:
             audio_bytes = (fixture_dir / fixture["wav"]).read_bytes()
             log_dir = options.output.resolve().with_suffix(".logs")
             log_dir.mkdir(parents=True, exist_ok=True)
+            settings = {
+                **config,
+                "speculate": True,
+                "draft_steps": True,
+                "desktop": True,
+                "status_bar": False,
+                "native_client": False,
+                "host": "127.0.0.1",
+            }
+            config_file = directory / "gateway.yaml"
+            config_file.write_text(yaml.safe_dump({**settings, "port": free_port()}))
+            for arm, root in roots.items():
+                effective[arm] = public_config(
+                    json.loads(
+                        subprocess.check_output(
+                            [
+                                sys.executable,
+                                "-c",
+                                CONFIG_CHECK,
+                                "--config",
+                                str(config_file),
+                            ],
+                            cwd=root / "examples/sglive",
+                            env=arm_environment(arm),
+                            text=True,
+                        )
+                    )
+                )
             for repeat in range(options.repeats):
                 smoke_failed = False
                 order = (
@@ -625,34 +703,8 @@ async def run(options) -> None:
                 )
                 for arm in order:
                     port = free_port()
-                    settings = {
-                        **config,
-                        "desktop": True,
-                        "status_bar": False,
-                        "native_client": False,
-                        "host": "127.0.0.1",
-                        "port": port,
-                    }
-                    config_file = directory / "gateway.yaml"
-                    config_file.write_text(yaml.safe_dump(settings))
-                    effective[arm] = public_config(
-                        json.loads(
-                            subprocess.check_output(
-                                [
-                                    sys.executable,
-                                    "-c",
-                                    "import json; from gateway import config; print(json.dumps(config.from_command_line().model_dump(mode='json')))",
-                                    "--config",
-                                    str(config_file),
-                                ],
-                                cwd=roots[arm] / "examples/sglive",
-                                text=True,
-                            )
-                        )
-                    )
-                    env = os.environ.copy()
-                    env["LISTEN_AHEAD"] = "1"
-                    env["EXECUTOR_EVENT_DRIVEN"] = "1"
+                    config_file.write_text(yaml.safe_dump({**settings, "port": port}))
+                    env = arm_environment(arm)
                     started = time.monotonic()
                     log = (log_dir / f"{arm}-{repeat}.log").open("w")
                     process = subprocess.Popen(
@@ -669,11 +721,13 @@ async def run(options) -> None:
                         stderr=log,
                     )
                     resources = []
+                    snapshot = {}
                     sampler = asyncio.create_task(sample_process(process, resources))
                     try:
                         await ready(port, process, options.timeout)
                         startup_ms = (time.monotonic() - started) * 1000
                         for temperature in ("first", "warm"):
+                            resource_start = len(resources)
                             if "scenario" in fixture:
                                 with native_fixture(
                                     fixture["scenario"], log_dir
@@ -687,8 +741,12 @@ async def run(options) -> None:
                                     port, fixture, fixture_dir, directory
                                 )
                             result["exposure"] = exposure(
-                                result["events"], fixture.get("scenario")
+                                result["events"],
+                                fixture.get("scenario"),
+                                options.phase,
+                                snapshot,
                             )
+                            snapshot = result["exposure"]["snapshot"]
                             records.append(
                                 {
                                     "arm": arm,
@@ -697,7 +755,7 @@ async def run(options) -> None:
                                     "startup_ms": (
                                         startup_ms if temperature == "first" else None
                                     ),
-                                    "process_samples": list(resources),
+                                    "process_samples": list(resources[resource_start:]),
                                     **result,
                                 }
                             )
@@ -749,6 +807,7 @@ async def run(options) -> None:
         def percentiles(numbers):
             ordered = sorted(numbers)
             return {
+                "n": len(ordered),
                 "p50": statistics.median(ordered) if ordered else None,
                 "p95": (
                     ordered[max(0, (95 * len(ordered) + 99) // 100 - 1)]
@@ -766,10 +825,24 @@ async def run(options) -> None:
             dispatches = [
                 e for e in row["events"] if e["type"] == "qualification_dispatch"
             ]
-            for previous, current in zip(dispatches, dispatches[1:]):
-                metrics.setdefault("subsequent_dispatch_ms", []).append(
-                    (current["action_entry_ns"] - previous["ended_ns"]) / 1e6
+            dispatched = [e for e in dispatches if e.get("os_dispatch_ns") is not None]
+            for event in dispatched:
+                metrics.setdefault("entry_to_os_dispatch_ms", []).append(
+                    (event["os_dispatch_ns"] - event["action_entry_ns"]) / 1e6
                 )
+            for previous, current in zip(dispatched, dispatched[1:]):
+                metrics.setdefault("os_dispatch_interval_ms", []).append(
+                    (current["os_dispatch_ns"] - previous["os_dispatch_ns"]) / 1e6
+                )
+
+        def draft_count(state):
+            return sum(
+                e.get("state") == state
+                for row in rows
+                for e in row["events"]
+                if e["type"] == "draft_timing"
+            )
+
         summary[arm] = {
             "runs": len(rows),
             "correct": sum(row["correct"] for row in rows),
@@ -778,18 +851,23 @@ async def run(options) -> None:
                 [row["startup_ms"] for row in rows if row["startup_ms"] is not None]
             ),
             "timings": {key: percentiles(numbers) for key, numbers in metrics.items()},
-            "draft_used": sum(
-                e.get("state") == "used"
-                for row in rows
-                for e in row["events"]
-                if e["type"] == "qualification_draft"
-            ),
-            "draft_discard": sum(
-                e.get("state") == "discarded"
-                for row in rows
-                for e in row["events"]
-                if e["type"] == "qualification_draft"
-            ),
+            "draft_outcomes": {
+                state: draft_count(state)
+                for state in ("scheduled", "sent", "adopted", "discarded", "cancelled")
+            },
+            "by_temperature": {
+                temperature: {
+                    key: percentiles(
+                        [
+                            row[key]
+                            for row in rows
+                            if row["temperature"] == temperature and key in row
+                        ]
+                    )
+                    for key in ("speech_to_dispatch_ms", "task_completion_ms")
+                }
+                for temperature in ("first", "warm")
+            },
             "wait_progress": {
                 state: sum(
                     e.get("progress") == state
@@ -831,7 +909,7 @@ async def run(options) -> None:
                 for key, value in public_config(config).items()
                 if key.endswith("_base_url") and isinstance(value, str) and value
             },
-            "feature_flags": {"LISTEN_AHEAD": "1", "EXECUTOR_EVENT_DRIVEN": "1"},
+            "feature_flags": FEATURES,
             "packages": {
                 name: importlib.metadata.version(name)
                 for name in (
@@ -887,6 +965,7 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument("--mode", choices=("scripted", "real"), required=True)
+    parser.add_argument("--phase", choices=("M1", "M2", "M3", "M4"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=60)

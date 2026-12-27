@@ -1201,6 +1201,7 @@ class Routing:
             if (
                 SPECULATE
                 and not CLIENT
+                and not (MACOS and self.listen_ahead)
                 and progress is None
                 and instant(text) is None
                 and not is_busy

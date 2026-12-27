@@ -101,6 +101,7 @@ class Draft:
     field: str = ""
     native_prefill: FramePrefill | None = None
     native_target: str | None = None
+    native_observation: tuple | None = None
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -127,6 +128,8 @@ class ListenAhead:
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
         self.native_prefill = None
+        self.native_capture_lease = None
+        self.partial_text = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
 
     def reset(self, keep: Draft | None = None) -> None:
@@ -140,6 +143,13 @@ class ListenAhead:
         ):
             self.native_prefill.close()
         self.native_prefill = None
+        if self.native_capture_lease is not None:
+            page, generation = self.native_capture_lease
+            task = self.gateway.task
+            if keep is None and (task is None or task.done()):
+                asyncio.create_task(page.stop_capture(generation))
+            self.native_capture_lease = None
+        self.partial_text = None
         self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
@@ -165,6 +175,8 @@ class ListenAhead:
             if gateway.executor:
                 gateway.executor.may_act.clear()
             return
+        if self.partial_text is not None and norm(self.partial_text) == norm(text):
+            return
         if not self.can_draft(text):
             if MACOS and self.native_prefill is not None:
                 self.native_prefill.close()
@@ -178,6 +190,7 @@ class ListenAhead:
                 self.pending_partial = text
                 return
         gateway.close_screen()
+        self.partial_text = text
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
@@ -236,6 +249,10 @@ class ListenAhead:
                     draft.done = True
                     return
                 target = planner.page.foreground()
+                self.native_capture_lease = (
+                    planner.page,
+                    planner.page.screen_stream.generation,
+                )
                 observation = planner.page.observation(
                     target, 0, lambda: draft.generation == self.generation
                 )
@@ -244,6 +261,7 @@ class ListenAhead:
                     draft.done = True
                     return
                 planner.table = observation.controls
+                draft.native_observation = observation, sample
                 draft.shot = sample.data
                 draft.native_target = repr(target)
                 kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
@@ -254,6 +272,7 @@ class ListenAhead:
                         gateway.broadcast,
                         planner.key_variable,
                     )
+                    self.native_prefill.origin = "listen_ahead"
                 draft.native_prefill = self.native_prefill
                 body = await planner.step_request(
                     gateway.look_task(draft.text), [], draft.shot
@@ -441,6 +460,16 @@ class ListenAhead:
             executor.prefill = draft.native_prefill
             executor.native_draft_target = draft.native_target
             executor.native_draft_permission = executor.may_act.generation
+            if draft.native_observation:
+                capture, sample = draft.native_observation
+                permission = executor.may_act.generation
+                capture.permission = permission
+                capture.is_current = lambda: (
+                    executor.may_act.is_set()
+                    and not executor.stopped.is_set()
+                    and executor.may_act.generation == permission
+                )
+                executor.native_observation = capture, sample
             return ""
         action = dict(draft.action)
         await executor.may_act.wait()

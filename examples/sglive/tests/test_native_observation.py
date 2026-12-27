@@ -13,11 +13,12 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 
-pytestmark = pytest.mark.skipif(
+native_only = pytest.mark.skipif(
     sys.platform != "darwin", reason="PyObjC capture adapter"
 )
 
 
+@native_only
 def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     from gateway.desktop import screen_stream as native
 
@@ -64,12 +65,17 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
         capture.frame(
             (1,), discover, time.monotonic() + 1, time.monotonic() + 0.005, generation
         )
+    expired = capture.invalidate()
+    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] == "frame"
+    capture.close(expired)
+    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] == "frame"
     capture.close()
     with pytest.raises(TimeoutError):
         capture.frame((1,), discover, 0, deadline, generation)
-    assert len(discoveries) == 1
+    assert len(discoveries) == 2
 
 
+@native_only
 def test_cancelled_capture_cannot_publish():
     from gateway.desktop.macos import NativeCapture
 
@@ -92,6 +98,7 @@ def test_cancelled_capture_cannot_publish():
     asyncio.run(run())
 
 
+@native_only
 def test_failed_native_dispatch_invalidates_an_accepted_observation():
     from gateway.desktop.macos import DesktopPage, NativeCapture
 
@@ -171,16 +178,44 @@ def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
                     break
                 await asyncio.sleep(0)
             assert "POST" in requests
-            assert owner.take({**body, "messages": []}) is None
             owner.warm(body)
             for _ in range(10):
                 await asyncio.sleep(0)
+            assert await owner.claim(body)
             assert owner.take(body) is not None
             owner.warm(body)
             for _ in range(10):
                 await asyncio.sleep(0)
             owner.close()
             assert owner.take(body) is None
+
+    asyncio.run(run())
+
+
+@native_only
+def test_native_visual_comparison_does_not_encode(monkeypatch):
+    from gateway.desktop.macos import NativeSample
+    from gateway.executor.screen import VisualChange, classify_wait_change
+    from PIL import Image
+
+    first = NativeSample(None, 0, 70, None)
+    second = NativeSample(None, 0, 70, None)
+    first.image, second.image = object(), object()
+    first.comparison_image = Image.new("RGB", (128, 80), "black")
+    second.comparison_image = first.comparison_image.copy()
+    assert classify_wait_change(first, second) is VisualChange.UNCHANGED
+    assert "data" not in vars(first) and "data" not in vars(second)
+
+
+def test_duplicate_partial_keeps_speculation():
+    from gateway.session.listen_ahead import ListenAhead
+
+    async def run():
+        seam = ListenAhead(SimpleNamespace(samples={}))
+        seam.partial_text = "open the page"
+        owner = seam.native_prefill = Mock()
+        await seam.partial(" Open the page ")
+        owner.close.assert_not_called()
 
     asyncio.run(run())
 
