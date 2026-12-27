@@ -338,6 +338,12 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 			section.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
 		}
 		state.Remote = &section
+		if modelPagePrototypeEnabled {
+			state.Models = &settingsModelsViewState{
+				Models: a.modelsPageModel(), BackBar: a.onboardingBackViewState(modelsPath), RemoteCards: a.remoteCardsModel(local.ASR), Services: a.remoteCardsModel(local.LLM),
+			}
+			state.Models.Fallback = a.fallbackModel()
+		}
 	case "permissions":
 		a.lastSettings = "permissions"
 		section := a.permissionsModel()

@@ -337,7 +337,11 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 		case "models":
 			modelsSettingsSection(c, state.Models, actions, local.Models)
 		case "language-models":
-			remoteSettingsView(c, state.Remote, actions, &local.Remote, settingsSectionWidth(c)) // remote_page.go
+			if modelPagePrototypeEnabled && state.Models != nil {
+				modelsSettingsSection(c, state.Models, actions, local.Models)
+			} else {
+				remoteSettingsView(c, state.Remote, actions, &local.Remote, settingsSectionWidth(c)) // remote_page.go
+			}
 		case "permissions":
 			permissionsSettings(c, *state.Permissions, actions)
 		case "audio":
@@ -396,6 +400,10 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 }
 
 func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, actions settingsDialogActions, local *modelsLocalUI) {
+	if modelPagePrototypeEnabled {
+		modelPagePrototypeSection(c, state, actions, local)
+		return
+	}
 	onboardingBackBar(c, state.BackBar, actions)
 	models := &state.Models
 	settingGroup(c, i18n.T("AI services"), func() {
