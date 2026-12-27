@@ -55,6 +55,7 @@ type sgliveSetup struct {
 	cloud      string // the cloud recognizer; the ones on this Mac can change under it
 	steps      int
 	approveAll bool
+	polish     bool
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -72,7 +73,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}

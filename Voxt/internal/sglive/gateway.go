@@ -41,6 +41,7 @@ type Gateway struct {
 	LogDir    string // for SGLive's session logs; "": where it likes
 	MaxSteps  int    // of one task; 0: the limit of the gateway
 	Style     BarStyle
+	Polish    bool          // it asks Ears for a request to be polished
 	ReadyWait time.Duration // 0: gatewayReadyWait
 	// ApproveAll: ordinary actions ask for no confirmation.
 	ApproveAll bool
@@ -132,6 +133,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	}
 	if g.ApproveAll {
 		args = append(args, "--approve-all")
+	}
+	if g.Polish {
+		args = append(args, "--polish-requests")
 	}
 	if g.Style.Theme != "" {
 		args = append(args, "--bar-theme", g.Style.Theme)

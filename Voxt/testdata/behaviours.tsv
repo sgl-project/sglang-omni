@@ -325,6 +325,7 @@ The SGLive in Voxt: asks for one missing permission after the other, names it, a
 The SGLive in Voxt: Esc stops its task also when Voxt swallows it	L	TestSGLiveEscape	The order of the real event taps is not checked
 The SGLive in Voxt: also asks when it is not sure until the user turns that off, and a change of the switch closes the bar	L	TestSGLiveApproveAll	What the gateway still asks about is checked in examples/sglive
 The SGLive in Voxt: the step limit of the settings goes to its gateway, and a new limit closes the bar	L	TestSGLiveSteps	The gateway checks the number itself (examples/sglive/tests/test_config.py)
+The SGLive in Voxt: the switch for polished requests goes to its gateway, and the clean-up of Transcribe answers it	L	TestSGLivePolish	How the gateway uses the words is checked in examples/sglive/tests/test_polish.py
 The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
 The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
 The SGLive in Voxt: quitting does not wait for a question of the Keychain	L	TestSGLiveQuitsWhileTheKeychainAsks	The real Keychain is not checked

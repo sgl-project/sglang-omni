@@ -120,6 +120,11 @@ class Settings(BaseModel):
         description="answer progress questions during native macOS and browser screen tasks",
         json_schema_extra={"group": "voice"},
     )
+    polish_requests: bool = option(
+        False,
+        "voice",
+        "have the server of --asr-base-url clean up a spoken request before the screen model plans it, at its /polish",
+    )
     vad_rms: float = option(
         500,
         "voice",

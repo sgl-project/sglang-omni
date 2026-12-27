@@ -155,6 +155,7 @@ func (host *meetingDemoHost) allowSGLiveHearing()         { host.record("allowSG
 func (host *meetingDemoHost) openSGLiveBar()              { host.record("openSGLiveBar") }
 func (host *meetingDemoHost) openSGLiveToSpeak()          { host.record("openSGLiveToSpeak") }
 func (host *meetingDemoHost) closeSGLive()                { host.record("closeSGLive") }
+func (host *meetingDemoHost) setSGLivePolish(on bool)     { host.record("setSGLivePolish %t", on) }
 
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)

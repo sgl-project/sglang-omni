@@ -33,8 +33,22 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 		sgliveStatus(c, state, actions)
 	})
 	settingGroup(c, i18n.T("Tasks"), func() {
+		sglivePolish(c, state, actions)
 		sgliveApproveAll(c, state, actions)
 		sgliveSteps(c, state, actions)
+	})
+}
+
+func sglivePolish(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Polish what you say to SGLive")
+	settingRowWith(c, "sglive-polish-row", title, "", i18n.T("The model for text clean-up takes fillers and false starts out of a spoken request, so a task can start a moment later. Stop does not wait. A request with text to type, search for or send stays as you say it. A change closes SGLive."), func() {
+		if state.PolishProblem != "" {
+			warnLine(c, state.PolishProblem)
+		}
+	}, func() {
+		if toggle(c.Key("sglive-polish"), &state.Polish).Label(title).Changed() {
+			actions.setSGLivePolish(state.Polish)
+		}
 	})
 }
 
