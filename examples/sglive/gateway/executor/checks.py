@@ -258,19 +258,21 @@ class PageChecks:
         elif MACOS:
             around = await self.page.surrounding_text(action)
             if around is None:
-                return APPROVE_ALL
+                return self.approves_all
             # The model can use other words than the button, so what the button says counts too.
             label, shown, is_whole = around
             return bool(LEAVES.search(label)) or (
                 opens_only(name, shown)
                 and opens_only(label, shown)
-                and (is_whole or APPROVE_ALL or not is_generic(label or name))
+                and (is_whole or self.approves_all or not is_generic(label or name))
             )
         elif DESKTOP:
             # Windows lists only controls, which leaves out plain text such as an amount or a warning.
             listed = [str(entry.get("name") or "") for entry in self.table or ()]
             is_known = name in listed and not is_generic(name)
-            return (is_known or APPROVE_ALL) and opens_only(name, "\n".join(listed))
+            return (is_known or self.approves_all) and opens_only(
+                name, "\n".join(listed)
+            )
         else:
             pass
         try:
@@ -280,9 +282,9 @@ class PageChecks:
                 )
             )
         except PlaywrightError:
-            return APPROVE_ALL
+            return self.approves_all
         # A screen that cannot be read proves nothing.
-        is_known = bool(shown[0].strip()) or APPROVE_ALL
+        is_known = bool(shown[0].strip()) or self.approves_all
         return is_known and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
@@ -589,7 +591,7 @@ class PageChecks:
         names = (action.get("element"), action.get("target"), hit and hit[1])
         if (
             action.get("ask")
-            and not (risky or APPROVE_ALL)
+            and not (risky or self.approves_all)
             and any(SENDS.fullmatch(" ".join(str(n or "").split())) for n in names)
         ):
             # Note (Jiaxin Deng): the model also marks sends the user asked for. It sees the request, so it decides once more,

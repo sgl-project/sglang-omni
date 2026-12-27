@@ -36,7 +36,7 @@ from gateway.executor.browser import (
     released_on_cancel,
     without_page_change,
 )
-from gateway.executor.checks import NeedlessMark, PageChecks, Unanswered
+from gateway.executor.checks import APPROVE_ALL, NeedlessMark, PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls, wait_after
 from gateway.executor.options import (
@@ -230,6 +230,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
     retry_candidate: dict | None = None
+    # Whether only money and permanent losses ask; the user can also say so for one task.
+    approves_all: bool = APPROVE_ALL
     # Marked sends that the model was told to decide on again.
     reminded: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
