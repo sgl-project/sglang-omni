@@ -7,6 +7,7 @@ import collections
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -102,6 +103,21 @@ class ModelClient(httpx.AsyncClient):
         return await super().send(request, **options)
 
 
+@dataclass(kw_only=True)
+class ActiveStop:
+    reason: str
+    executor: Executor | None
+    previous: ActiveStop | None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def wait(self) -> None:
+        # note (onedaydayy): cancelling a waiter must not hide an older stop still releasing a button.
+        stopping: ActiveStop | None = self
+        while stopping is not None:
+            await stopping.finished.wait()
+            stopping = stopping.previous
+
+
 class Gateway(Speech, Routing, Questions, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
@@ -191,6 +207,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.input_stop: asyncio.Task[None] | None = None
         # Escape among the input it covers makes it the key stop.
         self.input_stop_reason = "user input"
+        self.active_stop: ActiveStop | None = None
         self.speech_generation = 0
         self.input_generation = 0
         self.conversation_generation = 0
@@ -580,8 +597,42 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if event["type"] != "frame":
             await self.broadcast(event)
 
+    def current_stop(self) -> ActiveStop | None:
+        if self.active_stop and self.active_stop.executor is self.executor:
+            return self.active_stop
+        else:
+            return None
+
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
+        previous = self.current_stop()
+        if reason not in ("user input", "key", "bar", "button", "disconnect"):
+            await self.stop_task(reason, since)
+        elif previous is not None and not self.has_input_to_stop():
+            await previous.wait()
+        else:
+            # note (onedaydayy): a button can overtake queued input, which must not then stop a replacement.
+            if reason != "disconnect" and (
+                (self.has_queued_input_stop() and self.input_stop_reason == "key")
+                or (previous and previous.reason == "key")
+            ):
+                reason = "key"
+            else:
+                pass
+            self.input_stop = None
+            stopping = self.active_stop = ActiveStop(
+                reason=reason, executor=self.executor, previous=previous
+            )
+            try:
+                await self.stop_task(reason, since, stopping)
+            finally:
+                stopping.finished.set()
+                while self.active_stop and self.active_stop.finished.is_set():
+                    self.active_stop = self.active_stop.previous
+
+    async def stop_task(
+        self, reason: str, since: float | None, stopping: ActiveStop | None = None
+    ) -> None:
         started = time.perf_counter()
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
@@ -647,17 +698,24 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        if self.tts is not None:
-            await self.tts.cancel(
-                reason,
-                emit_stop=reason not in ("shutdown", "disconnect"),
-                record_interruption=reason
-                not in ("shutdown", "disconnect", "superseded"),
-                stop_queued_audio=True,
-            )
+        try:
+            if self.tts is not None:
+                await self.tts.cancel(
+                    reason,
+                    emit_stop=reason not in ("shutdown", "disconnect"),
+                    record_interruption=reason
+                    not in ("shutdown", "disconnect", "superseded"),
+                    stop_queued_audio=True,
+                )
+            else:
+                pass
+        finally:
+            await asyncio.gather(*interrupted, *plans, return_exceptions=True)
+        # note (onedaydayy): cancel new speech immediately but wait for cleanup on the same executor before reporting stopped.
+        if stopping and stopping.previous:
+            await stopping.previous.wait()
         else:
             pass
-        await asyncio.gather(*interrupted, *plans, return_exceptions=True)
         # A follow-up request may be about the page that is still opening.
         if (
             reason != "superseded"
@@ -698,12 +756,18 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             await self.send_delegate_output(cancelled_call_id, outcome)
         else:
             pass
-        if self.executor is not executor:
+        if self.executor is not executor or (
+            stopping and self.active_stop is not stopping
+        ):
             return
+        elif stopping is not None:
+            reason = stopping.reason
         else:
             pass
         await self.hooks.on_stop(reason)
-        if self.executor is not executor:
+        if self.executor is not executor or (
+            stopping and self.active_stop is not stopping
+        ):
             return
         else:
             pass

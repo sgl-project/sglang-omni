@@ -758,6 +758,204 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.input_stop
         self.assertIsNone(self.gateway.task)
 
+    async def start_task_with_cleanup(
+        self, cleaning: asyncio.Event, release: asyncio.Event, *, fail: bool = False
+    ) -> asyncio.Task[None]:
+        async def work() -> None:
+            await self.gateway.begin_task("Prepare the report", 0, vision=True)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                if fail:
+                    raise RuntimeError("cleanup failed")
+                else:
+                    pass
+
+        self.gateway.pending = task = asyncio.create_task(work())
+        await asyncio.sleep(0)
+        self.assertIs(self.gateway.task, task)
+        return task
+
+    async def test_escape_during_cleanup_reports_only_after_the_task_ends(self) -> None:
+        """Escape while a task was releasing a held button announced stopped before the release."""
+        gateway = self.gateway
+        for presses, fail in ((1, False), (3, True)):
+            with self.subTest(presses=presses), patched("session", "DESKTOP", True):
+                cleaning, release = asyncio.Event(), asyncio.Event()
+                gateway.broadcast.reset_mock()
+                task = await self.start_task_with_cleanup(cleaning, release, fail=fail)
+                gateway.on_input(False)
+                stopping = gateway.input_stop
+                await asyncio.wait_for(cleaning.wait(), timeout=5)
+                try:
+                    for _ in range(presses):
+                        gateway.on_input(True)
+                        await asyncio.sleep(0)
+                    gateway.broadcast.assert_not_awaited()
+                finally:
+                    release.set()
+                    await stopping
+                if fail:
+                    self.assertIsInstance(task.exception(), RuntimeError)
+                else:
+                    self.assertTrue(task.cancelled())
+                gateway.broadcast.assert_awaited_once()
+                stopped = gateway.broadcast.await_args.args[0]
+                self.assertEqual(
+                    (stopped["type"], stopped["reason"]), ("stopped", "key")
+                )
+                gateway.on_input(True)
+                await gateway.input_stop
+                self.assertEqual(gateway.broadcast.await_count, 2)
+
+    async def test_escape_during_cleanup_still_stops_a_replacement(self) -> None:
+        """The previous stop must neither delay the next one nor finish it early."""
+        gateway = self.gateway
+        with patched("session", "DESKTOP", True):
+            cleaning, release = asyncio.Event(), asyncio.Event()
+            await self.start_task_with_cleanup(cleaning, release)
+            gateway.on_input(False)
+            first = gateway.input_stop
+            await asyncio.wait_for(cleaning.wait(), timeout=5)
+            next_cleaning, next_release = asyncio.Event(), asyncio.Event()
+            replacement = await self.start_task_with_cleanup(
+                next_cleaning, next_release
+            )
+            gateway.on_input(True)
+            second = gateway.input_stop
+            try:
+                await asyncio.wait_for(next_cleaning.wait(), timeout=5)
+                release.set()
+                await first
+                gateway.on_input(True)
+                await asyncio.sleep(0)
+                gateway.broadcast.assert_not_awaited()
+            finally:
+                release.set()
+                next_release.set()
+                await asyncio.gather(first, second)
+            self.assertTrue(replacement.cancelled())
+            gateway.broadcast.assert_awaited_once()
+            self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_escape_discards_new_speech_before_cleanup_ends(self) -> None:
+        """Speech arriving during cleanup let Escape announce stopped before the old task ended."""
+        gateway = self.gateway
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), patched("session", "DESKTOP", True):
+                gateway.broadcast.reset_mock()
+                cleaning, release = asyncio.Event(), asyncio.Event()
+                await self.start_task_with_cleanup(cleaning, release)
+                gateway.on_input(False)
+                first = gateway.input_stop
+                await asyncio.wait_for(cleaning.wait(), timeout=5)
+                gateway.speech.append(b"synthetic")
+                gateway.on_input(True)
+                second = gateway.input_stop
+                try:
+                    await asyncio.sleep(0)
+                    self.assertFalse(gateway.speech)
+                    if cancel:
+                        second.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await second
+                        gateway.on_input(True)
+                        await asyncio.sleep(0)
+                    else:
+                        pass
+                    gateway.broadcast.assert_not_awaited()
+                finally:
+                    release.set()
+                    await first
+                    if not second.cancelled():
+                        await second
+                    else:
+                        pass
+                gateway.broadcast.assert_awaited_once()
+                self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_escape_and_explicit_stops_share_the_same_cleanup(self) -> None:
+        """A second stop found the task detached and reported completion while it was cleaning up."""
+        gateway = self.gateway
+        for reason in ("bar", "button", "disconnect"):
+            with self.subTest(reason=reason), patched("session", "DESKTOP", True):
+                cleaning, release = asyncio.Event(), asyncio.Event()
+                gateway.broadcast.reset_mock()
+                await self.start_task_with_cleanup(cleaning, release)
+                gateway.on_input(False)
+                stopping = gateway.input_stop
+                await asyncio.wait_for(cleaning.wait(), timeout=5)
+                other = asyncio.create_task(gateway.stop(reason))
+                try:
+                    await asyncio.sleep(0)
+                    gateway.on_input(True)
+                    await asyncio.sleep(0)
+                    self.assertFalse(other.done())
+                    gateway.broadcast.assert_not_awaited()
+                finally:
+                    release.set()
+                    await asyncio.gather(stopping, other)
+                gateway.broadcast.assert_awaited_once()
+                self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_button_overtaking_queued_escape_keeps_its_priority(self) -> None:
+        """The button and Escape used to publish two stopped events for the same task."""
+        gateway = self.gateway
+        gateway.task = self.slow_to_end(asyncio.Event())
+        await asyncio.sleep(0)
+        gateway.on_input(True)
+        queued = gateway.input_stop
+        await gateway.stop("button")
+        await queued
+        gateway.broadcast.assert_awaited_once()
+        self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_escape_immediately_after_queued_stop_cancellation(self) -> None:
+        """An Escape was lost while the cancelled stop was still in the ready queue."""
+        gateway = self.gateway
+        gateway.task = self.slow_to_end(asyncio.Event())
+        gateway.on_input(False)
+        queued = gateway.input_stop
+        queued.cancel()
+        gateway.on_input(True)
+        await asyncio.gather(queued, gateway.input_stop, return_exceptions=True)
+        self.assertTrue(queued.cancelled())
+        self.assertIsNone(gateway.task)
+        gateway.broadcast.assert_awaited_once()
+        self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_cancellation_during_tts_shutdown_keeps_cleanup_owned(self) -> None:
+        """Cancelling Stop during speech shutdown let Escape announce completion before task cleanup."""
+        gateway = self.gateway
+        audio = asyncio.Event()
+
+        async def cancel_audio(reason: str, **options: bool) -> None:
+            await audio.wait()
+
+        with patched("session", "DESKTOP", True):
+            gateway.tts = AsyncMock()
+            gateway.tts.cancel.side_effect = cancel_audio
+            cleaning, release = asyncio.Event(), asyncio.Event()
+            task = await self.start_task_with_cleanup(cleaning, release)
+            gateway.on_input(False)
+            stopping = gateway.input_stop
+            await asyncio.wait_for(cleaning.wait(), timeout=5)
+            try:
+                stopping.cancel()
+                await asyncio.sleep(0)
+                audio.set()
+                gateway.on_input(True)
+                await asyncio.sleep(0)
+                gateway.broadcast.assert_not_awaited()
+                self.assertFalse(stopping.done())
+            finally:
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await stopping
+            self.assertTrue(task.cancelled())
+
     async def test_voice_stop_never_awaits_itself(self) -> None:
         await self.send({"type": "text", "text": "停下来"})
         await asyncio.wait_for(self.gateway.pending, timeout=5)

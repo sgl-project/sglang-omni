@@ -124,6 +124,21 @@ class BarControl:
             asyncio.create_task(self.answer_question(question_id, text))
             self.set_composing(False)
 
+    def has_input_to_stop(self) -> bool:
+        return bool(
+            self.pending
+            or self.speech
+            or self.dictating
+            or (self.task and not self.task.done())
+        )
+
+    def has_queued_input_stop(self) -> bool:
+        return (
+            self.input_stop is not None
+            and not self.input_stop.done()
+            and not self.input_stop.cancelling()
+        )
+
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
@@ -141,26 +156,26 @@ class BarControl:
             return
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
-        if self.input_stop and not self.input_stop.done():
+        stopping = self.current_stop()
+        if self.has_queued_input_stop():
             # A busy loop can run several hook callbacks (a touchpad scroll sends many) before the queued stop begins; it covers them all.
             self.input_stop_reason = "key" if is_escape else self.input_stop_reason
-        elif (
-            is_escape
-            or self.pending
-            or self.speech
-            or self.dictating
-            or (self.task and not self.task.done())
-        ):
+        elif self.has_input_to_stop() or (is_escape and stopping is None):
             self.input_stop_reason = "key" if is_escape else "user input"
             self.input_stop = asyncio.create_task(
                 self.stop_for_input(time.perf_counter())
             )
+        elif is_escape and stopping is not None and stopping.reason != "disconnect":
+            stopping.reason = "key"
         else:
             pass
 
     async def stop_for_input(self, since: float) -> None:
-        self.input_stop = None
-        await self.stop(self.input_stop_reason, since)
+        if self.input_stop is asyncio.current_task():
+            self.input_stop = None
+            await self.stop(self.input_stop_reason, since)
+        else:
+            pass
 
     async def handle_bar_command(self, command: str) -> None:
         if (
