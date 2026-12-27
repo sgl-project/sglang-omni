@@ -306,3 +306,37 @@ def test_a_cancelled_call_does_not_set_the_clock(tmp_path: Path) -> None:
     assert offset is not None
     assert (offset.call_id, offset.offset_ns) == ("turn-a-asr-2", 2 * MS)
     assert "asr (cancelled)" in table(timelines(session, read_events(events)))
+
+
+def test_a_call_sglang_received_but_never_finished_is_told_apart(
+    tmp_path: Path,
+) -> None:
+    """SGLang logs no finish for a call stopped before it ended: it was received, and its work after that is unknown."""
+    session = write_session(
+        tmp_path / "session.jsonl",
+        [
+            ("turn-a", "turn-a-step-1", "step", 0, 100),
+            ("turn-a", "turn-a-step-2", "step", 200, 300),
+        ],
+        outcomes={"turn-a-step-1": "cancelled", "turn-a-step-2": "raised"},
+    )
+    sglang_log = tmp_path / "llm.log"
+    records = [
+        {"event": "request.received.openai", "obj": {"messages": []}},
+        {"event": "request.received", "rid": "turn-a-step-1"},
+    ]
+    sglang_log.write_text(
+        "".join(f"[2026-12-27 07:57:02] {json.dumps(record)}\n" for record in records)
+    )
+
+    [(_, (stopped, refused))] = timelines(session, read_sglang_log(sglang_log)).items()
+
+    assert (stopped.logged, stopped.events, stopped.spans_ms["after_gateway_ms"]) == (
+        True,
+        [],
+        None,
+    )
+    assert not refused.logged
+    lines = table(timelines(session, read_sglang_log(sglang_log))).splitlines()
+    assert "received, no times logged" in lines[2]
+    assert "no server events" in lines[3]

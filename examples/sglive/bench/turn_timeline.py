@@ -5,7 +5,7 @@
 The session log holds a model_call record for every request the gateway sent: its id, turn and wall-clock send and end times. The servers record the same requests under the same ids, in wall-clock time:
 
 - --events: the events_<stage>_<pid>.jsonl files of a sglang-omni server started with POST /start_request_profile. A call that the server split up (an id with -chunk-N or -lang after it) gets the events of every part.
-- --sglang-log: the output of an SGLang server started with --log-requests --log-requests-format json --enable-metrics. Its request.finished records carry the rid the gateway sent and the times of the request.
+- --sglang-log: the output of an SGLang server started with --log-requests --log-requests-format json --enable-metrics. Its request.finished records carry the rid the gateway sent and the times of the request. SGLang writes no request.finished for a call stopped before it ended, so such a call shows "received, no times logged": the server's work on it is unknown, not zero.
 
 A server's clock can differ from the gateway's. Each call gives the gateway's send and end and the server's arrival and answer, so the call with the shortest round trip gives the difference, as NTP does, and each server's events are moved onto the gateway's clock. Pass --same-clock when they all run on one machine.
 """
@@ -28,6 +28,7 @@ SPANS = (
     "back_ms",
     "after_gateway_ms",
 )
+SGLANG_RECEIVED = '"event": "request.received"'
 SGLANG_FINISHED = '"event": "request.finished"'
 
 
@@ -70,6 +71,7 @@ class CallTimeline:
     call: ModelCall
     events: list[ServerEvent]
     spans_ms: dict[str, float | None]
+    logged: bool
 
 
 def read_calls(session_log: Path) -> list[ModelCall]:
@@ -175,7 +177,14 @@ def read_sglang_log(sglang_log: Path) -> dict[str, list[ServerEvent]]:
     by_request: dict[str, list[ServerEvent]] = defaultdict(list)
     with sglang_log.open(encoding="utf-8") as source:
         for line in source:
-            if SGLANG_FINISHED in line:
+            if SGLANG_RECEIVED in line:
+                record = json.loads(line[line.index("{") :])
+                if isinstance(record.get("rid"), str):
+                    # The record's time is the server's local time without a zone, so it only says the call arrived.
+                    by_request.setdefault(record["rid"], [])
+                else:
+                    pass
+            elif SGLANG_FINISHED in line:
                 # The logger may put its own time in front of the record.
                 record = json.loads(line[line.index("{") :])
                 out = record.get("out")
@@ -203,6 +212,13 @@ def events_of(
             for event in request_events
         ),
         key=lambda event: event.timestamp_ns,
+    )
+
+
+def logged(call: ModelCall, by_request: dict[str, list[ServerEvent]]) -> bool:
+    return any(
+        request_id == call.call_id or request_id.startswith(f"{call.call_id}-")
+        for request_id in by_request
     )
 
 
@@ -310,7 +326,7 @@ def line_up(call: ModelCall, by_request: dict[str, list[ServerEvent]]) -> CallTi
         span: None if span_ns is None else round(span_ns / 1e6, 2)
         for span, span_ns in spans_ns.items()
     }
-    return CallTimeline(call, events, spans_ms)
+    return CallTimeline(call, events, spans_ms, logged(call, by_request))
 
 
 def timelines(
@@ -344,7 +360,12 @@ def table(by_turn: dict[str, list[CallTimeline]]) -> str:
                     )
                 )
             else:
-                parts = f"{'no server events':>{sum(widths) + len(widths) - 1}}"
+                note = (
+                    "received, no times logged"
+                    if timeline.logged
+                    else "no server events"
+                )
+                parts = f"{note:>{sum(widths) + len(widths) - 1}}"
             kind = (
                 call.kind
                 if call.outcome in (None, "returned")
