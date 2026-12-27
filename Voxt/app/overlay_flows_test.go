@@ -248,10 +248,10 @@ func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
 		"transcribe-not-inserted":       "recording working answer",
-		"translate-speech":              "working recording working",
-		"translate-speech-not-inserted": "working recording working answer",
-		"translate-selection":           "working answer", // the card's Replace
-		"translate-selection-readonly":  "working answer",
+		"translate-speech":              "recording working",
+		"translate-speech-not-inserted": "recording working answer",
+		"translate-selection":           "recording working answer", // the card's Replace
+		"translate-selection-readonly":  "recording working answer",
 		// Rewrite's input card shows the recording and the work: no pill
 		// (wall 122).
 		"rewrite":           "answer",

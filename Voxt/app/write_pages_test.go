@@ -89,13 +89,12 @@ func TestRewritePage(t *testing.T) {
 }
 
 // TestOverlayWriting: the overlay through Translate and Rewrite: reading a
-// selection uses the small working pill, translating the working capsule
-// (spec 4.2), the card streams, a failure waits in the card with Try again,
-// a follow-up records over the card.
+// selection shows the bar as it starts, translating the working capsule (spec 4.2), the card streams, a failure
+// waits in the card with Try again, a follow-up records over the card.
 func TestOverlayWriting(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading})
-	if a.ov.mode != ovWorking || !a.ov.projection.view.Pill.Starting || a.hotkeyPhase() != hotkey.Busy {
+	if a.ov.mode != ovRecording || !a.ov.projection.view.Pill.Starting || a.hotkeyPhase() != hotkey.Busy {
 		t.Errorf("reading %s", a.ov.mode)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你"})

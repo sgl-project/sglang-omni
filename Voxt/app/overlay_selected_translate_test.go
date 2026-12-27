@@ -10,8 +10,9 @@ import (
 )
 
 // TestSelectedTextTranslationStaysSmallOverlay: selected-text Translate and
-// Rewrite have no live ASR path. With live lines enabled they must still use
-// the small working pill, not a selection preview that grows to several lines.
+// Rewrite have no live ASR path. With live lines enabled Reading uses a
+// compact recording bar and Composing uses the small working pill, never a
+// selection preview that grows to several lines.
 func TestSelectedTextTranslationStaysSmallOverlay(t *testing.T) {
 	for _, kind := range []store.Kind{store.KindTranslate, store.KindRewrite} {
 		for _, state := range []session.State{session.Reading, session.Composing} {
@@ -21,15 +22,19 @@ func TestSelectedTextTranslationStaysSmallOverlay(t *testing.T) {
 				a.sess = session.Snapshot{ID: "s1", Kind: kind, State: state,
 					Raw: "make it shorter", Selection: "A goroutine is a lightweight thread."}
 				a.overlaySync()
-				if a.ov.mode != ovWorking {
-					t.Fatalf("mode = %s, want working", a.ov.mode)
+				wantMode, wantHeight := ovWorking, layout.WorkH
+				if state == session.Reading {
+					wantMode, wantHeight = ovRecording, layout.PillH
+				}
+				if a.ov.mode != wantMode {
+					t.Fatalf("mode = %s, want %s", a.ov.mode, wantMode)
 				}
 				t.Logf("selected overlay size = %dx%d", a.ov.w, a.ov.h)
-				if a.ov.h != layout.WorkH {
-					t.Errorf("height = %d, want small working pill height %d", a.ov.h, layout.WorkH)
+				if a.ov.h != wantHeight {
+					t.Errorf("height = %d, want compact overlay height %d", a.ov.h, wantHeight)
 				}
-				if a.ov.w >= layout.LinesW {
-					t.Errorf("width = %d, want smaller than live-preview width %d", a.ov.w, layout.LinesW)
+				if a.ov.w > layout.LinesW {
+					t.Errorf("width = %d, want no larger than compact recording width %d", a.ov.w, layout.LinesW)
 				}
 			})
 		}
