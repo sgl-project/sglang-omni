@@ -287,7 +287,7 @@ func sessionAddMenu(c *ui.Context, open *bool, actions sessionRowActions, enable
 					run()
 				}
 			}
-			option("rewrite", i18n.T("New rewrite"), icons.LineAsk, actions.newRewriteSession)
+			option("rewrite", i18n.T("New rewrite"), icons.VoxtRewrite, actions.newRewriteSession)
 			option("task", i18n.T("New task"), tasksIcon, actions.newTaskSession)
 		})
 	})
