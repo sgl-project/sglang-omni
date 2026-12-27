@@ -73,6 +73,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+* `--bar-theme` (`dark`) gives the status bar and the floating controls the light, dark or pure black colors of Voxt, and `--bar-color` another accent color, as `#rrggbb` (in quotes in the YAML file). A color that is hard to read on the bar is moved toward that of the text. Confirmations, failures and dictation keep their own colors. On macOS `--bar-font` (`serif`) is `serif` (Charter, with Songti SC for Chinese), `system` or `mono`. The SGLive in Voxt takes all three from Settings → Appearance.
 * `--reply-seconds` closes a finished reply of the floating bar after this many seconds. By default it stays until the next reply or until you close it. The time starts again while the pointer is at the reply, and does not run while a question or confirmation is open.
 * Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). So far it can type dictated text, and look at the screen and click the listed controls for a task. The other actions of a task fail, and single keys end with an error. It needs `--executor-style line`.
 

@@ -105,7 +105,7 @@ func (a *app) openSGLive(mic bool) {
 		return
 	}
 	b.start++
-	start, before, gone := b.start, b.gone, make(chan struct{})
+	start, before, gone, look := b.start, b.gone, make(chan struct{}), a.sgliveLook()
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
@@ -115,7 +115,7 @@ func (a *app) openSGLive(mic bool) {
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup.model)
+		err := a.runSGLive(ctx, start, setup.model, look)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {

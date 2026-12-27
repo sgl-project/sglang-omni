@@ -8,23 +8,20 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
+from gateway.bar.colors import COLORS, mix
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
     CARD_HEIGHT,
     CIRCLE,
     GAP,
-    GLASS,
     GLASS_OPACITY,
-    MUTED,
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
     READY,
     STEP_HEIGHT,
     STEP_WIDTH,
-    TEXT,
-    VOICE_COLOR,
     VOICE_TITLE,
     WAVE_BAR_GAP,
     WAVE_BAR_WIDTH,
@@ -54,8 +51,6 @@ PADDING = 14
 NOT_AT_LINE_START = "，。、；：？！…—）》〉」』】〕”’％,.;:?!)]}%"
 # The cross of the box, in its top right corner.
 DISMISS_SIZE = 32
-# Muted text is too dark once the screen shows through.
-STEP = "#d4d4d8"
 
 
 class Control(Enum):
@@ -128,7 +123,7 @@ def draw_controls(
     middle = top + BAR_HEIGHT / 2
     command = button_command(view)
     listening = view.mic_active and command == "toggle_mic"
-    glyph = TEXT if command is not None else MUTED
+    glyph = COLORS.text if command is not None else COLORS.secondary
 
     def box(left: float, up: float, right: float, down: float) -> tuple[float, ...]:
         left, right = capsule_left + left, capsule_left + right
@@ -137,7 +132,7 @@ def draw_controls(
     for left in (BUTTON_LEFT, CLOSE_LEFT):
         pen.ellipse(
             box(left, middle - CIRCLE / 2, left + CIRCLE, middle + CIRCLE / 2),
-            fill=blend(TEXT, 0.12),
+            fill=blend(COLORS.text, 0.12),
         )
     center = BUTTON_LEFT + CIRCLE / 2
     if command == "stop" or listening:
@@ -168,7 +163,7 @@ def cross(pen: ImageDraw.ImageDraw, x: float, y: float, unit: float) -> None:
     for slope in (-4, 4):
         pen.line(
             [value * unit for value in (x - 4, y - slope, x + 4, y + slope)],
-            fill=STEP,
+            fill=COLORS.secondary,
             width=round(1.6 * unit),
         )
 
@@ -185,14 +180,7 @@ class BarFonts:
 
 def blend(hex_color: str, alpha: float) -> str:
     """The color over the glass at this opacity, as one opaque color."""
-    mixed = (
-        round(
-            int(hex_color[i : i + 2], 16) * alpha
-            + int(GLASS[i : i + 2], 16) * (1 - alpha)
-        )
-        for i in (1, 3, 5)
-    )
-    return "#{:02x}{:02x}{:02x}".format(*mixed)
+    return mix(hex_color, COLORS.face, alpha)
 
 
 def drawable(text: str) -> str:
@@ -352,7 +340,7 @@ def draw_box(
         (padding, padding),
         fit(content.title, fonts.small, width - DISMISS_SIZE * scale),
         font=fonts.small,
-        fill=STEP,
+        fill=COLORS.secondary,
         anchor="lt",
     )
     top = padding + layout.header_height
@@ -362,7 +350,7 @@ def draw_box(
             (padding, top + index * layout.line_height),
             drawable(line),
             font=fonts.body,
-            fill=TEXT,
+            fill=COLORS.text,
             anchor="la",
         )
     if content.needs:
@@ -387,7 +375,7 @@ def draw_box(
                 top + (first_line + layout.visible_lines) * track,
             ),
             1.5 * scale,
-            fill=STEP,
+            fill=COLORS.secondary,
         )
     else:
         pass
@@ -476,7 +464,9 @@ def draw_base(
     )
     pen = ImageDraw.Draw(large)
 
-    glass = GLASS + f"{round(255 * GLASS_OPACITY):02x}" if controls else GLASS
+    glass = (
+        COLORS.face + f"{round(255 * GLASS_OPACITY):02x}" if controls else COLORS.face
+    )
 
     def rounded(
         left: float,
@@ -496,14 +486,16 @@ def draw_base(
         )
 
     if question or view.voice or box is not None:
-        rounded(0, 0, width, drawn_height, 16, glass, blend(VOICE_COLOR, 0.72))
+        rounded(0, 0, width, drawn_height, 16, glass, blend(COLORS.accent, 0.72))
         if box is not None:
             if can_dismiss(view):
                 cross(pen, width - DISMISS_SIZE / 2, DISMISS_SIZE / 2, unit)
             else:
                 pass
         elif not question:
-            pen.ellipse((14 * unit, 15 * unit, 20 * unit, 21 * unit), fill=VOICE_COLOR)
+            pen.ellipse(
+                (14 * unit, 15 * unit, 20 * unit, 21 * unit), fill=COLORS.accent
+            )
     rounded(
         capsule_left,
         bar_top,
@@ -548,14 +540,14 @@ def draw_base(
                 (padding, padding + index * line_height),
                 line,
                 font=fonts.body,
-                fill=TEXT,
+                fill=COLORS.text,
                 anchor="lt",
             )
         pen.text(
             (padding, max(0, card_height - padding - hint_height)),
             fit(hint, hint_font, (WIDTH - 28) * scale),
             font=hint_font,
-            fill=STEP if controls else MUTED,
+            fill=COLORS.secondary,
             anchor="lt",
         )
     elif view.voice:
@@ -563,14 +555,14 @@ def draw_base(
             (26 * scale, 18 * scale),
             VOICE_TITLE,
             font=fonts.label,
-            fill=VOICE_COLOR,
+            fill=COLORS.accent,
             anchor="lm",
         )
         pen.text(
             (14 * scale, (CARD_HEIGHT - 18) * scale),
             fit(drawable(view.voice), fonts.body, (WIDTH - 28) * scale),
             font=fonts.body,
-            fill=STEP if controls else MUTED,
+            fill=COLORS.secondary,
             anchor="lm",
         )
     pen.text(
@@ -588,7 +580,7 @@ def draw_base(
         ((capsule_left + STATUS_LEFT) * scale, middle - (9 * scale if step else 0)),
         fit(drawable(title), fonts.body, status_width),
         font=fonts.body,
-        fill=TEXT,
+        fill=COLORS.text,
         anchor="lm",
     )
     if step:
@@ -596,7 +588,7 @@ def draw_base(
             ((capsule_left + STATUS_LEFT) * scale, middle + 10 * scale),
             fit(drawable(step), fonts.small, status_width),
             font=fonts.small,
-            fill=STEP,
+            fill=COLORS.secondary,
             anchor="lm",
         )
     else:
@@ -614,13 +606,13 @@ def draw_step(text: str, scale: float, fonts: BarFonts) -> Image.Image:
     ImageDraw.Draw(large).rounded_rectangle(
         (0, 0, large.width - 1, large.height - 1),
         large.height / 2,
-        fill=GLASS + f"{round(255 * GLASS_OPACITY):02x}",
+        fill=COLORS.face + f"{round(255 * GLASS_OPACITY):02x}",
         outline=blend(PHASE_COLORS[Phase.WORKING], 0.72),
         width=round(1.4 * scale * OVERSAMPLING),
     )
     picture = scaled_down(large)
     ImageDraw.Draw(picture).text(
-        (padding, height / 2), text, font=fonts.body, fill=TEXT, anchor="lm"
+        (padding, height / 2), text, font=fonts.body, fill=COLORS.text, anchor="lm"
     )
     return picture
 

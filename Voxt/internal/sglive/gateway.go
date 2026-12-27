@@ -27,10 +27,18 @@ const (
 	permissionsWait = 30 * time.Second
 )
 
+// Look is the colours of the bar.
+type Look struct {
+	Theme  string // settings.ThemeLight, ThemeDark or ThemeBlack; "": the bar's own
+	Accent string // #rrggbb; "": the default green
+	Font   string // "serif", "system" or "mono"; "": the bar's own
+}
+
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
 	Program   string
-	LogDir    string        // for SGLive's session logs; "": where it likes
+	LogDir    string // for SGLive's session logs; "": where it likes
+	Look      Look
 	ReadyWait time.Duration // 0: gatewayReadyWait
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
@@ -114,6 +122,15 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	args := append(slices.Clone(gatewayMode), "--executor-base-url", model.BaseURL, "--executor-model", model.Name)
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
+	}
+	if g.Look.Theme != "" {
+		args = append(args, "--bar-theme", g.Look.Theme)
+	}
+	if g.Look.Font != "" {
+		args = append(args, "--bar-font", g.Look.Font)
+	}
+	if g.Look.Accent != "" {
+		args = append(args, "--bar-color", g.Look.Accent)
 	}
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {

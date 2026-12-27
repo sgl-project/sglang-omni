@@ -11,6 +11,7 @@ from collections.abc import Callable
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
+from gateway.config import settings
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
@@ -27,6 +28,15 @@ class BarControl:
 
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
+        args += ["--bar-theme", settings.bar_theme]
+        if sys.platform == "darwin":
+            args += ["--bar-font", settings.bar_font]
+        else:
+            pass
+        if settings.bar_color is not None:
+            args += ["--bar-color", settings.bar_color]
+        else:
+            pass
         if DESKTOP:
             args += ["--controls", *(["--cursor"] if MACOS else [])]
             if REPLY_SECONDS is not None:
