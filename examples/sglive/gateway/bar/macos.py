@@ -888,6 +888,11 @@ def main() -> None:
         if bar_offset_points:
             name, step_text = step_text or task_status, ""
         elif current_view.command and not current_view.confirming:
+            # Listening can hide the one-line task. Keep the status under the accepted command.
+            if not current_view.task:
+                step_text = name
+            else:
+                pass
             name = current_view.command
         else:
             pass

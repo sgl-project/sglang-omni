@@ -834,8 +834,19 @@ def test_mac_transcription_survives_the_line_limit_and_display_change(
         visible = scroll.contentView().bounds()
         assert AppKit.NSMaxY(visible) >= scroll.documentView().frame().size.height - 1
         scroll.contentView().scrollToPoint_((0, 0))
-        session.event({"type": "phase", "phase": "routing"})
-        assert scroll.contentView().bounds().origin.y == 0
+        for event in (
+            {"type": "task", "text": text, "route": "look"},
+            {"type": "speech_started"},
+            {"type": "ignored", "reason": "no_speech"},
+            {"type": "speech_stopped"},
+            {"type": "done", "answer": "已核对。"},
+            {"type": "phase", "phase": "routing"},
+            {"type": "user_text", "text": "进度怎么样"},
+            {"type": "ignored", "reason": "stale_progress"},
+        ):
+            session.event(event)
+            assert not card.isHidden() and scroll.documentView().string() == text
+            assert scroll.contentView().bounds().origin.y == 0
         session.controls.begin_editing()
         assert card.isHidden()
         session.controls.cancel_editing()
@@ -928,7 +939,9 @@ def test_the_native_capsule_shows_no_old_reply_after_speech(
         session.event({"type": "done", "answer": "都整理好了。"})
         assert lines() == ["整理报告", "✓ 已完成"]
         session.event({"type": "speech_started"})
-        assert lines() == ["正在听取指令…"]
+        assert lines() == ["整理报告", "正在听取指令…"]
+        session.event({"type": "user_text", "text": "进度怎么样", "partial": True})
+        assert lines() == ["整理报告", "正在听取指令…"]
         session.event({"type": "speech_stopped"})
         assert lines() == ["整理报告", "✓ 已完成"]
         step = session.content.subviews()[1].subviews()

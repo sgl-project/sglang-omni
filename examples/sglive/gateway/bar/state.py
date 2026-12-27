@@ -589,7 +589,7 @@ class Bar:
         self.assistant_kind: Literal["progress", "question"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
-        self.task = self.command = ""
+        self.task = self.command = self.pending_command = ""
         self.box_task = ""
         self.rows: dict[str, str] = {}
         # What an ended task left in the box stays until there is something to put in its place.
@@ -635,6 +635,18 @@ class Bar:
         kind = event["type"]
         chinese = self.chinese
         press_count = 0
+        if kind in (
+            "task",
+            "done",
+            "stopped",
+            "declined",
+            "ignored",
+            "error",
+            "dictation",
+        ) or (kind == "assistant_message" and event.get("requested")):
+            self.pending_command = ""
+        else:
+            pass
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
@@ -703,7 +715,8 @@ class Bar:
                 self.pointer_lock_id = None
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
-                self.heard = self.task = self.command = self.asked_row = ""
+                self.heard = self.task = self.asked_row = ""
+                self.command = self.pending_command = ""
                 self.rows = {}
                 self.is_box_over = False
                 self.assistant_revision += 1
@@ -718,19 +731,19 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
-            if self.is_task_over():
-                self.command = ""
-            else:
-                pass
+            self.pending_command = ""
         elif kind == "user_text":
             self.heard = event["text"]
+            # Until the router accepts a task these words can still be side talk or a progress question.
             if (
-                not self.is_dictating
-                and not self.is_looking
+                not self.command
+                and not self.is_dictating
                 and self.question_id is None
                 and self.phase is not Phase.CONFIRMING
             ):
-                self.command = self.heard.encode("utf-8", "ignore").decode().strip()
+                self.pending_command = (
+                    self.heard.encode("utf-8", "ignore").decode().strip()
+                )
             else:
                 pass
         elif kind == "speech_stopped":
@@ -900,12 +913,6 @@ class Bar:
                 else Phase.FAILED
             )
             self.status = event["message"]
-        if kind in ("done", "stopped", "declined") or (
-            kind in ("error", "ignored") and not self.is_looking
-        ):
-            self.command = ""
-        else:
-            pass
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
@@ -975,7 +982,7 @@ class Bar:
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
             task="" if self.is_hearing and self.is_task_over() else self.task,
-            command="" if self.is_dictating else self.command,
+            command="" if self.is_dictating else self.command or self.pending_command,
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,

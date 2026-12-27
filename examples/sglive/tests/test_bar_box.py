@@ -77,6 +77,35 @@ def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> N
         assert capsule_lines(view, view.status) == ("整理三份报告", expected)
 
 
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_only_another_task_replaces_the_accepted_command(route: str) -> None:
+    command = "核对日期和编号，" * 24 + "保留最后一条"
+    bar, _ = follow(TASK | {"text": command, "route": route})
+    for event in (
+        {"type": "speech_started"},
+        {"type": "ignored", "reason": "no_speech"},
+        {"type": "speech_stopped"},
+        {"type": "user_text", "text": "我在打电话"},
+        {"type": "ignored", "text": "我在打电话"},
+        {"type": "user_text", "text": "进度怎么样"},
+        progress("还在核对。", requested=True),
+        {"type": "done", "answer": "已核对。"},
+        {"type": "speech_started"},
+        {"type": "user_text", "text": "打开", "partial": True},
+        {"type": "speech_stopped"},
+        {"type": "user_text", "text": "打开列表"},
+    ):
+        assert bar.apply(event).command == command, event
+    assert bar.apply(TASK | {"text": "打开列表"}).command == "打开列表"
+    assert bar.apply(CONNECTED | {"connected": False}).command == ""
+
+
+def test_the_first_transcript_is_a_preview_until_accepted() -> None:
+    bar, view = follow({"type": "user_text", "text": "有人说话", "partial": True})
+    assert view.command == "有人说话"
+    assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
+
+
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     _, view = follow({"type": "done", "answer": "今天晴。"})
     assert capsule_lines(view, view.status) == ("✓ 已完成", "")
