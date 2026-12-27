@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -179,5 +180,42 @@ func TestTaskTabNumbers(t *testing.T) {
 	a.sessionShortcut(1, false)
 	if a.panel.current != first.id {
 		t.Fatal("shortcut 2 missed the second visible tab")
+	}
+}
+
+// Folding drops the horizontal scroller. The same task must be visible when it comes back.
+func TestTaskPanelReopensOnCurrentTab(t *testing.T) {
+	for _, sessions := range []bool{false, true} {
+		t.Run("sessions="+strconv.FormatBool(sessions), func(t *testing.T) {
+			r := newPanelRig(t)
+			r.a.setSessionsOn(sessions)
+			for _, word := range []string{"First", "Second", "Third", "Fourth"} {
+				item := r.begin(word + " long task for the meeting")
+				r.a.panelShowTask(item.id)
+				frames(r.tt)
+			}
+			state := r.view()
+			label := state.Tabs[len(state.Tabs)-1].Text
+			if sessions {
+				label = "Session " + strconv.Itoa(len(state.Sessions))
+			}
+			check := func(when string) {
+				t.Helper()
+				row, ok := r.tt.Find("Sessions")
+				tab, found := r.tt.Find(label)
+				if !ok || !found || tab.W <= 0 || tab.X < row.X-1 || tab.X+tab.W > row.X+row.W+1 {
+					t.Fatalf("%s: %q at %+v outside the tab strip %+v", when, label, tab, row)
+				}
+			}
+			check("before folding")
+			r.a.panelFold()
+			frames(r.tt)
+			r.a.reopenTaskPanel()
+			frames(r.tt)
+			if r.view().Card.ID != state.Card.ID {
+				t.Fatal("reopened a different task")
+			}
+			check("after reopening")
+		})
 	}
 }

@@ -58,11 +58,11 @@ func TestPrivacySendClipboardImage(t *testing.T) {
 	if !has(tt, "With text selected, only the text is sent") {
 		t.Fatalf("no explanation: %q", firstTexts(tt))
 	}
-	clickControl(t, tt, "A picture you copied, with Ask")
+	clickControl(t, tt, "A picture you copied, with Rewrite")
 	if !a.settings.Get().Privacy.SendClipboardImage || len(fs.asked) != 0 {
 		t.Fatalf("on: setting %v, asked %v", a.settings.Get().Privacy.SendClipboardImage, fs.asked)
 	}
-	clickControl(t, tt, "A picture you copied, with Ask")
+	clickControl(t, tt, "A picture you copied, with Rewrite")
 	if a.settings.Get().Privacy.SendClipboardImage {
 		t.Error("off: still on")
 	}

@@ -6,6 +6,7 @@ Transcribe	M	TestMacE2ESessionLocal	none
 Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
+Transcript clean-up by the language model	L	TestPillUseTranscriptEndToEnd	Real-microphone clicking is checked on the signed build
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
 How it works lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
@@ -65,6 +66,7 @@ Answer card	L	TestRewriteNoCard	none
 Recording overlay and live text	L	TestSessionEscapeAndFailures	Overlay position within a display and full-screen Space behavior are checked by hand only
 Recording overlay and live text	L	TestOverlayHidesWhileInserting	none
 Recording overlay and live text	L	TestOverlayDisplayPrefersFocusedWindow	none
+Live preview: drag the scrollbar to read earlier lines	L	TestLiveLinesScrollbar	none
 Overlay colours: light by default, dark on Settings → Overlay style → Colours	L	TestOverlayColours	How the light and dark materials look over a real desktop is checked by hand only
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
@@ -108,6 +110,7 @@ Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
 Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: reopening the capsule reveals the selected tab	L	TestTaskPanelReopensOnCurrentTab	none
 Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
@@ -182,6 +185,8 @@ Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
+Main window reading font	L	TestMainWindowReceivesReadingFont	none
+Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none
@@ -259,8 +264,11 @@ Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
 Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Fill missing speaker labels in a saved recording	L	TestFillSpeakerLabelsWithoutRetranscription	Review the native permission and preview dialogs on a Mac
+Review short speaker suggestions individually	L	TestShortSpeakerRequiresIndividualApproval	Verify that Return skips a short line and Cancel discards the whole review on Mac
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Independent segments for Chinese MOSS meetings	L	TestIndependentVoiceWindows	Compare generated wording and short turns on independent meetings before making this the default
 Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
 Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven
 Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none

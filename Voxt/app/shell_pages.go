@@ -148,7 +148,7 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 	case "/translate":
 		return translator.T("Translate")
 	case "/rewrite":
-		return translator.X("voice feature", "Ask")
+		return translator.T("Rewrite")
 	case "/notes":
 		return translator.T("Notes")
 	case tasksPath:

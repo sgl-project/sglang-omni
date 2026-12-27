@@ -149,7 +149,7 @@ func transferReason(s string) string {
 func transferLabel(c transfer.Change) string {
 	switch c.Label {
 	case "features.rewrite.prompt":
-		return i18n.T("Ask prompt")
+		return i18n.T("Rewrite prompt")
 	case "features.transcribe.prompt":
 		return i18n.T("Transcription prompt")
 	case "features.translate.prompt":
