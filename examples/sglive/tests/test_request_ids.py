@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -1541,5 +1542,442 @@ def test_interrupted_change_cannot_release_a_task_during_router_warmup(
             await until(lambda: "remark" in socket.ended())
             assert gateway.resume_question and not gateway.executor.may_act.is_set()
             assert not session.acted
+
+    asyncio.run(run())
+
+
+def test_accepting_an_offer_runs_in_the_same_conversation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Saying yes in the same conversation still executes its open offer."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            await until(lambda: socket.of("ready"))
+            gateway.conversation = "one"
+            gateway.offer = ("open", time.monotonic() + 60)
+
+            socket.send(spoken("yes", "same", "one"))
+            await until(lambda: "same" in socket.ended())
+            assert session.acted == ["open"]
+            assert gateway.offer is None
+
+    asyncio.run(run())
+
+
+def test_switching_conversations_clears_open_offer_and_waiting_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Deferred requests from one conversation must not be offered or accepted in another."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+
+            async def judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                return "other"
+
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+
+            socket.send(spoken("work", "a", "one"))
+            await until(lambda: gateway.task is not None)
+            socket.send(spoken("open", "b", "one"))
+            await until(lambda: list(gateway.waiting) == ["open"])
+            socket.send(spoken("check", "c", "one"))
+            await until(lambda: list(gateway.waiting) == ["open", "check"])
+
+            assert gateway.task is not None
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            await gateway.on_executor_event(
+                {"type": "done", "status": "completed", "answer": "done work"}
+            )
+            assert gateway.offer is not None and gateway.offer[0] == "open"
+            assert list(gateway.waiting) == ["check"]
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            gateway.task = None
+
+            socket.send(spoken("yes", "d", "two"))
+            await until(lambda: "d" in socket.ended())
+            assert "open" not in session.acted
+            assert gateway.offer is None
+            assert list(gateway.waiting) == []
+            done_answers = [
+                event["answer"]
+                for event in socket.of("done")
+                if event.get("request") == "d"
+            ]
+            assert done_answers and all("check" not in ans for ans in done_answers)
+
+    asyncio.run(run())
+
+
+def test_disconnect_clears_open_offer_and_waiting_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When the last browser client disconnects, the next client cannot accept its open offer."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            await until(lambda: socket.of("ready"))
+            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.speech_offer = gateway.offer
+            gateway.waiting.append("check")
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            assert gateway.offer is None
+            assert gateway.speech_offer is None
+            assert list(gateway.waiting) == []
+
+            other = Socket()
+            serving = asyncio.create_task(server.client_socket(other))
+            try:
+                await until(lambda: other.of("ready"))
+                other.send(text("yes", "next"))
+                await until(lambda: "next" in other.ended())
+                assert "open" not in session.acted
+                done_answers = [event["answer"] for event in other.of("done")]
+                assert done_answers and all("check" not in ans for ans in done_answers)
+            finally:
+                other.leave()
+                await asyncio.wait_for(serving, timeout=2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("finish_task_before_judge", [False, True])
+def test_disconnect_during_deferred_route_does_not_repopulate_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    finish_task_before_judge: bool,
+) -> None:
+    """An in-flight judge_for_task returning 'other' after disconnect must not leak into waiting."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            judge_entered = asyncio.Event()
+            release_judge = asyncio.Event()
+
+            async def slow_judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                judge_entered.set()
+                await release_judge.wait()
+                return "other"
+
+            patch_all(monkeypatch, "session", "judge_for_task", slow_judge)
+
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            socket.send(text("open"))
+            await asyncio.wait_for(judge_entered.wait(), timeout=2)
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            if finish_task_before_judge and gateway.task is not None:
+                gateway.task.cancel()
+                await asyncio.gather(gateway.task, return_exceptions=True)
+                gateway.task = None
+            else:
+                pass
+
+            release_judge.set()
+            await until(lambda: gateway.pending is None)
+            assert list(gateway.waiting) == []
+            assert gateway.offer is None
+            assert "open" not in session.acted
+
+            other = Socket()
+            serving = asyncio.create_task(server.client_socket(other))
+            try:
+                await until(lambda: other.of("ready"))
+                other.send(text("yes", "after"))
+                await until(lambda: "after" in other.ended())
+                assert "open" not in session.acted
+            finally:
+                other.leave()
+                await asyncio.wait_for(serving, timeout=2)
+
+    asyncio.run(run())
+
+
+def test_queued_deferred_request_before_immediate_disconnect_never_enters_waiting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A deferred request queued right before disconnect in the same turn must not repopulate waiting."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+
+            async def judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                return "other"
+
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            socket.send(text("open"))
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            await until(lambda: gateway.pending is None)
+            assert list(gateway.waiting) == []
+            assert gateway.offer is None
+            assert "open" not in session.acted
+
+    asyncio.run(run())
+
+
+def test_disconnect_during_fallback_or_offer_route_does_not_execute_deferred_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Disconnecting while routing an accepted offer cancels execution."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            await until(lambda: socket.of("ready"))
+            gateway.offer = ("route slowly", time.monotonic() + 60)
+            socket.send(text("yes"))
+            await until(lambda: socket.of("phase"))
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            session.resume_route.set()
+            await until(lambda: gateway.pending is None)
+            assert gateway.task is None
+            assert session.acted == []
+
+    asyncio.run(run())
+
+
+def test_disconnect_after_fallback_route_before_dispatch_does_not_execute_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Disconnecting during transcript commit after post-task fallback routing drops execution."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            judge_entered = asyncio.Event()
+            release_judge = asyncio.Event()
+            commit_entered = asyncio.Event()
+            release_commit = asyncio.Event()
+
+            async def slow_judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                judge_entered.set()
+                await release_judge.wait()
+                return "other"
+
+            original_commit = gateway.commit_transcript
+
+            async def slow_commit(words: str, partial: bool) -> None:
+                if words == "open":
+                    commit_entered.set()
+                    await release_commit.wait()
+                else:
+                    pass
+                await original_commit(words, partial)
+
+            patch_all(monkeypatch, "session", "judge_for_task", slow_judge)
+            monkeypatch.setattr(gateway, "commit_transcript", slow_commit)
+
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            socket.send(text("open"))
+            await asyncio.wait_for(judge_entered.wait(), timeout=2)
+            assert gateway.task is not None
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            gateway.task = None
+            release_judge.set()
+            await asyncio.wait_for(commit_entered.wait(), timeout=2)
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            release_commit.set()
+            await until(lambda: gateway.pending is None)
+            assert gateway.task is None
+            assert "open" not in session.acted
+            assert gateway.memory.lines() == []
+
+    asyncio.run(run())
+
+
+def test_pending_stop_still_stops_original_task_after_disconnect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A pending stop verdict for a running task still cancels that task after disconnect."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            judge_entered = asyncio.Event()
+            release_judge = asyncio.Event()
+
+            async def slow_stop_judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                judge_entered.set()
+                await release_judge.wait()
+                return "stop"
+
+            patch_all(monkeypatch, "session", "judge_for_task", slow_stop_judge)
+
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            original_task = gateway.task
+            socket.send(text("never mind"))
+            await asyncio.wait_for(judge_entered.wait(), timeout=2)
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            release_judge.set()
+            await until(lambda: gateway.pending is None and gateway.task is None)
+            assert original_task is not None and original_task.done()
+            session.steps.release()
+            await asyncio.sleep(0.02)
+            assert session.acted == []
+
+    asyncio.run(run())
+
+
+def test_reconnected_client_waiting_request_is_offered_when_surviving_task_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Requests queued by a reconnected client are still offered if a surviving task fails."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+
+            async def judge(
+                http: httpx.AsyncClient,
+                url: str,
+                model: str,
+                words: str,
+                *context: object,
+                **options: object,
+            ) -> str:
+                return "other"
+
+            fail_gate = asyncio.Event()
+            original_run = session.run
+
+            async def failing_work(agent: Executor, task: str) -> None:
+                if 'now says: "work' in task:
+                    await fail_gate.wait()
+                    raise RuntimeError("task failed")
+                else:
+                    await original_run(agent, task)
+
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+            session.run = failing_work
+
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            socket.leave()
+            await until(lambda: not gateway.clients)
+
+            other = Socket()
+            serving = asyncio.create_task(server.client_socket(other))
+            try:
+                await until(lambda: other.of("ready"))
+                other.send(text("open"))
+                await until(lambda: list(gateway.waiting) == ["open"])
+                fail_gate.set()
+                await until(lambda: other.of("error"))
+                assert gateway.offer is not None and gateway.offer[0] == "open"
+                assert "open" in other.of("error")[0]["message"]
+            finally:
+                fail_gate.set()
+                other.leave()
+                await asyncio.wait_for(serving, timeout=2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("with_pending_route", [False, True])
+def test_superseded_conversation_switch_keeps_current_offer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_pending_route: bool,
+) -> None:
+    """An aborted open_conversation must not wipe the current conversation's offer."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            await until(lambda: socket.of("ready"))
+            gateway.conversation = "one"
+            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.waiting.append("check")
+
+            pause_entered = asyncio.Event()
+            release_pause = asyncio.Event()
+            if with_pending_route:
+                gateway.pending = asyncio.create_task(asyncio.sleep(10))
+                original_stop = gateway.stop
+
+                async def slow_stop(reason: str, since: float | None = None) -> None:
+                    await original_stop(reason, since)
+                    pause_entered.set()
+                    await release_pause.wait()
+
+                monkeypatch.setattr(gateway, "stop", slow_stop)
+            else:
+                gateway.tts = AsyncMock()
+
+                async def slow_cancel(reason: str, **options: bool) -> None:
+                    pause_entered.set()
+                    await release_pause.wait()
+
+                gateway.tts.cancel.side_effect = slow_cancel
+
+            switching = asyncio.create_task(
+                gateway.open_conversation("two", client=socket)
+            )
+            await asyncio.wait_for(pause_entered.wait(), timeout=2)
+            gateway.input_generation += 1
+            release_pause.set()
+            assert await switching is False
+            assert gateway.conversation == "one"
+            assert gateway.offer is not None and gateway.offer[0] == "open"
+            assert list(gateway.waiting) == ["check"]
 
     asyncio.run(run())

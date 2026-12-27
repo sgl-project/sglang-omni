@@ -452,10 +452,10 @@ def test_enter_ends_a_drafted_step() -> None:
     assert run.clicks == 1
 
 
-def test_drafted_send_still_asks() -> None:
-    run = Run([FIRST, "click 90 90 Send\n"])
+def test_drafted_payment_still_asks() -> None:
+    run = Run([FIRST, "click 90 90 Pay now\n"])
     assert asyncio.run(run.answer()) is None
-    assert run.confirm.await_args.args[0]["element"] == "Send"
+    assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
 

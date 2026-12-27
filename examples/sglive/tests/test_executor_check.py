@@ -13,7 +13,7 @@ PLAIN = BUTTON.format(name="Save", after="this.textContent='Saved '+window.press
 DIALOG = BUTTON.format(
     name="Delete", after="this.onclick=()=>window.deleted=true;this.append(' it?')"
 )
-CLICK, SAVE = "click 250 250 Send\n", "click 250 250 Save\n"
+CLICK, SAVE = "ask click 250 250 Send\n", "click 250 250 Save\n"
 ASKED = "WHAT THE SCREENSHOT SHOWS NOW"
 MISSING = "- send it | Send | no\n" + CLICK
 UNFOUND = "- find it | not here | no\nwait 100\n"
@@ -130,9 +130,12 @@ def test_a_rejected_done_leads_to_no_second_confirmation(
     run_script(monkeypatch, replies, check, PAGE, events=events)
 
 
-@pytest.mark.parametrize("retry", ["enter", "scroll 400"])
+@pytest.mark.parametrize(
+    ("first", "questions"), [(CLICK, 1), ("click 250 250 Send", 0)]
+)
+@pytest.mark.parametrize("retry", ["enter", "scroll 400", "click 250 250 Send"])
 def test_a_check_cannot_send_again_with_page_input(
-    monkeypatch: pytest.MonkeyPatch, retry: str
+    monkeypatch: pytest.MonkeyPatch, first: str, questions: int, retry: str
 ) -> None:
     events: list[dict] = []
     page = BUTTON.format(name="Send", after="document.querySelector('input').focus()")
@@ -141,14 +144,14 @@ def test_a_check_cannot_send_again_with_page_input(
 
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.presses") == 1
-        assert runner.confirm.await_count == 1
+        assert runner.confirm.await_count == questions
         assert answer is None
         assert events[-1]["status"] == "stuck"
         assert "Missing: send it." in events[-1]["answer"]
 
     run_script(
         monkeypatch,
-        [CLICK, "done Sent.", f"- send it | still in editor | no\n{retry}"],
+        [first, "done Sent.", f"- send it | still in editor | no\n{retry}"],
         check,
         page,
         events=events,
