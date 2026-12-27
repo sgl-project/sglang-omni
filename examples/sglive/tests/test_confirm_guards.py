@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
-from gateway.executor import checks as executor_checks
 from gateway.executor import options
 from gateway.executor.actions import (
     SENDS,
@@ -198,17 +197,21 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
-def test_send_rechecks_the_address_after_confirmation() -> None:
-    """A confirmation for the original recipient allowed sending to a different one."""
+@pytest.mark.parametrize("recipient", ["a@b.c", ""])
+def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
+    """A recipient added or replaced during confirmation could receive the message."""
 
-    async def check(page) -> None:
-        async def confirm(question: dict) -> bool:
-            assert "a@b.c" in question["target"]
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == (
+                f"Send ({recipient})" if recipient else "Send"
+            )
             await page.eval_on_selector("#to", "e => e.value = 'other@example.org'")
             return True
 
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        await page.fill("#to", recipient)
         await page.focus("#send")
         with pytest.raises(PlaywrightError, match="confirmation target changed"):
             await runner.allowed({"action": "enter", "ask": True}, None)
@@ -513,6 +516,33 @@ NESTED = {
         "<svg style='position:absolute;inset:0;width:100%;height:100%'><rect width=200 height=60 /></svg>",
     ),
 }
+
+
+@pytest.mark.parametrize("scale", [0.5, 2])
+@pytest.mark.parametrize("label,asks", [("Delete", False), ("Delete forever", True)])
+def test_click_checks_the_button_at_the_scaled_frame_coordinates(
+    scale: float, label: str, asks: bool
+) -> None:
+    """The executor read Open where the browser actually clicked Delete in a scaled frame."""
+    content = frame(
+        "<style>body{margin:0}button{width:100px;height:90px}</style>"
+        f"<button>Open</button><button onclick=\"document.title='deleted'\">{label}</button>"
+        "<button>Open</button>",
+        "sandbox=allow-scripts",
+    ).replace(
+        "border:0", f"border:4px solid;transform-origin:0 0;transform:scale({scale})"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": round(110 * scale), "y": round(45 * scale)}
+        await runner.execute(action)
+        assert await page.frames[1].title() == "deleted"
+        assert await runner.allowed(action, None) != asks
+        assert action["target"] == label
+
+    run_on_page(content, check)
 
 
 @pytest.mark.parametrize("label,asks", [("Pay", True), ("Open", False)])
@@ -1221,12 +1251,12 @@ def test_a_marked_send_goes_back_to_the_model_first(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_checks, "APPROVE_ALL", approve_all)
 
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        runner.approves_all = approve_all
         await runner.run("Tell Kai yes.")
         assert (confirm.await_count, await page.evaluate("sends")) == (asked, sent)
 
@@ -1237,17 +1267,40 @@ def test_a_marked_send_goes_back_to_the_model_first(
 
 
 @pytest.mark.parametrize("label", ["Pay now", "Delete forever", "Place order"])
-def test_approving_everything_still_asks_before_a_loss(monkeypatch, label) -> None:
-    monkeypatch.setattr(executor_checks, "APPROVE_ALL", True)
-
+def test_approving_everything_still_asks_before_a_loss(label) -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        runner.approves_all = True
         assert not await runner.allowed({"action": "click", "x": 500, "y": 500}, None)
         assert confirm.await_count == 1
 
     run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
+
+
+@pytest.mark.parametrize(
+    "label,text,is_extra",
+    [
+        ("Send", "", True),
+        ("Pay now", "", False),
+        ("Delete forever", "", False),
+        ("Subscribe", "$9.99 per month", False),
+    ],
+)
+def test_only_a_question_without_a_loss_is_an_extra_one(label, text, is_extra) -> None:
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 500, "element": label, "ask": True}
+        assert not await runner.allowed(action, None)
+        assert confirm.await_args.args[0].get("extra", False) is is_extra
+        assert not runner.approves_all
+
+    run_on_page(
+        f'<button style="position:fixed;inset:0">{label}</button><p>{text}</p>', check
+    )
 
 
 @pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])

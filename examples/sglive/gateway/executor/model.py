@@ -915,6 +915,10 @@ class ModelCalls:
                 self.stop_reason = finish_reason
                 if finish_reason == "length":
                     self.cut_off = True
+                elif finish_reason in ("abort", "content_filter", "error"):
+                    raise ValueError(
+                        f"Model ended the action stream with {finish_reason}"
+                    )
                 else:
                     pass
             else:

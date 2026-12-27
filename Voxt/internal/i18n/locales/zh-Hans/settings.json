@@ -1,4 +1,7 @@
 {
+  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
+  "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，有任务就停止任务，没有任务就开关麦克风",
+  "Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive.": "停止 SGLive 正在做的事，或取消它正在问你的事。可以和打开 SGLive 的快捷键相同。",
   "Read pages in my Chrome (extension)": "在我的 Chrome 中读取网页（扩展）",
   "Requires the extension and native host. Approve opening and sharing one page with the task model in Chrome. Use the extension to pause or stop.": "需要扩展和本地主机。在 Chrome 中一次确认打开网页并向任务模型分享该页文字。可在扩展中暂停或停止。",
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置",

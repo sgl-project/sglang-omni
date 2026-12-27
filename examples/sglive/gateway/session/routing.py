@@ -54,6 +54,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import (
+    APPROVES_ALL,
     DICTATION_MENTION,
     DICTATION_OFF,
     QUESTION_FILLER,
@@ -966,8 +967,18 @@ class Routing:
                         "Confirmation was already handled by voice."
                     )
                 answer = in_simplified(text).strip().rstrip("。.!！")
+                # Only an answer that says nothing else, or "我都确认，但是先别发" would approve.
+                # Note (Jiaxin Deng): ASR can drop the question mark of "我都确认？", so it never answers for money or a loss.
+                is_for_all = self.confirm_is_extra and bool(
+                    APPROVES_ALL.fullmatch(answer)
+                )
+                if is_for_all and self.executor is not None:
+                    self.executor.approves_all = True
+                else:
+                    pass
                 pending.set_result(
-                    bool(YES_WORDS.fullmatch(answer))
+                    is_for_all
+                    or bool(YES_WORDS.fullmatch(answer))
                     or answer in ("你自己确认", "全部批准", "全部同意")
                 )
                 return

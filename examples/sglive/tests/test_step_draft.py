@@ -38,6 +38,7 @@ ENDS = {
     ],
     "length": [chunk("", "length"), DONE],
     "abort": [chunk("", "abort"), DONE],
+    "content_filter": [chunk("", "content_filter"), DONE],
     "error": [ERROR, DONE],
     "late error": [chunk("", "stop"), ERROR, DONE],
     "compact error": [chunk("", "stop"), ERROR.replace(b"data: ", b"data:"), DONE],
@@ -252,6 +253,20 @@ def test_live_stream_error_discards_the_last_line(text: str) -> None:
     with pytest.raises(ValueError, match="stream"):
         asyncio.run(run.answer())
     assert run.clicks == 0
+    assert not run.events("done")
+
+
+@pytest.mark.parametrize(
+    "text, reason", [("click 10 10 field", "abort"), ("done partial", "content_filter")]
+)
+def test_rejected_live_reply_does_not_dispatch_its_last_line(
+    text: str, reason: str
+) -> None:
+    """An aborted or filtered reply could click a control or claim success."""
+    run = Run([Reply(text, reason), "done fresh"])
+    with pytest.raises(ValueError, match=reason):
+        asyncio.run(run.answer())
+    assert not run.clicks
     assert not run.events("done")
 
 

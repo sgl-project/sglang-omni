@@ -422,6 +422,7 @@ class TextField:
         self.is_open = False
         self.question_id: int | None = None
         self.return_to: int | None = None
+        self.escape_stops = True
         self.entry.bind("<Return>", lambda event: self.close(submit=True))
         self.entry.bind("<Escape>", lambda event: self.stop())
         self.entry.bind("<FocusOut>", lambda event: self.close(submit=False))
@@ -441,7 +442,10 @@ class TextField:
         self.entry.focus_force()
 
     def stop(self) -> None:
-        send_command("stop")
+        if self.escape_stops:
+            send_command("stop")
+        else:
+            pass
         self.close(submit=False)
 
     def close(self, submit: bool) -> None:
@@ -1000,6 +1004,7 @@ def main() -> None:
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
+            field.escape_stops = not latest.stop_keys
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)

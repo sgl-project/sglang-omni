@@ -259,19 +259,21 @@ class PageChecks:
         elif MACOS:
             around = await self.page.surrounding_text(action)
             if around is None:
-                return APPROVE_ALL
+                return self.approves_all
             # The model can use other words than the button, so what the button says counts too.
             label, shown, is_whole = around
             return bool(LEAVES.search(label)) or (
                 opens_only(name, shown)
                 and opens_only(label, shown)
-                and (is_whole or APPROVE_ALL or not is_generic(label or name))
+                and (is_whole or self.approves_all or not is_generic(label or name))
             )
         elif DESKTOP:
             # Windows lists only controls, which leaves out plain text such as an amount or a warning.
             listed = [str(entry.get("name") or "") for entry in self.table or ()]
             is_known = name in listed and not is_generic(name)
-            return (is_known or APPROVE_ALL) and opens_only(name, "\n".join(listed))
+            return (is_known or self.approves_all) and opens_only(
+                name, "\n".join(listed)
+            )
         else:
             pass
         try:
@@ -281,9 +283,9 @@ class PageChecks:
                 )
             )
         except PlaywrightError:
-            return APPROVE_ALL
+            return self.approves_all
         # A screen that cannot be read proves nothing.
-        is_known = bool(shown[0].strip()) or APPROVE_ALL
+        is_known = bool(shown[0].strip()) or self.approves_all
         return is_known and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
@@ -423,10 +425,12 @@ class PageChecks:
                     if not inner:
                         return handle
                     if point:
-                        left, top = await handle.evaluate(
-                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        point = await handle.evaluate(
+                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
+                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
+                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
+                            point,
                         )
-                        point = (point[0] - left, point[1] - top)
                     frame = inner
                     # A frame whose site has not answered yet can be read only once it has.
                     limit.reschedule(asyncio.get_running_loop().time() + 1)
@@ -592,7 +596,7 @@ class PageChecks:
         names = (action.get("element"), action.get("target"), hit and hit[1])
         if (
             action.get("ask")
-            and not (risky or APPROVE_ALL)
+            and not (risky or self.approves_all)
             and any(SENDS.fullmatch(" ".join(str(n or "").split())) for n in names)
         ):
             # Note (Jiaxin Deng): the model also marks sends the user asked for. It sees the request, so it decides once more,
@@ -679,6 +683,18 @@ class PageChecks:
                 pass
             if again:
                 prompt = {**prompt, "again": True}
+            if not (checkout or again or switch or risky_hit):
+                approves_all, self.approves_all = self.approves_all, True
+                try:
+                    if not await self.is_risky(action, focus):
+                        # --approve-all would drop this question.
+                        prompt = {**prompt, "extra": True}
+                    else:
+                        pass
+                finally:
+                    self.approves_all = approves_all
+            else:
+                pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
             await self.may_act.wait()
             if self.stopped.is_set():
@@ -720,8 +736,10 @@ class PageChecks:
                 pressed.evaluate("same=>same()")
             ):
                 raise PlaywrightError("The confirmation target changed")
-            if addresses and addresses != await self.addresses(action):
+            if sensitive and not DESKTOP and addresses != await self.addresses(action):
                 raise PlaywrightError("The confirmation target changed")
+            else:
+                pass
         finally:
             if permission is not None:
                 await self.release()
