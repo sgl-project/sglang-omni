@@ -414,11 +414,13 @@ def template_for_prompt(monkeypatch, prompt: str | None) -> str:
 
 
 def test_qwen3_asr_reuses_recent_prompts_and_evicts_old_ones(monkeypatch) -> None:
-    prompts = [f"topic {index}" for index in range(129)]
-    templates = tokenized_templates(monkeypatch, [*prompts, prompts[-1], prompts[0]])
+    prompts = [f"topic {index}" for index in range(128)]
+    templates = tokenized_templates(
+        monkeypatch, [*prompts, prompts[0], "new topic", prompts[0], prompts[1]]
+    )
 
-    assert len(templates) == len(prompts) + 1
-    assert templates[-1] == templates[0]
+    assert len(templates) == len(prompts) + 2
+    assert templates[-1] == templates[1]
 
 
 def test_qwen3_asr_prompt_reaches_the_system_turn(monkeypatch) -> None:
