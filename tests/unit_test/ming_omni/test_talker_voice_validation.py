@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -17,6 +20,7 @@ from sglang_omni.models.ming_omni.stages import (
     create_streaming_talker_executor,
     create_talker_executor,
 )
+from sglang_omni.models.ming_omni.talker.device_runtime import TalkerDeviceRuntime
 from sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker import MingOmniTalker
 
 
@@ -560,6 +564,41 @@ def test_silence_holder_checks_final_tail_activity(split, tail_level):
     if tail_level > 0:
         assert cache["holder"] == []
         assert cache["buffer"] == []
+
+
+def test_streaming_worker_failure_releases_only_its_request_state() -> None:
+    """A failed generation worker left its request and decoder caches on the talker."""
+    talker = bare_talker()
+    talker.device_runtime = TalkerDeviceRuntime("cpu")
+    talker.lock = Lock()
+    talker.tts_speech_token_dict = {"active": []}
+    talker.llm_end_dict = {"active": False}
+    talker.vae_cache = {"active": {}}
+    talker.sil_holder_cache = {"active": None}
+    failure = RuntimeError("generation failed")
+    talker.omni_audio_generation_func = Mock(side_effect=failure)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        talker.executor = executor
+        stream = talker.tts_job(
+            prompt=None,
+            text="hello",
+            spk_emb=None,
+            instruction=None,
+            audio_detokenizer=fake_detokenizer(),
+            prompt_text=None,
+            prompt_wav_lat=None,
+            prompt_wav_emb=None,
+            stream=True,
+        )
+        with pytest.raises(RuntimeError) as caught:
+            next(stream)
+
+    assert caught.value is failure
+    assert talker.tts_speech_token_dict == {"active": []}
+    assert talker.llm_end_dict == {"active": False}
+    assert talker.vae_cache == {"active": {}}
+    assert talker.sil_holder_cache == {"active": None}
 
 
 def test_tts_job_abort_waits_for_worker_and_cleans_caches(monkeypatch):

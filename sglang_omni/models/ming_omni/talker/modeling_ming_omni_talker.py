@@ -1245,14 +1245,11 @@ class MingOmniTalker(nn.Module):
 
                 device_runtime.synchronize()
             finally:
-                if stream and not completed:
-                    if effective_abort_event is not None:
+                try:
+                    if stream and not completed:
+                        assert effective_abort_event is not None
                         effective_abort_event.set()
-                    else:
-                        pass
-                    if future is not None:
-                        cancelled = future.cancel()
-                        if not cancelled:
+                        if future is not None and not future.cancel():
                             try:
                                 future.result()
                             except (asyncio.CancelledError, FutureCancelledError):
@@ -1261,13 +1258,13 @@ class MingOmniTalker(nn.Module):
                             pass
                     else:
                         pass
-                else:
-                    pass
-                with self.lock:
-                    self.tts_speech_token_dict.pop(this_uuid, None)
-                    self.llm_end_dict.pop(this_uuid, None)
-                    self.vae_cache.pop(this_uuid, None)
-                    self.sil_holder_cache.pop(this_uuid, None)
+                finally:
+                    # note (shichangs): Waiting for the worker can re-raise its generation error.
+                    with self.lock:
+                        self.tts_speech_token_dict.pop(this_uuid, None)
+                        self.llm_end_dict.pop(this_uuid, None)
+                        self.vae_cache.pop(this_uuid, None)
+                        self.sil_holder_cache.pop(this_uuid, None)
 
     def register_prompt_wav(self, prompt_wav_path, audio_detokenizer):
         if isinstance(prompt_wav_path, str):
