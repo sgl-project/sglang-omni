@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import struct
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
@@ -1197,6 +1198,66 @@ async def test_update_after_the_deadline_is_rejected_without_admission(
         "session_update_timeout",
     )
     assert runtime.state == "CLOSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("audio", "expected_samples"), [("AQI=", 1), ("invalid", 0)])
+async def test_reader_releases_audio_frame_before_next_receive(
+    audio: str, expected_samples: int
+) -> None:
+    """Idle connections kept the previous audio frame even when it was rejected."""
+
+    class AudioFrame(str):
+        pass
+
+    frame = AudioFrame(
+        json.dumps(
+            {
+                "type": "input_audio_buffer.append",
+                "event_id": "audio",
+                "audio": audio,
+                "sglang": {"seq": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            return {"type": "websocket.disconnect"}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    async with open_runtime(GatedAdapter([])) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        assert runtime.accepted_samples == expected_samples
+
+
+@pytest.mark.asyncio
+async def test_sender_releases_delivered_audio_before_next_output() -> None:
+    """An idle sender retained delivered audio and the input that produced it."""
+    async with open_runtime(
+        GatedAdapter([]), capabilities=Capabilities(output_modalities=("audio",))
+    ) as runtime:
+        await runtime.emit(ResponseStarted("response"))
+        audio = AudioDelta("response", "item", b"\1\2")
+        unit = Unit(index=0, start_sample=0, pcm=b"\3\4", real_samples=1)
+        audio_reference = weakref.ref(audio)
+        unit_reference = weakref.ref(unit)
+        await runtime.emit(audio, unit)
+        del audio, unit
+        async with sending_session(runtime, set()) as (transport, sender):
+            event = await transport.wait_for_event("response.output_audio.delta")
+            assert base64.b64decode(event["delta"]) == b"\1\2"
+            assert not sender.done()
+            assert audio_reference() is None
+            assert unit_reference() is None
 
 
 def test_an_audio_delta_is_sized_by_its_base64_audio_and_the_envelope() -> None:

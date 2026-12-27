@@ -136,6 +136,7 @@ class SharedRealtimeSession:
                         ),
                     }
                 )
+                del unit
             else:
                 pass
             self.runtime.output_buffer.before_send(envelope)
@@ -145,6 +146,7 @@ class SharedRealtimeSession:
             else:
                 pass
             self.runtime.output_buffer.sent(envelope)
+            del envelope, server_event
         close_reason = self.runtime.close_reason
         assert close_reason is not None
         if close_reason in (CLOSE_REASON_CLIENT_CLOSED, CLOSE_REASON_DISCONNECT):
@@ -193,7 +195,10 @@ class SharedRealtimeSession:
                     event_id = client_event_id
                 else:
                     pass
-                await self.dispatch(raw_event)
+                try:
+                    await self.dispatch(raw_event)
+                finally:
+                    del raw_event, client_event_id
             except ProtocolError as exc:
                 try:
                     self.runtime.notify(
@@ -212,6 +217,7 @@ class SharedRealtimeSession:
                 )
                 self.runtime.fail(str(exc), code, event_id=event_id)
                 return False
+            del message
         return False
 
     async def dispatch(self, raw_event: object) -> None:
