@@ -45,6 +45,7 @@ from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     REASONING_TOKENS,
     LineImages,
+    action_choices,
     data_url,
     executor_headers,
     line_body,
@@ -390,8 +391,8 @@ class ModelCalls:
                     raise ValueError("Model returned an error in the tool call stream")
                 else:
                     self.observe_usage(data)
-                    choices = data.get("choices", [])
-                if calls_finished or not choices or choices[0].get("index", 0) != 0:
+                    choices = action_choices(data.get("choices", []))
+                if calls_finished or not choices:
                     continue
                 else:
                     choice = choices[0]
@@ -916,7 +917,7 @@ class ModelCalls:
         else:
             pass
         self.observe_usage(data)
-        choices = data.get("choices", [])
+        choices = action_choices(data.get("choices", []))
         contents: list[str] = []
         for choice in choices:
             finish_reason = choice.get("finish_reason")
