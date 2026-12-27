@@ -192,6 +192,7 @@ type sessionOverlayLayoutStyle struct {
 	ShowTime     bool    `json:"show_time"`
 	LiveLines    bool    `json:"live_lines"`
 	HideLiveText bool    `json:"hide_live_text,omitempty"`
+	Black        bool    `json:"black,omitempty"`
 	Dark         bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
 	ReadingFont  string  `json:"reading_font,omitempty"`
 }
@@ -221,7 +222,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	model := sessionOverlayLayout{
 		Radius: float32(input.Overlay.Radius), Alpha: layout.FaceAlpha(input.Overlay.Opacity),
 		ReadingFont: input.Overlay.ReadingFont,
-		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
+		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark, BlackFace: input.Overlay.Black,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, LiveFaceW: input.Memory.LiveFaceW, StreamHeight: input.Memory.StreamHeight,
 	}
