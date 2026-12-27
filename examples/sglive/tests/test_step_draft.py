@@ -275,24 +275,25 @@ def test_only_the_first_completion_can_act(
 def test_live_stream_error_discards_the_last_line(text: str) -> None:
     """An error followed by [DONE] used to run the buffered line as a complete action."""
     run = Run([Reply(text, "error"), "done fresh"])
-    with pytest.raises(ValueError, match="stream"):
-        asyncio.run(run.answer())
+    assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 0
-    assert not run.events("done")
+    assert len(run.events("done")) == 1
 
 
-@pytest.mark.parametrize(
-    "text, reason", [("click 10 10 field", "abort"), ("done partial", "content_filter")]
-)
+@pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
+@pytest.mark.parametrize("reason", ["abort", "content_filter"])
 def test_rejected_live_reply_does_not_dispatch_its_last_line(
     text: str, reason: str
 ) -> None:
-    """An aborted or filtered reply could click a control or claim success."""
+    """An aborted or filtered reply could click a control or claim success; only an aborted one is asked for again."""
     run = Run([Reply(text, reason), "done fresh"])
-    with pytest.raises(ValueError, match=reason):
-        asyncio.run(run.answer())
+    if reason == "abort":
+        assert asyncio.run(run.answer()) == "fresh"
+    else:
+        with pytest.raises(ValueError, match=reason):
+            asyncio.run(run.answer())
     assert not run.clicks
-    assert not run.events("done")
+    assert len(run.events("done")) == (reason == "abort")
 
 
 @pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])

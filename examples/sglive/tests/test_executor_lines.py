@@ -210,6 +210,7 @@ def test_fourth_reply_in_a_row_without_an_action_fails(
         {
             "type": "done",
             "status": "failed",
+            "reason": "no_command",
             "answer": "The model gave no usable step. Say it again, or choose another model.",
         }
     ]
