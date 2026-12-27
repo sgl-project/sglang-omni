@@ -26,10 +26,30 @@ from urllib.parse import urlsplit, urlunsplit
 import websockets
 import yaml
 
+DIAGNOSTIC_EVENTS = frozenset(
+    (
+        "routing_timing",
+        "asr_timing",
+        "decision_timing",
+        "capture_timing",
+        "ax_timing",
+        "observation_timing",
+        "draft_timing",
+        "wait_timing",
+    )
+)
+
 GATEWAY_BOOTSTRAP = """
-import asyncio, runpy, sys, time
+import asyncio, json, os, runpy, sys, time
 from gateway import config
 config.settings = config.from_command_line()
+from gateway import server
+if hasattr(server.gateway, "observer"):
+    diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
+    def observe(event):
+        if event["type"] in DIAGNOSTIC_EVENTS:
+            diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(), "event": event}) + "\\n")
+    server.gateway.observer = observe
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
 import Quartz as Q
@@ -61,7 +81,9 @@ async def measured(self, *args, **kwargs):
                 "os_dispatch_ns": posted[0] if posted else None, "ended_ns": ended})
 DesktopPage.act = measured
 runpy.run_module("gateway", run_name="__main__")
-"""
+""".replace(
+    "DIAGNOSTIC_EVENTS", repr(tuple(sorted(DIAGNOSTIC_EVENTS)))
+)
 
 
 def arm_features(arm: str, phase: str) -> dict:
@@ -467,6 +489,10 @@ def work_summary(rows: list) -> dict:
     calls = [e for e in events if e["type"] == "model_call"]
     drafts = [e for e in events if e["type"] == "draft_timing"]
 
+    def measured_sum(event_type, field):
+        values = [e[field] for e in events if e["type"] == event_type and field in e]
+        return sum(values) if values else None
+
     def count(origin, state):
         return sum(
             e.get("origin") == origin and e.get("state") == state for e in drafts
@@ -501,20 +527,10 @@ def work_summary(rows: list) -> dict:
             "partial_asr_requests": sum(e.get("kind") == "partial_asr" for e in calls),
         },
         "native_work": {
-            "captures": sum(
-                e.get("count", 0) for e in events if e["type"] == "capture_timing"
-            ),
-            "jpeg_encodings": sum(
-                e.get("encoding_count", 0)
-                for e in events
-                if e["type"] == "capture_timing"
-            ),
-            "ax_traversals": sum(e["type"] == "ax_timing" for e in events),
-            "observation_reuses": sum(
-                bool(e.get("reused"))
-                for e in events
-                if e["type"] == "observation_timing"
-            ),
+            "captures": measured_sum("capture_timing", "count"),
+            "jpeg_encodings": measured_sum("capture_timing", "encoding_count"),
+            "ax_traversals": measured_sum("ax_timing", "count"),
+            "observation_reuses": measured_sum("observation_timing", "reused"),
         },
         "total_model_usage": token_usage(calls),
         "first_committed_usage": token_usage(first),
@@ -572,8 +588,19 @@ async def ready(port: int, process: subprocess.Popen, timeout: float) -> None:
 
 
 async def trial(
-    port: int, fixture: dict, fixture_dir: Path, directory: Path, mode="scripted"
+    port: int,
+    fixture: dict,
+    fixture_dir: Path,
+    directory: Path,
+    mode="scripted",
+    diagnostic_path: Path | None = None,
 ) -> dict:
+    diagnostic_offset = (
+        diagnostic_path.stat().st_size
+        if diagnostic_path and diagnostic_path.exists()
+        else 0
+    )
+    requests = set()
     if "scenario" not in fixture and not fixture_command(fixture["prepare"], directory):
         raise RuntimeError("Fixture preparation failed")
     with wave.open(str(fixture_dir / fixture["wav"])) as audio:
@@ -613,6 +640,14 @@ async def trial(
                 async for raw in ws:
                     event = json.loads(raw)
                     kind = event["type"]
+                    if event.get("request") is not None:
+                        requests.add(event["request"])
+                    if (
+                        kind in DIAGNOSTIC_EVENTS
+                        and diagnostic_path
+                        and diagnostic_path.exists()
+                    ):
+                        continue
                     if kind == "speech_stopped":
                         record["speech_end_ns"] = event.get(
                             "speech_end_monotonic_ns", time.monotonic_ns()
@@ -713,6 +748,17 @@ async def trial(
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
+    if diagnostic_path and diagnostic_path.exists():
+        with diagnostic_path.open(encoding="utf-8") as diagnostics:
+            diagnostics.seek(diagnostic_offset)
+            for line in diagnostics:
+                event = json.loads(line)["event"]
+                if (
+                    event.get("request") is None
+                    or not requests
+                    or event["request"] in requests
+                ):
+                    record["events"].append(event)
     if "scenario" in fixture:
         record["correct"] = verify_fixture(
             fixture["scenario"], ScriptedModel.state_path, record["cancelled"]
@@ -915,6 +961,11 @@ async def run(options) -> None:
                     port = free_port()
                     config_file.write_text(yaml.safe_dump({**settings, "port": port}))
                     env = arm_environment(arm, options.phase)
+                    diagnostic_path = log_dir / f"{arm}-{repeat}.diagnostics.jsonl"
+                    diagnostic_path.unlink(missing_ok=True)
+                    env["SGLIVE_QUALIFICATION_DIAGNOSTICS"] = str(
+                        diagnostic_path.resolve()
+                    )
                     started = time.monotonic()
                     log = (log_dir / f"{arm}-{repeat}.log").open("w")
                     process = subprocess.Popen(
@@ -949,10 +1000,16 @@ async def run(options) -> None:
                                         fixture_dir,
                                         directory,
                                         options.mode,
+                                        diagnostic_path,
                                     )
                             else:
                                 result = await trial(
-                                    port, fixture, fixture_dir, directory, options.mode
+                                    port,
+                                    fixture,
+                                    fixture_dir,
+                                    directory,
+                                    options.mode,
+                                    diagnostic_path,
                                 )
                             result["exposure"] = exposure(
                                 result["events"],

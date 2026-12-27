@@ -203,16 +203,17 @@ def test_events_name_their_request(
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path, speculate) as (session, socket):
+            diagnostics = []
+            session.gateway.observer = diagnostics.append
             for request in ("a", "b"):
                 socket.send(text("open the form", request))
                 await until(lambda: request in socket.ended())
             types = ["user_text", "phase", "task", "phase", "done", "ended"]
             timings = [
-                event for event in socket.events if event["type"] == "routing_timing"
+                event for event in diagnostics if event["type"] == "routing_timing"
             ]
             assert [event.get("request") for event in timings] == ["a", "b"]
-            assert [(event["type"], event.get("request")) for event in socket.events
-                    if event["type"] != "routing_timing"] == [
+            assert [(event["type"], event.get("request")) for event in socket.events] == [
                 ("ready", None),
                 *((kind, request) for request in ("a", "b") for kind in types),
             ]  # fmt: skip
@@ -667,9 +668,7 @@ def test_a_request_without_a_valid_id_gets_the_events_it_always_got(
             socket.send({"type": "text", "text": "open", "id": request_id})
             await until(lambda: socket.of("done"))
             await asyncio.sleep(0.02)
-            assert [
-                event for event in socket.events if event["type"] != "routing_timing"
-            ] == [
+            assert socket.events == [
                 {"type": "ready", "screen": "browser"},
                 {"type": "user_text", "text": "open", "partial": False},
                 {"type": "phase", "phase": "routing"},

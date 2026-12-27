@@ -56,6 +56,19 @@ from gateway.session.tts import (
 
 logger = logging.getLogger(__name__)
 
+DIAGNOSTIC_EVENTS = frozenset(
+    (
+        "routing_timing",
+        "asr_timing",
+        "decision_timing",
+        "capture_timing",
+        "ax_timing",
+        "observation_timing",
+        "draft_timing",
+        "wait_timing",
+    )
+)
+
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
 # note (Wilson Zheng): an SGLang server closes after 5 s idle; a request sent around then failed in 36 of 150 tries through an SSH tunnel.
@@ -434,7 +447,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             event = {"request": request_id, **event}
         else:
             pass
-        if DESKTOP and self.bar and not self.bar_is_available():
+        if (
+            event["type"] not in DIAGNOSTIC_EVENTS
+            and DESKTOP
+            and self.bar
+            and not self.bar_is_available()
+        ):
             if self.bar_cleanup is None:
                 self.bar_cleanup = asyncio.create_task(self.close_bar())
             if self.native_controls_active:
@@ -457,6 +475,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 log.write(f"{time.time():.3f} {text}\n")
         else:
             pass
+        if event["type"] in DIAGNOSTIC_EVENTS:
+            return
         if self.bar and event["type"] not in (
             "frame",
             "front_audio",

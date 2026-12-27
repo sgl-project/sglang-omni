@@ -81,4 +81,4 @@ For actual Voxt startup and microphone qualification, build the two SHAs using t
 
 The existing pytest launcher remains available with `python examples/sglive/scripts/qualify_macos.py --output /tmp/sglive-checks.json`. It measures test execution time only. Live ScreenCaptureKit, permission revocation, secure fields, clipboard restoration and native audio require external validation.
 
-The existing stale-target race involving same_hits() and READ_STOP_S also occurs on upstream main. Track it as a separate correctness follow-up.
+The existing stale-target race involving still_ours(), same_hits() and READ_STOP_S also occurs on upstream main. Track it as a separate correctness follow-up. On the same Mac, compare baseline and candidate with an AX list that recycles a button while preserving its name and position, and with a row that shifts after the final hover hit check. Record any existing limitation separately. A new unsafe candidate behavior blocks qualification.

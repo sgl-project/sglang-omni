@@ -423,7 +423,7 @@ class NativeObservationInvalidated(PlaywrightError):
 
 
 class OwnedNativeObservation:
-    """Record a stream lease only after this observation succeeds."""
+    """Record the stream generation before attempting an observation."""
 
     def __init__(self, capture, owner, generation: int):
         self.capture_source = capture
@@ -436,13 +436,9 @@ class OwnedNativeObservation:
     async def capture(
         self, deadline: float, *, required: bool = False
     ) -> ScreenSample | None:
-        sample = await self.capture_source.capture(deadline, required=required)
-        if (
-            sample is not None
-            and self.owner.page.screen_stream.generation == self.generation
-        ):
+        if self.owner.page.screen_stream.generation == self.generation:
             self.owner.capture_generation = self.generation
-        return sample
+        return await self.capture_source.capture(deadline, required=required)
 
 
 class WaitCapture:
@@ -591,10 +587,10 @@ class BrowserActions:
             target = self.page.foreground()
             generation = self.page.screen_stream.generation
             self.page.check(target)
-            shot = await self.page.screenshot(target=target)
-            self.page.check(target)
             if self.page.screen_stream.generation == generation:
                 self.capture_generation = generation
+            shot = await self.page.screenshot(target=target)
+            self.page.check(target)
             return shot
         else:
             pass
@@ -604,10 +600,9 @@ class BrowserActions:
     async def screenshot(self) -> bytes:
         if MACOS:
             generation = self.page.screen_stream.generation
-            shot = await self.page.screenshot()
             if self.page.screen_stream.generation == generation:
                 self.capture_generation = generation
-            return shot
+            return await self.page.screenshot()
         if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.

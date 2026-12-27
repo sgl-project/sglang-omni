@@ -1319,14 +1319,12 @@ class Routing:
                     return
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
-                asyncio.create_task(
-                    self.broadcast(
-                        {
-                            "type": "routing_timing",
-                            "elapsed_ms": route_ms,
-                            "completed_ns": time.monotonic_ns(),
-                        }
-                    )
+                await self.broadcast(
+                    {
+                        "type": "routing_timing",
+                        "elapsed_ms": route_ms,
+                        "completed_ns": time.monotonic_ns(),
+                    }
                 )
                 if progress is not None:
                     await self.broadcast(transcript)

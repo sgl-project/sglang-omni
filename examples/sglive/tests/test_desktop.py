@@ -5565,6 +5565,7 @@ def test_native_observation_recovers_without_spending_a_step(monkeypatch, failur
             with pytest.raises(TimeoutError):
                 await task
             assert len(captures) == 3 and not replies
+            assert stopped == [0] and page.screen_stream.generation == 1
         else:
             assert await task == "ok"
             assert len(captures) == (1 if failure == "new_owner" else 2)
