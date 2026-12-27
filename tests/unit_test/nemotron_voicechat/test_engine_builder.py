@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
@@ -25,9 +27,11 @@ def generation_defaults_on(
     is_cuda: bool,
     sm_version: int | None,
     is_xpu: bool = False,
+    is_npu: bool = False,
 ) -> dict:
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
     monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: is_npu)
     monkeypatch.setattr(
         engine_builder, "get_visible_gpu_sm_version", lambda gpu_id: sm_version
     )
@@ -56,6 +60,27 @@ def test_talker_default_attention_backend(
     )
 
     assert defaults.get("attention_backend") == expected_backend
+
+
+@pytest.mark.parametrize(
+    "builder_class",
+    [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
+)
+@pytest.mark.parametrize("is_npu", [False, True])
+def test_talker_ascend_prefill(
+    monkeypatch: pytest.MonkeyPatch, builder_class: type, is_npu: bool
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: is_npu)
+    backend = SimpleNamespace(use_native_sdpa=False)
+    worker = SimpleNamespace(model_runner=SimpleNamespace(attn_backend=backend))
+    builder_class().setup_model(
+        model_worker=worker,
+        checkpoint_dir=None,
+        device=None,
+        gpu_id=0,
+        server_args=None,
+    )
+    assert backend.use_native_sdpa is is_npu
 
 
 def test_operator_attention_backend_overrides_talker_default(
@@ -158,3 +183,19 @@ def test_talker_keeps_one_full_kv_pool(builder_class: type) -> None:
     builder_class().customize_server_args(server_args)
 
     assert resolved_view(server_args).disable_hybrid_swa_memory is True
+
+
+@pytest.mark.parametrize("builder_class", [ThinkerBuilder, TalkerBuilder])
+def test_ascend_duplex_requires_paged_attention(
+    monkeypatch: pytest.MonkeyPatch, builder_class: type
+) -> None:
+    builder = builder_class()
+    defaults = generation_defaults_on(
+        monkeypatch, builder, is_cuda=False, sm_version=None, is_npu=True
+    )
+    assert defaults["attention_backend"] == "ascend"
+    assert defaults["page_size"] == 128
+    with pytest.raises(ValueError, match="requires paged KV"):
+        builder.validate_before_infrastructure(
+            ServerArgs(model_path="dummy", page_size=1)
+        )

@@ -208,22 +208,37 @@ def test_graph_runner_decodes_a_window_without_a_graph_eagerly():
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            "xpu",
+            marks=pytest.mark.skipif(
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+            ),
+        ),
+        pytest.param(
+            "npu:0",
+            marks=pytest.mark.skipif(
+                not hasattr(torch, "npu") or not torch.npu.is_available(),
+                reason="requires an Ascend NPU",
+            ),
+        ),
+    ],
 )
 @torch.inference_mode()
-def test_session_codec_graph_holds_the_checkpoint_stft_on_xpu() -> None:
-    decoder = make_small_decoder("xpu")
+def test_session_codec_graph_holds_the_checkpoint_stft(device: str) -> None:
+    decoder = make_small_decoder(device)
     hooks = CodecHooks(
         decoder,
-        "xpu",
+        device,
         capture_graph=current_platform.supports_graph_captured_fft(
             decoder.decoder.n_fft
         ),
     )
     for window_frames in [*range(1, DECODE_WINDOW_FRAMES + 1), DECODE_WINDOW_FRAMES]:
         codes_TQ = torch.randint(
-            0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device="xpu"
+            0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device=device
         )
         torch.testing.assert_close(
             hooks.decode(codes_TQ), decoder(codes_TQ), rtol=0, atol=0

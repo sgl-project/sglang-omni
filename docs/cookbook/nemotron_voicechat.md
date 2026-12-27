@@ -87,6 +87,31 @@ Larger chunks trade playback arrival frequency for fewer decoder calls. Measure 
 
 VoiceChat also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
 
+## Ascend 910
+
+Follow the [Ascend installation](../other_platforms/installation_npu.md) for SGLang 1.0.0. VoiceChat uses the unmodified package. Make one NPU visible and set the queue options before starting either example.
+
+```bash
+export PER_STREAM_QUEUE=1 TASK_QUEUE_ENABLE=1
+```
+
+For offline speech on one 64 GiB Ascend 910, set `MODEL_DIR` to the local checkpoint and run from the repository root.
+
+```bash
+python examples/run_nemotron_voicechat.py \
+  --model-path "$MODEL_DIR" --audio "$MODEL_DIR/turn_taking.wav" --out reply.wav \
+  --thinker.engine.mem_fraction_static 0.78 --talker.engine.mem_fraction_static 0.18 \
+  --thinker.engine.max_total_tokens 8192 --talker.engine.max_total_tokens 8192 \
+  --talker.engine.disable_cuda_graph false
+```
+
+For one full-duplex session, the [Ascend configuration](../../examples/configs/nemotron_voicechat_ascend910_session.yaml) selects 128-token pages, eager Thinker decode and Talker graph replay. Wait for `/health` before connecting to `/v1/realtime`.
+
+```bash
+sgl-omni serve --config examples/configs/nemotron_voicechat_ascend910_session.yaml \
+  --model-path "$MODEL_DIR" --enable-realtime --host 127.0.0.1 --port 8000
+```
+
 ## Offline request parameters
 
 | Parameter | Effect |
