@@ -208,16 +208,16 @@ def test_stop_cannot_dismiss_the_next_tasks_confirmation(
             asking = asyncio.Event()
 
             async def execute(task: str) -> str:
-                assert "Send my report" in task
+                assert "Pay my invoice" in task
                 asking.set()
                 approved = await gateway.ask_confirm(
-                    {"action": "click", "target": "Send"}
+                    {"action": "click", "target": "Pay"}
                 )
-                return "Sent" if approved else "Declined"
+                return "Paid" if approved else "Declined"
 
             next_executor.run = execute
             gateway.make_executor = Mock(return_value=next_executor)
-            gateway.start_text("Send my report", 0)
+            gateway.start_text("Pay my invoice", 0)
             replacement = gateway.pending
             await asking.wait()
             resume.set()
@@ -407,13 +407,124 @@ def test_progress_describes_only_the_attempt(
 
 def test_native_progress_after_a_window_switch() -> None:
     """A skipped click may only have feedback. Its accessibility label can contain user text."""
-    progress = TaskProgress(desktop=True, update="Ready.")
+    progress = TaskProgress(desktop=True)
     progress.record_action(
         {"action": "click", "element": "private"}, action_id=2, step=1, status="skipped"
     )
     progress.record_action(None, action_id=1, status="no_effect")
     assert progress.answer(True) == "第 2 步 · 点击 屏幕目标 · 已跳过操作"
     assert progress.answer(False) == "Step 2 · click on screen · Action skipped"
+
+    reported = TaskProgress(desktop=True)
+    reported.record_update("Ready.")
+    reported.record_action(
+        {"action": "click", "element": "private"}, action_id=2, step=1, status="skipped"
+    )
+    assert (
+        reported.answer(True)
+        == "已汇报：Ready. 当前尝试：第 2 步 · 点击 屏幕目标 · 已跳过操作"
+    )
+    assert (
+        reported.answer(False)
+        == "Reported: Ready. Current attempt: Step 2 · click on screen · Action skipped"
+    )
+
+
+def test_progress_separates_reported_updates_from_attempts_and_retracts_contradicted() -> (
+    None
+):
+    """Later clicks used to wipe earlier reported findings, and contradicted updates must not stay reported."""
+    progress = TaskProgress()
+    progress.record_update("   \n  ")
+    progress.record_update("甲：检查中")
+    progress.record_update("乙：续航 24 小时")
+    progress.record_update("甲：续航 30 小时")
+    assert progress.answer(True) == "乙：续航 24 小时；甲：续航 30 小时"
+    assert progress.answer(False) == "乙：续航 24 小时; 甲：续航 30 小时"
+
+    progress.record_action(
+        {"action": "click", "element": "Save"}, action_id=1, step=1, status="succeeded"
+    )
+    assert (
+        progress.answer(True)
+        == "已汇报：乙：续航 24 小时；甲：续航 30 小时。当前尝试：第 2 步 · 点击 Save · 还没确认结果"
+    )
+    assert (
+        progress.answer(False)
+        == "Reported: 乙：续航 24 小时; 甲：续航 30 小时. Current attempt: Step 2 · click Save · Result unconfirmed"
+    )
+
+    progress.record_update("甲：已提交")
+    assert progress.answer(True) == "乙：续航 24 小时；甲：已提交"
+    progress.record_action(None, action_id=1, status="no_effect")
+    assert (
+        progress.answer(True)
+        == "已汇报：乙：续航 24 小时；甲：续航 30 小时。当前尝试：第 2 步 · 点击 Save · 屏幕未发生变化"
+    )
+
+    progress.record_update("丙：已检查。")
+    progress.record_update("丁：已核实。")
+    progress.record_action(
+        {"action": "click", "element": "Next"}, action_id=2, step=2, status="succeeded"
+    )
+    assert (
+        progress.answer(True)
+        == "已汇报：甲：续航 30 小时；丙：已检查；丁：已核实。当前尝试：第 3 步 · 点击 Next · 还没确认结果"
+    )
+
+
+def test_gateway_progress_keeps_settled_updates_across_later_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asking for progress after a new click must still report earlier milestones from the task."""
+
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "action_id": 1,
+                    "step": 0,
+                    "action": {"action": "click", "element": "Model A"},
+                    "status": "succeeded",
+                    "model_ms": 1,
+                    "prompt_tokens": None,
+                }
+            )
+            await gateway.on_executor_event(
+                {
+                    "type": "assistant_message",
+                    "kind": "progress",
+                    "text": "Model A: 30h ANC battery.",
+                }
+            )
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "action_id": 2,
+                    "step": 1,
+                    "action": {"action": "click", "element": "Model B"},
+                    "status": "succeeded",
+                    "model_ms": 1,
+                    "prompt_tokens": None,
+                }
+            )
+            gateway.broadcast.reset_mock()
+            await asyncio.wait_for(
+                submit_reply(gateway, "text", "How far along are you?"), 1
+            )
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            (reply,) = [
+                event for event in events if event["type"] == "assistant_message"
+            ]
+            assert reply["requested"] is True
+            assert (
+                reply["text"]
+                == "Reported: Model A: 30h ANC battery. Current attempt: Step 2 · click Model B · Result unconfirmed"
+            )
+            router.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])
@@ -1587,5 +1698,22 @@ def test_a_stop_is_heard_after_the_window_changed(
             gateway.hold()
             assert gateway.carried == (LOUD if is_working else b"")
             gateway.task.cancel()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["你自己确认", "全部批准", "全部同意"])
+def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            for phrase, want in ((words, True), ("取消", False)):
+                check = asyncio.create_task(
+                    gateway.ask_confirm({"action": "click", "target": "Pay now"})
+                )
+                await asyncio.sleep(0)
+                assert not check.done()
+                await submit_reply(gateway, "voice", phrase)
+                assert await asyncio.wait_for(check, 1) is want
 
     asyncio.run(run())

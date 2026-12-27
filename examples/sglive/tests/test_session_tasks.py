@@ -715,6 +715,10 @@ def test_browser_keys_for_back_forward_and_reload(
         ("F5", "ordered, then cancelled", False, True, "ordered once"),
         ("F5", "ordered, then redirected", False, False, "empty again"),
         ("F5", "ordered, then cache miss", False, True, "chrome-error"),
+        # A form with target=_blank: Playwright reports the window only after the request that sent the form.
+        ("F5", "ordered in a new tab", False, True, "ordered once"),
+        ("F5", "ordered in a new tab", True, True, "ordered twice"),
+        ("F5", "ordered in a new tab, redirected", False, False, "empty again"),
         ("Alt+ArrowLeft", "ordered", False, False, "form"),
         ("F5", "typed", False, True, "typed"),
         ("Alt+ArrowLeft", "typed", False, True, "typed"),
@@ -741,9 +745,10 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
         "<title>note</title><textarea></textarea><script>addEventListener("
         "'beforeunload',e=>{if(document.querySelector('textarea').value)e.preventDefault()})</script>"
     )
+    target = " target=_blank" if "new tab" in state else ""
     pages = {
         "/first": "<title>first</title>",
-        "/form": "<title>form</title><form method=post action=/order><button>Order</button></form>",
+        "/form": f"<title>form</title><form method=post action=/order{target}><button>Order</button></form>",
         "/note": note,
     }
 
@@ -770,7 +775,12 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
 
         def do_POST(self) -> None:
             orders.append(self.path)
-            self.show("<title>ordered</title>")
+            if state == "ordered in a new tab, redirected":
+                self.send_response(303)
+                self.send_header("Location", "/note")
+                self.end_headers()
+            else:
+                self.show("<title>ordered</title>")
 
     async def run(address: str) -> None:
         async with session("", [agreed]) as (gateway, client, page):
@@ -778,7 +788,15 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
             await page.goto(address + "/first")
             if state.startswith("ordered"):
                 await page.goto(address + "/form")
-                await page.click("button")
+                if "new tab" in state:
+                    async with page.context.expect_page() as opened:
+                        await page.click("button")
+                    page = await opened.value
+                    async with asyncio.timeout(10):
+                        while not gateway.tabs.opened:
+                            await asyncio.sleep(0.02)
+                else:
+                    await page.click("button")
                 await page.wait_for_load_state()
             else:
                 pass
@@ -808,7 +826,7 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
                     await page.route("**/next", lambda route: route.fulfill(status=204))
                 with pytest.raises(PlaywrightError, match="ERR_ABORTED"):
                     await page.goto(address + "/next")
-            elif state != "ordered":
+            elif state != "ordered" and "new tab" not in state:
                 await page.goto(address + "/note")
                 await page.fill("textarea", "typed" if state == "typed" else "")
                 await page.evaluate("document.activeElement.blur()")
@@ -2352,3 +2370,101 @@ def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) 
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
     asyncio.run(run())
+
+
+DIALOG_PAGE = (
+    CENTERED
+    + """<button id=go class=at style="left:30vw;top:30vh">Go</button><p id=answer></p>
+<script>go.onclick=()=>{answer.textContent=String(CALL)}</script>"""
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "answer", "note"),
+    [
+        (
+            "alert('Could not save')",
+            "undefined",
+            'THE PAGE SAID in a message box, now closed: "Could not save"',
+        ),
+        (
+            "confirm('Delete the draft?')",
+            "false",
+            'THE PAGE ASKED in a box with OK and Cancel: "Delete the draft?"',
+        ),
+        (
+            "prompt('New name?')",
+            "null",
+            'THE PAGE ASKED for text in a box: "New name?"',
+        ),
+    ],
+)
+def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
+    monkeypatch: pytest.MonkeyPatch, call: str, answer: str, note: str
+) -> None:
+    """The dialog was closed without a word, the click looked as if it had done nothing, and the model clicked again."""
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", call)) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == answer
+            assert note not in prompts[0]
+            assert note in prompts[1]
+            assert gateway.tabs.dialogs == []
+
+    asyncio.run(run())
+
+
+def test_browser_leaves_out_a_dialog_from_before_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", "'pressed'")) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await page.evaluate("alert('Your session ends soon')")
+            assert gateway.tabs.dialogs == [("alert", "Your session ends soon")]
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == "pressed"
+            assert len(prompts) == 2
+            assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
+    tabs = Tabs([])
+    tabs.dialogs = [
+        ("alert", "Saved\n  twice"),
+        ("alert", "Saved twice"),
+        ("confirm", "x" * 400),
+    ]
+    first, second = tabs.dialog_note().split("   ")
+    assert first.startswith(
+        'THE PAGE SAID in a message box, now closed: "Saved twice".'
+    )
+    assert f'"{"x" * 300}..."' in second
+    assert tabs.dialog_note() == ""

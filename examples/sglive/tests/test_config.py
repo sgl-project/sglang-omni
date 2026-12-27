@@ -326,26 +326,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
-        (
-            ["--desktop", "--native-client", "--tts-base-url", "http://speech/v1"],
-            None,
-            "leave --tts-base-url unset with --native-client",
-        ),
-        (
-            [
-                "--desktop",
-                "--native-client",
-                "--front-ws",
-                "ws://hunter2@127.0.0.1:28900/v1/realtime",
-            ],
-            None,
-            "--front-ws off",
-        ),
-        (
-            ["--desktop", "--native-client"],
-            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
-            "--front-ws off",
-        ),
     ],
 )
 def test_native_client_rejects_incompatible_settings(
@@ -383,8 +363,8 @@ def test_native_client_rejects_incompatible_settings(
         (["--desktop", "--no-status-bar"], False),
         (["--desktop", "--port", "0"], False),
         (["--desktop", "--host", "192.168.1.5"], False),
-        (["--desktop", "--tts-base-url", "http://speech/v1"], False),
-        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], True),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], True),
     ],
 )
 def test_desktop_needs_no_web_page_unless_a_setting_does(

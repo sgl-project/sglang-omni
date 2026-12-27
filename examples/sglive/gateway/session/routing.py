@@ -15,7 +15,7 @@ from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
-from gateway.executor.requests import executor_headers
+from gateway.executor.requests import executor_headers, start_turn
 from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import TITLE_TIMEOUT_S
 from gateway.model_profiles import model_profile
@@ -606,6 +606,11 @@ class Routing:
             if conversation_generation is None
             else conversation_generation
         )
+        if isinstance(utterance, str):
+            # A spoken utterance keeps the turn its speech started; typed words start their own.
+            start_turn(self.broadcast, request_id)
+        else:
+            pass
         is_recognizing = isinstance(utterance, bytes)
         try:
             from_text = isinstance(utterance, str)
@@ -939,7 +944,11 @@ class Routing:
                     self.mark_speech_consumed(
                         "Confirmation was already handled by voice."
                     )
-                pending.set_result(bool(YES_WORDS.fullmatch(in_simplified(text))))
+                answer = in_simplified(text).strip().rstrip("。.!！")
+                pending.set_result(
+                    bool(YES_WORDS.fullmatch(answer))
+                    or answer in ("你自己确认", "全部批准", "全部同意")
+                )
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
@@ -1768,7 +1777,7 @@ class Routing:
         if MACOS and focus is None and await page.page_ready(target):
             # The browser had no focus to read when the user began to speak. Input since then changes the target.
             focus = page.focus(target)
-        if not await self.executor.allowed(action, target, focus):
+        if not await self.executor.allowed(action, target, focus, None, self.dictating):
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}
