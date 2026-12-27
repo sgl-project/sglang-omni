@@ -373,7 +373,8 @@ RISKY = re.compile(
 # "Send me the file" is none, and neither is Reply, which only opens a draft.
 SENDS = re.compile(
     # Twice, as a page can show one language and announce another ("Send 发送消息").
-    r"(?:\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
+    # Note (Jiaxin Deng): ?> stops a label that repeats "Send (⌘Enter)" from taking exponential time.
+    r"(?>\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
     r"comment|feedback|form|request|button|ctrl|control|command|cmd|enter|return)|\W*⌘\W*enter)*\W*|"
     r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
     re.I,

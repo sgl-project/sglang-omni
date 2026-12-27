@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import time
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1859,8 +1860,9 @@ def test_a_mark_counts_when_the_cost_is_not_in_the_page_text(checkout: str) -> N
     )
 
 
-def test_a_mark_counts_on_a_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_mark_counts_on_a_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
     runner = Executor("", "local", Tabs([object()]), no_events, decline)
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
@@ -1982,3 +1984,34 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         "<script>window.sent=[]</script>",
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "around,needless",
+    [
+        (("Continue", "Pull requests\nOpen"), True),
+        (("Continue", "Amount due $36.00"), False),
+        (("确定", "此操作无法撤销"), False),
+        (("Send", "Draft to Kai"), False),
+        (None, False),
+    ],
+)
+def test_a_mark_on_a_mac_depends_on_the_text_around_the_click(
+    monkeypatch: pytest.MonkeyPatch, around: tuple[str, str] | None, needless: bool
+) -> None:
+    class Page:
+        async def surrounding_text(self, action: dict) -> tuple[str, str] | None:
+            return around
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    runner = Executor("", "local", Tabs([Page()]), no_events, decline)
+    action = {"action": "click", "x": 1, "y": 1, "element": "To Kai", "ask": True}
+    assert asyncio.run(runner.is_mark_needless(action)) is needless
+
+
+def test_a_long_label_is_judged_at_once() -> None:
+    begun = time.perf_counter()
+    assert not SENDS.fullmatch("Send (⌘Enter) " * 200 + "x")
+    assert SENDS.fullmatch("Send (⌘Enter) 发送消息")
+    assert time.perf_counter() - begun < 1
