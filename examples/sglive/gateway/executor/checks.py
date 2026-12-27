@@ -467,11 +467,11 @@ class PageChecks:
                     "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
                 )
             )
-            # A counter in the title, "?tab=comments", "#comments" or a lesser heading does not make it another item.
+            # A counter such as "(2)", "?tab=comments", "#comments" or a lesser heading does not make it another item.
             item = await self.answered(
                 button.evaluate(
-                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),document.title.replace(/^\\(\\d+\\+?\\)\\s*/,''),"
-                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText].join('\\n')"
+                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),document.title,"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText].join('\\n').replace(/ *\\(\\d+\\+?\\) */g,'')"
                 )
             )
             self.send_buttons.append((action, button, item))
