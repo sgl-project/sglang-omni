@@ -44,7 +44,7 @@ YES_WORD = (
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
 )
-# Note (Jiaxin Deng): ASR writes the question "都确认？" as "都确认。", so short words like these approve one action only.
+# Note (Jiaxin Deng): ASR writes the question "都确认？" as "都确认。", so short words like these approve nothing.
 APPROVES_ALL = re.compile(
     r"\W*(?:(?:好的?|嗯|行|可以|请|ok(?:ay)?|yes)\W*)?(?:(?:后面|接下来|之后|以后|剩下)的?\W*)?"
     r"(?:我(?:都|全部|全都)(?:确认|批准|允许|同意)|我(?:确认|批准|允许|同意)(?:一切|全部|所有)(?:操作)?"

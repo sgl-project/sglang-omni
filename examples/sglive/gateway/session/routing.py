@@ -957,16 +957,7 @@ class Routing:
                 pending.set_result(
                     is_for_all
                     or bool(YES_WORDS.fullmatch(answer))
-                    or answer.lower()
-                    in (
-                        "你自己确认",
-                        "全部批准",
-                        "全部同意",
-                        "都确认",
-                        "全部确认",
-                        "approve all",
-                        "yes to all",
-                    )
+                    or answer in ("你自己确认", "全部批准", "全部同意")
                 )
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
