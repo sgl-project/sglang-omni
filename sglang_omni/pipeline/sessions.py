@@ -624,10 +624,12 @@ class CoordinatorSessions:
                         output, size = session.outputs.popleft()
                         session.output_bytes -= size
                         yield output
+                        del output
                 else:
                     while session.outputs and not session.is_closing:
                         output, size = session.outputs.popleft()
                         session.output_bytes -= session.pacer.offer(output, size)
+                        del output
                     session.pacer.unsent.extend(session.pacer.release(loop.time()))
                     while session.pacer.unsent and not session.is_closing:
                         output, size = session.pacer.unsent.popleft()
@@ -636,6 +638,7 @@ class CoordinatorSessions:
                         seq = session.next_delivered
                         session.next_delivered += 1
                         yield replace(output, seq=seq)
+                        del output
                 if session.is_closed:
                     if session.error is not None:
                         raise session.error

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+import weakref
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 
@@ -28,6 +30,7 @@ from sglang_omni.serve.realtime.types import RuntimeLimits
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
+    PipelineResources,
     chunk,
     event_log,
     pipeline,
@@ -392,6 +395,43 @@ async def open_client_route(coordinator, reply_ms: float):
         OmniRequest(None, {"emit_reply_ms": reply_ms})
     )
     return identity, coordinator.session_outputs(identity)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("is_node", [False, True], ids=["paced", "unpaced"])
+async def test_reader_releases_delivered_payload_before_waiting(
+    linear_pair: PipelineResources, is_node: bool
+) -> None:
+    """An idle reader kept the last payload alive after returning its byte budget."""
+    coordinator, _, _ = linear_pair
+    identity = await coordinator.open_route(
+        OmniRequest(None),
+        stages=["source", "sink"],
+        limits=None,
+        session_id=None,
+        is_node=is_node,
+    )
+    session = coordinator.get_session(identity)
+    outputs = coordinator.session_outputs(identity)
+    payload = OrderedDict(text="first")
+    reference = weakref.ref(payload)
+    coordinator.emit_session_output(
+        session, "first", 0, TimedChunk("text", 0, 0, 0, payload)
+    )
+    assert session.output_bytes > 0
+    assert (await anext(outputs)).payload is payload
+    assert session.output_bytes == 0
+    del payload
+    pending = asyncio.create_task(anext(outputs))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    released = reference() is None
+    coordinator.emit_session_output(
+        session, "next", 1, TimedChunk("text", 0, 0, 1, {"text": "next"})
+    )
+    assert (await pending).payload == {"text": "next"}
+    await outputs.aclose()
+    assert released
 
 
 @pytest.mark.asyncio
