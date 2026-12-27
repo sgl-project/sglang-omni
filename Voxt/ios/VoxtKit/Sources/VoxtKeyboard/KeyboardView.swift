@@ -454,18 +454,7 @@ public struct KeyboardView: View {
                 }
                 .frame(minHeight: 26)
             } else if let recovered = model.recoveryText {
-                HStack(spacing: 8) {
-                    VoxtKeyPill(K("Insert"), symbol: "text.insert") {
-                        VoxtHaptics.lightImpact()
-                        model.insertRecovery()
-                    }
-                    VoxtKeyPill(K("Copy"), symbol: "doc.on.doc") {
-                        #if os(iOS)
-                        UIPasteboard.general.string = recovered
-                        #endif
-                        model.dismissRecovery()
-                    }
-                }
+                recoveryPreviewPill(recovered)
             } else if let compileModel = model.compileNeededModel {
                 VoxtKeyPill(String(format: K("Compile %@ in Voxt"), compileModel), symbol: "cpu") {
                     VoxtHaptics.lightImpact()
@@ -478,6 +467,66 @@ public struct KeyboardView: View {
                     .frame(minHeight: 26)
             }
         }
+    }
+
+    private func recoveryPreviewPill(_ text: String) -> some View {
+        let preview = Self.compactRecoveryPreview(text)
+        return HStack(spacing: 6) {
+            Button {
+                VoxtHaptics.lightImpact()
+                model.insertRecovery()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "text.insert")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(K("Insert"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    if !preview.isEmpty {
+                        Text(preview)
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("keyboard.recovery.insert")
+
+            Button {
+                VoxtHaptics.lightImpact()
+                model.dismissRecovery()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 4)
+            .accessibilityLabel(K("Dismiss"))
+            .accessibilityIdentifier("keyboard.recovery.dismiss")
+        }
+        .frame(height: 30)
+        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
+        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+    }
+
+    static func compactRecoveryPreview(_ text: String, maxChars: Int = 15) -> String {
+        let collapsed = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard collapsed.count > maxChars else { return collapsed }
+        return String(collapsed.prefix(maxChars)) + "…"
     }
 
     private var pausedWhileClosedPill: some View {

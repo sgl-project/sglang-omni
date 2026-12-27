@@ -321,4 +321,20 @@ struct UIContractEvalTests {
         #expect(voice.contains("session.showsResultForCurrentFeature"))
         #expect(voice.contains("session.activeFailureForCurrentFeature"))
     }
+
+    @Test func keyboardRecoverySinglePreviewPillAndUnifiedRetryContracts() throws {
+        let kbDir = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard")
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        let kbModel = try String(contentsOf: kbDir.appendingPathComponent("KeyboardModel.swift"), encoding: .utf8)
+
+        #expect(kbView.contains("\"keyboard.recovery.insert\""))
+        #expect(kbView.contains("\"keyboard.recovery.dismiss\""))
+        #expect(kbView.contains(".lineLimit(1)"))
+        #expect(kbView.contains(".truncationMode(.tail)"))
+        #expect(kbView.contains("compactRecoveryPreview("))
+        #expect(!kbView.contains("K(\"Copy\")"))
+
+        #expect(kbModel.contains("peekPendingInKeyboardResult"))
+        #expect(kbModel.contains("peekRetryableInKeyboardTake"))
+    }
 }

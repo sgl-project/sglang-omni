@@ -1023,6 +1023,34 @@ public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
     }
 }
 
+/// Persisted metadata for a failed in-keyboard (Route B) dictation whose audio is
+/// kept on disk so the keyboard's Retry button works directly in-keyboard even after
+/// extension reloads, without forcing a jump back to the main app.
+public struct RetryableInKeyboardTake: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let feature: DictationFeature
+    public let documentID: String?
+    public let errorMessage: String
+    public let liveTranscript: String
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        feature: DictationFeature,
+        documentID: String? = nil,
+        errorMessage: String,
+        liveTranscript: String = "",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.feature = feature
+        self.documentID = documentID
+        self.errorMessage = errorMessage
+        self.liveTranscript = liveTranscript
+        self.createdAt = createdAt
+    }
+}
+
 /// Persisted metadata for an in-keyboard recording interrupted by keyboard dismiss,
 /// allowing reopening the keyboard within the TTL to auto-resume seamlessly with the
 /// pre-dismiss audio stitched in front.
@@ -1161,6 +1189,8 @@ public final class DictationChannel: @unchecked Sendable {
     private let pendingHistoryURL: URL
     private let pendingHistoryAudioDir: URL
     private let pendingInKeyboardResultURL: URL
+    private let retryableInKeyboardURL: URL
+    private let retryableInKeyboardAudioURL: URL
     private let interruptedInKeyboardURL: URL
     private let interruptedInKeyboardAudioURL: URL
     private let activeSpoolMetaURL: URL
@@ -1192,6 +1222,8 @@ public final class DictationChannel: @unchecked Sendable {
         pendingHistoryURL = directory.appendingPathComponent("pending_history.json")
         pendingHistoryAudioDir = directory.appendingPathComponent("pending_history_audio", isDirectory: true)
         pendingInKeyboardResultURL = directory.appendingPathComponent("pending_in_keyboard_result.json")
+        retryableInKeyboardURL = directory.appendingPathComponent("retryable_in_keyboard.json")
+        retryableInKeyboardAudioURL = directory.appendingPathComponent("retryable_in_keyboard.pcm")
         interruptedInKeyboardURL = directory.appendingPathComponent("interrupted_in_keyboard.json")
         interruptedInKeyboardAudioURL = directory.appendingPathComponent("interrupted_in_keyboard.pcm")
         activeSpoolMetaURL = directory.appendingPathComponent("kb_active_spool.json")
@@ -1594,6 +1626,22 @@ public final class DictationChannel: @unchecked Sendable {
         try? write(result, to: pendingInKeyboardResultURL)
     }
 
+    /// Reads a persisted pending in-keyboard result WITHOUT deleting it while fresh.
+    /// Removes the file only when expired (> `maxAge`).
+    public func peekPendingInKeyboardResult(maxAge: TimeInterval = 24 * 60 * 60, now: Date = Date()) -> PendingInKeyboardResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingInKeyboardResultURL),
+              let pending = try? decoder.decode(PendingInKeyboardResult.self, from: data) else {
+            return nil
+        }
+        guard now.timeIntervalSince(pending.createdAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+            return nil
+        }
+        return pending
+    }
+
     /// Consumes a fresh persisted in-keyboard result if within `maxAge`.
     public func consumePendingInKeyboardResult(maxAge: TimeInterval = 300, now: Date = Date()) -> PendingInKeyboardResult? {
         lock.lock()
@@ -1614,6 +1662,65 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+    }
+
+    /// Persists a failed in-keyboard (Route B) take and its 16 kHz mono PCM16 audio
+    /// so the keyboard's Retry button can re-run transcription directly in-keyboard
+    /// even across extension reloads.
+    public func saveRetryableInKeyboardTake(_ take: RetryableInKeyboardTake, pcm16: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !directoryCreated {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryCreated = true
+        }
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = .atomic
+        #endif
+        if !pcm16.isEmpty {
+            try? pcm16.write(to: retryableInKeyboardAudioURL, options: options)
+        } else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+        }
+        if let data = try? encoder.encode(take) {
+            try? data.write(to: retryableInKeyboardURL, options: options)
+        }
+    }
+
+    /// Reads a persisted failed in-keyboard take and its PCM16 audio without deleting it
+    /// while fresh. Removes the files only if expired (> `maxAge`).
+    public func peekRetryableInKeyboardTake(
+        maxAge: TimeInterval = 24 * 60 * 60,
+        now: Date = Date()
+    ) -> (take: RetryableInKeyboardTake, pcm16: Data)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: retryableInKeyboardURL),
+              let take = try? decoder.decode(RetryableInKeyboardTake.self, from: data) else {
+            return nil
+        }
+        guard now.timeIntervalSince(take.createdAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+            return nil
+        }
+        let pcm = (try? Data(contentsOf: retryableInKeyboardAudioURL)) ?? Data()
+        guard !pcm.isEmpty else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+            return nil
+        }
+        return (take: take, pcm16: pcm)
+    }
+
+    /// Clears any persisted retryable in-keyboard take and its audio.
+    public func clearRetryableInKeyboardTake() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+        try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
     }
 
     /// Persists an in-keyboard recording interrupted by keyboard dismiss along with

@@ -749,11 +749,24 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 )
                 if translateFailed {
                     let message = warningText.isEmpty ? "Translation failed (\(res.status))" : warningText
+                    if !pcm16.isEmpty {
+                        channelRef?.saveRetryableInKeyboardTake(
+                            RetryableInKeyboardTake(
+                                id: historyItem.id,
+                                feature: feature,
+                                documentID: nil,
+                                errorMessage: message,
+                                liveTranscript: trimmedLive
+                            ),
+                            pcm16: pcm16
+                        )
+                    }
                     await MainActor.run {
                         onComplete(.failure(PipelineError.httpStatus(502, message)))
                     }
                     return
                 }
+                channelRef?.clearRetryableInKeyboardTake()
                 await MainActor.run { onComplete(.success(finalText)) }
             }
             return true
@@ -1149,10 +1162,23 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
             if translateFailed {
                 let message = warningText.isEmpty ? "Translation failed (\(llmStatus))" : warningText
+                if !pcm16.isEmpty {
+                    channelRef?.saveRetryableInKeyboardTake(
+                        RetryableInKeyboardTake(
+                            id: historyItem.id,
+                            feature: feature,
+                            documentID: nil,
+                            errorMessage: message,
+                            liveTranscript: carriedTranscript
+                        ),
+                        pcm16: pcm16
+                    )
+                }
                 await MainActor.run {
                     onComplete(.failure(PipelineError.httpStatus(502, message)))
                 }
             } else {
+                channelRef?.clearRetryableInKeyboardTake()
                 await MainActor.run { onComplete(.success(cleaned)) }
             }
         } catch is CancellationError {
@@ -1235,6 +1261,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     thermalState: thermal
                 )
                 channelRef?.appendPendingHistory(failedItem, pcm16: pcm16)
+            }
+            if !pcm16.isEmpty {
+                channelRef?.saveRetryableInKeyboardTake(
+                    RetryableInKeyboardTake(
+                        id: failedID,
+                        feature: feature,
+                        documentID: nil,
+                        errorMessage: errMessage,
+                        liveTranscript: carriedTranscript
+                    ),
+                    pcm16: pcm16
+                )
             }
             await MainActor.run { onComplete(.failure(surfacedError)) }
         }

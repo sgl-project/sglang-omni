@@ -200,4 +200,107 @@ struct KeyboardInsertionEvalTests {
         let nextReload = KeyboardModel(channel: channel, input: HostileHostInput(), openApp: { _ in })
         #expect(nextReload.recoveryText == nil)
     }
+
+    @Test func persistedRecoverySurvivesMultipleAppSwitchesAndExtensionReloadsUntilConsumed() async {
+        let channel = testChannel()
+        let originalDoc = UUID()
+        let otherDoc = UUID()
+        channel.savePendingInKeyboardResult(
+            PendingInKeyboardResult(text: "切好几次App也不能丢", documentID: originalDoc.uuidString, note: "Saved")
+        )
+
+        // First open in a different field: must surface recovery WITHOUT deleting the persisted file.
+        let input1 = HostileHostInput()
+        input1.id = otherDoc
+        let m1 = KeyboardModel(channel: channel, input: input1, openApp: { _ in })
+        m1.appear()
+        #expect(input1.text == "")
+        #expect(m1.recoveryText == "切好几次App也不能丢")
+        #expect(channel.peekPendingInKeyboardResult() != nil)
+
+        // Second switch + dismiss + reopen in same instance: still present!
+        m1.disappear()
+        m1.appear()
+        #expect(m1.recoveryText == "切好几次App也不能丢")
+        #expect(channel.peekPendingInKeyboardResult() != nil)
+
+        // Simulated extension kill & reload into a brand-new KeyboardModel instance: still present!
+        let input2 = HostileHostInput()
+        input2.id = otherDoc
+        let m2 = KeyboardModel(channel: channel, input: input2, openApp: { _ in })
+        m2.appear()
+        #expect(m2.recoveryText == "切好几次App也不能丢")
+
+        // If host silently rejects insertRecovery(), recoveryText MUST reappear and stay persisted!
+        input2.mode = .dropAll
+        m2.insertionVerifyDelay = .milliseconds(30)
+        m2.insertRecovery()
+        await waitUntil(seconds: 2) { m2.recoveryText == "切好几次App也不能丢" }
+        #expect(m2.recoveryText == "切好几次App也不能丢")
+        #expect(channel.peekPendingInKeyboardResult() != nil)
+
+        // Once host accepts insertRecovery(), text lands and persisted recovery is cleared.
+        input2.mode = .normal
+        m2.insertRecovery()
+        #expect(input2.text == "切好几次App也不能丢")
+        #expect(m2.recoveryText == nil)
+        #expect(channel.peekPendingInKeyboardResult() == nil)
+
+        // Dismiss clears persisted recovery cleanly.
+        channel.savePendingInKeyboardResult(
+            PendingInKeyboardResult(text: "点叉叉要清掉", documentID: nil)
+        )
+        let m3 = KeyboardModel(channel: channel, input: HostileHostInput(), openApp: { _ in })
+        m3.appear()
+        #expect(m3.recoveryText == "点叉叉要清掉")
+        m3.dismissRecovery()
+        #expect(m3.recoveryText == nil)
+        #expect(channel.peekPendingInKeyboardResult() == nil)
+
+        // Starting a new recording clears persisted recovery cleanly without blocking the mic.
+        channel.savePendingInKeyboardResult(
+            PendingInKeyboardResult(text: "重新录音要覆盖掉", documentID: nil)
+        )
+        try! channel.publish(KeyboardModelTests.alive(.ready))
+        let m4 = KeyboardModel(channel: channel, input: HostileHostInput(), openApp: { _ in })
+        m4.appear()
+        #expect(m4.recoveryText == "重新录音要覆盖掉")
+        m4.press()
+        #expect(m4.isRecording)
+        #expect(m4.recoveryText == nil)
+        #expect(channel.peekPendingInKeyboardResult() == nil)
+    }
+
+    @Test func hostUndeliveredResultSurvivesExpiredHostStateAndNilDocumentID() {
+        // 1) Expired host state with unacknowledged resultID still recovers on cold reload.
+        let ch1 = testChannel()
+        try! ch1.acknowledge(2)
+        let expired = DictationState(
+            phase: .done,
+            result: "过期后也不能丢",
+            resultID: 3,
+            command: 3,
+            aliveUntil: Date().addingTimeInterval(-60)
+        )
+        try! ch1.publish(expired)
+        let m1 = KeyboardModel(channel: ch1, input: HostileHostInput(), openApp: { _ in })
+        #expect(m1.recoveryText == "过期后也不能丢")
+
+        // 2) Returning with nil documentIdentifier and unacknowledged resultID recovers without premature acknowledge.
+        let ch2 = testChannel()
+        try! ch2.publish(KeyboardModelTests.alive(.ready))
+        let input2 = HostileHostInput()
+        input2.id = nil
+        let m2 = KeyboardModel(channel: ch2, input: input2, openApp: { _ in })
+        m2.appear()
+        m2.disappear()
+        try! ch2.publish(KeyboardModelTests.alive(.done, resultID: 9, result: "空文档ID也不能静默丢", command: 4))
+        m2.appear()
+        #expect(m2.recoveryText == "空文档ID也不能静默丢")
+        #expect(ch2.acknowledgedResultID() == 0)
+
+        // Subsequent extension reload still sees the unacknowledged result.
+        let m2Reloaded = KeyboardModel(channel: ch2, input: HostileHostInput(), openApp: { _ in })
+        #expect(m2Reloaded.recoveryText == "空文档ID也不能静默丢")
+    }
 }
