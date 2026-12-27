@@ -37,6 +37,7 @@
   "Installed by %s": "由 %s 安装",
   "Loaded models start at once but keep using memory. Automatic unloads them after 10 minutes unused.": "保持载入的模型响应更快，但会一直占用内存。“自动”会在闲置 10 分钟后卸载。",
   "Model applied to selected features.": "已将模型应用到所选功能",
+  "No longer used": "不再使用",
   "Only checked features change their model. Other settings and feature switches stay unchanged.": "仅更改勾选功能的模型，其他设置和功能开关保持不变",
   "Other apps also use these models, so they are kept: %s (%s)": "其他 App 也在用这些模型，会保留：%s（%s）",
   "Password (optional)": "密码（可选）",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Qwen3-ASR transcription: prompt, greedy decoding and stop rules.
+// Qwen3-ASR transcription on MLX: encoding, prefill and greedy decoding.
 #pragma once
 
 #include <atomic>
@@ -14,53 +14,12 @@
 #include "common/dflash_draft.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
-#include "common/tokenizer.h"
 #include "common/transcription.h"
 #include "common/worker.h"
 #include "qwen3_asr/qwen3_asr_model.h"
+#include "qwen3_asr/qwen3_asr_text.h"
 
 namespace qwen3_asr {
-
-// The longest audio decoded as one prompt, above the longest corpus clip: on
-// 10 to 15 minutes the model can repeat a sentence until its tokens run out,
-// or drop speech.
-inline constexpr size_t kMaxChunkSamples = 120 * omni_common::kSampleRate;
-// A realtime segment or a chunk of longer audio whose peak is below this is not
-// decoded, as the model writes words for silence.
-inline constexpr float kSilentPeak = 1e-3f;
-
-struct TranscriptionOptions {
-  std::optional<std::string> language;
-  std::optional<std::string> context;
-  std::optional<int> max_new_tokens;
-  bool stop_at_end_of_text = false;
-  // Stops decoding at a greedy token loop and keeps one copy of its unit; the
-  // HTTP server turns it on when a request leaves it out.
-  bool stop_on_token_loop = false;
-  // Divides the logits of tokens already generated (multiplies them when
-  // negative); 1 turns it off.
-  float repetition_penalty = 1.0f;
-  AudioLayout layout = AudioLayout::kReference;
-  // Realtime refreshes continue from text already shown, as ids and text.
-  std::vector<int> prefix_token_ids;
-  std::string prefix_text;
-  // Tokens likely to come next (a realtime refresh's previous text after the
-  // prefix, or a Final's live preview), checked in the prompt's pass and kept
-  // while greedy decoding agrees; those past the token budget are left out.
-  std::vector<int> guessed_token_ids;
-};
-
-// The canonical prompt name for a Qwen3-ASR language code or name. Like
-// Voxt's Swift port, a name outside the table is used as given; blank is none.
-std::optional<std::string> NormalizeLanguage(const std::string &language);
-
-// Text already shown, split where a realtime refresh continues from it.
-struct RetainedText {
-  std::vector<int> prefix_ids;
-  std::string prefix_text;
-  // The tokens after the prefix, which may still change.
-  std::vector<int> rest_ids;
-};
 
 // What a realtime segment's refreshes keep for the next, and for the Final of
 // the same audio: the encoder rows of the attention windows whose audio is
@@ -104,15 +63,15 @@ public:
   Qwen3ASRTranscriber(const std::filesystem::path &model_directory,
                       const omni_common::DraftOptions &draft);
 
-  std::vector<int> PromptIds(int audio_token_count,
-                             const TranscriptionOptions &options) const;
-  // Text already shown minus its last tokens, cut back to whole characters.
+  // As Qwen3ASRText's.
   RetainedText RetainedPrefix(const std::string &text,
-                              int rollback_token_count) const;
-  // note (chenye): an auto-language decode generates the language header
-  // as well as the transcript. Propose both without adding them to the prompt.
+                              int rollback_token_count) const {
+    return text_.RetainedPrefix(text, rollback_token_count);
+  }
   std::vector<int> AutoLanguageGuesses(const std::string &language,
-                                       const std::string &text) const;
+                                       const std::string &text) const {
+    return text_.AutoLanguageGuesses(language, text);
+  }
   // Audio over kMaxChunkSamples is cut at quiet points into chunks decoded one
   // by one, the silent ones left out; their texts are joined, they share
   // max_new_tokens, and the guesses go unused. Audio with reuse or a prefix is
@@ -179,25 +138,12 @@ private:
     // The prompt's tokens that were not computed again.
     int reused_token_count;
   };
-  // The prompt's tokens before the audio.
-  std::vector<int> HeadIds(const TranscriptionOptions &options) const;
   // A refresh's prompt over what held can reuse, after which held holds this
   // refresh's complete windows; held starts over when it cannot be reused,
   // with the draft's context when the refresh decodes with the draft.
   RefreshPrompt BuildRefreshPrompt(const std::vector<float> &samples,
                                    const TranscriptionOptions &options,
                                    bool uses_draft, RefreshReuse &held) const;
-  // The token budget: the request's, else one that grows with the audio.
-  static int MaxNewTokens(size_t sample_count,
-                          const TranscriptionOptions &options);
-  bool IsStopToken(int token_id, const TranscriptionOptions &options) const;
-  // The result for a finished output; a stop on a token loop keeps one copy
-  // of the looping unit.
-  omni_common::TranscriptionResult FinishedResult(
-      const std::vector<int> &output_ids, const TranscriptionOptions &options,
-      omni_common::FinishReason finish_reason, bool stopped_on_token_loop,
-      const omni_common::DraftStatistics &draft_statistics = {}) const;
-
   struct BatchRow;
   // Prefills every request; one that fails is reported finished with its
   // error and gets no row.
@@ -212,16 +158,8 @@ private:
   bool AcceptToken(BatchRow &row, int token_id,
                    const TranscriptionOptions &options,
                    BatchOutcome &outcome) const;
-  std::pair<std::string, std::optional<std::string>>
-  SplitOutput(const std::vector<int> &output_ids,
-              const TranscriptionOptions &options) const;
-
   Qwen3ASR model_;
-  omni_common::Tokenizer tokenizer_;
-  int audio_pad_id_;
-  int end_of_text_id_;
-  int im_end_id_;
-  std::vector<int> asr_text_ids_;
+  Qwen3ASRText text_;
   std::optional<omni_common::DFlashDraft> draft_;
   int draft_bits_ = 0;
 };

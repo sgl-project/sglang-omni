@@ -6,26 +6,29 @@
 #include <map>
 #include <stdexcept>
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <icu.h>
-#else
+#elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <unicode/ubrk.h>
+#include <unicode/uchar.h>
+#include <unicode/unorm2.h>
+#include <unicode/ustring.h>
 #endif
 
-#include "common/audio.h"
 #include "common/generation.h"
 #include "common/text.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace sensevoice {
-
-namespace mx = mlx::core;
 
 namespace {
 
 constexpr int kBlankId = 0;
 // The language, emotion and event query frames before the speech.
-constexpr int kQueryFrameCount = 4;
+constexpr size_t kQueryFrameCount = 4;
 
 // Note (Dayuxiaoshui): Voxt's hint normalization and the Swift port's query
 // rows; anything else detects the language.
@@ -72,7 +75,7 @@ SentencePieceFile(const std::filesystem::path &model_directory) {
   return files.front();
 }
 
-#ifndef _WIN32
+#ifdef __APPLE__
 std::string CFStringToUtf8(CFStringRef string) {
   const CFIndex length = CFStringGetLength(string);
   const CFIndex capacity =
@@ -99,7 +102,7 @@ struct Character {
 // public CoreFoundation form of the grapheme clusters Array(String) splits
 // it into in Swift; the two agree on combining marks, Hangul and surrogate
 // pairs.
-#ifdef _WIN32
+#ifndef __APPLE__
 std::string Utf8(const UChar *text, int32_t length) {
   UErrorCode status = U_ZERO_ERROR;
   int32_t size = 0;
@@ -110,7 +113,7 @@ std::string Utf8(const UChar *text, int32_t length) {
   return U_SUCCESS(status) ? out : "";
 }
 
-// Note (Jiaxin Deng): ICU's extended grapheme clusters, the Windows form of
+// Note (Jiaxin Deng): ICU's extended grapheme clusters, the form off macOS of
 // CoreFoundation's composed character sequences below.
 std::vector<Character> Characters(const std::string &text) {
   std::vector<Character> characters;
@@ -193,7 +196,7 @@ bool SameCharacters(const std::vector<Character> &left, size_t left_start,
 }
 
 bool IsAlphanumeric(uint32_t code_point) {
-#ifdef _WIN32
+#ifndef __APPLE__
   // Note (Jiaxin Deng): CoreFoundation's AlphaNumeric set is L*, M* and N*.
   return (U_GET_GC_MASK(static_cast<UChar32>(code_point)) &
           (U_GC_L_MASK | U_GC_M_MASK | U_GC_N_MASK)) != 0;
@@ -323,13 +326,7 @@ SenseVoiceTranscriber::TranscribePass(const std::vector<float> &samples,
                                                      {24995, "BGM"},
                                                      {24997, "Laughter"},
                                                      {24999, "Applause"}};
-  const mx::array predictions = mx::astype(
-      mx::argmax(model_.Logits(model_.Features(samples), language_id, use_itn),
-                 -1),
-      mx::int32);
-  mx::eval(predictions);
-  const int32_t *ids = predictions.data<int32_t>();
-  const int frame_count = static_cast<int>(predictions.size());
+  const std::vector<int> ids = model_.Predict(samples, language_id, use_itn);
   // Note (Dayuxiaoshui): the Swift port reads the language from the first
   // query frame, the emotion from the second and the event from the third.
   Pass pass;
@@ -338,7 +335,7 @@ SenseVoiceTranscriber::TranscribePass(const std::vector<float> &samples,
   pass.event = Label(kEvents, ids[2], "token_" + std::to_string(ids[2]));
   std::vector<int> tokens;
   std::optional<int> previous;
-  for (int frame = kQueryFrameCount; frame < frame_count; ++frame) {
+  for (size_t frame = kQueryFrameCount; frame < ids.size(); ++frame) {
     const int id = ids[frame];
     if (previous != id) {
       if (id != kBlankId) {
@@ -359,7 +356,7 @@ SenseVoiceTranscriber::Transcribe(const std::vector<float> &samples,
                                   const SenseVoiceOptions &options,
                                   const std::atomic<bool> &cancel) const {
   const int language_id = LanguageQueryId(options.language);
-  const double sample_rate = model_.config().sample_rate;
+  const double sample_rate = omni_common::kSampleRate;
   omni_common::TranscriptionResult result;
   result.finish_reason = omni_common::FinishReason::kStop;
   const auto add_segment = [&](const Pass &pass, size_t start, size_t end) {

@@ -251,6 +251,33 @@ func TestFinalPrior(t *testing.T) {
 	}
 }
 
+// TestMossFinalGuess: MOSS's Final of a whole recording carries the preview's
+// text with its tags, which its server checks before the draft proposes, and no
+// session.
+func TestMossFinalGuess(t *testing.T) {
+	f := newFake(t, omnitest.Opts{LiveMarkup: true}, withServers(t, "moss_transcribe_diarize_server"))
+	st, err := f.asr(t, ASRMoss).Open(context.Background(), asr.StreamRequest{SampleRate: 16000, Lang: "zh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(tone(500*time.Millisecond, 0.3)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-st.Events():
+	case <-time.After(10 * time.Second):
+		t.Fatal("no partial")
+	}
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st)
+	finals := f.records("final")
+	if len(finals) != 1 || finals[0].Fields["guessed_text"] != "[S01] partial 5[2.62]" || finals[0].Fields["realtime_session"] != "" {
+		t.Errorf("finals %+v, want the preview's text and no session", finals)
+	}
+}
+
 // TestLiveResult: with LiveResult the live socket's whole text is the
 // result and no Final runs: the second pass over the whole recording made
 // every dictation wait (#3644 FB7). When the socket ends without the text,

@@ -7,9 +7,9 @@
 #include <stdexcept>
 
 #include "common/audio.h"
+#include "common/chunk_decoder.h"
 #include "common/fastconformer.h"
 #include "common/layers.h"
-#include "common/swift_port.h"
 #include "nlohmann/json.hpp"
 
 namespace cohere_transcribe {
@@ -354,12 +354,12 @@ mx::array CohereModel::Encode(const std::vector<float> &samples) const {
   mx::array x =
       mx::astype(mx::expand_dims(mx::transpose(features, {0, 2, 1}), -1),
                  checkpoint_.Weight(prefix + "conv0.weight").dtype());
-  x = swift_port::Relu(
+  x = omni_common::Relu(
       checkpoint_.Conv2d(x, prefix + "conv0", kSubsamplingStride, 1, 1));
   x = checkpoint_.Conv2d(x, prefix + "conv2", kSubsamplingStride, 1, channels);
-  x = swift_port::Relu(checkpoint_.Conv2d(x, prefix + "conv3", 1, 0, 1));
+  x = omni_common::Relu(checkpoint_.Conv2d(x, prefix + "conv3", 1, 0, 1));
   x = checkpoint_.Conv2d(x, prefix + "conv5", kSubsamplingStride, 1, channels);
-  x = swift_port::Relu(checkpoint_.Conv2d(x, prefix + "conv6", 1, 0, 1));
+  x = omni_common::Relu(checkpoint_.Conv2d(x, prefix + "conv6", 1, 0, 1));
   x = mx::reshape(mx::transpose(x, {0, 1, 3, 2}),
                   {x.shape(0), x.shape(1), x.shape(3) * x.shape(2)});
   x = checkpoint_.Linear(x, prefix + "out");
@@ -450,7 +450,7 @@ mx::array CohereModel::Decode(const mx::array &token_ids, int start_position,
                                          encoder_mask));
     hidden = mx::add(
         hidden, checkpoint_.Linear(
-                    swift_port::Relu(checkpoint_.Linear(
+                    omni_common::Relu(checkpoint_.Linear(
                         checkpoint_.LayerNorm(hidden, prefix + ".layer_norm_3",
                                               kLayerNormEpsilon),
                         prefix + ".third_sub_layer.dense_in")),
@@ -462,6 +462,29 @@ mx::array CohereModel::Decode(const mx::array &token_ids, int start_position,
       mx::reshape(mx::slice(hidden, {0, length - 1, 0}, {rows, length, width}),
                   {rows, width});
   return checkpoint_.Linear(last, "lm_head");
+}
+
+std::vector<omni_common::ChunkTokens>
+CohereModel::DecodeChunks(const std::vector<float> &samples,
+                          const std::vector<std::pair<size_t, size_t>> &chunks,
+                          const omni_common::ChunkDecodeOptions &options,
+                          int end_of_text_id,
+                          const std::atomic<bool> &cancel) const {
+  const omni_common::ChunkModel model = {
+      .encode = [&](const std::vector<float> &chunk) { return Encode(chunk); },
+      .decode =
+          [&](const mx::array &token_ids, int start_position,
+              const mx::array &memory,
+              const std::optional<mx::array> &memory_mask,
+              std::vector<DecoderLayerCache> &caches) {
+            return Decode(token_ids, start_position, memory, memory_mask,
+                          caches);
+          },
+      .decoder_layer_count = config_.decoder_layer_count,
+      .max_positions = config_.max_sequence_length,
+      .end_of_text_id = end_of_text_id,
+  };
+  return omni_common::DecodeChunks(model, samples, chunks, options, cancel);
 }
 
 } // namespace cohere_transcribe

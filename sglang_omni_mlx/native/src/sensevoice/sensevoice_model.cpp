@@ -253,4 +253,14 @@ mx::array SenseVoiceModel::Logits(const mx::array &features, int language_id,
   return mx::squeeze(logits, 0);
 }
 
+std::vector<int> SenseVoiceModel::Predict(const std::vector<float> &samples,
+                                          int language_id, bool use_itn) const {
+  const mx::array predictions = mx::astype(
+      mx::argmax(Logits(Features(samples), language_id, use_itn), -1),
+      mx::int32);
+  mx::eval(predictions);
+  const int32_t *ids = predictions.data<int32_t>();
+  return {ids, ids + predictions.size()};
+}
+
 } // namespace sensevoice

@@ -187,8 +187,8 @@ func TestJoinParts(t *testing.T) {
 	}
 }
 
-// TestPlainText: MOSS's timestamps and speaker labels go, though its
-// instruction asks for none; its other tasks and other models keep them.
+// TestPlainText: the timestamps and speaker labels of a MOSS dictation go; its
+// other tasks and other models keep them.
 func TestPlainText(t *testing.T) {
 	moss := &ASR{spec: again(ASRMoss)}
 	for _, c := range []struct{ in, want string }{
@@ -201,6 +201,11 @@ func TestPlainText(t *testing.T) {
 		{"see [1] and [x]", "see [1] and [x]"},
 		{"a 3.5] rating", "a 3.5] rating"},
 		{"no tags", "no tags"},
+		{"[S01]嗯，[S01]yeah，[S01]因为[S01]体积比较小。", "嗯，yeah，因为体积比较小。"},
+		{"[0.00]致使大酋长\n普图阿塔[2.10]", "致使大酋长普图阿塔"},
+		{"[0.00]the same man.\n1.20]Oh, owing", "the same man. Oh, owing"},
+		{"hello there[12.40][S03][12.", "hello there"},
+		{"[0.00]the same man.[2.10][S0\n[61.20][S01]Oh, owing[63.00][", "the same man. Oh, owing"},
 	} {
 		if got := moss.plainText(c.in); got != c.want {
 			t.Errorf("plainText(%q) = %q, want %q", c.in, got, c.want)

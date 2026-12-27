@@ -9,7 +9,7 @@
 #include <stdexcept>
 
 #include "common/fastconformer.h"
-#include "common/swift_port.h"
+#include "common/generation.h"
 
 namespace parakeet {
 
@@ -22,6 +22,8 @@ constexpr float kBatchNormEps = 1e-5f;
 constexpr float kFeatureStdGuard = 1e-5f;
 constexpr int kSubsamplingStride = 2;
 constexpr int kSubsamplingPadding = 1;
+// Encoder frames joined with one prediction per read-back.
+constexpr int kDecisionWindowFrames = 16;
 
 // Note (Dayuxiaoshui): NeMo exports Infinity and NaN, which JSON lacks; the
 // Swift port reads them as null.
@@ -180,12 +182,12 @@ mx::array ParakeetModel::Conv2d(const mx::array &x, const std::string &prefix,
 mx::array ParakeetModel::Encode(const mx::array &features) const {
   const std::string pre_encode = "encoder.pre_encode";
   mx::array x = mx::expand_dims(mx::astype(features, mx::bfloat16), 3);
-  x = swift_port::Relu(Conv2d(x, pre_encode + ".conv.0", 1));
+  x = omni_common::Relu(Conv2d(x, pre_encode + ".conv.0", 1));
   const int channels = x.shape(3);
   for (const auto &[depthwise, pointwise] :
        {std::pair{".conv.2", ".conv.3"}, std::pair{".conv.5", ".conv.6"}}) {
-    x = swift_port::Relu(Conv2d(Conv2d(x, pre_encode + depthwise, channels),
-                                pre_encode + pointwise, 1));
+    x = omni_common::Relu(Conv2d(Conv2d(x, pre_encode + depthwise, channels),
+                                 pre_encode + pointwise, 1));
   }
   const int time = x.shape(1);
   const int frequency_bins = x.shape(2);
@@ -278,7 +280,7 @@ Prediction ParakeetModel::Predict(const mx::array &tokens,
 mx::array ParakeetModel::Decisions(const mx::array &projected_frames,
                                    const Prediction &prediction) const {
   const mx::array logits = checkpoint_.Linear(
-      swift_port::Relu(mx::add(projected_frames, prediction.projection)),
+      omni_common::Relu(mx::add(projected_frames, prediction.projection)),
       "joint.joint_net.2");
   const int class_count = blank_id() + 1;
   const int rows = logits.shape(0);
@@ -291,6 +293,146 @@ mx::array ParakeetModel::Decisions(const mx::array &projected_frames,
                                       {rows, frame_count, logits.shape(2)}),
                             -1)}),
       mx::int32);
+}
+
+std::vector<std::vector<omni_common::TransducerToken>>
+ParakeetModel::DecodeChunks(const std::vector<std::vector<float>> &chunks,
+                            const std::atomic<bool> &cancel) const {
+  if (cancel.load()) {
+    throw omni_common::GenerationCancelled();
+  } else {
+  }
+  const int rows = static_cast<int>(chunks.size());
+  std::vector<mx::array> projected;
+  std::vector<int> frame_counts;
+  // Note (XXXXRT666): one chunk's encoder is queued while the one before it
+  // finishes, so a cancel waits for at most one more chunk.
+  for (const std::vector<float> &samples : chunks) {
+    projected.push_back(ProjectFrames(Encode(Features(samples))));
+    mx::async_eval(projected.back());
+    frame_counts.push_back(projected.back().shape(1));
+    if (projected.size() > 1) {
+      mx::eval(projected[projected.size() - 2]);
+    } else {
+    }
+    if (cancel.load()) {
+      throw omni_common::GenerationCancelled();
+    } else {
+    }
+  }
+  // Note (XXXXRT666): every row is padded by a window past the longest, so
+  // each row's window is a gather at its own frame.
+  const int padded_frames =
+      *std::max_element(frame_counts.begin(), frame_counts.end()) +
+      kDecisionWindowFrames;
+  for (int row = 0; row < rows; ++row) {
+    projected[row] =
+        mx::pad(projected[row],
+                {{0, 0}, {0, padded_frames - frame_counts[row]}, {0, 0}});
+  }
+  const mx::array frames =
+      rows == 1 ? projected.front() : mx::concatenate(projected, 0);
+  const int joint_width = frames.shape(2);
+  const mx::array window_offsets =
+      mx::reshape(mx::arange(kDecisionWindowFrames, mx::int32),
+                  {1, kDecisionWindowFrames, 1});
+  const int blank = blank_id();
+  const auto [initial_hidden, initial_cell] = InitialState(rows);
+  Prediction prediction = Predict(mx::full({rows, 1}, blank, mx::int32),
+                                  initial_hidden, initial_cell);
+  std::vector<int> row_frames(rows, 0);
+  std::vector<int> new_symbols(rows, 0);
+  std::vector<int> emitted(rows, blank);
+  std::vector<std::vector<omni_common::TransducerToken>> tokens(rows);
+  std::vector<int32_t> window_starts(rows, 0);
+  std::vector<int32_t> predicted(rows, 0);
+  // Note (XXXXRT666): the chunks are decoded in lockstep: each round joins
+  // every row's next window of frames with its prediction in one read-back,
+  // after re-predicting the rows that emitted a token, so a recording takes
+  // about one chunk's read-backs rather than all of theirs.
+  while (true) {
+    bool pending = false;
+    bool active = false;
+    for (int row = 0; row < rows; ++row) {
+      const bool running = row_frames[row] < frame_counts[row];
+      active = active || running;
+      predicted[row] = running && emitted[row] != blank;
+      pending = pending || predicted[row];
+      window_starts[row] = std::min(row_frames[row], frame_counts[row] - 1);
+    }
+    if (!active) {
+      break;
+    } else if (cancel.load()) {
+      throw omni_common::GenerationCancelled();
+    } else {
+    }
+    if (pending) {
+      const mx::array next = mx::array(emitted.data(), {rows, 1}, mx::int32);
+      const Prediction updated =
+          Predict(next, prediction.hidden, prediction.cell);
+      const mx::array selected =
+          mx::astype(mx::array(predicted.data(), {rows}, mx::int32), mx::bool_);
+      prediction = {mx::where(mx::reshape(selected, {rows, 1, 1}),
+                              updated.projection, prediction.projection),
+                    mx::where(mx::reshape(selected, {1, rows, 1}),
+                              updated.hidden, prediction.hidden),
+                    mx::where(mx::reshape(selected, {1, rows, 1}), updated.cell,
+                              prediction.cell)};
+    } else {
+    }
+    std::fill(emitted.begin(), emitted.end(), blank);
+    const mx::array frame_index =
+        mx::add(mx::reshape(mx::array(window_starts.data(), {rows}, mx::int32),
+                            {rows, 1, 1}),
+                window_offsets);
+    const mx::array window_decisions = Decisions(
+        mx::take_along_axis(
+            frames,
+            mx::broadcast_to(frame_index,
+                             {rows, kDecisionWindowFrames, joint_width}),
+            1),
+        prediction);
+    mx::eval(window_decisions);
+    const int32_t *decisions = window_decisions.data<int32_t>();
+    for (int row = 0; row < rows; ++row) {
+      const int window_start = window_starts[row];
+      const int window_end =
+          std::min(frame_counts[row], window_start + kDecisionWindowFrames);
+      int &frame = row_frames[row];
+      while (frame >= window_start && frame < window_end) {
+        const int offset = row * kDecisionWindowFrames + frame - window_start;
+        const int token = decisions[offset];
+        const int duration_index =
+            decisions[rows * kDecisionWindowFrames + offset];
+        // Note (Dayuxiaoshui): NemoDecodingLogic.tdtStep; an unknown duration
+        // class advances one frame.
+        const int jump =
+            duration_index >= 0 &&
+                    duration_index < static_cast<int>(config_.durations.size())
+                ? config_.durations[duration_index]
+                : 1;
+        const int symbol_frame = frame;
+        frame += jump;
+        if (jump != 0) {
+          new_symbols[row] = 0;
+        } else if (++new_symbols[row] >= config_.max_symbols_per_frame) {
+          frame += 1;
+          new_symbols[row] = 0;
+        } else {
+        }
+        if (token != blank) {
+          emitted[row] = token;
+          if (token >= 0 && token < blank) {
+            tokens[row].push_back({token, symbol_frame, jump});
+          } else {
+          }
+          break;
+        } else {
+        }
+      }
+    }
+  }
+  return tokens;
 }
 
 } // namespace parakeet

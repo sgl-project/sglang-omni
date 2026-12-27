@@ -2,10 +2,13 @@
 #include "common/tokenizer.h"
 
 #define PCRE2_CODE_UNIT_WIDTH 8
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <windows.h>
-#else
+#elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <unicode/normalizer2.h>
+#include <unicode/unistr.h>
 #endif
 #include <pcre2.h>
 
@@ -17,7 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "common/layers.h"
+#include "common/files.h"
 #include "common/text.h"
 #include "nlohmann/json.hpp"
 
@@ -96,7 +99,7 @@ std::string NormalizeNfc(const std::string &text) {
     return text;
   } else {
   }
-#ifdef _WIN32
+#if defined(_WIN32)
   const int wide_count = MultiByteToWideChar(
       CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
   if (wide_count <= 0) {
@@ -129,6 +132,22 @@ std::string NormalizeNfc(const std::string &text) {
   WideCharToMultiByte(CP_UTF8, 0, normalized.data(),
                       static_cast<int>(normalized.size()), out.data(),
                       byte_count, nullptr, nullptr);
+  return out;
+#elif !defined(__APPLE__)
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::Normalizer2 *nfc = icu::Normalizer2::getNFCInstance(status);
+  if (U_FAILURE(status)) {
+    return text;
+  } else {
+  }
+  const icu::UnicodeString normalized =
+      nfc->normalize(icu::UnicodeString::fromUTF8(text), status);
+  if (U_FAILURE(status)) {
+    return text;
+  } else {
+  }
+  std::string out;
+  normalized.toUTF8String(out);
   return out;
 #else
   CFStringRef source = CFStringCreateWithBytes(

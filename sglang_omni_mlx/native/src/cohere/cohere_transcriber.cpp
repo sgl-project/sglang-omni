@@ -9,20 +9,18 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "common/audio.h"
 #include "common/audio_chunks.h"
-#include "common/chunk_decoder.h"
+#include "common/chunk_tokens.h"
 #include "common/cohere_language.h"
+#include "common/files.h"
 #include "common/generation.h"
-#include "common/layers.h"
 #include "common/swift_port.h"
 #include "common/text.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 #include "nlohmann/json.hpp"
 
 namespace cohere_transcribe {
-
-namespace mx = mlx::core;
 
 namespace {
 
@@ -141,23 +139,8 @@ CohereTranscriber::Transcribe(const std::vector<float> &samples,
                             static_cast<float>(omni_common::kSampleRate));
   } else {
   }
-  const omni_common::ChunkModel chunk_model = {
-      .encode =
-          [&](const std::vector<float> &chunk) { return model_.Encode(chunk); },
-      .decode =
-          [&](const mx::array &token_ids, int start_position,
-              const mx::array &memory,
-              const std::optional<mx::array> &memory_mask,
-              std::vector<DecoderLayerCache> &caches) {
-            return model_.Decode(token_ids, start_position, memory, memory_mask,
-                                 caches);
-          },
-      .decoder_layer_count = model_.config().decoder_layer_count,
-      .max_positions = model_.config().max_sequence_length,
-      .end_of_text_id = end_of_text_id_,
-  };
-  for (const omni_common::ChunkTokens &chunk : omni_common::DecodeChunks(
-           chunk_model, samples, chunks, decode_options, cancel)) {
+  for (const omni_common::ChunkTokens &chunk : model_.DecodeChunks(
+           samples, chunks, decode_options, end_of_text_id_, cancel)) {
     result.generated_token_count += static_cast<int>(chunk.token_ids.size());
     if (chunk.reached_token_limit) {
       result.finish_reason = omni_common::FinishReason::kLength;

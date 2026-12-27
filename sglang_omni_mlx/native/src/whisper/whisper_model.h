@@ -15,14 +15,13 @@
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "mlx/mlx.h"
+#include "whisper/window_tokens.h"
 
 namespace whisper {
 
 using omni_common::DecoderLayerCache;
 
 // Whisper encodes 30 s windows of 16 kHz audio into 3000 mel frames.
-inline constexpr int kWindowSampleCount = 30 * 16000;
-
 struct WhisperConfig {
   int mel_bin_count = 0;
   int audio_context_length = 0;

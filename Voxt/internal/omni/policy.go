@@ -239,8 +239,8 @@ func joinParts(parts []string) string {
 	return b.String()
 }
 
-// mossTag is a timestamp ([12.34]) or speaker label ([S01]): MOSS writes
-// them even when its instruction asks for plain text. A bare integer
+// mossTag is a timestamp ([12.34]) or speaker label ([S01]): MOSS sometimes
+// writes timestamps its instruction did not ask for. A bare integer
 // ([1]) stays: a reference, not a timestamp.
 var mossTag = regexp.MustCompile(`\[(?:\d+[.,]\d+|S\d+)\]`)
 
@@ -249,21 +249,36 @@ var mossTag = regexp.MustCompile(`\[(?:\d+[.,]\d+|S\d+)\]`)
 // stays: a real 3.5] is the user's.
 var mossTail = regexp.MustCompile(`^\s*(?:\d+[.,]\d+|S\d+)\]`)
 
-// plainText is MOSS's text without those tags when it was asked for
-// plain text; other models', and MOSS's other tasks', as it is.
+// plainText is the text of a MOSS dictation without those tags; other
+// models', and MOSS's other tasks', as it is.
 func (a *ASR) plainText(text string) string {
-	if a.spec.Kind != kindMoss || a.spec.ASR.Instruction != mossPlain {
+	if !a.wantsPlainText() {
 		return text
 	}
 	return stripTags(text)
 }
 
-// stripTags is text without MOSS's tags.
-// mossCut is a tag the token budget ended before its bracket closed.
+// wantsPlainText: a is MOSS writing a dictation, whose speakers do not
+// matter, not doing its other tasks.
+func (a *ASR) wantsPlainText() bool {
+	return a.spec.Kind == kindMoss && a.spec.ASR.Instruction == mossSpeakerLabels
+}
+
+// mossCut is a tag the token budget or the loop stop ended before its bracket
+// closed.
 var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)
 
+// stripTags is text without MOSS's tags.
 func stripTags(text string) string {
-	return joinParts(mossTag.Split(mossTail.ReplaceAllString(text, ""), -1))
+	var parts []string
+	// The server puts a line break between the chunks of a long recording,
+	// and each chunk's text can begin with a bare tail of its own and end in
+	// a tag cut off.
+	for chunk := range strings.SplitSeq(text, "\n") {
+		chunk = mossCut.ReplaceAllString(mossTail.ReplaceAllString(chunk, ""), "")
+		parts = append(parts, mossTag.Split(chunk, -1)...)
+	}
+	return joinParts(parts)
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }

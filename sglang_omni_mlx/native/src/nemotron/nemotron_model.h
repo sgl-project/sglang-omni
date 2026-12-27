@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/layers.h"
+#include "common/nemo_features.h"
 #include "mlx/mlx.h"
 
 namespace nemotron {
@@ -83,6 +84,18 @@ public:
                                const mlx::core::array &prediction) const;
 
   const NemotronConfig &config() const { return config_; }
+  const std::vector<std::string> &vocabulary() const {
+    return config_.vocabulary;
+  }
+  int native_chunk_frames() const { return config_.right_context_frames + 1; }
+  // Seconds of audio per encoder frame.
+  double frame_seconds() const;
+  const omni_common::NemoProcessorConfig &front_end() const {
+    return front_end_;
+  }
+  const omni_common::NemoFeatureExtractor &features() const {
+    return features_;
+  }
   int blank_id() const { return static_cast<int>(config_.vocabulary.size()); }
 
 private:
@@ -97,6 +110,8 @@ private:
                          LayerCache &cache) const;
 
   NemotronConfig config_;
+  omni_common::NemoProcessorConfig front_end_;
+  omni_common::NemoFeatureExtractor features_;
   omni_common::Checkpoint checkpoint_;
 };
 

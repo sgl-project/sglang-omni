@@ -22,6 +22,7 @@ package models
 
 import (
 	"iter"
+	"runtime"
 	"slices"
 )
 
@@ -183,6 +184,9 @@ func (m Model) Size() int64 {
 	return n
 }
 
+// catalog is this system's.
+var catalog = withExported(macCatalog, runtime.GOOS)
+
 // Catalog is every model, the recommended first of each kind.
 func Catalog() []Model {
 	out := make([]Model, len(catalog))
@@ -214,7 +218,7 @@ func Lookup(id string) (Model, bool) {
 // configs, tokenizer, chat template): Qwen3.5-4B-OptiQ without its
 // optiq/ vision tower and MTP head, Hy-MT2's one GGUF file of the repo.
 // The borrowed models are Dicta's and AudioSmith's, whole snapshots.
-var catalog = []Model{
+var macCatalog = []Model{
 	{
 		ID: ASRAccurate, Name: "Qwen3-ASR 1.7B (8bit)", Kind: ASR, Runtime: Omni, Default: true, Needs: []string{VADSilero}, Draft: ASRAccurateDraft,
 		Family: "qwen3-asr", Quant: "8bit", Alternatives: []string{ASRFast},

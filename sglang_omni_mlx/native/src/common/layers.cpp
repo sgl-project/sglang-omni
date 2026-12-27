@@ -6,7 +6,6 @@
 #include <cmath>
 #include <fstream>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -88,6 +87,10 @@ std::vector<mx::array> TanhGeluGraph(const std::vector<mx::array> &inputs) {
 
 std::vector<mx::array> SiluGraph(const std::vector<mx::array> &inputs) {
   return {mx::multiply(inputs[0], mx::sigmoid(inputs[0]))};
+}
+
+std::vector<mx::array> ReluGraph(const std::vector<mx::array> &inputs) {
+  return {mx::maximum(inputs[0], mx::array(0.0f, inputs[0].dtype()))};
 }
 
 std::vector<mx::array> SwigluGraph(const std::vector<mx::array> &inputs) {
@@ -215,6 +218,11 @@ mx::array Silu(const mx::array &x) {
   return compiled({x})[0];
 }
 
+mx::array Relu(const mx::array &x) {
+  static const auto compiled = mx::compile(ReluGraph, true);
+  return compiled({x})[0];
+}
+
 // Note (XXXXRT666): one kernel instead of Silu's and the multiply's, which
 // takes a dependent dispatch per layer off a decode step.
 mx::array Swiglu(const mx::array &gate, const mx::array &up) {
@@ -279,26 +287,6 @@ mx::array RouteToExperts(const mx::array &hidden, const mx::array &indices,
         run_experts(mx::reshape(hidden, {tokens, 1, 1, width}), indices, false),
         -2);
   }
-}
-
-std::string ReadFile(const std::filesystem::path &path) {
-  std::ifstream stream(path, std::ios::binary);
-  if (!stream) {
-    throw std::runtime_error("cannot read " + path.string());
-  } else {
-  }
-  std::ostringstream contents;
-  contents << stream.rdbuf();
-  return contents.str();
-}
-
-nlohmann::json ReadJson(const std::filesystem::path &path) {
-  std::ifstream stream(path);
-  if (!stream) {
-    throw std::runtime_error("cannot read " + path.string());
-  } else {
-  }
-  return nlohmann::json::parse(stream);
 }
 
 nlohmann::json ReadYaml(const std::filesystem::path &path) {
@@ -535,6 +523,16 @@ mx::array ConvolveTransposed(const mx::array &x, const mx::array &phases,
       mx::conv1d(padded, phases), {batch, (length + taps - 1) * stride, out});
   return mx::slice(steps, {0, padding, 0},
                    {batch, (length - 1) * stride + kernel_size - padding, out});
+}
+
+void WarmQuantizedMatmul(int group_size, int bits) {
+  const std::vector<mx::array> weight = mx::quantize(
+      mx::zeros({256, 4 * group_size}, mx::bfloat16), group_size, bits);
+  for (int rows : {12, 24, 48}) {
+    mx::eval(mx::quantized_matmul(
+        mx::zeros({rows, 4 * group_size}, mx::bfloat16), weight[0], weight[1],
+        weight[2], true, group_size, bits));
+  }
 }
 
 void FoldBatchNorms(WeightMap &weights, const std::string &norm_name,

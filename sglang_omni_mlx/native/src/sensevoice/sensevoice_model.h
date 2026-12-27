@@ -42,6 +42,10 @@ public:
   mlx::core::array Logits(const mlx::core::array &features, int language_id,
                           bool use_itn) const;
 
+  // The most likely class of each of those frames, for samples.
+  std::vector<int> Predict(const std::vector<float> &samples, int language_id,
+                           bool use_itn) const;
+
   const SenseVoiceConfig &config() const { return config_; }
 
 private:

@@ -1,8 +1,7 @@
 package omni
 
-// MOSS sometimes answers its plain-text instruction with its diarization
-// markup anyway (a speaker turn [S01] or a timestamp [2.62], seen on
-// single-speaker English dictation): the plain-text path (dictation,
+// MOSS answers its instruction with speaker labels ([S01]) and sometimes with
+// timestamps ([2.62]): the plain-text path (dictation,
 // Transcribe, the meeting's mic track) drops it, so what is inserted and
 // shown is plain text. The diarization path handles the tags its own way
 // (asr.go's Diarize).

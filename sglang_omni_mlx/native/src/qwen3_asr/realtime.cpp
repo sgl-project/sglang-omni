@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-#include "common/audio.h"
 #include "common/generation.h"
 #include "common/text.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace qwen3_asr {
 

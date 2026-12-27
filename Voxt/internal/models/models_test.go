@@ -21,7 +21,7 @@ func TestCatalog(t *testing.T) {
 	if !slices.EqualFunc(slices.Collect(All()), Catalog(), func(a, b Model) bool { return a.ID == b.ID }) {
 		t.Error("All is not Catalog's models in Catalog's order")
 	}
-	for _, m := range Catalog() {
+	for _, m := range macCatalog {
 		if seen[m.ID] {
 			t.Errorf("%s twice", m.ID)
 		}
@@ -82,12 +82,12 @@ func TestCatalog(t *testing.T) {
 		}
 	}
 	owners := map[string]int{} // a draft belongs to at least one speech model
-	for _, m := range Catalog() {
+	for _, m := range macCatalog {
 		if m.Draft != "" {
 			owners[m.Draft]++
 		}
 	}
-	for _, m := range Catalog() {
+	for _, m := range macCatalog {
 		if m.Kind == Draft && owners[m.ID] < 1 {
 			t.Errorf("%s is the draft of %d speech models", m.ID, owners[m.ID])
 		}
@@ -107,7 +107,7 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%s missing", id)
 		}
 	}
-	if m, _ := Lookup(ASRMoss); m.Default || m.Repo != "OpenMOSS-Team/MOSS-Transcribe-Diarize" {
+	if m, _ := Lookup(ASRMoss); m.Default {
 		t.Errorf("moss: %+v", m)
 	}
 	if _, ok := Lookup("nope"); ok {
@@ -132,7 +132,7 @@ func TestFamilyPins(t *testing.T) {
 	for _, p := range fammodels.PinsOfApp("voxtnew") {
 		mine[p.Repo] = p
 	}
-	for _, m := range Catalog() {
+	for _, m := range macCatalog {
 		p, ok := fammodels.PinOf(m.Repo)
 		if !ok {
 			if !slices.Contains(unpinned, m.ID) {
@@ -222,7 +222,7 @@ func TestOmniPins(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range Catalog() {
+	for _, m := range macCatalog {
 		if m.Runtime != Omni || m.Kind == Aux {
 			continue
 		}
@@ -283,7 +283,7 @@ func TestEntry(t *testing.T) {
 	if q, _ := Lookup(LLMQwen3); q.Entry("").Files != nil || q.Claim("", "").Files != nil {
 		t.Error("a borrowed model is the whole snapshot")
 	}
-	if got, want := SnapshotDir("/h", acc, ""), filepath.Join("/h", "models--mlx-community--Qwen3-ASR-1.7B-8bit", "snapshots", acc.Revision); got != want {
+	if got, want := SnapshotDir("/h", acc, ""), filepath.Join("/h", "models--"+strings.ReplaceAll(acc.Repo, "/", "--"), "snapshots", acc.Revision); got != want {
 		t.Errorf("snapshot %s, want %s", got, want)
 	}
 }

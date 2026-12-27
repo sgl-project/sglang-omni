@@ -3,7 +3,6 @@
 #pragma once
 
 #include <filesystem>
-#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -11,12 +10,9 @@
 
 #include "common/layers.h"
 #include "mlx/mlx.h"
+#include "silero_vad/timestamps.h"
 
 namespace silero_vad {
-
-inline constexpr int kSampleRate = 16000;
-inline constexpr int kChunkSamples = 512;
-inline constexpr int kContextSamples = 64;
 
 // One stream's state between 512-sample chunks.
 struct StreamState {
@@ -25,18 +21,6 @@ struct StreamState {
   std::optional<mlx::core::array> cell;
   // The previous chunk's last 64 samples (zeros at the start).
   std::vector<float> context = std::vector<float>(kContextSamples, 0.0f);
-};
-
-struct Timestamp {
-  long start = 0;
-  long end = 0;
-};
-
-struct TimestampOptions {
-  float threshold = 0.5f;
-  int min_speech_ms = 250;
-  int min_silence_ms = 100;
-  int speech_pad_ms = 30;
 };
 
 class SileroVAD {
@@ -62,23 +46,6 @@ private:
   int pad_ = 64;
   int cutoff_ = 129;
   TimestampOptions defaults_;
-};
-
-// Speech segments from per-chunk probabilities, as Swift probsToTimestamps.
-std::vector<Timestamp>
-ProbabilitiesToTimestamps(const std::vector<float> &probabilities,
-                          long sample_count, const TimestampOptions &options);
-
-// The Silero VAD of the last directory asked for, loaded on first use. The old
-// model goes before a new one loads, so two never sit in memory together; a
-// server keeps one, since Voxt sends the same directory every time.
-class SileroVADCache {
-public:
-  const SileroVAD &Load(const std::string &model_directory);
-
-private:
-  std::unique_ptr<SileroVAD> model_;
-  std::string model_directory_;
 };
 
 } // namespace silero_vad

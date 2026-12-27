@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace nemotron {
 
@@ -38,7 +39,7 @@ bool NemotronRealtimeSession::Handle(const nlohmann::json &message) {
         session->value("language", nlohmann::json());
     const nlohmann::json chunk = session->value("chunk_ms", nlohmann::json());
     std::unique_lock<std::mutex> lock(mutex_);
-    if (stream_ != nullptr) {
+    if (stream_ != nullptr || finished_ || failed_) {
       lock.unlock();
       SendError("invalid_request_error", "session_started",
                 "Settings apply before the first audio.");
@@ -106,7 +107,7 @@ void NemotronRealtimeSession::Append(const nlohmann::json &audio) {
   } else if (failed_) {
     return;
   } else if (received_samples_ + static_cast<int64_t>(appended->size()) >
-             kMaxSessionSeconds * transcriber_.front_end().sampling_rate) {
+             kMaxSessionSeconds * omni_common::kSampleRate) {
     lock.unlock();
     SendError("invalid_request_error", "session_too_long",
               "A session takes at most 24 hours of audio.");
@@ -153,6 +154,7 @@ void NemotronRealtimeSession::SubmitDecode() {
         std::optional<std::string> preview;
         if (error) {
           self->failed_ = true;
+          self->stream_.reset();
         } else if (!result->text.empty() && result->text != self->shown_text_) {
           self->shown_text_ = result->text;
           preview = result->text;
@@ -203,6 +205,7 @@ void NemotronRealtimeSession::Finish() {
         cancel_);
     lock.lock();
     final_result_ = result;
+    stream_.reset();
     lock.unlock();
     Send({{"type", "transcription.segment"},
           {"segment_id", 0},
@@ -212,6 +215,7 @@ void NemotronRealtimeSession::Finish() {
   } catch (...) {
     lock.lock();
     failed_ = true;
+    stream_.reset();
     lock.unlock();
     ReportDecodeFailure(std::current_exception());
   }

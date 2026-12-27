@@ -402,7 +402,7 @@ func legacyLocalSpeech(selection string) string {
 	}
 	for _, m := range models.Catalog() {
 		if m.Kind == models.ASR && m.Repo == repo {
-			return m.ID
+			return models.Current(m.ID)
 		}
 	}
 	switch r := strings.ToLower(repo); {

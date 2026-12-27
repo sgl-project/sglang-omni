@@ -13,7 +13,7 @@
 
 #include "common/tokenizer.h"
 #include "common/transcription.h"
-#include "whisper/whisper_model.h"
+#include "whisper/whisper_decoder.h"
 
 namespace whisper {
 
@@ -47,41 +47,13 @@ public:
              const std::atomic<bool> &cancel) const;
 
 private:
-  struct WindowResult {
-    std::string text;
-    int generated_token_count = 0;
-    bool reached_token_limit = false;
-    omni_common::DraftStatistics draft_statistics;
-  };
-
   // The code of the language token a language names, when there is one.
   std::optional<std::string> LanguageCode(const std::string &language) const;
   // Text of generated ids: special and timestamp ids dropped, byte-level
   // decoded, tokenization spaces cleaned up.
   std::string DecodeText(const std::vector<int> &token_ids) const;
-  // Logits [length, vocabulary] to the next token ids [length], from the
-  // suppressed logits: sampled at a positive temperature, else the most likely.
-  mlx::core::array NextToken(mlx::core::array logits, bool first_step,
-                             float temperature) const;
-  // Windows' encoder states [windows, 1500, width] decoded together, one step
-  // for all unfinished ones at a time, or one window alone with the draft.
-  std::vector<WindowResult>
-  TranscribeWindows(const mlx::core::array &encoder_states,
-                    const std::vector<int> &prompt_ids, int max_new_tokens,
-                    float temperature, const std::atomic<bool> &cancel) const;
-  // Greedy decoding with the draft after the prompt the caches hold and the
-  // first token after it: each round the target verifies the draft's
-  // proposals and keeps the agreeing ones plus its own next token.
-  WindowResult DecodeWithDraft(const mlx::core::array &encoder_states,
-                               const mlx::core::array &prompt,
-                               const mlx::core::array &first_token,
-                               std::vector<DecoderLayerCache> &caches,
-                               int max_new_tokens,
-                               const std::atomic<bool> &cancel) const;
 
-  WhisperModel model_;
-  std::optional<WhisperModel> draft_;
-  int draft_steps_;
+  WhisperDecoder decoder_;
   omni_common::Tokenizer tokenizer_;
   bool clean_up_tokenization_spaces_ = true;
   bool is_multilingual_ = false;
@@ -92,11 +64,6 @@ private:
   std::optional<int> transcribe_id_;
   std::map<std::string, int> language_ids_;
   std::set<int> special_token_ids_;
-  // Additive logit masks, each absent when it suppresses nothing: the first
-  // step's, every step's, and the timestamps'.
-  std::optional<mlx::core::array> begin_suppression_;
-  std::optional<mlx::core::array> step_suppression_;
-  std::optional<mlx::core::array> timestamp_suppression_;
 };
 
 } // namespace whisper

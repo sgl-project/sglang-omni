@@ -6,16 +6,14 @@
 #include <iterator>
 #include <stdexcept>
 
-#include "common/audio.h"
 #include "common/audio_chunks.h"
 #include "common/generation.h"
 #include "common/swift_port.h"
 #include "common/text.h"
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace parakeet {
-
-namespace mx = mlx::core;
 
 namespace {
 
@@ -35,8 +33,6 @@ constexpr double kAutomaticMinimumTailSeconds = 10.0;
 constexpr double kRecoveryPaddingSeconds = 0.25;
 constexpr double kRecoveryGapSeconds = 3.0;
 constexpr int kRecoveryAttemptCount = 2;
-// Encoder frames joined with one prediction per read-back.
-constexpr int kDecisionWindowFrames = 16;
 // Note (XXXXRT666): audio decoded in lockstep at once, sixteen 30 s chunks,
 // whose joint frames are all that stays resident; a longer chunk goes alone.
 constexpr double kLockstepSeconds = 480.0;
@@ -248,7 +244,7 @@ ParakeetOptions ChunkDurationOptions(double chunk_duration_seconds) {
 ParakeetTranscriber::ParakeetTranscriber(
     const std::filesystem::path &model_directory)
     : model_(model_directory) {
-  for (const std::string &piece : model_.config().vocabulary) {
+  for (const std::string &piece : model_.vocabulary()) {
     std::string text = piece;
     for (size_t marker = text.find(kWordMarker); marker != std::string::npos;
          marker = text.find(kWordMarker, marker + 1)) {
@@ -265,149 +261,22 @@ ParakeetTranscriber::ParakeetTranscriber(
 std::vector<std::vector<AlignedToken>>
 ParakeetTranscriber::DecodeChunks(const std::vector<std::vector<float>> &chunks,
                                   const std::atomic<bool> &cancel) const {
-  if (cancel.load()) {
-    throw omni_common::GenerationCancelled();
-  } else {
-  }
-  const ParakeetConfig &config = model_.config();
-  const int rows = static_cast<int>(chunks.size());
-  std::vector<mx::array> projected;
-  std::vector<int> frame_counts;
-  // Note (XXXXRT666): one chunk's encoder is queued while the one before it
-  // finishes, so a cancel waits for at most one more chunk.
-  for (const std::vector<float> &samples : chunks) {
-    projected.push_back(
-        model_.ProjectFrames(model_.Encode(model_.Features(samples))));
-    mx::async_eval(projected.back());
-    frame_counts.push_back(projected.back().shape(1));
-    if (projected.size() > 1) {
-      mx::eval(projected[projected.size() - 2]);
-    } else {
-    }
-    if (cancel.load()) {
-      throw omni_common::GenerationCancelled();
-    } else {
-    }
-  }
-  // Note (XXXXRT666): every row is padded by a window past the longest, so
-  // each row's window is a gather at its own frame.
-  const int padded_frames =
-      *std::max_element(frame_counts.begin(), frame_counts.end()) +
-      kDecisionWindowFrames;
-  for (int row = 0; row < rows; ++row) {
-    projected[row] =
-        mx::pad(projected[row],
-                {{0, 0}, {0, padded_frames - frame_counts[row]}, {0, 0}});
-  }
-  const mx::array frames =
-      rows == 1 ? projected.front() : mx::concatenate(projected, 0);
-  const int joint_width = frames.shape(2);
-  const mx::array window_offsets =
-      mx::reshape(mx::arange(kDecisionWindowFrames, mx::int32),
-                  {1, kDecisionWindowFrames, 1});
-  const int blank = model_.blank_id();
-  const auto [initial_hidden, initial_cell] = model_.InitialState(rows);
-  Prediction prediction = model_.Predict(mx::full({rows, 1}, blank, mx::int32),
-                                         initial_hidden, initial_cell);
-  std::vector<int> row_frames(rows, 0);
-  std::vector<int> new_symbols(rows, 0);
-  std::vector<int> emitted(rows, blank);
-  std::vector<std::vector<AlignedToken>> tokens(rows);
-  std::vector<int32_t> window_starts(rows, 0);
-  std::vector<int32_t> predicted(rows, 0);
-  // Note (XXXXRT666): the chunks are decoded in lockstep: each round joins
-  // every row's next window of frames with its prediction in one read-back,
-  // after re-predicting the rows that emitted a token, so a recording takes
-  // about one chunk's read-backs rather than all of theirs.
-  while (true) {
-    bool pending = false;
-    bool active = false;
-    for (int row = 0; row < rows; ++row) {
-      const bool running = row_frames[row] < frame_counts[row];
-      active = active || running;
-      predicted[row] = running && emitted[row] != blank;
-      pending = pending || predicted[row];
-      window_starts[row] = std::min(row_frames[row], frame_counts[row] - 1);
-    }
-    if (!active) {
-      break;
-    } else if (cancel.load()) {
-      throw omni_common::GenerationCancelled();
-    } else {
-    }
-    if (pending) {
-      const mx::array next = mx::array(emitted.data(), {rows, 1}, mx::int32);
-      const Prediction updated =
-          model_.Predict(next, prediction.hidden, prediction.cell);
-      const mx::array selected =
-          mx::astype(mx::array(predicted.data(), {rows}, mx::int32), mx::bool_);
-      prediction = {mx::where(mx::reshape(selected, {rows, 1, 1}),
-                              updated.projection, prediction.projection),
-                    mx::where(mx::reshape(selected, {1, rows, 1}),
-                              updated.hidden, prediction.hidden),
-                    mx::where(mx::reshape(selected, {1, rows, 1}), updated.cell,
-                              prediction.cell)};
-    } else {
-    }
-    std::fill(emitted.begin(), emitted.end(), blank);
-    const mx::array frame_index =
-        mx::add(mx::reshape(mx::array(window_starts.data(), {rows}, mx::int32),
-                            {rows, 1, 1}),
-                window_offsets);
-    const mx::array window_decisions = model_.Decisions(
-        mx::take_along_axis(
-            frames,
-            mx::broadcast_to(frame_index,
-                             {rows, kDecisionWindowFrames, joint_width}),
-            1),
-        prediction);
-    mx::eval(window_decisions);
-    const int32_t *decisions = window_decisions.data<int32_t>();
-    for (int row = 0; row < rows; ++row) {
-      const int window_start = window_starts[row];
-      const int window_end =
-          std::min(frame_counts[row], window_start + kDecisionWindowFrames);
-      int &frame = row_frames[row];
-      while (frame >= window_start && frame < window_end) {
-        const int offset = row * kDecisionWindowFrames + frame - window_start;
-        const int token = decisions[offset];
-        const int duration_index =
-            decisions[rows * kDecisionWindowFrames + offset];
-        // Note (Dayuxiaoshui): NemoDecodingLogic.tdtStep; an unknown duration
-        // class advances one frame.
-        const int jump =
-            duration_index >= 0 &&
-                    duration_index < static_cast<int>(config.durations.size())
-                ? config.durations[duration_index]
-                : 1;
-        const int symbol_frame = frame;
-        frame += jump;
-        if (jump != 0) {
-          new_symbols[row] = 0;
-        } else if (++new_symbols[row] >= config.max_symbols_per_frame) {
-          frame += 1;
-          new_symbols[row] = 0;
-        } else {
-        }
-        if (token != blank) {
-          emitted[row] = token;
-          if (token >= 0 && token < blank && !special_tokens_[token]) {
-            tokens[row].push_back(
-                {token, token_texts_[token], model_.FrameSeconds(symbol_frame),
-                 model_.FrameSeconds(jump), standalone_spaces_[token]});
-          } else {
-          }
-          break;
-        } else {
-        }
+  std::vector<std::vector<AlignedToken>> ordered;
+  for (const std::vector<omni_common::TransducerToken> &decoded :
+       model_.DecodeChunks(chunks, cancel)) {
+    std::vector<AlignedToken> tokens;
+    for (const omni_common::TransducerToken &token : decoded) {
+      if (!special_tokens_[token.id]) {
+        tokens.push_back({token.id, token_texts_[token.id],
+                          model_.FrameSeconds(token.frame),
+                          model_.FrameSeconds(token.advanced_frames),
+                          standalone_spaces_[token.id]});
+      } else {
       }
     }
-  }
-  std::vector<std::vector<AlignedToken>> ordered(rows);
-  for (int row = 0; row < rows; ++row) {
-    for (Sentence &sentence : TokensToSentences(tokens[row])) {
-      ordered[row].insert(ordered[row].end(), sentence.tokens.begin(),
-                          sentence.tokens.end());
+    std::vector<AlignedToken> &row = ordered.emplace_back();
+    for (Sentence &sentence : TokensToSentences(tokens)) {
+      row.insert(row.end(), sentence.tokens.begin(), sentence.tokens.end());
     }
   }
   return ordered;
