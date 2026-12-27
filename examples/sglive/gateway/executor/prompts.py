@@ -161,6 +161,9 @@ DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only 
 MOUSE_HOLD_HELP = (
     " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
     f"button down on that control (milliseconds, at most {MAX_MOUSE_HOLD_MS}): hold X Y 1000 Record."
+    " To hold keys during a click, write one line with the keys before the coordinates: "
+    "click Control X Y NAME, click Shift X Y NAME or click Control+Shift X Y NAME. "
+    "A modifier click needs no separate hold or key command."
 )
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
