@@ -756,6 +756,14 @@ model you are serving.</p>
 <td><p>Yes</p></td>
 <td><p>One reference clip; cloning, cross-lingual and instruction modes</p></td>
 </tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/gpt_sovits.html"><span class="std std-doc">GPT-SoVITS</span></a></p></td>
+<td><p>Yes</p></td>
+<td><p>One 3 to 10 second reference clip and its transcript are required; Chinese, English or mixed text; 32 kHz for v2, v2Pro and v2ProPlus, 48 kHz for V5</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/voxcpm.html"><span class="std std-doc">VoxCPM</span></a></p></td>
+<td><p>Yes</p></td>
+<td><p>VoxCPM 1.0, 1.5 and 2, each with its own config; optional reference; only VoxCPM2 clones without a transcript</p></td>
+</tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/moss_tts.html"><span class="std std-doc">MOSS-TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference and model-specific duration control</p></td>
@@ -798,11 +806,19 @@ model you are serving.</p>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
 <td><p>Yes</p></td>
-<td><p>Optional reference clip; no transcript needed</p></td>
+<td><p>ZONOS3-Mini and ZONOS3-Small; optional reference audio, no transcript needed</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="../cookbook/irodori_tts.html"><span class="std std-doc">Irodori-TTS</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Japanese; optional reference clip without transcript, or a Voice caption; <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the Style caption</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md">Audar-TTS-V1 Turbo</a></p></td>
+<td><p>No</p></td>
+<td><p>Arabic and English; one 5 to 15 second reference clip and its transcript; launch with <code class="docutils literal notranslate"><span class="pre">examples/configs/audar_tts_turbo.yaml</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/minicpm_o.html#text-to-speech"><span class="std std-ref">MiniCPM-o</span></a></p></td>
+<td><p>No</p></td>
+<td><p>Omni model with a default voice; optional <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> as a base64 data URI</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
 <td><p>No</p></td>
