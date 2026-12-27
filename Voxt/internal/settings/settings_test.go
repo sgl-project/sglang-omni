@@ -55,6 +55,17 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyImageSendingKeys(t *testing.T) {
+	for _, data := range []string{
+		`{"version":1,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+		`{"version":8,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+	} {
+		if _, err := Migrate([]byte(data)); err != nil {
+			t.Errorf("legacy image-sending keys %s: %v", data, err)
+		}
+	}
+}
+
 func TestMeetingCorrectionStyleDocument(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4,"features":{"meeting":{"prompt":"Summary style"}}}`))
 	if err != nil || s.Features.Meeting.CorrectionStyle != "" || s.Features.Meeting.Prompt != "Summary style" {

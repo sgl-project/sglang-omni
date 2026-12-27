@@ -55,8 +55,7 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 	a.navigate("/settings/appearance")
 	a.settingsForm.search = "侧边栏"
 	frames(tt)
-	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."),
-		i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept.")} {
+	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Notes"), i18n.T("Meetings"), i18n.T("Tasks")} {
 		if !has(tt, want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
@@ -74,23 +73,23 @@ func TestSettingsSearchFindsOtherSections(t *testing.T) {
 	frames(tt)
 	a.settingsForm.search = "screenshot"
 	frames(tt)
-	if !has(tt, "A screenshot of the window") {
-		t.Fatalf("General search does not find Privacy's screenshot row: %q", tt.Texts())
+	if !has(tt, "Screen recording") {
+		t.Fatalf("General search does not find Permissions' screen-recording row: %q", tt.Texts())
 	}
-	click(t, tt, "A screenshot of the window")
+	click(t, tt, "Screen recording")
 	frames(tt)
-	if got := a.shownPath(); got != "/settings/privacy" {
-		t.Errorf("result opened %q, want /settings/privacy", got)
+	if got := a.shownPath(); got != "/settings/permissions" {
+		t.Errorf("result opened %q, want /settings/permissions", got)
 	}
-	if !has(tt, "A screenshot of the window") {
-		t.Errorf("destination does not locate the screenshot row: %q", tt.Texts())
+	if !has(tt, "Screen recording") {
+		t.Errorf("destination does not locate the screen-recording row: %q", tt.Texts())
 	}
 
 	i18n.SetLocale("zh-Hans")
 	a.navigate("/settings/general")
 	a.settingsForm.search = "截图"
 	frames(tt)
-	if !has(tt, "窗口截图") {
-		t.Errorf("General search in Chinese does not find Privacy's screenshot row: %q", tt.Texts())
+	if !has(tt, i18n.T("Screen recording")) {
+		t.Errorf("General search in Chinese does not find Permissions' screen-recording row: %q", tt.Texts())
 	}
 }

@@ -103,9 +103,6 @@
       }
     ],
     "privacy": {
-      "send_window": false,
-      "send_clipboard": false,
-      "send_clipboard_with_selection": false,
       "keep_history": true,
       "keep_audio": false,
       "keep_audio_enabled": true,

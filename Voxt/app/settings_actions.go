@@ -20,13 +20,14 @@ type settingsAppearanceActions interface {
 	setReduceMotion(on bool)
 	setNotesOn(on bool)
 	setMeetingsOn(on bool)
+	setFeatureOn(id string, on bool)
+	setTasksFeatureOn(on bool)
+	setSGLiveOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 
 type settingsPrivacyActions interface {
 	historyAccessActions
-	setSendWindow(on bool)
-	setSendClipboardImage(on bool)
 	setKeepHistory(on bool)
 	setKeepAudio(on bool)
 	setHistoryKeep(days int)

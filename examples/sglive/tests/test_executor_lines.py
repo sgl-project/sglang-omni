@@ -164,6 +164,37 @@ def test_reply_without_an_action_is_asked_again(
     assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
 
 
+def test_text_that_shows_late_is_not_typed_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text shows after two replies without a command. The model types again as long as it reads of no effect."""
+    told: list[str] = []
+    replies = ["append hello\n", NO_ACTION, NO_ACTION, "", "done Typed"]
+    step_text = Executor.step_text
+
+    async def read_step(self, task: str, history: list[str]) -> str:
+        told.append(await step_text(self, task, history))
+        return told[-1]
+
+    def answer(runner: Executor, count: int) -> None:
+        if count == 3:
+            show = "document.querySelector('textarea').style.opacity = 1"
+            shown.append(asyncio.create_task(runner.page.evaluate(show)))
+        elif count == 4:
+            has_text = "NO EFFECT" not in told[-1]
+            replies[3] = "done Typed" if has_text else "append hello\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[1] and "NO EFFECT" in texts[2]
+        assert answer == "Typed" and len(texts) == 4
+        assert await page.input_value("textarea") == "hello"
+
+    shown: list[asyncio.Task] = []
+    monkeypatch.setattr(Executor, "step_text", read_step)
+    content = "<textarea autofocus style='opacity:0'></textarea>"
+    run_script(monkeypatch, replies, check, content, on_request=answer, reply_s=0.3)
+
+
 def test_fourth_reply_in_a_row_without_an_action_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -4599,7 +4630,6 @@ def test_no_command_logs_sse_reasoning_tool_calls_and_stop_reason(
             ]
         ),
     ]
-    responses.append(sse([{"choices": [{"delta": {"content": "done"}}]}]))
     call_index = 0
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -4628,7 +4658,7 @@ def test_no_command_logs_sse_reasoning_tool_calls_and_stop_reason(
     with caplog.at_level(logging.WARNING, logger=model.__name__):
         actions = asyncio.run(read())
 
-    assert [action["action"] for action, _ in actions] == ["done"]
+    assert actions == []
     warnings = [
         record.getMessage()
         for record in caplog.records
