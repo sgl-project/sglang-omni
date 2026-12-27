@@ -116,6 +116,7 @@
         "text": "未设置"
       },
       "problems": null,
+      "steps": 25,
       "status": "SGLive 未打开",
       "next": "请先选择模型"
     }

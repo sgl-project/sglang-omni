@@ -132,11 +132,11 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `transparent` (else `system`) | Theme |
+| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
-| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Reading font |
+| `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -251,6 +251,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
 | `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.approveAll` | bool | absent (`false`) | Settings → SGLive → Ask only about money and permanent deletion. If it is off, SGLive also asks when it is not sure. Voxt starts the gateway with `--approve-all`. A change closes SGLive. |
+| `features.sglive.maxSteps` | integer | absent (25) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
+| `features.sglive.polish` | bool | absent (`false`) | Settings → SGLive → Polish what you say to SGLive. A spoken request goes through the clean-up of Transcribe before SGLive plans it, also if AI polish is off there. The model for text clean-up gets the words. Voxt starts the gateway with `--polish-requests`. A change closes SGLive. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
 | `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
 | `features.sglive.model.model` | string | absent | The model ID |
@@ -375,6 +378,22 @@ And their own fields:
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | In this file only: Settings → How it works lists it once changed |
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
+
+For Chinese meetings, choose **Independent segments…** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model…** to keep the preceding transcript as context. Both options require permission and a local model.
+
+For a finished meeting with a saved recording, open **More → Fill missing speaker labels…**.
+This action needs voiceprint matching, at least two suitable remote lines with
+the same number, a blank remote line of 0.8–12 seconds and no saved names.
+For lines shorter than two seconds, Voxt requires another numbered voice
+for comparison and skips known overlaps. Review short suggestions in pages of up to eight. The default skips the page.
+Choose **Include page** or **Review individually** to select lines for final
+review. The matching time limit does not include review time.
+These suggestions never become examples for other lines.
+Confirm permission for this recording, then review the times and proposed
+numbers. Only the final **Apply labels** writes changes. Cancel on any page
+to discard all suggestions. Voxt leaves uncertain matches blank and keeps
+the existing transcript, timestamps, translations, labels and summary.
+**Reprocess transcript** still runs speech recognition again.
 
 When retranscription combines a named turn with an unlabeled one, Voxt may
 leave the new line anonymous. For example, if Pat spoke for four seconds

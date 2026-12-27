@@ -24,7 +24,6 @@ import objc
 import Quartz as Q
 from gateway.desktop import macos_input
 from gateway.desktop import macos_keyboard_layout as keyboard_layout
-from gateway.executor.actions import is_risky_key
 from playwright.async_api import Error as PlaywrightError
 
 carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
@@ -279,10 +278,10 @@ def test_other_keys_keep_their_place(
     assert posted == [("down", key_code), ("up", key_code)]
 
 
-def test_layout_data_gives_q_or_w_only_for_text_that_is_risky(
+def test_layout_data_gives_q_or_w_only_when_asked_for(
     keyboard: Keyboard,
 ) -> None:
-    """The keys of the intercepted events, looked up in every layout that macOS ships; is_risky_key judges the text. Named keys such as Left are pressed in all of them."""
+    """The keys of the intercepted events, looked up in every layout that macOS ships. Named keys such as Left are pressed in all of them."""
     requests = [
         *(("key", name) for name in (*macos_input.KEYS, *macos_input.SHIFTED_KEYS)),
         *(("hold", name) for name in macos_input.KEYS),
@@ -308,7 +307,7 @@ def test_layout_data_gives_q_or_w_only_for_text_that_is_risky(
             if (
                 is_moved
                 or is_other_letter
-                or (is_close_or_quit and not is_risky_key(shortcut))
+                or (is_close_or_quit and name not in ("q", "w"))
             ):
                 wrong.append((layout, way, shortcut, key_code, given))
             else:

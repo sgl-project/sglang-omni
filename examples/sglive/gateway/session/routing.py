@@ -15,16 +15,18 @@ from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
-from gateway.executor.requests import executor_headers
+from gateway.executor.requests import executor_headers, model_call, start_turn
 from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import TITLE_TIMEOUT_S
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
 from gateway.router import (
+    DIRECT_QUESTION,
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
+    answer_side_question,
     instant,
     is_dictating,
     judge_for_task,
@@ -38,10 +40,11 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
-from gateway.session.front import REQUEST_ID, valid_request_id
+from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
 from gateway.session.options import (
+    ASR_URL,
     EXECUTOR_MODEL,
     EXECUTOR_REASONING,
     EXECUTOR_URL,
@@ -61,6 +64,7 @@ from gateway.session.phrases import (
     match_dictation_start,
     resume_answer,
 )
+from gateway.session.polish import ENTERS_TEXT, without_cut_words
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
 from gateway.session.speech import VAD_EARLY_S, TaskChange
@@ -74,12 +78,15 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
+# A request that is not polished by then is planned as it was heard.
+POLISH_TIMEOUT_S = 3
 # The page chooses its title, and a very long one would slow every routing call.
 MAX_TITLE_LENGTH = 200
 # A yes long after the question was probably said to somebody else.
 OFFER_S = 60
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
+POLISH = settings.polish_requests
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
@@ -102,6 +109,11 @@ class Routing:
     task_progress: TaskProgress | None
     current_progress: CurrentProgress
     track_progress: bool
+    conversation_generation: int
+
+    def is_same_conversation(self) -> bool:
+        generation = CONVERSATION_GENERATION.get()
+        return generation is None or generation == self.conversation_generation
 
     def start_text(
         self,
@@ -158,6 +170,7 @@ class Routing:
                 question_id=self.current_question_id(),
                 request_id=request_id,
                 answer_only=answer_only,
+                conversation_generation=self.conversation_generation,
             )
         )
         if request_id is not None:
@@ -184,7 +197,10 @@ class Routing:
             assert self.utterance_final is not None
             self.pending = asyncio.create_task(
                 self.handle_utterance(
-                    self.pending_text, self.pending_text_received, self.utterance_final
+                    self.pending_text,
+                    self.pending_text_received,
+                    self.utterance_final,
+                    conversation_generation=self.conversation_generation,
                 )
             )
 
@@ -319,6 +335,7 @@ class Routing:
                         self.utterance_final,
                         self.carried_bytes,
                         question_id=self.speech_question_id,
+                        conversation_generation=self.conversation_generation,
                     )
                 )
 
@@ -547,12 +564,15 @@ class Routing:
                 raise asyncio.CancelledError
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
-        if self.offer is not None and self.offer is not self.speech_offer:
-            # The task ended while the user spoke, so they had not been asked yet.
-            self.waiting.appendleft(self.offer[0])
+        if self.is_same_conversation():
+            if self.offer is not None and self.offer is not self.speech_offer:
+                # The task ended while the user spoke, so they had not been asked yet.
+                self.waiting.appendleft(self.offer[0])
+            else:
+                pass
+            self.offer = None
         else:
             pass
-        self.offer = None
         self.task_words, self.task_actions = [], []
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
@@ -586,8 +606,19 @@ class Routing:
         question_id: int | None = None,
         request_id: str | None = None,
         answer_only: bool = False,
+        conversation_generation: int | None = None,
     ) -> None:
         REQUEST_ID.set(request_id)
+        CONVERSATION_GENERATION.set(
+            self.conversation_generation
+            if conversation_generation is None
+            else conversation_generation
+        )
+        if isinstance(utterance, str):
+            # A spoken utterance keeps the turn its speech started; typed words start their own.
+            start_turn(self.broadcast, request_id)
+        else:
+            pass
         is_recognizing = isinstance(utterance, bytes)
         try:
             from_text = isinstance(utterance, str)
@@ -690,6 +721,21 @@ class Routing:
                 or self.task is None
                 or self.task.done()
             )
+            if (
+                is_recognizing
+                and is_over
+                and self.pending is asyncio.current_task()
+                and self.front_delegate_ready
+                and self.front is not None
+                and not self.dictating
+                and not (self.pending_confirm and not self.pending_confirm.done())
+                and self.pending_question is None
+                and self.consumed_speech_reason is not None
+            ):
+                # Local ASR only ran to clear the post-stop/post-confirm guard; a transient ASR error must not lock out future delegates.
+                self.clear_consumed_speech()
+            else:
+                pass
             if self.task is asyncio.current_task():
                 await self.hooks.on_task_error(message)
             else:
@@ -820,9 +866,13 @@ class Routing:
         )
         if verdict in ("change", "other") and not resume_question:
             await final.wait()
-            if locked.done() and self.pending is asyncio.current_task():
+            if (
+                locked.done()
+                and self.pending is asyncio.current_task()
+                and self.is_same_conversation()
+            ):
                 # The task ended while the user spoke, so the words are a request of their own.
-                return await route_request(
+                route = await route_request(
                     self.http,
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
@@ -833,6 +883,10 @@ class Routing:
                     EXECUTOR_REASONING,
                     self.is_typed_window(),
                 )
+                if not self.is_same_conversation():
+                    return {"action": "other"}
+                else:
+                    return route
             else:
                 pass
         else:
@@ -898,7 +952,11 @@ class Routing:
                     self.mark_speech_consumed(
                         "Confirmation was already handled by voice."
                     )
-                pending.set_result(bool(YES_WORDS.fullmatch(in_simplified(text))))
+                answer = in_simplified(text).strip().rstrip("。.!！")
+                pending.set_result(
+                    bool(YES_WORDS.fullmatch(answer))
+                    or answer in ("你自己确认", "全部批准", "全部同意")
+                )
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
@@ -1016,12 +1074,21 @@ class Routing:
         else:
             pass
         is_offered = False
-        if self.offer is not None:
+        from_offer = False
+        if self.offer is not None and self.is_same_conversation():
             await final.wait()
             if self.pending is not asyncio.current_task():
                 return
-            is_offered = self.offer is self.speech_offer
-            text = self.accepted_offer(text) or text
+            if self.is_same_conversation():
+                is_offered = self.offer is self.speech_offer
+                accepted = self.accepted_offer(text)
+                if accepted is not None:
+                    from_offer = True
+                    text = accepted
+                else:
+                    pass
+            else:
+                pass
         else:
             pass
         if answer_only or not await self.dictate(
@@ -1082,11 +1149,29 @@ class Routing:
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 speculation = executor.speculation = Speculation(self.speculation)
-                run = asyncio.create_task(
-                    executor.run(self.look_task(text, alone=may_stand_alone))
+                # The session's lines are read now: once the request is adopted, they have it too.
+                head = self.look_head([] if may_stand_alone else None)
+                rest = self.look_task(text, alone=may_stand_alone).removeprefix(
+                    head + text
                 )
+
+                async def speculate() -> object:
+                    words = await polishing if polishing else text
+                    return await executor.run(head + words + rest)
+
+                run = asyncio.create_task(speculate())
                 self.speculation["started"] += 1
                 run.add_done_callback(speculation.task_done)
+            # Note (Jiaxin Deng): the router gets the words as heard, so a stop, a key or dictated text never waits for this.
+            is_command = not (from_text or from_offer or answer_only)
+            polishing = (
+                asyncio.create_task(self.polish(text))
+                if POLISH
+                and is_command
+                and instant(text) is None
+                and not ENTERS_TEXT.search(in_simplified(text))
+                else None
+            )
             try:
                 if locked is not None:
                     self.judging = asyncio.current_task()
@@ -1134,6 +1219,9 @@ class Routing:
                     pass
                 # A request that came before warm-up ended is the first that the router answers.
                 await self.model_answered("router")
+                words = (
+                    await polishing if polishing and route["action"] == "look" else text
+                )
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
@@ -1176,6 +1264,69 @@ class Routing:
                     return
                 else:
                     pass
+                if (
+                    (from_offer or locked is not None)
+                    and route["action"] != "stop"
+                    and not self.is_same_conversation()
+                ):
+                    return
+                else:
+                    pass
+                if (
+                    not from_text
+                    and route["action"] in ("ignore", "other")
+                    and locked is not None
+                    and locked is self.locked_task()
+                    and not self.paused_change
+                    and self.held_change is None
+                    and self.pending_confirm is None
+                    and self.pending_question is None
+                    and not is_offered
+                    and (question := DIRECT_QUESTION.fullmatch(text))
+                ):
+                    # The words are final. Let the executor work while the next utterance can still cancel this answer.
+                    self.pending_audio = b""
+                    self.release(answering=True)
+                    answer = await answer_side_question(
+                        self.http,
+                        EXECUTOR_URL,
+                        EXECUTOR_MODEL,
+                        question[1],
+                        EXECUTOR_REASONING,
+                    )
+                    if (
+                        self.pending is not asyncio.current_task()
+                        or not self.is_same_conversation()
+                    ):
+                        return
+                    elif (
+                        answer
+                        and self.pending_confirm is None
+                        and self.pending_question is None
+                    ):
+                        await self.broadcast(
+                            {
+                                "type": "assistant_message",
+                                "kind": "progress",
+                                "requested": True,
+                                "side_answer": True,
+                                "text": answer,
+                            }
+                        )
+                        return
+                    elif answer:
+                        await self.broadcast(
+                            {
+                                "type": "ignored",
+                                "text": text,
+                                "reason": "stale_progress",
+                            }
+                        )
+                        return
+                    else:
+                        pass
+                else:
+                    pass
                 if route["action"] == "progress":
                     if self.paused_change and self.locked_task() is not None:
                         await self.broadcast(
@@ -1199,6 +1350,7 @@ class Routing:
                                 "type": "assistant_message",
                                 "kind": "progress",
                                 "requested": True,
+                                "snapshot": True,
                                 "text": state.answer(
                                     chinese=bool(CJK_CHARACTER.search(text))
                                 ),
@@ -1214,6 +1366,18 @@ class Routing:
                         )
                     return
                 elif route["action"] == "stop":
+                    if (
+                        not self.is_same_conversation()
+                        and locked is not None
+                        and self.task is not locked
+                        and (
+                            self.held_change is None
+                            or self.held_change.planning is not locked
+                        )
+                    ):
+                        return
+                    else:
+                        pass
                     if not from_text:
                         self.mark_speech_consumed("Task stopped (voice).")
                     else:
@@ -1221,7 +1385,25 @@ class Routing:
                     await self.stop("voice", since)
                     return
                 elif route["action"] == "other":
+                    if not self.is_same_conversation():
+                        return
+                    else:
+                        pass
                     self.waiting.append(text)
+                    # A question or a completion can arrive while the model is deciding whether it can answer.
+                    if (
+                        self.pending_confirm is not None
+                        or self.pending_question is not None
+                    ):
+                        return
+                    elif state is not None and self.task_progress is not state:
+                        if self.offer is None:
+                            await self.ask_about_waiting()
+                        else:
+                            pass
+                        return
+                    else:
+                        pass
                     chinese = bool(CJK_CHARACTER.search(text))
                     message = (
                         f"先做完现在的任务，再问你要不要“{text}”。"
@@ -1244,7 +1426,11 @@ class Routing:
                 elif route["action"] == "ignore":
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
-                    if is_offered and self.offer is None:
+                    if (
+                        is_offered
+                        and self.offer is None
+                        and self.is_same_conversation()
+                    ):
                         await self.ask_about_waiting()
                     else:
                         pass
@@ -1320,7 +1506,7 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(text, earlier, alone=alone)
+                        task = self.look_task(words, earlier, alone=alone)
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1361,7 +1547,7 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(text, earlier, superseding=True)
+                    task = self.look_task(words, earlier, superseding=True)
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1475,11 +1661,18 @@ class Routing:
                         pass
                 else:
                     await self.fast(route, route_ms)
-                    if is_offered and self.offer is None:
+                    if (
+                        is_offered
+                        and self.offer is None
+                        and self.is_same_conversation()
+                    ):
                         await self.ask_about_waiting()
                     else:
                         pass
             finally:
+                if polishing:
+                    polishing.cancel()
+                    await asyncio.gather(polishing, return_exceptions=True)
                 if speculation is not None:
                     speculation.decide("discarded")
                 if run:
@@ -1533,6 +1726,29 @@ class Routing:
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
         note = self.change_note(earlier) if earlier else self.revision_note(context)
         return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
+
+    async def polish(self, text: str) -> str:
+        """The request without its fillers and false starts, or as it was heard."""
+        started = time.perf_counter()
+        try:
+            async with (
+                asyncio.timeout(POLISH_TIMEOUT_S),
+                model_call("polish") as call_id,
+            ):
+                reply = await self.http.post(
+                    f"{ASR_URL}/polish",
+                    json={"text": text},
+                    headers={"X-Request-Id": call_id},
+                )
+                cleaned = reply.raise_for_status().json()["text"]
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError) as error:
+            # The address can hold a secret, so the log gets only the kind of error.
+            logging.warning(
+                f"A request is planned as it was heard: polishing failed ({type(error).__name__})"
+            )
+            return text
+        self.record("polish_ms", (time.perf_counter() - started) * 1000)
+        return without_cut_words(text, cleaned)
 
     def look_head(self, entries: list[str] | None = None) -> str:
         """The part of look_task that is known before the user has said anything."""
@@ -1720,7 +1936,7 @@ class Routing:
         if MACOS and focus is None and await page.page_ready(target):
             # The browser had no focus to read when the user began to speak. Input since then changes the target.
             focus = page.focus(target)
-        if not await self.executor.allowed(action, target, focus):
+        if not await self.executor.allowed(action, target, focus, None, self.dictating):
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}

@@ -7,16 +7,21 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
-// diarizeChunkMax is how much of a track one MTD request covers: small
+// diarizeChunkMax is the standard MTD window and independent target: small
 // enough that a dictation waits at most one request (the runtime lets it
 // in between), and far from the native decoder's own 20-minute split.
 const diarizeChunkMax = 2 * time.Minute
+
+// Allow a turn to finish without blocking queued dictation indefinitely.
+const independentGrace = 15 * time.Second
 
 // diarizeChunkMin is the least audio, in seconds, a chunk is halved into
 // when its answer ran past the token budget; a shorter one keeps its cut
@@ -28,21 +33,23 @@ const diarizeChunkMin = 15
 // replaces it, and the format must stay).
 const mossPrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
 
-// diarizeTrack transcribes the track with MTD in chunks, each request
-// after the first carrying the last labeled lines, so a voice keeps its
-// number across the boundaries (the native decoder starts its labels
-// over per chunk).
-func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, onProgress func(float64)) ([]Segment, error) {
-	p := DefaultChunkParams()
-	p.Rate = rate
-	p.MaxDur = diarizeChunkMax
-	// Pack speech across pauses up to the chunk cap: with the plain-ASR
-	// pause threshold every pause would start a new request, and the
-	// fixed per-request cost would dominate a pause-rich track.
-	p.PauseMin = diarizeChunkMax
-	chunks := PlanChunks(speech, len(pcm)/2, p)
+// mossPromptTail keeps the previous window's last 300 characters without
+// converting the entire transcript of that window to a rune slice.
+func mossPromptTail(text string) string {
+	const maxRunes = 300
+	start := len(text)
+	for n := 0; n < maxRunes && start > 0; n++ {
+		_, size := utf8.DecodeLastRuneInString(text[:start])
+		start -= size
+	}
+	return text[start:]
+}
+
+// Independent windows use overlap anchors and voice matching instead of prompt history.
+func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, independent bool, onProgress func(float64)) ([]Segment, error) {
+	chunks := diarizeChunks(pcm, speech, rate, independent)
 	var out []Segment
-	var carry string
+	var carry strings.Builder
 	var covered time.Duration // the earlier chunks returned audio up to here
 	var prevText string       // the last emitted line, for the straddling one
 	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
@@ -59,8 +66,8 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if req.Prompt != "" {
 			sub.Prompt += "\n" + req.Prompt
 		}
-		if carry != "" {
-			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + carry
+		if carry.Len() > 0 {
+			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + mossPromptTail(carry.String())
 		}
 		res, err := d.Diarize(ctx, sub)
 		var limit *asr.Error
@@ -68,7 +75,18 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			// The answer ran past its budget (a loop, or speech denser than
 			// the budget allows for): its halves each get their own.
 			mid := (ch.Start + ch.End) / 2
-			chunks = slices.Replace(chunks, i, i+1, Chunk{Start: ch.Start, End: mid}, Chunk{Start: mid, End: ch.End})
+			overlap := 0
+			if independent {
+				minimum := diarizeChunkMin * rate
+				lo, hi := max(ch.Start+minimum, mid-10*rate), min(ch.End-minimum, mid+10*rate)
+				if at, ok := quietBoundary(pcm, speech, rate, lo, hi); ok {
+					mid = at
+				} else {
+					// A token-limit retry can also land mid-word.
+					overlap = rate / 2
+				}
+			}
+			chunks = slices.Replace(chunks, i, i+1, Chunk{Start: ch.Start, End: mid + overlap}, Chunk{Start: mid - overlap, End: ch.End})
 			i--
 			continue
 		}
@@ -88,10 +106,16 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		// returned; the model numbers what it hears there over, and the
 		// repeated lines anchor its numbers to the earlier ones.
 		anchors := anchorSpeakers(res.Segments, window.start, covered, tail)
+		if independent && i > 0 {
+			anchors = isolateWindowSpeakers(res.Segments, anchors, used)
+		}
 		separateSpeakerAnchors(res.Segments, anchors, used)
 		tail = tail[:0] // Only adjacent requests share audio.
+		// Audio overlap alone is not proof that the earlier decode
+		// returned the words. Keep a short reply after its last line.
+		firstNew := len(out)
 		marked := 0
-		carry = ""
+		carry.Reset()
 		for _, part := range res.Segments {
 			text := sanitizeSegmentText(part.Text, req, false)
 			if text == "" {
@@ -104,7 +128,15 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				continue // already returned with the previous chunk
 			}
 			if needTrim {
-				text = DedupeOverlapText(prevText, text)
+				if !independent {
+					text = DedupeOverlapText(prevText, text)
+				} else if len(out) > 0 && start < covered && start < out[len(out)-1].End {
+					prev := out[len(out)-1]
+					if rest := trimIndependentOverlap(prev.Text, text); rest != text {
+						text = rest
+						start = max(start, min(prev.End, covered))
+					}
+				}
 				if text == "" {
 					continue
 				}
@@ -126,7 +158,9 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				if len(tail) > 8 {
 					tail = tail[len(tail)-8:]
 				}
-				carry += "[" + mtdLabel(speaker) + "] " + text + "\n"
+				if !independent && i+1 < len(chunks) {
+					carry.WriteString("[" + mtdLabel(speaker) + "] " + text + "\n")
+				}
 			}
 		}
 		if marked == 0 && strings.TrimSpace(res.Text) != "" {
@@ -136,10 +170,14 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: window.start, End: window.start + asr.Duration(sub.Audio, rate), Text: text, Final: true})
 			}
 		}
-		if runes := []rune(carry); len(runes) > 300 { // the last lines, at most a screen
-			carry = string(runes[len(runes)-300:])
-		}
 		covered = window.end
+		if independent {
+			var lastEnd time.Duration
+			for _, row := range out[firstNew:] {
+				lastEnd = max(lastEnd, row.End)
+			}
+			covered = min(covered, lastEnd)
+		}
 		needTrim = true
 	}
 	if onProgress != nil {
@@ -148,59 +186,29 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	return out, nil
 }
 
-// labeledLine uses recording time, not the current request's clock.
-type labeledLine struct {
-	words      []string
-	speaker    string
-	start, end time.Duration
-}
-
-// anchorSpeakers maps a chunk's labels to the earlier chunks' speakers.
-// The model numbers the voices it hears from scratch, so a line it
-// repeated from the previous chunk's audio (ending at or before covered)
-// names the same voice under whatever number this chunk gave it.
-func anchorSpeakers(parts []asr.SpeakerSegment, offset, covered time.Duration, tail []labeledLine) map[string]string {
-	if offset >= covered || len(tail) == 0 {
-		return nil
+// trimIndependentOverlap handles unspaced Mandarin at a hard cut. Only
+// compare exact runs of at least four Han characters in shared audio.
+// Bound the search to a short phrase since the windows share about a second.
+func trimIndependentOverlap(prev, next string) string {
+	if rest := DedupeOverlapText(prev, next); rest != next {
+		return rest
 	}
-	anchors := map[string]string{}
-	for _, part := range parts {
-		local := mtdSpeaker(part.Speaker)
-		if local == "" || part.End <= max(0, part.Start) || part.End > covered-offset {
-			continue
+	end := 0
+	for i := 1; i <= 16 && end < len(next); i++ {
+		r, n := utf8.DecodeRuneInString(next[end:])
+		if !unicode.Is(unicode.Han, r) {
+			break
 		}
-		words := echoWords(part.Text)
-		if len(words) < 2 {
-			continue // a one-word line anchors nothing: too many voices say it
-		}
-		start, end := offset+max(0, part.Start), offset+part.End
-		for _, line := range tail {
-			// A common phrase elsewhere in the transcript is not a repeat.
-			if min(end, line.end) <= max(start, line.start) {
-				continue
-			}
-			if line.speaker == "" || len(line.words) < 2 || !sameWords(line.words, words) {
-				continue
-			}
-			if prior, ok := anchors[local]; ok && prior != line.speaker {
-				anchors[local] = "" // Conflicting repeats cannot identify this voice.
-				break
-			}
-			anchors[local] = line.speaker
-		}
+		end += n
 	}
-	return anchors
-}
-
-// sameWords says two lines match: equal, or the shorter a prefix of the
-// longer (a cut can clip the repeated line).
-func sameWords(a, b []string) bool {
-	for i := 0; i < len(a) && i < len(b); i++ {
-		if a[i] != b[i] {
-			return false
+	for utf8.RuneCountInString(next[:end]) >= 4 {
+		if strings.HasSuffix(prev, next[:end]) {
+			return next[end:]
 		}
+		_, n := utf8.DecodeLastRuneInString(next[:end])
+		end -= n
 	}
-	return true
+	return next
 }
 
 // DiarizeAudio runs the meeting 2-minute chunked diarizer with cross-chunk
@@ -223,5 +231,5 @@ func DiarizeAudio(ctx context.Context, d asr.Diarizer, req asr.FileRequest, rate
 	}
 	req.Format = "pcm"
 	req.SampleRate = rate
-	return diarizeTrack(ctx, SourceMic, d, req, rate, pcm, speech, nil)
+	return diarizeTrack(ctx, SourceMic, d, req, rate, pcm, speech, false, nil)
 }

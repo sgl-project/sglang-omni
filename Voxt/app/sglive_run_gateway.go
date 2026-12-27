@@ -4,6 +4,7 @@ package main
 // that it holds, and the pauses while Voxt records for itself (docs/sglive.md).
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,9 +51,27 @@ var sgliveShipped = func() bool {
 	return ok && os.Getenv(sgliveEnv) == ""
 }
 
+// sgliveStyle is the colours of the overlays and the reading font, for the bar.
+func (a *app) sgliveStyle() sglive.BarStyle {
+	style := sglive.BarStyle{Theme: settings.ThemeLight, Font: cmp.Or(settings.NormalizeFont(a.prefs.Appearance.Font), "system")}
+	switch {
+	case a.prefs.Appearance.Theme == settings.ThemeBlack:
+		style.Theme = settings.ThemeBlack
+	case settings.OverlayDark(a.prefs, a.systemDark):
+		style.Theme = settings.ThemeDark
+	}
+	if a.prefs.Appearance.Palette != settings.DefaultPalette {
+		ink := paletteTokensMode(a.prefs.Appearance.Palette, style.Theme != settings.ThemeLight, style.Theme == settings.ThemeBlack).AccentInk
+		style.Accent = fmt.Sprintf("#%02x%02x%02x", ink.R, ink.G, ink.B)
+	}
+	return style
+}
+
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel) error {
+func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
 	gateway, _ := gatewayInApp()
+	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
+	gateway.Style = style
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")
@@ -61,7 +80,7 @@ func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
-	err := a.runGateway(ctx, start, gateway, model)
+	err := a.runGateway(ctx, start, gateway, setup.model)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
 		a.logSGLive("warning", err.Error())
 	}
@@ -79,7 +98,7 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	if err != nil {
 		return err
 	}
-	ears, err := sglive.Listen(a.hearOrTell(ctx), a.logSGLive)
+	ears, err := sglive.Listen(a.hearOrTell(ctx), a.polishForSGLive, a.logSGLive)
 	if err != nil {
 		return err
 	}
@@ -176,11 +195,11 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 			})
 		}
 		waits := sgliveWaits(name)
-		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showNotice(waits.notice()) })
+		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
 		}
-		show(sgliveView{Phase: sgliveStarting}, func() {})
+		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
 	}
 	return nil
 }

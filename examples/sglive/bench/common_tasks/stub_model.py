@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count, pairwise
 
-from common_tasks.core import Task, open_task, select_tasks
+from common_tasks.core import Task, action_text, open_task, select_tasks
 from playwright.async_api import Browser, async_playwright
 
 ROUTE_S, STEP_S = 0.05, 0.1
@@ -149,11 +149,9 @@ async def solve(browser: Browser, task: Task) -> Solution:
     async with open_task(browser, task) as env:
         env.before_action = note_time
         await script(env)
+    # The model's word for this action is double.
     lines = [
-        " ".join(str(value) for value in action.values() if value != "")
-        # The model's word for this action is double.
-        .replace("double_click", "double")
-        for action in env.actions
+        action_text(action).replace("double_click", "double") for action in env.actions
     ]
     waits_s = [after - before for before, after in pairwise(moments)]
     return Solution(lines, waits_s, env.answer)

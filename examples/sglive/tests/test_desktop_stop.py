@@ -110,6 +110,9 @@ class Desktop:
     async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
 
+    async def surrounding_text(self, action: dict) -> None:
+        return None
+
 
 def scripted(line: str, gate: asyncio.Event | None = None, started: list | None = None):
     class Scripted(Executor):
@@ -485,7 +488,7 @@ def test_a_window_switch_while_confirming_cancels_the_click(
                 desktop.window = 2  # a dialog took the front while the user answered
             return True
 
-        agent = scripted("click 500 500 Send")(
+        agent = scripted("ask click 500 500 Send")(
             "", "fake", Tabs([desktop]), AsyncMock(), yes
         )
         agent.may_act.set()
