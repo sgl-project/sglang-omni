@@ -270,10 +270,9 @@ class SpeechWebSocketSession:
             pass
         self.speech_service.validate_raw_speech_fields(raw_config)
         validate_raw_session_fields(raw_config)
-        self.speech_service.validate_supported_fields(
-            raw_config, SpeechStreamSessionConfig
-        )
-        config = SpeechStreamSessionConfig.model_validate(raw_config)
+        config_model = self.speech_service.session_config_model
+        self.speech_service.validate_supported_fields(raw_config, config_model)
+        config = config_model.model_validate(raw_config)
         if config.split_granularity not in SUPPORTED_SPLIT_GRANULARITIES:
             supported = ", ".join(sorted(SUPPORTED_SPLIT_GRANULARITIES))
             raise bad_request(
@@ -293,11 +292,9 @@ class SpeechWebSocketSession:
             self.speech_service.prepare_generation_request,
             self.speech_request_from_config(config, "probe"),
         )
-        config_fields = set(SpeechStreamSessionConfig.model_fields)
+        config_fields = set(config_model.model_fields)
         prepared_updates = {
-            key: value
-            for key, value in prepared.request.model_dump().items()
-            if key in config_fields
+            key: value for key, value in prepared.request if key in config_fields
         }
         self.config_prepared_request = prepared
         config = config.model_copy(update=prepared_updates)
@@ -467,7 +464,7 @@ class SpeechWebSocketSession:
         *,
         stream: bool | None = None,
     ) -> CreateSpeechRequest:
-        request = CreateSpeechRequest.model_validate(
+        request = self.speech_service.request_model.model_validate(
             self.speech_payload_from_config(config, sentence, stream=stream)
         )
         self.speech_service.validate_input_text(request.input)

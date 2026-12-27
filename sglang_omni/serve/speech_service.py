@@ -10,7 +10,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, ClassVar, TypeAlias, TypedDict
 from urllib.parse import urlparse
 
 import torch
@@ -38,6 +38,7 @@ from sglang_omni.serve.protocol import (
     SpeechBatchResponse,
     SpeechBatchResult,
     SpeechReference,
+    SpeechStreamSessionConfig,
 )
 from sglang_omni.serve.speech_errors import (
     SpeechAPIError,
@@ -140,6 +141,15 @@ class PreparedSpeechReferences:
 
 class SpeechRequestValidator:
     """Validate and lower OpenAI-compatible TTS requests."""
+
+    reference_model: ClassVar[type[SpeechReference]] = SpeechReference
+    request_model: ClassVar[type[CreateSpeechRequest]] = CreateSpeechRequest
+    batch_request_model: ClassVar[type[CreateSpeechBatchRequest]] = (
+        CreateSpeechBatchRequest
+    )
+    session_config_model: ClassVar[type[SpeechStreamSessionConfig]] = (
+        SpeechStreamSessionConfig
+    )
 
     def __init__(
         self,
@@ -249,9 +259,9 @@ class SpeechRequestValidator:
             key: value for key, value in payload.items() if key != "items"
         }
         self.validate_raw_payload(default_payload)
-        self.validate_supported_fields(default_payload, CreateSpeechBatchRequest)
+        self.validate_supported_fields(default_payload, self.batch_request_model)
         try:
-            request = CreateSpeechBatchRequest.model_validate(payload)
+            request = self.batch_request_model.model_validate(payload)
         except ValidationError as exc:
             raise bad_request(validation_error_message(exc)) from exc
         if not request.items:
@@ -297,9 +307,9 @@ class SpeechRequestValidator:
         else:
             pass
         self.validate_raw_payload(payload)
-        self.validate_supported_fields(payload, CreateSpeechRequest)
+        self.validate_supported_fields(payload, self.request_model)
         try:
-            request = CreateSpeechRequest.model_validate(payload)
+            request = self.request_model.model_validate(payload)
         except ValidationError as exc:
             raise bad_request(validation_error_message(exc)) from exc
         return request
@@ -859,7 +869,7 @@ class SpeechRequestValidator:
         payload.pop("stream", None)
         payload.pop("stream_format", None)
         try:
-            return CreateSpeechRequest.model_validate(payload)
+            return self.request_model.model_validate(payload)
         except ValidationError as exc:
             raise bad_request(
                 validation_error_message(exc),
@@ -1086,7 +1096,7 @@ class SpeechRequestValidator:
         else:
             pass
         field_names = accepted_field_names(protocol)
-        reference_field_names = accepted_field_names(SpeechReference)
+        reference_field_names = accepted_field_names(self.reference_model)
         for key, value in payload.items():
             path = f"{prefix}{key}"
             field_name = field_names.get(key)

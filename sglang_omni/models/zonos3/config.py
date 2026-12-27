@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from functools import cached_property
 from typing import ClassVar
 
 import torch
@@ -274,9 +275,20 @@ class Zonos3PipelineConfig(PipelineConfig):
     def supports_uploaded_voice_references(self) -> bool:
         return True
 
+    @cached_property
+    def has_chat_layout(self) -> bool:
+        return chat_weight_directory(self.model_path, require_weights=False) is not None
+
+    @property
+    def speech_request_validator_factory(self) -> str | None:
+        if self.has_chat_layout:
+            return f"{PACKAGE}.speech_validation.Zonos3ChatSpeechRequestValidator"
+        else:
+            return None
+
     def supports_audio_translation(self) -> bool:
         """A chat-layout checkpoint translates speech; the speech-only layout does not."""
-        return chat_weight_directory(self.model_path, require_weights=False) is not None
+        return self.has_chat_layout
 
 
 EntryClass = Zonos3PipelineConfig
