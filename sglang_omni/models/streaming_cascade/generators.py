@@ -216,6 +216,7 @@ class OpenAIChatGenerator(Replier):
         )
         self.styles: list[str] = []
         self.prefetched: Prefetch | None = None
+        self.reply_prefetch_task: asyncio.Task[None] | None = None
 
     def place(self, settings: "ComponentGraphConfig", name: str) -> None:
         self.styles = sorted(
@@ -257,6 +258,10 @@ class OpenAIChatGenerator(Replier):
                 else:
                     await self.drop_prefetch()
                     prefetched = None
+                # note (shichangs): The reply can be cancelled before its first step, so the generator owns the matched request until it closes.
+                self.reply_prefetch_task = (
+                    None if prefetched is None else prefetched.task
+                )
                 replies.start(
                     chunk.turn,
                     self.reply(
@@ -268,18 +273,34 @@ class OpenAIChatGenerator(Replier):
                         None if prefetched is None else prefetched.stream(),
                     ),
                 )
-                if prefetched is not None:
-                    assert replies.task is not None
-                    replies.task.add_done_callback(lambda _: prefetched.task.cancel())
-                else:
-                    pass
             else:
                 pass
 
         try:
             await replying(inputs, handle, self.replies)
         finally:
+            await self.stop_reply_prefetch()
             await self.drop_prefetch()
+
+    async def control(self, event: TimedChunk) -> None:
+        await super().control(event)
+        if self.replies.task is None:
+            await self.stop_reply_prefetch()
+        else:
+            pass
+
+    async def stop_reply_prefetch(self) -> None:
+        task = self.reply_prefetch_task
+        if task is None or task.done():
+            self.reply_prefetch_task = None
+            return
+        elif task.cancelling():
+            # note (shichangs): A timed-out interrupt may already be closing the response. A second cancellation would cut that cleanup short.
+            pass
+        else:
+            task.cancel()
+        await asyncio.wait({task})
+        self.reply_prefetch_task = None
 
     async def drop_prefetch(self) -> None:
         prefetched, self.prefetched = self.prefetched, None

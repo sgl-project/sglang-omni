@@ -30,6 +30,7 @@ from sglang_omni.models.streaming_cascade.generators import (
     FunctionDelta,
     ToolCallDelta,
 )
+from sglang_omni.models.streaming_cascade.session import ComponentSession
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     EARLY_TRANSCRIPT_WITHDRAWN,
@@ -1007,6 +1008,44 @@ async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_re
     ]
     assert outputs[0].payload["text"] == f"About {final}."
     assert requests.count(final) == requests_of_final
+
+
+@pytest.mark.asyncio
+async def test_an_interrupt_waits_for_the_prefetched_reply_to_close():
+    """An interrupt returned while the matching prefetch was still closing its chat request, so the next turn could run alongside it."""
+    session = ComponentSession("llm", speech_profile().component_graph())
+    outputs: asyncio.Queue[TimedChunk] = asyncio.Queue()
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        try:
+            yield ChatChoice(delta=ChatDelta(content="Hi."))
+            await asyncio.Event().wait()
+        finally:
+            closing.set()
+            await release.wait()
+
+    prompt = messages_chunk([ChatMessage(role="user", content="question")], 1)
+    session.component.complete = complete
+    session.emit = outputs.put_nowait
+    session.start()
+    try:
+        await session.append(prefetch_chunk(prompt))
+        await session.append(prompt)
+        first = await asyncio.wait_for(outputs.get(), timeout=10)
+        assert first.format == TEXT_DELTA and first.payload["text"] == "Hi."
+        interrupt = asyncio.create_task(
+            session.control(control_chunk(INTERRUPT, turn=1))
+        )
+        try:
+            await asyncio.wait_for(closing.wait(), timeout=10)
+            assert not interrupt.done()
+        finally:
+            release.set()
+            await asyncio.wait_for(interrupt, timeout=10)
+    finally:
+        release.set()
+        await session.close()
 
 
 @pytest.mark.asyncio
