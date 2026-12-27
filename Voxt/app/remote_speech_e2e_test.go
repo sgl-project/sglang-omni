@@ -287,7 +287,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 	if strings.Contains(string(raw), "token-0123") {
 		t.Fatal("the key is in the settings")
 	}
-	if !has(tt, "Used by Transcribe, Translate, Ask") {
+	if !has(tt, "Used by Transcribe, Translate, Rewrite") {
 		t.Errorf("the card does not say where Doubao is used: %q", tt.Texts())
 	}
 	if before != "both" || a.problemCode[problemModels] != "llm" {

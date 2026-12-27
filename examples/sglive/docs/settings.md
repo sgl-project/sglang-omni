@@ -16,7 +16,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * `--vision-base-url`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `--vision-base-url` defaults to `--executor-base-url`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
 
-* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API; `none` turns it off there and keeps the larger limit, which a long typed text needs.
+* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API and for Kimi K3; `none` turns it off there and keeps the larger limit, which a long typed text needs. Voxt's Moonshot preset turns thinking off; Kimi K3 gets `low` in its place.
 
 * `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route.
 
@@ -62,7 +62,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Voice
 
 * Words spoken during a screen task are judged against that task. A change restarts it with everything you asked for so far, a stop ends it, and talk with other people leaves it alone. A status question such as “到哪一步了？” or “Are you done yet?” is answered with the latest progress message or attempted action; an attempted action alone does not confirm its result. An unrelated request waits: when the task is over SGLive asks whether to start it, and a plain yes within a minute does.
-* `--task-progress` is off by default. If the task ends while a status question is still being recognized, it keeps that question from being taken as a new request. It works without a realtime front, where optional TTS can read the reply aloud. The native client displays subtitles only.
+* `--task-progress` is off by default. If the task ends while a status question is still being recognized, it keeps that question from being taken as a new request. It works without a realtime front, where optional TTS can read the reply aloud. The native client shows it in the box above the floating bar and reads nothing aloud.
 
 * The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
 
@@ -73,6 +73,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+* `--reply-seconds` closes a finished reply of the floating bar after this many seconds. By default it stays until the next reply or until you close it. The time starts again while the pointer is at the reply, and does not run while a question or confirmation is open.
 * Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). So far it can type dictated text, and look at the screen and click the listed controls for a task. The other actions of a task fail, and single keys end with an error. It needs `--executor-style line`.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `FRONT_DELEGATE=1` (opt in when `--front-ws` points to a Realtime-Venus session with `delegate` function calls; declares `delegate` in `session.tools` without overriding the checkpoint's prompt, routes `response.function_call_arguments.done` directly to the executor without a duplicate idle ASR + router pass, and returns results via `conversation.item.create` `function_call_output`; while idle, starting dictation by voice requires typed text or leaving `FRONT_DELEGATE` off), `--start-url`, `--vocabulary` (names the recognizer tends to
@@ -88,3 +89,4 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 * `--permissions` (macOS): prints whether this process has the permissions of `--desktop`, as `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`, and exits. It opens no dialog, takes no screenshot and needs no key. macOS counts the permissions for the app that started the process.
 
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
+  Each request to a model server is in the log, and sent to the clients, as a `model_call` event: its `id`, which the request carries (as the `X-Request-Id` header to the speech recognition, as `rid` to an SGLang router or executor), its `kind` (`asr`, `partial_asr`, `route` or `step`), the `turn` it belongs to (one per utterance; a typed request with an `id` has that id), and `sent_ns` and `ended_ns` from `time.time_ns()` (the clock of the sglang-omni request profiler). Calls of the realtime front, the speech synthesis, the screen prefill and the listen-ahead check are not recorded.

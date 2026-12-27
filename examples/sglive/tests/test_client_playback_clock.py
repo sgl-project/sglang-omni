@@ -1470,7 +1470,7 @@ console.log(JSON.stringify({ passed: true }));
 
     def test_stopping_tts_keeps_front_audio_on_the_same_playback_clock(self) -> None:
         """An interruption stopped the front or missed TTS depending on which arrived last."""
-        for reason in ("speech_started", "other conversation"):
+        for reason in ("speech_started", "other conversation", "superseded"):
             with self.subTest(reason=reason):
                 self.assertEqual(
                     self.run_client_harness(

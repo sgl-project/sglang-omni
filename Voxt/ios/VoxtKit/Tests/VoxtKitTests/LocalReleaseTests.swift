@@ -64,5 +64,33 @@ import Testing
         #expect(bad.local?.source == "rejected" && bad.text == speech, "\(bad)")
         #expect(good.local?.source == "adopted", "\(good)")
     }
+
+    /// A long take that ends in "Oh." after a pause: that part goes and the rest stays cleaned. "Oh." alone keeps its
+    /// word. A refused part names its rule, not the word the rule names.
+    @Test func aPartOfOnlyFillersMayGo() async throws {
+        struct Model: LocalLanguageModel {
+            func answer(_ messages: [CoreMessage]) async throws -> LocalAnswer {
+                let user = messages.last!.content, speech = LocalCleanupModel.input(user)
+                let said = speech == "Oh." ? "" : speech.replacingOccurrences(of: " 不是 put", with: "")
+                return LocalCleanupModel.release(LocalAnswer(text: "<output>\(said)</output>", finishReason: "stop"), user: user, keepMeaning: true)
+            }
+        }
+        func run(_ text: String) async throws -> ProcessResult {
+            try await LocalProcessCore(base: VoxtCore(), model: Model()).process(ProcessRequest(task: "transcribe", text: text, mainLanguage: "zh", feature: CoreFeature(cleanup: true), provider: CoreProvider(preset: "custom")))
+        }
+        let long = String(repeating: "投票箱必须是透明的，这样选民和观察员才能看到投票开始时箱内没有信封。", count: 2)
+        let both = try await run(long + "Oh.")
+        #expect(both.text == long && both.local?.source == "adopted" && both.local?.why == nil)
+        let alone = try await run("Oh.")
+        #expect(alone.text == "Oh." && alone.local?.why == "empty answer")
+        #expect(try await run("先别发，改成 post 不是 put，可以吗？").local?.why == "exclusion dropped")
+    }
+
+
+    /// The 4B drops 不是 put from "改成 post 不是 put" unless asked again to keep it; the word itself is not named.
+    @Test func aDroppedExclusionIsAskedForAgain() {
+        #expect(LocalCleanupModel.reminder("refused: exclusion dropped: put", chinese: true)?.contains("排除") == true)
+        #expect(LocalCleanupModel.reminder("refused: exclusion dropped: put", chinese: false)?.contains("put") == false)
+    }
 }
 #endif

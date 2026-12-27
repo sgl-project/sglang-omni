@@ -243,7 +243,10 @@ class SpeechSynthesizer:
             started_generation = self.cancel_generation
             async with self.speech_lock:
                 await self.cancel_locked(
-                    "superseded", emit_stop=True, record_interruption=False
+                    "superseded",
+                    emit_stop=True,
+                    record_interruption=False,
+                    stop_queued_audio=True,
                 )
                 # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
                 if self.cancel_generation != started_generation:

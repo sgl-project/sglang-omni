@@ -9,8 +9,8 @@ from gateway.session.options import VOCABULARY
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
 # one, so that offsets in the copy still index the original.
 TO_SIMPLIFIED = str.maketrans(
-    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録",
-    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录",
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
 )
 
 
@@ -134,3 +134,33 @@ def is_stop(text: str) -> bool:
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
     )
+
+
+RESUME_PREVIOUS_TASK = re.compile(
+    r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
+    r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# Note (rickymao-apple): a bare no cancels only in response to the recovery question.
+RESUME_NO_WORDS = re.compile(
+    r"\s*(?:no(?: thanks)?|don't resume|do not resume|不|不要|不用|不必|不继续|否|不用了)[\s。.!！]*",
+    re.IGNORECASE,
+)
+RESUME_YES_WORDS = re.compile(
+    r"\s*(?:yes,? (?:continue|resume)|是|好|继续)[\s。.!！]*", re.IGNORECASE
+)
+
+
+def resume_answer(text: str) -> bool | None:
+    text = in_simplified(text.strip())
+    if (
+        RESUME_PREVIOUS_TASK.fullmatch(text)
+        or YES_WORDS.fullmatch(text)
+        or RESUME_YES_WORDS.fullmatch(text)
+    ):
+        return True
+    elif RESUME_NO_WORDS.fullmatch(text):
+        return False
+    else:
+        return None

@@ -288,6 +288,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Palette = a.prefs.Appearance.Palette
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
+	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.voiceOpensDown(a.ov.area)
@@ -305,15 +306,7 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 
 // overlayDraggedTo takes the window the user holds at bounds.
 func (a *app) overlayDraggedTo(bounds mygo.Rectangle) {
-	from := a.ov.area
-	if a.overlayNative() {
-		a.ov.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	} else {
-		a.ov.area = ovTestArea
-	}
-	a.holdVoice(bounds, from, a.ov.area)
-	a.ov.frame.X, a.ov.frame.Y = bounds.X, bounds.Y
-	if from != a.ov.area {
+	if a.holdCard(bounds, &a.ov.frame, &a.ov.area) {
 		a.overlayRestyle() // the Fill size is as wide as this display
 	}
 	a.syncLangMenu()

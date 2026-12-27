@@ -50,6 +50,7 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 	case "translate":
 		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
 	}
+	settingGroup(c, "", func() { featureCardSetting(c, state, actions) })
 	if settingsSearchQuery == "" {
 		featurePreview(c, state)
 	}

@@ -125,7 +125,7 @@
       {
         "id": "go/settings/rewrite",
         "group": "Settings",
-        "title": "Ask"
+        "title": "Rewrite"
       },
       {
         "id": "go/settings/meetings",

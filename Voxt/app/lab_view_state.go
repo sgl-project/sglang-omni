@@ -248,6 +248,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
 			add(now.Transcribe.Structure, feature, "structure", "/settings/transcribe", translator.T("Paragraphs and lists"), onOff(true))
 		}
+		add(now.ShowsCard(feature) != was.Features.ShowsCard(feature), feature, "card", "/settings/"+feature, translator.T("Show the result in a card"), onOff(now.ShowsCard(feature)))
 		add(own.Prompt != "", feature, "prompt", "/settings/"+feature, translator.T("Your own instructions"), "")
 	}
 	add(now.SessionsOn, hotkey.Rewrite, "sessions", "/settings/experiments", translator.T("Sessions"), onOff(true))
@@ -259,7 +260,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))
-	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/settings/transcribe", translator.T("Use your dictionary as hints"), onOff(false))
+	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/settings/transcribe", translator.T("Let speech recognition use your dictionary terms"), onOff(false))
 	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/settings/transcribe", translator.T("Personal dictionary"), onOff(false))
 	add(!prefs.AppEnhancement.Enabled, hotkey.Transcribe, "apprules", "/settings/transcribe", translator.T("App rules"), onOff(false))
 	add(!prefs.Dictionary.Glossary, hotkey.Transcribe, "glossary", "/settings/transcribe", translator.T("Dictionary in the instructions"), onOff(false))
@@ -285,6 +286,8 @@ func revertLabChange(s *settings.Settings, id string) {
 		own.LLM = ""
 	case "prompt":
 		own.Prompt = ""
+	case "card":
+		s.Features.SetShowsCard(feature, was.Features.ShowsCard(feature))
 	case "endword":
 		s.Features.EndWord = ""
 	case "when":

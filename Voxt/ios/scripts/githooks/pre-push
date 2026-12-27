@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Committed pre-push gate: refuses pushes touching Voxt iOS/Go code unless
+# ./Voxt/ios/scripts/ios-gate.sh passed on the exact HEAD^{tree} AND worktree_fp.
+# Install with: ./Voxt/ios/scripts/install-hooks.sh
+set -euo pipefail
+
+REPO_DIR="$(git rev-parse --show-toplevel)"
+GIT_DIR="$(git rev-parse --git-dir)"
+[[ "$GIT_DIR" = /* ]] || GIT_DIR="$REPO_DIR/$GIT_DIR"
+STAMP="$GIT_DIR/voxt-ios-gate.stamp"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+WATCH_PATHS=("Voxt/ios" "Voxt/internal" "Voxt/cmd" "Voxt/scripts" "Voxt/go.mod" "Voxt/go.sum")
+
+touches_watched=0
+saw_refs=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -z "${local_ref:-}" ]] && continue
+  saw_refs=1
+  if [[ "$local_sha" == "$ZERO_SHA" ]]; then
+    continue
+  fi
+  if [[ "$remote_sha" == "$ZERO_SHA" ]]; then
+    changed="$(git -C "$REPO_DIR" diff-tree --no-commit-id --name-only -r "$local_sha" -- "${WATCH_PATHS[@]}" 2>/dev/null || true)"
+  else
+    changed="$(git -C "$REPO_DIR" diff --name-only "$remote_sha".."$local_sha" -- "${WATCH_PATHS[@]}" 2>/dev/null || true)"
+  fi
+  if [[ -n "$changed" ]]; then
+    touches_watched=1
+    break
+  fi
+done
+
+if [[ "$saw_refs" -eq 1 && "$touches_watched" -eq 0 ]]; then
+  exit 0
+fi
+
+HEAD_TREE="$(git -C "$REPO_DIR" rev-parse HEAD^{tree})"
+WORKTREE_FP="$(python3 - "$REPO_DIR" <<'PY'
+import hashlib, subprocess, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+h = hashlib.sha256()
+head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+h.update(f"HEAD:{head}\n".encode())
+status = subprocess.check_output(
+    [
+        "git", "-C", str(repo), "status", "--porcelain=v1", "-uall", "--",
+        "Voxt/ios", "Voxt/internal", "Voxt/cmd", "Voxt/scripts", "Voxt/go.mod", "Voxt/go.sum",
+    ],
+    text=True,
+)
+for line in sorted(status.splitlines()):
+    if not line:
+        continue
+    h.update((line + "\n").encode())
+    rel = line[3:].split(" -> ")[-1].strip().strip('"')
+    p = repo / rel
+    if p.is_file():
+        h.update(hashlib.sha256(p.read_bytes()).hexdigest().encode())
+        h.update(b"\n")
+print(h.hexdigest())
+PY
+)"
+
+if [[ ! -f "$STAMP" ]]; then
+  echo "BLOCKED: missing $STAMP — ./Voxt/ios/scripts/ios-gate.sh has not passed." >&2
+  echo "Run ./Voxt/ios/scripts/ios-gate.sh before pushing." >&2
+  exit 1
+fi
+
+if ! grep -q "^tree=${HEAD_TREE}$" "$STAMP" || ! grep -q "^worktree_fp=${WORKTREE_FP}$" "$STAMP"; then
+  STAMP_TREE="$(grep '^tree=' "$STAMP" | head -n 1 || true)"
+  STAMP_FP="$(grep '^worktree_fp=' "$STAMP" | head -n 1 || true)"
+  echo "BLOCKED: voxt-ios-gate.stamp does not match current HEAD^{tree} / worktree_fp." >&2
+  echo "  expected: tree=${HEAD_TREE} worktree_fp=${WORKTREE_FP:0:12}" >&2
+  echo "  stamped : ${STAMP_TREE:-<missing>} ${STAMP_FP:0:24}" >&2
+  echo "Run ./Voxt/ios/scripts/ios-gate.sh before pushing." >&2
+  exit 1
+fi

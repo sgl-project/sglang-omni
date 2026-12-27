@@ -22,7 +22,13 @@ from gateway.executor.page_scripts import (
     PAGE_LINES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
+from gateway.executor.prefill import (
+    ADMISSION_RECHECK_MARGIN_S,
+    DRAFT_STEPS,
+    PREFILL_AT_S,
+    FramePrefill,
+    HostedDraft,
+)
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
@@ -39,6 +45,7 @@ from gateway.executor.screen import (
     ordinary_settle_ready,
     sequence_feedback,
 )
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
@@ -76,8 +83,7 @@ EDITS_TEXT_OR_FRAME = (
     "!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))"
     f"(({INNERMOST_JS})([]))"
 )
-# The kind of the field that has the focus, and the order of day and month in the dates the browser shows.
-FIELD_KIND = "(e=>e&&e.matches('input')?e.type:'')(document.activeElement)"
+# The order of day and month in the dates the browser shows.
 DATE_ORDER = (
     "new Intl.DateTimeFormat(navigator.language).formatToParts(new Date(2006,0,2))"
     ".map(p=>p.type).filter(t=>t=='day'||t=='month')"
@@ -89,6 +95,12 @@ TIME_FIELD_FORMS = {
     "month": "2026-03",
     "week": "2026-W10",
 }
+NON_TEXT_CONTROLS = (
+    "button,select,"
+    "input[type=button],input[type=submit],input[type=reset],"
+    "input[type=checkbox],input[type=radio],input[type=range],"
+    "input[type=color],input[type=file],input[type=image]"
+)
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -249,7 +261,9 @@ def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
             clock = datetime.time(hour, minute, second)
             return clock.isoformat("seconds" if second else "minutes")
         elif kind == "datetime-local":
-            found = re.fullmatch(r"(.*?\d)[T\s]+(\d{1,2}[:.：]\d{2}.*)", text)
+            found = re.fullmatch(
+                r"(.*?\d)(?:[T\s]+|[,，]\s*)(\d{1,2}[:.：]\d{2}.*)", text
+            )
             day = found and time_field_value("date", found.group(1), order)
             clock = found and time_field_value("time", found.group(2), order)
             return f"{day}T{clock}" if day and clock else None
@@ -274,12 +288,21 @@ def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
         return None
 
 
-async def fill_time_field(page: Page, text: str) -> bool:
+async def fill_time_field(
+    page: Page, text: str, focused: ElementHandle | None = None
+) -> bool:
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
         return False
+    elif focused is None:
+        active_handle = await page.evaluate_handle("document.activeElement")
+        focused = active_handle.as_element()
     else:
-        kind = await page.evaluate(FIELD_KIND)
+        pass
+    if focused is None:
+        return False
+    else:
+        kind = await focused.evaluate("e=>e.matches('input')?e.type:''")
     if kind not in tuple(TIME_FIELD_FORMS):
         return False
     else:
@@ -290,14 +313,12 @@ async def fill_time_field(page: Page, text: str) -> bool:
             f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
         )
     else:
-        # After a click on the field's own picker, :focus does not find it.
-        field = await page.evaluate_handle("document.activeElement")
-        await field.as_element().fill(value, timeout=5000)
+        await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
-        if await field.evaluate(
+        if await focused.evaluate(
             "e=>CSS.supports('selector(:open)')&&e.matches(':open')"
         ):
-            await page.keyboard.press("Escape")
+            await focused.press("Escape")
         else:
             pass
         return True
@@ -497,7 +518,7 @@ class BrowserActions:
                     await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
-        if await self.stop_loading():
+        if self.accept_request is None and await self.stop_loading():
             self.load_stopped = True
         else:
             pass
@@ -756,11 +777,24 @@ class BrowserActions:
             await self.page.mouse.move(*self.pixel(action))
             async with self.button_down():
                 await asyncio.sleep(action["ms"] / 1000)
-        elif kind in ("type", "append") and await fill_time_field(
-            self.page, action["text"]
-        ):
-            pass
         elif kind in ("type", "append"):
+            focused = None if DESKTOP else await self.answered(self.innermost())
+            if not DESKTOP and await fill_time_field(
+                self.page, action["text"], focused
+            ):
+                return
+            else:
+                pass
+            if focused is not None and await self.answered(
+                focused.evaluate(
+                    f"e=>!e.isContentEditable&&e.matches('{NON_TEXT_CONTROLS}')"
+                )
+            ):
+                raise PlaywrightError(
+                    "the focused control is not a text field; click a text field first"
+                )
+            else:
+                pass
             inserted = action.pop("inserted", False)
             if not DESKTOP:
                 await self.check_text_length(action["text"], append=kind == "append")
@@ -1083,7 +1117,15 @@ class BrowserActions:
             if self.prefill.drafts:
                 key = request_key(body)
                 if previous_key is None or key == previous_key:
-                    self.prefill.warm(body)
+                    if type(self.prefill) is FramePrefill and at_s == PREFILL_AT_S[0]:
+                        self.prefill.warm(
+                            body,
+                            retry_until=started
+                            + PREFILL_AT_S[1]
+                            - ADMISSION_RECHECK_MARGIN_S,
+                        )
+                    else:
+                        self.prefill.warm(body)
                 else:
                     self.prefill.close()
                 previous_key = key

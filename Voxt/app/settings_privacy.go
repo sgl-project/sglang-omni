@@ -30,7 +30,7 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 				actions.setSendWindow(local.sendWindow)
 			}
 		})
-		title = i18n.T("A picture you copied, with Ask")
+		title = i18n.T("A picture you copied, with Rewrite")
 		note := i18n.T("With text selected, only the text is sent")
 		if local.sendClipboardWithSelection {
 			note = i18n.T("Sent instead of the screenshot")
@@ -99,7 +99,7 @@ func clearHistoryDialog(c *ui.Context, actions settingsPrivacyActions, local *se
 	t := c.Theme()
 	modal(c.Key("priv-clear-ask"), &local.clearHistoryAsk, func() {
 		ui.Text(c, i18n.T("Clear history?")).Bold()
-		ui.Text(c, i18n.T("All transcriptions, translations and answers are deleted, with their recordings, and every task that is not at work; the files tasks made stay. This cannot be undone.")).Width(px(t, 380))
+		ui.Text(c, i18n.T("All transcriptions, translations and rewrites are deleted, with their recordings, and every task that is not at work; the files tasks made stay. This cannot be undone.")).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("priv-clear-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				local.clearHistoryAsk = false

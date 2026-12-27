@@ -56,6 +56,7 @@ type sessionOverlayLayout struct {
 	Palette       string
 	ReadingFont   string
 	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
+	BlackFace     bool // settings.Appearance.Theme == black
 	ShowTime      bool
 	LiveLines     bool
 	AlignLeft     bool // settings.Overlay.Align
@@ -171,10 +172,14 @@ func sessionOverlayView(
 // overlayTheme is the overlays' theme, whatever the window's: the same
 // colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {
+	return overlayThemeMode(palette, dark, false)
+}
+
+func overlayThemeMode(palette string, dark, black bool) *ui.Theme {
 	theme := *ui.LightTheme()
-	if dark {
+	if dark || black {
 		theme = *ui.DarkTheme()
 	}
-	styleTheme(&theme, palette)
+	styleThemeMode(&theme, palette, black)
 	return &theme
 }
