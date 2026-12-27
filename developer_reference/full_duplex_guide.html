@@ -305,6 +305,10 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming_tts.html">Ming-Omni-TTS</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/kyutai.html">Kyutai</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moshi.html">Moshi</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/map.html">M·A·P</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/yue2.html">YuE2</a></li>
 </ul>
@@ -752,9 +756,9 @@
 <tbody>
 <tr class="row-even"><td><p>Native full duplex</p></td>
 <td><p>One model listens and speaks at the same time and decides itself when to talk</p></td>
-<td><p>MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, Haru, and AmphionLive-1.0</p></td>
+<td><p>MiniCPM-o 4.5; also PersonaPlex, Moshi, Nemotron VoiceChat, Haru, and AmphionLive-1.0</p></td>
 <td><p>1 (4 for Haru-122B)</p></td>
-<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a>, <a class="reference internal" href="#native-full-duplex-haru"><span class="std std-ref">Haru</span></a>, <a class="reference internal" href="#native-full-duplex-amphionlive"><span class="std std-ref">AmphionLive-1.0</span></a></p></td>
+<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a>, <a class="reference internal" href="#native-full-duplex-personaplex"><span class="std std-ref">PersonaPlex / Moshi</span></a>, <a class="reference internal" href="#native-full-duplex-haru"><span class="std std-ref">Haru</span></a>, <a class="reference internal" href="#native-full-duplex-amphionlive"><span class="std std-ref">AmphionLive-1.0</span></a></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">minicpmo</span></code> (default)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
 </tr>
@@ -803,9 +807,9 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">onnx</span> <span class="pre">einops</span></code> (the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">openbmb/MiniCPM-o-4_5</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Native: PersonaPlex</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">pyloudnorm</span></code>, only for recorded voice prompts</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">nvidia/personaplex-7b-v1</span></code> (gated: accept the license and <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">auth</span> <span class="pre">login</span></code> first)</p></td>
+<tr class="row-odd"><td><p>Native: PersonaPlex / Moshi</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pyloudnorm</span></code>, only for PersonaPlex recorded voice prompts</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">nvidia/personaplex-7b-v1</span></code> (gated) or <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">kyutai/moshiko-pytorch-bf16</span></code> / <code class="docutils literal notranslate"><span class="pre">kyutai/moshika-pytorch-bf16</span></code> (open)</p></td>
 </tr>
 <tr class="row-even"><td><p>Native: Nemotron VoiceChat</p></td>
 <td><p>None</p></td>
@@ -1061,7 +1065,7 @@
 </tbody>
 </table>
 </div>
-<p>The whole session is one response: <code class="docutils literal notranslate"><span class="pre">response.created</span></code> arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and <code class="docutils literal notranslate"><span class="pre">response.done</span></code> follows the end of the input. The transcript is the words the model speaks, streamed word piece by word piece. <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">conversation.item.truncate</span></code> are answered with <code class="docutils literal notranslate"><span class="pre">not_supported</span></code>, and the capabilities grant neither <code class="docutils literal notranslate"><span class="pre">supports_cancel</span></code> nor <code class="docutils literal notranslate"><span class="pre">supports_truncate</span></code>: a client can only mute its own playback, and the model keeps talking. The session variant only accepts <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> requests; use the default pipeline for <code class="docutils literal notranslate"><span class="pre">/generate</span></code> and chat completions.</p>
+<p>The whole session is one response: <code class="docutils literal notranslate"><span class="pre">response.created</span></code> arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and <code class="docutils literal notranslate"><span class="pre">response.done</span></code> follows the end of the input. The open <a class="reference internal" href="../cookbook/moshi.html"><span class="std std-doc">Kyutai Moshi</span></a> checkpoints serve on the same variant without a voice or role prompt; their first unit returns no audio. The transcript is the words the model speaks, streamed word piece by word piece. <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">conversation.item.truncate</span></code> are answered with <code class="docutils literal notranslate"><span class="pre">not_supported</span></code>, and the capabilities grant neither <code class="docutils literal notranslate"><span class="pre">supports_cancel</span></code> nor <code class="docutils literal notranslate"><span class="pre">supports_truncate</span></code>: a client can only mute its own playback, and the model keeps talking. The session variant only accepts <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> requests; use the default pipeline for <code class="docutils literal notranslate"><span class="pre">/generate</span></code> and chat completions.</p>
 </section>
 <section id="native-full-duplex-with-motion-miburi">
 <h3>Native Full Duplex with Motion: MIBURI<a class="headerlink" href="#native-full-duplex-with-motion-miburi" title="Link to this heading">#</a></h3>
