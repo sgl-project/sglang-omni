@@ -1990,6 +1990,13 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
     "around,needless",
     [
         (("Continue", "Pull requests\nOpen"), True),
+        (("OK", "Your changes were saved"), True),
+        (("确定", "已保存"), True),
+        (("Continue", "You are about to delete 3 repositories."), False),
+        (("I agree", "This removes all members from the team."), False),
+        (("Proceed", "Transfer ownership to bob"), False),
+        (("继续", "即将删除 3 个仓库"), False),
+        (("Next", "You can remove filters here"), True),
         (("Continue", "Amount due $36.00"), False),
         (("确定", "此操作无法撤销"), False),
         (("Send", "Draft to Kai"), False),

@@ -431,18 +431,25 @@ COSTS = re.compile(
     r"|(?:数据|數據|資料|文件|檔案|内容|內容|记录|記錄)[^。\n]{0,12}(?:被|将|將|会|會)[^。\n]{0,6}(?:删除|刪除|清除|清空|丢失|遺失)",
     re.I,
 )
-# Note (Jiaxin Deng): Such a button answers a question whose words can say anything, so a mark on it always counts.
+# Note (Jiaxin Deng): Such a button says nothing about what it does, so a mark on it counts beside any word of a loss.
 ANSWERS = re.compile(
-    r"^\W*(?:yes|ok|okay|confirm|charge)\b|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|扣款)",
+    r"^\W*(?:yes|ok|okay|confirm|continue|proceed|(?:i )?agree)\b"
+    r"|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|继续|繼續|同意)",
     re.I,
 )
+LOSSES = re.compile(
+    r"\b(?:delet|remov|eras|wip|transfer)\w*|\bare you sure\b|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    re.I,
+)
+CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
 
 
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
     return not (
         SENDS.fullmatch(name)
-        or ANSWERS.match(name)
+        or CHARGES.match(name)
+        or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
         or TRANSACTION.search(name)
