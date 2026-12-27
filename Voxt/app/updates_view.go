@@ -15,49 +15,51 @@ type updatesLocalUI struct {
 	relMD       markdown.Options
 }
 
-// updateSettingsSection is the Updates part of Settings → About; a build
-// without the updater only says that it does not update.
-func updateSettingsSection(c *ui.Context, state updatesViewState, actions updatesActions, local *updatesLocalUI) {
-	if !state.Available {
-		sectionTitle(c, i18n.T("Updates"))
-		caption(c, i18n.T("This version does not update automatically."))
-		return
-	}
-	sectionTitle(c, i18n.T("Updates"))
-	if state.BundleUpdated {
-		settingRowNote(c, "about-relaunch", i18n.T("Update installed"), i18n.T("The new version runs once Voxt restarts."), func() {
-			if primaryButton(c.Key("about-relaunch"), i18n.T("Restart Voxt")).Clicked() {
-				actions.relaunch()
+func updateSettingsSection(c *ui.Context, state updatesViewState, version string, actions updatesActions, local *updatesLocalUI) {
+	settingGroup(c, "", func() {
+		note := state.CheckDescription
+		if !state.Available {
+			note = i18n.T("This version does not update automatically.")
+		}
+		settingRowNote(c, "about-update", i18n.T("Voxt %s", version), note, func() {
+			switch {
+			case state.BundleUpdated:
+				if primaryButton(c.Key("about-relaunch"), i18n.T("Restart to update")).Clicked() {
+					actions.relaunch()
+				}
+			case state.Available:
+				if ui.Button(c.Key("about-update"), i18n.T("Check now")).Clicked() {
+					actions.checkForUpdates()
+				}
 			}
 		})
-	}
-	settingRowNote(c, "about-update", i18n.T("Check for updates"), state.CheckDescription, func() {
-		if ui.Button(c.Key("about-update"), i18n.T("Check for Updates…")).Clicked() {
-			actions.checkForUpdates()
+		if !state.Available || !state.Known || !state.Enabled {
+			return
 		}
-	})
-	if !state.Known || !state.Enabled {
-		return
-	}
-	settingRow(c, "about-update-auto", i18n.T("Check automatically"), state.AutomaticDescription, func() {
-		if ui.Switch(c.Key("about-update-auto-switch"), &local.autoCheck).Label(i18n.T("Check for updates automatically")).Changed() {
-			actions.setAutoCheck(local.autoCheck)
+		title := i18n.T("Check for updates every day")
+		settingRow(c, "about-update-auto", title, "", func() {
+			if toggle(c.Key("about-update-auto-switch"), &local.autoCheck).Label(title).Changed() {
+				actions.setAutoCheck(local.autoCheck)
+			}
+		})
+		if !state.CheckOnly {
+			title := i18n.T("Install updates without asking")
+			settingRow(c, "about-update-install", title, i18n.T("Voxt asks only to restart."), func() {
+				if toggle(c.Key("about-update-install-switch"), &local.autoInstall).Label(title).Disabled(!local.autoCheck).Changed() {
+					actions.setAutoInstall(local.autoInstall)
+				}
+			})
 		}
+		title = i18n.T("Get beta versions")
+		settingRowNote(c, "about-update-beta", title, state.BetaNote, func() {
+			if toggle(c.Key("about-update-beta-switch"), &local.beta).Label(title).Changed() {
+				actions.setBeta(local.beta)
+			}
+		})
 	})
-	settingRowNote(c, "about-update-beta", i18n.T("Beta updates"), state.BetaNote, func() {
-		if ui.Switch(c.Key("about-update-beta-switch"), &local.beta).Label(i18n.T("Get beta versions")).Changed() {
-			actions.setBeta(local.beta)
-		}
-	})
-	if state.CheckOnly {
+	if state.CheckOnly && state.Known && state.Enabled {
 		caption(c, i18n.T("Voxt does not install updates itself: install a new version from its disk image, or with brew upgrade --cask voxt."))
-		return
 	}
-	settingRow(c, "about-update-install", i18n.T("Install updates automatically"), i18n.T("Voxt asks only to restart."), func() {
-		if ui.Switch(c.Key("about-update-install-switch"), &local.autoInstall).Label(i18n.T("Install updates without asking")).Disabled(!local.autoCheck).Changed() {
-			actions.setAutoInstall(local.autoInstall)
-		}
-	})
 }
 
 // releaseDialog is Check for Updates…'s dialog: checking, then the new
@@ -159,18 +161,18 @@ func sidebarUpdateControl(c *ui.Context, state *sidebarUpdateViewState, actions 
 		bg = k.Accent
 		switch {
 		case b.Pressed():
-			bg = k.Accent.Mix(ui.Hex("#000000"), 0.16)
+			bg = k.AccentPressed
 		case b.Hovered():
-			bg = k.Accent.Mix(ui.Hex("#000000"), 0.08)
+			bg = k.AccentHover
 		}
 		border = ui.Color{}
 	} else {
 		bg = k.AccentSoft
 		switch {
 		case b.Pressed():
-			bg = k.SelectedHover
+			bg = k.Accent.Alpha(.30)
 		case b.Hovered():
-			bg = k.Selected
+			bg = k.Accent.Alpha(.24)
 		}
 		border = k.Accent.Alpha(0.24)
 	}

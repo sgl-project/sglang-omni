@@ -45,17 +45,20 @@ export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
   // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...);
   // turnDetection as session.audio.input.turn_detection.
-  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = null, listeners = {} }) {
+  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = undefined, tentativePlayback = false, listeners = {} }) {
     this.transport = transport;
     this.now = now;
     this.outputModalities = outputModalities;
     this.instructions = instructions;
     this.extension = extension;
     this.turnDetection = turnDetection;
+    this.tentativePlayback = tentativePlayback;
     this.listeners = listeners;
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.updateEventId = null;
+    this.controlledPlayback = false;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -78,14 +81,14 @@ export class DuplexSession {
     this.errors = [];
     this.drained = null;
     this.closeReason = null;
-    // Camera frames: one per native unit, stamped on the audio media clock.
+    // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
     this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes}) or null.
+  // Granted image parameters ({format, maxBytes, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -180,7 +183,7 @@ export class DuplexSession {
 
   maybeCaptureFrame() {
     if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
-    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`));
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`), this.image.framesPerUnit);
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -250,7 +253,7 @@ export class DuplexSession {
     if (["closing", "closed"].includes(this.state)) return;
     this.send("session.close");
     this.state = "closing";
-    this.emit("state", this.state);
+    return this.emit("state", this.state);
   }
 
   // Everything this session sent and received, audio included, for replaying a report offline.
@@ -272,7 +275,7 @@ export class DuplexSession {
     return found;
   }
 
-  async handle(event) {
+  async handle(event, receivedAtMs = this.now()) {
     this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
@@ -281,13 +284,29 @@ export class DuplexSession {
         this.state = "negotiating";
         const session = { output_modalities: this.outputModalities };
         if (this.instructions) session.instructions = this.instructions;
-        if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
-        if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
-        this.send("session.update", { session });
+        if (this.turnDetection !== undefined) session.audio = { input: { turn_detection: this.turnDetection } };
+        const extension = { ...(this.extension || {}) };
+        const sglang = (event.session && event.session.sglang) || {};
+        if (
+          this.tentativePlayback &&
+          this.outputModalities.includes("audio") &&
+          this.turnDetection !== null &&
+          sglang.supports_priority_output_control === true &&
+          sglang.supports_tentative_barge_in === true
+        ) {
+          extension.priority_output_control = true;
+          extension.tentative_barge_in = true;
+        }
+        if (Object.keys(extension).length) session.sglang = extension;
+        this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
-        this.granted = event.session.sglang.granted;
+        const sessionExtension = event.session.sglang || {};
+        this.granted = sessionExtension.granted;
+        this.controlledPlayback =
+          this.granted.supports_priority_output_control === true &&
+          sessionExtension.priority_output_control === true;
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }
@@ -301,7 +320,9 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes };
+          // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
+          const framesPerUnit = event.session.sglang.stack_frames || 1;
+          this.image = { format: types[0], maxBytes: format.max_bytes, framesPerUnit };
         } else {
           this.image = null;
           if (this.frameFeed) this.frameFeed.stop();
@@ -353,14 +374,35 @@ export class DuplexSession {
         this.emit("text", event.delta || "");
         break;
       case "response.done": {
+        const responseId = event.response && event.response.id;
         const status = event.response && event.response.status;
         const reason = event.response && event.response.status_details && event.response.status_details.reason;
+        if (this.controlledPlayback && responseId !== this.responseId) break;
         const stopConfirmed = this.stopPending && status === "cancelled";
         this.stopPending = false;
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status, reason, stopConfirmed });
+        this.emit("response", { open: false, id: responseId, status, reason, stopConfirmed });
+        break;
+      }
+      case "sglang.output.pause":
+      case "sglang.output.resume":
+      case "sglang.output.stop": {
+        const responseId = event.response_id;
+        if (this.controlledPlayback && typeof responseId === "string") {
+          const command = {
+            "sglang.output.pause": "pause",
+            "sglang.output.resume": "resume",
+            "sglang.output.stop": "stop",
+          }[event.type];
+          this.emit("playbackControl", {
+            command,
+            responseId,
+            eventId: event.event_id || null,
+            receivedAtMs,
+          });
+        }
         break;
       }
       case "sglang.output_chunk": {
@@ -436,6 +478,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.state === "negotiating" && error.event_id === this.updateEventId) {
+      // The server keeps waiting for a session.update it can accept, but this page sends only one, so the call cannot start.
+      this.fail(`The server rejected these settings: ${error.message || error.code || "unknown error"}${error.param ? ` (${error.param})` : ""}`);
+      return;
+    }
     const frame = this.frameFor(error.event_id);
     if (!extension.fatal && frame) {
       // invalid_state (late, second frame, after input end), buffer_overflow (too far
@@ -473,7 +520,7 @@ export class DuplexSession {
 
   fail(message) {
     this.errors.push({ code: "client", message });
-    this.emit("warning", message);
+    this.emit("failed", message);
     this.close();
   }
 

@@ -24,21 +24,38 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
 	}
+	var chat TranslationChat
+	if mode == ModeCaptions && !m.snap.Presenting {
+		// Open the model before changing tracks so a failure leaves capture intact.
+		runCtx := m.runCtx
+		m.mu.Unlock()
+		var err error
+		chat, err = m.captionChat(runCtx)
+		if err != nil {
+			return err
+		}
+		m.mu.Lock()
+		if m.id != id || (m.state != StateRecording && m.state != StatePaused) {
+			m.mu.Unlock()
+			return ErrNoMeeting
+		}
+	}
 	old, next := m.mode.Sources(), mode.Sources()
 	if m.state == StatePaused { // nothing records: Resume starts the new mode's tracks
-		m.mode = mode
-		m.snap.Mode = mode
+		m.commitModeLocked(mode, chat)
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
 		return nil
 	}
 	runCtx := m.runCtx
+	m.nextMode = mode
 	m.mu.Unlock()
 	added, dropped := sourcesToAdd(old, next), sourcesToAdd(next, old)
 	for _, src := range added {
 		if se := m.runTrack(runCtx, src, m.audioFor(src)); se != nil {
 			m.mu.Lock()
+			m.nextMode = ""
 			m.dropTracksLocked(added)
 			m.mu.Unlock()
 			return se
@@ -48,13 +65,13 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.modeStarted()
 	}
 	m.mu.Lock()
+	m.nextMode = ""
 	if m.id == id && m.state == StatePaused {
 		// Paused while the tracks started: Pause stopped them, and Resume
 		// starts the new mode's, as when SetMode found it paused.
 		m.dropTracksLocked(added) // lets go of mu while they stop
 		if m.id == id && m.state == StatePaused {
-			m.mode = mode
-			m.snap.Mode = mode
+			m.commitModeLocked(mode, chat)
 			s := m.snap
 			m.mu.Unlock()
 			m.notify(s)
@@ -69,12 +86,17 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		return fmt.Errorf("meeting: not active")
 	}
 	changeSpeakers := m.mode.Diarize() != mode.Diarize()
-	m.mode = mode
-	m.snap.Mode = mode
+	m.commitModeLocked(mode, chat)
 	if changeSpeakers {
 		m.switchSpeakerModeLocked()
 	}
 	m.dropTracksLocked(dropped)
+	if mix := m.mix; mix != nil {
+		// The merged stream goes on with the tracks the mode records.
+		m.mu.Unlock()
+		mix.setTracks(slices.Contains(next, SourceMic), slices.Contains(next, SourceSystem))
+		m.mu.Lock()
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
@@ -102,6 +124,16 @@ func (m *Manager) dropTracksLocked(sources []Source) {
 		}
 		delete(m.trackFails, src)
 	}
+}
+
+// pauseTracksLocked drops the tracks for a pause and reports whether the
+// meeting still records: it lets go of mu while they stop, and an End that
+// comes meanwhile owns the meeting (Finish).
+func (m *Manager) pauseTracksLocked(id string) bool {
+	// Dropped, not only stopped: a track whose stop timed out must not write
+	// its audio from before the pause into the period Resume starts.
+	m.dropTracksLocked(m.openSourcesLocked())
+	return m.id == id && m.state == StateRecording
 }
 
 // sourcesToAdd are the sources of new that old lacks.

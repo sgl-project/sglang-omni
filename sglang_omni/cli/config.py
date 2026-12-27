@@ -85,7 +85,7 @@ def export(
         ),
     ],
     output_path: Annotated[
-        str, typer.Option(help="Path to the output JSON file.")
+        str | None, typer.Option(help="Path to the output JSON file.")
     ] = None,
 ) -> None:
     """Export the default pipeline configuration to a YAML file."""
@@ -199,8 +199,15 @@ def resolve_sources(
         # derivation's to fill). Re-record what the launched config holds so
         # explain's headline reports it, with the winner's own input kept on
         # its line and the rewrite noted.
+        # note (ArtificialIdoit): Metrics writes remove the legacy stage key, but explain must retain its source history.
+        removed_metric_label_paths = {f"{path}.stage" for path in metrics_writes}
         for patch in resolved.patches.ordered():
-            resolved.provenance.record_resolved(patch.key, patch.path.read(derived))
+            value = (
+                None
+                if patch.key in removed_metric_label_paths
+                else patch.path.read(derived)
+            )
+            resolved.provenance.record_resolved(patch.key, value)
         # A purely derived key has no patch; give it an entry of its own so
         # explain names the derivation instead of claiming a model default.
         derivation_sources = (
@@ -361,7 +368,7 @@ def explain(
     # The options below survive that only because a default of None makes
     # get_type_hints rewrite them into Optional[str] anyway, which this
     # parameter -- defaulting to an ArgumentInfo -- does not get.
-    path: Optional[str] = typer.Argument(
+    path: Optional[str] = typer.Argument(  # noqa: UP045  # typer 0.9 compatibility
         None,
         help=(
             "Config path, canonical (stages.thinker.factory.max_seq_len) or "

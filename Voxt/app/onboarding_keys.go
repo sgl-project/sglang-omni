@@ -36,11 +36,11 @@ func obKeyboard(c *ui.Context, state onboardingKeyboardViewState) {
 	k := tok(t)
 	unit, gap := px(t, 22), px(t, 3)
 	cap := func(legend string, w float32, on bool) {
-		b := ui.Box(c).Size(w, unit).Shrink(0).Center().Radius(px(t, 4)).Border(1, k.Line)
-		col := k.Text2
+		b := ui.Box(c).Size(w, unit).Shrink(0).Center().Radius(px(t, 4)).Border(hairline, k.PopLine)
+		col := k.Text70
 		if on {
 			b.Background(k.Accent).Border(1, k.Accent)
-			col = ui.RGB(255, 255, 255)
+			col = k.OnAccent
 		}
 		b.Children(func() {
 			if legend != "" {

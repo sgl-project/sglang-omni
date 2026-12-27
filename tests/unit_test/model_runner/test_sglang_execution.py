@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import pytest
 import torch
@@ -139,13 +140,16 @@ def test_plain_decode_capture_keeps_the_target_verify_graphs(
     assert verify_graph_runner.backend.graphs == {1: "graph"}
 
 
-def make_bridge(device: str = "cpu") -> tuple[SGLangExecutionBridge, FutureMap]:
+def make_bridge(
+    device: str = "cpu", *, blocking: bool = False
+) -> tuple[SGLangExecutionBridge, FutureMap]:
     future_map = FutureMap()
     worker = SimpleNamespace(model_runner=SimpleNamespace())
     bridge = SGLangExecutionBridge(
         device=torch.device(device),
         worker=worker,
         future_map=future_map,
+        blocking_completion=blocking,
     )
     return bridge, future_map
 
@@ -218,12 +222,28 @@ def test_forward_context_isolates_sampling_info_for_lookahead(monkeypatch) -> No
     assert batch.sampling_info is original_sampling_info
 
 
+@pytest.mark.parametrize("blocking", [False, True])
+def test_completion_event_wait_policy(blocking: bool) -> None:
+    """Both event slots must use the requested wait mode even before the first launch."""
+    with patch("torch.cuda.Event") as event:
+        make_bridge("cuda", blocking=blocking)
+        expected = call(blocking=True) if blocking else call()
+        assert event.call_args_list == [expected, expected]
+        event.reset_mock()
+        make_bridge("cpu", blocking=blocking)
+        event.assert_not_called()
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_record_completion_alternates_two_events() -> None:
-    bridge, _ = make_bridge("cuda")
+@pytest.mark.parametrize("blocking", [False, True])
+def test_record_completion_alternates_two_events(blocking: bool) -> None:
+    bridge, _ = make_bridge("cuda", blocking=blocking)
 
     events = [bridge.record_completion() for _ in range(4)]
 
     assert events[0] is events[2] and events[1] is events[3]
     assert events[0] is not events[1]
+    for event in events[-2:]:
+        event.synchronize()
+        assert event.query()

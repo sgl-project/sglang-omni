@@ -16,4 +16,6 @@ The fake helper (`internal/helper/helpertest`) can replay a fixture (`replay=PAT
 
 `audio/tone-22050-stereo.wav` (0.4 s of 440 Hz, 22.05 kHz, 16-bit stereo: the left channel at 0.5, the right at 0.25) is the test-only file input's (`VOXTNEW_HELPER_CAPTURE_FILE`): `CaptureFileTests` and `TestMacHelperCaptureFile` check that it comes out resampled to 16 kHz and mixed to mono at 0.375.
 
+`ane/ane-mel-16k.wav` (0.8 s of a voice-like tone, 16 kHz) and `ane/ane-mel-16k.f32` (its Cohere Transcribe 2 features from transformers, no dither, float32, frames × 128) are test fixtures for `LogMelTests`. `ane/mel_fixture.py` writes both.
+
 Change a fixture together with the Go types, the Swift types and the spec.

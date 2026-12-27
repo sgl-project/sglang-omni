@@ -259,7 +259,7 @@ async def test_context_exhaustion_without_pending_unit_fails_the_session_without
     adapter = build_adapter(coordinator)
     with caplog.at_level(logging.WARNING, logger=ADAPTER_LOGGER_NAME):
         await adapter.open("sess_1", SESSION_CONFIG, sink)
-        adapter.active_unit = build_unit(0)
+        adapter.active_input_sequence = 0
         adapter.output_converter = Mock(
             side_effect=RuntimeError(CONTEXT_EXHAUSTED_MESSAGE)
         )

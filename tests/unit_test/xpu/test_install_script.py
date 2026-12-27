@@ -104,3 +104,19 @@ def test_the_xpu_manifest_registers_the_default_entry_points() -> None:
     )
 
     assert xpu_entry_points == default_entry_points
+
+
+def test_the_xpu_manifest_requires_the_default_silero_vad() -> None:
+    """An XPU install accepted silero-vad releases without get_speech_timestamps_from_probs, so every Index-Echo subtitle request failed in speech detection."""
+    default_requirement, xpu_requirement = (
+        [
+            requirement
+            for requirement in tomllib.loads(Path(manifest).read_text())["project"][
+                "dependencies"
+            ]
+            if requirement.startswith("silero-vad")
+        ]
+        for manifest in ("pyproject.toml", "pyproject_xpu.toml")
+    )
+
+    assert xpu_requirement == default_requirement

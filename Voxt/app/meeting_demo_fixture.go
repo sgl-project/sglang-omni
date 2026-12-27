@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,13 +10,20 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
+// meetingFixtureAdapt rewrites a fixture's JSON before decoding. Tests
+// set it to adapt the checked-in macOS captures to the platform they run
+// on (privacy deep links, shortcut glyphs); nil in the app.
+var meetingFixtureAdapt func([]byte) []byte
+
 func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return meetingFixtureState{}, err
 	}
-	defer file.Close()
-	decoder := json.NewDecoder(file)
+	if meetingFixtureAdapt != nil {
+		data = meetingFixtureAdapt(data)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var fixture meetingFixtureState
 	if err := decoder.Decode(&fixture); err != nil {
@@ -32,6 +40,7 @@ func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
 		fixture.Kind == "history-settings" && fixture.HistorySettings != nil ||
 		fixture.Kind == "history-access" && fixture.HistoryAccess != nil ||
 		fixture.Kind == "session-overlay" && fixture.Session != nil && fixture.SessionUI != nil ||
+		fixture.Kind == "voice-primitives" && fixture.VoicePrimitives != nil ||
 		fixture.Kind == "updates-settings" && fixture.UpdatesSettings != nil ||
 		fixture.Kind == "updates-release" && fixture.UpdatesRelease != nil ||
 		fixture.Kind == "home" && fixture.Home != nil ||
@@ -40,6 +49,7 @@ func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
 		fixture.Kind == "dictionary" && fixture.Dictionary != nil ||
 		fixture.Kind == "notes" && fixture.Notes != nil ||
 		fixture.Kind == "snippets" && fixture.Snippets != nil && fixture.SnippetsUI != nil ||
+		fixture.Kind == "sglive-page" && fixture.SGLivePage != nil ||
 		fixture.Kind == "remote" && fixture.Remote != nil ||
 		fixture.Kind == "remote-cards" && fixture.RemoteCards != nil ||
 		fixture.Kind == "remote-dialog" && fixture.RemoteDialog != nil ||

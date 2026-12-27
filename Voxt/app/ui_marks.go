@@ -29,9 +29,9 @@ func infoTip(c *ui.Context, text string) ui.Element {
 		b.Tooltip(text)
 	}
 	b.Children(func() {
-		col := k.Text3
+		col := k.Ink(.45)
 		if b.Hovered() || *open {
-			col = k.Text2
+			col = k.Ink(1)
 		}
 		ui.Icon(c, icons.InfoCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(col)
 	})
@@ -49,10 +49,10 @@ func truncText(c *ui.Context, s string) ui.Element {
 	return ui.Text(c, s).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(s)
 }
 
-// caption is a secondary line (12, the secondary grey).
+// caption is a secondary line: what a row does.
 func caption(c *ui.Context, s string) ui.Element {
 	t := c.Theme()
-	return ui.Text(c, s).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2)
+	return ui.Text(c, s).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).LineHeight(1.4)
 }
 
 // sectionHeading is a heading inside a page or a dialog (15, semibold).
@@ -61,12 +61,17 @@ func sectionHeading(c *ui.Context, title string) ui.Element {
 	return ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0)
 }
 
+// tintChip is tagChip in a state's colour.
+func tintChip(c *ui.Context, text string, col ui.Color) ui.Element {
+	return tagChip(c, text).TextColor(col).Background(col.Alpha(0.14))
+}
+
 // tagChip is a small grey label: a kind, a size, a tag.
 func tagChip(c *ui.Context, text string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	return ui.Text(c, text).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine().Padding(px(t, 1), px(t, 6)).
-		Radius(px(t, 4)).Background(k.Hover).Shrink(0)
+	return ui.Text(c, text).FontSize(px(t, fsMicro)).TextColor(k.Text70).SingleLine().Padding(px(t, 2), px(t, 7)).
+		Radius(px(t, 5)).Background(k.Fill).Shrink(0).LineHeight(controlLine)
 }
 
 // keycap is keys ("fn", "⌥ Space") as a key cap in a line of text:
@@ -74,8 +79,8 @@ func tagChip(c *ui.Context, text string) ui.Element {
 func keycap(c *ui.Context, keys string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	return ui.Text(c, keys).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(k.Text).Padding(px(t, 1), px(t, 7)).
-		Radius(px(t, 5)).Background(k.Subtle).Border(1, k.Line).SingleLine().Shrink(0)
+	return ui.Text(c, keys).FontSize(px(t, fsCaption)).TextColor(k.Text).Padding(px(t, 3), px(t, sp2)).
+		Radius(px(t, 6)).Background(k.Ink(.10)).SingleLine().Shrink(0)
 }
 
 // statusDot is a 6 px dot of a state's colour.
@@ -168,6 +173,31 @@ func notice(c *ui.Context, key string, kind noticeKind, text, more string, actio
 			onClose()
 		}
 	}).Shrink(0)
+}
+
+// pageNotice is a notice about the page's feature as a whole: a card over it with the problem, what it means, and what to do.
+func pageNotice(c *ui.Context, key string, kind noticeKind, title, text string, action func()) {
+	t := c.Theme()
+	k := tok(t)
+	ic, col := icons.InfoCircle, k.AccentInk
+	switch kind {
+	case noticeWarn:
+		ic, col = icons.DangerTriangle, k.Warning
+	case noticeError:
+		ic, col = icons.DangerCircle, k.Danger
+	}
+	groupCard(c.Key(key)).Row().Wrap().Padding(px(t, sp3), px(t, 14)).Gap(px(t, sp3)).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, ic.Linear).Size(px(t, 18), px(t, 18)).TextColor(col).Shrink(0)
+		ui.Column(c).Grow(1).Basis(px(t, 220)).MinWidth(0).Gap(px(t, 2)).Children(func() {
+			ui.Text(c, title)
+			if text != "" {
+				caption(c, text)
+			}
+		})
+		if action != nil {
+			action()
+		}
+	})
 }
 
 // loadingDelay is how long a read runs before its "Loading…" shows: a

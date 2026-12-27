@@ -79,7 +79,7 @@ func TestModelsMemory(t *testing.T) {
 	seedModels(t, a, models.ASRFast)
 
 	a.navigate(modelsPath)
-	if has(tt, "Loaded") || len(a.modelMem) != 0 {
+	if hasExact(tt, "Loaded") || len(a.modelMem) != 0 {
 		t.Fatalf("nothing is loaded: %v %q", a.modelMem, tt.Texts())
 	}
 
@@ -148,7 +148,7 @@ func TestModelsMemory(t *testing.T) {
 	}
 	a.navigate(modelsPath)
 	frames(tt)
-	if has(tt, "Loaded") || has(tt, "已载入") || len(a.modelMem) != 0 {
+	if hasExact(tt, "Loaded") || hasExact(tt, "已载入") || len(a.modelMem) != 0 {
 		t.Errorf("after the unload: %v %q", a.modelMem, tt.Texts())
 	}
 	if !a.memPolling {

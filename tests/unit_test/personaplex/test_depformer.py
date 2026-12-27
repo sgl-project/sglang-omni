@@ -29,6 +29,7 @@ from sglang_omni.models.personaplex.sampling import (
     sample_runs,
     sample_token,
 )
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 CUDA_ONLY = pytest.mark.skipif(
     not (torch.cuda.is_available() and torch.version.cuda is not None),
@@ -304,7 +305,6 @@ def test_cuda_graph_runner_falls_back_on_cpu() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize(
     "model_spec,batch_size",
     [
@@ -327,8 +327,10 @@ def test_graph_batch_codes_and_rng_match_eager(
     model_spec: DepformerSpec, batch_size: int, dtype: torch.dtype
 ) -> None:
     """Graph replay preserves eager codes and RNG at scaled and production dimensions."""
+    device = require_device_streams()
+    device_module = torch.get_device_module(device)
     torch.manual_seed(42)
-    model = Depformer(model_spec).to(device="cuda", dtype=dtype)
+    model = Depformer(model_spec).to(device=device, dtype=dtype)
     runner = DepformerCudaGraphRunner(model, (1, 2, 4, 8, 16, 32))
     if model_spec == SPEC:
         weights = {
@@ -352,18 +354,18 @@ def test_graph_batch_codes_and_rng_match_eager(
             model.warmup_pointwise()
             runner.capture_graphs(AudioSampling(0.8, 25), max_batch_size=batch_size)
     hidden_states = torch.randn(
-        batch_size, model_spec.input_dim, device="cuda", dtype=dtype
+        batch_size, model_spec.input_dim, device=device, dtype=dtype
     )
-    text_tokens = torch.arange(batch_size, device="cuda")
+    text_tokens = torch.arange(batch_size, device=device)
     forced_codes = torch.full(
-        (batch_size, model_spec.steps), -1, dtype=torch.long, device="cuda"
+        (batch_size, model_spec.steps), -1, dtype=torch.long, device=device
     )
     eager_generators = [
-        torch.Generator(device="cuda").manual_seed(7 + row) if row % 4 < 2 else None
+        torch.Generator(device=device).manual_seed(7 + row) if row % 4 < 2 else None
         for row in range(batch_size)
     ]
     graph_generators = [
-        torch.Generator(device="cuda").manual_seed(7 + row) if row % 4 < 2 else None
+        torch.Generator(device=device).manual_seed(7 + row) if row % 4 < 2 else None
         for row in range(batch_size)
     ]
     old_outputs: list[tuple[torch.Tensor, torch.Tensor]] = []
@@ -384,15 +386,15 @@ def test_graph_batch_codes_and_rng_match_eager(
         hidden_states.normal_()
         forced_codes[:, frame] = frame + 13
         padded_text_tokens = torch.zeros(
-            bucket_size, dtype=text_tokens.dtype, device="cuda"
+            bucket_size, dtype=text_tokens.dtype, device=device
         )
         padded_text_tokens[: len(rows)].copy_(text_tokens[rows])
         padded_hidden_states = torch.zeros(
-            bucket_size, model_spec.input_dim, dtype=dtype, device="cuda"
+            bucket_size, model_spec.input_dim, dtype=dtype, device=device
         )
         padded_hidden_states[: len(rows)].copy_(hidden_states[rows])
         padded_forced_codes = torch.full(
-            (bucket_size, model_spec.steps), -1, dtype=torch.long, device="cuda"
+            (bucket_size, model_spec.steps), -1, dtype=torch.long, device=device
         )
         padded_forced_codes[: len(rows)].copy_(forced_codes[rows])
 
@@ -407,7 +409,7 @@ def test_graph_batch_codes_and_rng_match_eager(
             else:
                 return actual
 
-        random_state = torch.cuda.get_rng_state()
+        random_state = device_module.get_rng_state()
         with patch.multiple(
             depformer_module,
             fused_rms_norm_f32=rms_norm_f32,
@@ -419,14 +421,14 @@ def test_graph_batch_codes_and_rng_match_eager(
                 padded_forced_codes,
                 sample_padded,
             )[: len(rows)]
-        expected_random_state = torch.cuda.get_rng_state()
-        torch.cuda.set_rng_state(random_state)
+        expected_random_state = device_module.get_rng_state()
+        device_module.set_rng_state(random_state)
         with patch.object(model, "generate", side_effect=AssertionError):
             actual = runner.generate(
                 text_tokens[rows], hidden_states[rows], forced_codes[rows], graph_runs
             )
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-        assert torch.equal(torch.cuda.get_rng_state(), expected_random_state)
+        assert torch.equal(device_module.get_rng_state(), expected_random_state)
         for eager_generator, graph_generator in zip(
             eager_generators, graph_generators, strict=True
         ):
@@ -443,11 +445,11 @@ def test_graph_batch_codes_and_rng_match_eager(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("fallback", ["disabled", "oversized"])
 @torch.inference_mode()
 def test_graph_supported_fallbacks(fallback: str) -> None:
-    model = Depformer(SPEC).cuda()
+    device = require_device_streams()
+    model = Depformer(SPEC).to(device)
     model.load_reference_weights(reference_weights(8))
     runner = DepformerCudaGraphRunner(model, () if fallback == "disabled" else (1,))
     batch_size = 2 if fallback == "oversized" else 1
@@ -456,10 +458,10 @@ def test_graph_supported_fallbacks(fallback: str) -> None:
         runner.capture_graphs(sampling, max_batch_size=1)
     else:
         pass
-    hidden_states = torch.randn(batch_size, SPEC.input_dim, device="cuda")
-    text_tokens = torch.arange(batch_size, device="cuda")
+    hidden_states = torch.randn(batch_size, SPEC.input_dim, device=device)
+    text_tokens = torch.arange(batch_size, device=device)
     forced_codes = torch.full(
-        (batch_size, SPEC.steps), -1, dtype=torch.long, device="cuda"
+        (batch_size, SPEC.steps), -1, dtype=torch.long, device=device
     )
     runs = [
         SamplingRun(
@@ -468,14 +470,14 @@ def test_graph_supported_fallbacks(fallback: str) -> None:
             generators=[None] * batch_size,
         )
     ]
-    torch.cuda.manual_seed(81)
+    torch.get_device_module(device).manual_seed(81)
     expected = model.generate(
         text_tokens,
         hidden_states,
         forced_codes,
         lambda logits: sample_runs(logits, runs),
     )
-    torch.cuda.manual_seed(81)
+    torch.get_device_module(device).manual_seed(81)
     actual = runner.generate(text_tokens, hidden_states, forced_codes, runs)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 

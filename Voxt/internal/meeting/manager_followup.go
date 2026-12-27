@@ -7,7 +7,7 @@ import (
 )
 
 // AnswerMeetingFollowUp runs one follow-up turn and persists Q&A on the meeting row.
-func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question string) error {
+func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question string, onDelta func(string)) error {
 	if meetingID == "" {
 		return fmt.Errorf("meeting: missing id")
 	}
@@ -41,7 +41,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 		sumPtr = &s
 	}
 	mainLang := m.mainLanguage(live)
-	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question)
+	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question, onDelta)
 	if err != nil {
 		return err
 	}

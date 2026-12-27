@@ -216,13 +216,11 @@ shared:
       enable_metrics: true
 ```
 
-or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
-`stage` label with the stage name, besides SGLang's `model_name` and rank
-labels, so two stages of one model stay apart. The launch adds it whether it
-starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
-are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+or per stage, `--thinker.engine.enable_metrics true`. Each engine series carries an `omni_stage` label with the logical stage name, besides SGLang's `model_name` and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels` are kept but cannot replace `omni_stage`, and `sgl-omni config resolve` shows it.
 
-For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+The old Omni engine label `stage` is reserved for SGLang request phases and is ignored in `extra_metric_labels`; update existing engine metric selectors to use `omni_stage`.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `omni_stage` to select the logical stage and by `stage_replica` to select an individual replica.
 
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of
@@ -341,6 +339,23 @@ logical stage as a normal `Stage`; it does not create a synthetic scheduler.
 At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.
+
+### Deployment-Level Cache Environment
+
+Setting `SGLANG_CACHE_DIR` in the launching process environment is an opt-in,
+deployment-level cache configuration. When `sgl-omni` starts with
+`SGLANG_CACHE_DIR` set and `SGLANG_JIT_CACHE_DIR` unset or empty,
+`sglang_omni.cli` populates `SGLANG_JIT_CACHE_DIR=<SGLANG_CACHE_DIR>/jit` in
+`os.environ` before CLI submodule and `sglang` imports. Because stage-level
+YAML `env_defaults` and `stages[].env` only fill keys absent from `os.environ`,
+that deployment-level `SGLANG_CACHE_DIR` and its derived `SGLANG_JIT_CACHE_DIR`
+take precedence over stage-level YAML cache settings. External
+`services[].env` entries in `launch.yaml` still override `os.environ`; when a
+service sets a different `SGLANG_CACHE_DIR`, `ServiceProcesses` recomputes
+`SGLANG_JIT_CACHE_DIR` only if the parent value was Omni's derived default,
+preserving explicit parent `SGLANG_JIT_CACHE_DIR` overrides. When
+`SGLANG_CACHE_DIR` is unset at launch, `sglang_omni.cli` does not set
+`SGLANG_JIT_CACHE_DIR`, and stage-level YAML cache settings apply normally.
 
 ## How Values Reach a Factory
 

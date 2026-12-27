@@ -220,7 +220,13 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "minicpmo": ("minicpm_o",),
 }
 MAX_TARGETS_PER_SUGGESTION = 2
-XPU_TEST_PATH_BY_MODEL_LABEL = {"run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr"}
+XPU_TEST_PATH_BY_MODEL_LABEL = {
+    "run-ark-asr-3b": "tests/unit_test/arkasr",
+    "run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr",
+    "run-qwen3-tts-12hz-1.7b-base": "tests/unit_test/qwen3_tts",
+    "run-qwen3-tts-12hz-1.7b-customvoice": "tests/unit_test/qwen3_tts",
+    "run-whisper-large-v3": "tests/unit_test/whisper_asr",
+}
 
 
 @dataclass(frozen=True, kw_only=True)

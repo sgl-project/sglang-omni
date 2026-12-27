@@ -22,8 +22,8 @@ MAX_FUSED_PROJECTION_ROWS = 64
 MAX_GDC_ROWS = 64
 SPLITK_OUT_SPLITS = 4
 SPLITK_DOWN_SPLITS = 8
-# note (XXXXRT666): replaying three captured decode steps per host round hides host overhead on single-row decode while keeping end-of-sequence overshoot under 1 ms.
-DECODE_BURST_STEPS = 3
+# note (XXXXRT666): Buffers cover the largest burst. Small batches use fewer steps to limit work past EOS.
+DECODE_BURST_STEPS = 6
 # note (XXXXRT666): num_warps=4 already runs 128 threads per CTA, so flooring BLOCK at 128 compiles one binary for all batch sizes up to 128.
 BURST_BLOCK_MIN = 128
 
@@ -481,6 +481,7 @@ if current_platform.is_cuda():
             "burst_steps",
             "decode_inputs_stride",
             "scratch_pool_row",
+            "eos_token_id",
         ]
     )
     def prepare_burst_decode_kernel(
@@ -497,6 +498,7 @@ if current_platform.is_cuda():
         burst_steps: tl.tensor,
         decode_inputs_stride: tl.tensor,
         scratch_pool_row: tl.tensor,
+        eos_token_id: tl.tensor,
         BLOCK: tl.constexpr,
     ) -> None:
         row = tl.arange(0, BLOCK)
@@ -508,8 +510,11 @@ if current_platform.is_cuda():
         )
         generated = tl.load(generated_counts + pool_row, mask=in_batch, other=0)
         limit = tl.load(max_new_tokens + pool_row, mask=in_batch, other=0)
-        active = in_batch & (~finished) & (generated < limit)
         token_id = tl.load(input_ids + row, mask=in_batch, other=0).to(tl.int64)
+        # note (XXXXRT666): An asynchronous prefill can emit EOS before the host retires its row.
+        active = (
+            in_batch & (~finished) & (generated < limit) & (token_id != eos_token_id)
+        )
         # note (XXXXRT666): seq_lens was already incremented by burst_steps before launch, so step 0 attends over seq_lens - burst_steps + 1 positions.
         step_length = (
             tl.load(seq_lens + row, mask=in_batch, other=burst_steps).to(tl.int64)
@@ -1085,6 +1090,7 @@ def prepare_burst_decode(
     decode_inputs: torch.Tensor,
     capacity: int,
     scratch_pool_row: int,
+    eos_token_id: int,
 ) -> None:
     """Initialize graph decode_inputs for step 0 of a multi-step burst, masking already-finished and padded rows."""
     count, burst_steps = burst_slots.shape
@@ -1103,6 +1109,7 @@ def prepare_burst_decode(
         burst_steps,
         decode_inputs.stride(0),
         scratch_pool_row,
+        eos_token_id,
         block,
         num_warps=4,
     )
@@ -1197,6 +1204,7 @@ def warm_burst_decode_kernels(
             DECODE_BURST_STEPS,
             decode_inputs.stride(0),
             scratch_pool_row,
+            eos_token_id,
             block,
             num_warps=4,
         )

@@ -178,18 +178,25 @@ def test_prefix_attention_commits_only_valid_kv_slots_across_batches(
         enable_memory_saver=False,
         kv_cache_layout="nhd",
     )
+    rows = 6 if capacity == 320 else 12
     if captured:
         graph = PrefillGraph(
             model,
             pool,
-            4,
+            rows,
             capacity,
             torch.cuda.Stream(),
             torch.cuda.graph_pool_handle(),
         )
     else:
         graph = None
-    for lengths in ([318, 291, capacity, 320], [251, 222, 263], [1, 63, 64, 65], [296]):
+    for lengths in (
+        [160] * rows,
+        [318, 291, capacity, 320],
+        [251, 222, 263],
+        [1, 63, 64, 65],
+        [296],
+    ):
         phones = [max(1, length - 140) for length in lengths]
         slots = 1 + torch.randperm(pool.size, device="cuda")[: sum(lengths)]
         inputs = torch.randn(

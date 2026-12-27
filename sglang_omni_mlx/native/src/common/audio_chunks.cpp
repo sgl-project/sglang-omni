@@ -15,23 +15,21 @@ size_t QuietestAudioPosition(const std::vector<float> &samples,
   } else {
   }
   const size_t window_count = end_sample - start_sample - window_samples + 1;
-  const float inverse_window = 1.0f / static_cast<float>(window_samples);
-  float window_sum = 0.0f;
+  // Note (XXXXRT666): a float32 rolling sum drifts by more than the gap
+  // between quiet windows; float squares are exact in double.
+  double window_sum = 0.0;
   for (size_t i = 0; i < window_samples; ++i) {
-    const float square = samples[start_sample + i] * samples[start_sample + i];
-    window_sum += square;
+    const double sample = samples[start_sample + i];
+    window_sum += sample * sample;
   }
-  float minimum_energy = window_sum * inverse_window;
+  double minimum_sum = window_sum;
   size_t minimum_index = 0;
   for (size_t i = 1; i < window_count; ++i) {
-    const float leaving = samples[start_sample + i - 1];
-    const float entering = samples[start_sample + i + window_samples - 1];
-    const float entering_square = entering * entering;
-    const float leaving_square = leaving * leaving;
-    window_sum += entering_square - leaving_square;
-    const float energy = window_sum * inverse_window;
-    if (energy < minimum_energy) {
-      minimum_energy = energy;
+    const double leaving = samples[start_sample + i - 1];
+    const double entering = samples[start_sample + i + window_samples - 1];
+    window_sum += entering * entering - leaving * leaving;
+    if (window_sum < minimum_sum) {
+      minimum_sum = window_sum;
       minimum_index = i;
     } else {
     }

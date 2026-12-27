@@ -13,6 +13,7 @@ from typing import Protocol
 
 import torch
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
@@ -53,6 +54,14 @@ class LayerKVCache(Protocol):
 
     def get_value_buffer(self, layer_id: int) -> torch.Tensor:
         pass
+
+
+def attention_kv_cache(kv_cache: LayerKVCache | HybridLinearKVPool) -> LayerKVCache:
+    """Select the full-attention pool without moving the session's recurrent state."""
+    if isinstance(kv_cache, HybridLinearKVPool):
+        return kv_cache.full_kv_pool
+    else:
+        return kv_cache
 
 
 class KeyPositionShifter(Protocol):
@@ -158,7 +167,7 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
 
 def cut_retained_kv(
     rows: SessionRows,
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     kv: RetainedKV,
     cut: HistoryCut,
     shift_key_positions: KeyPositionShifter,
@@ -207,13 +216,14 @@ def cut_retained_kv(
 
 
 def move_retained_kv(
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     source_slots: torch.Tensor,
     target_slots: torch.Tensor,
     distances: torch.Tensor,
     shift_key_positions: KeyPositionShifter,
 ) -> None:
     """Move one model's retained keys and values without releasing shared slots."""
+    kv_cache = attention_kv_cache(kv_cache)
     for layer_id in range(
         kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num
     ):

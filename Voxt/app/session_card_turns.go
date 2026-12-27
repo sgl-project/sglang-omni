@@ -21,7 +21,7 @@ func sessionCardConversationBlocks(card answerCard, chat bool) []sessionCardBloc
 			}
 			blocks = append(blocks, user)
 		}
-		blocks = append(blocks, sessionCardAnswerBlock(sessionCardTurnKey(turn, "answer"), answer.Answer.Title, answer.Answer.Content, false))
+		blocks = append(blocks, sessionCardAnswerBlock(sessionCardTurnKey(turn, "answer"), answer.Answer.Content, false))
 	}
 	if card.problem != nil {
 		if user, ok := sessionCardUserBlock(card.ui.quotesOpen, len(card.turns), card.input.Raw, card.input.Selection, false, chat); ok {
@@ -48,6 +48,9 @@ func buildSessionCardLiveTail(input sessionCardProjectionInput, follow bool) ([2
 		return live, 0
 	}
 	snapshot := input.Snapshot
+	if input.Chat && (snapshot.Polishing || snapshot.State == session.Recording || snapshot.State == session.Recognizing) {
+		return live, 0 // not sent yet: the words are in the composer (boxVoiceLine)
+	}
 	shownDraft := input.ShownDraft
 	if input.HideLiveText {
 		snapshot.Partial, shownDraft = "", ""
@@ -70,7 +73,7 @@ func buildSessionCardLiveTail(input sessionCardProjectionInput, follow bool) ([2
 		live[0], count = user, 1
 	}
 	if snapshot.State != session.Recording {
-		live[count] = sessionCardAnswerBlock(sessionCardLiveAnswerKey, snapshot.Title, shownDraft, true)
+		live[count] = sessionCardAnswerBlock(sessionCardLiveAnswerKey, shownDraft, true)
 		count++
 	}
 	return live, count
