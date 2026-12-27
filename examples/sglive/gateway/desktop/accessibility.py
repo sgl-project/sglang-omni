@@ -7,6 +7,7 @@ import ctypes
 import time
 from collections import deque
 from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
@@ -98,6 +99,7 @@ secure_input = ctypes.CDLL(
 secure_input.restype = ctypes.c_bool
 
 Rectangle = tuple[float, float, float, float]
+AX_CALLS: ContextVar[list[int] | None] = ContextVar("AX_CALLS", default=None)
 
 
 class ControlMoved(PlaywrightError):
@@ -117,6 +119,11 @@ class Control(TypedDict):
 def attribute(
     element: AXUIElementRef, name: str
 ) -> str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None:
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
     error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
     return value if error == AX.kAXErrorSuccess else None
 
@@ -124,6 +131,11 @@ def attribute(
 def attributes(
     element: AXUIElementRef, names: tuple[str, ...]
 ) -> list[str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None]:
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
     error, values = AX.AXUIElementCopyMultipleAttributeValues(element, names, 0, None)
     if error != AX.kAXErrorSuccess or values is None:
         return [attribute(element, name) for name in names]
@@ -352,8 +364,7 @@ def page_urls(element: AXUIElementRef) -> Iterator[str]:
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
-    position = attribute(element, "AXPosition")
-    size = attribute(element, "AXSize")
+    position, size = attributes(element, ("AXPosition", "AXSize"))
     if position is None or size is None:
         return None
     valid_point, point = AX.AXValueGetValue(position, AX.kAXValueCGPointType, None)
