@@ -30,16 +30,14 @@ from sglang_omni.models.nemotron_voicechat.payload_types import (
     TOOL_CALLS,
     VOICECHAT_FORMAT,
 )
+from sglang_omni.models.nemotron_voicechat.tools import (
+    merge_tool_responses,
+    tool_call_chunk,
+)
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import (
-    INTERRUPT,
-    TOOL,
-    TOOL_CALL,
-    TOOL_RESPONSE,
-    control_type,
-)
+from sglang_omni.proto.streams import INTERRUPT, TOOL_RESPONSE, control_type
 from sglang_omni.scheduling.session import SessionContext, SessionHooks
 
 logger = logging.getLogger(__name__)
@@ -114,13 +112,7 @@ class PerceptionHooks(SessionHooks):
         # The encoder's flush row is not a model frame; EOS must not add one.
         payload.data = {"acoustic": acoustic_features, "eos": chunk.eos}
         if state.tool_responses:
-            payload.data[TOOL_RESPONSE] = {
-                "responses": [
-                    response
-                    for tool_response in state.tool_responses
-                    for response in tool_response.payload["responses"]
-                ]
-            }
+            payload.data[TOOL_RESPONSE] = merge_tool_responses(state.tool_responses)
             state.tool_responses = []
         else:
             pass
@@ -285,22 +277,7 @@ class CodecHooks(SessionHooks):
         tool_calls = model_output.get(TOOL_CALLS)
         if tool_calls:
             state.tool_call_count += 1
-            context.emit(
-                TimedChunk(
-                    TOOL,
-                    chunk.t_start_ms,
-                    0,
-                    chunk.seq,
-                    {
-                        "calls": [
-                            {"id": f"call_{state.tool_call_count}_{index}", **call}
-                            for index, call in enumerate(tool_calls)
-                        ]
-                    },
-                    format=TOOL_CALL,
-                    turn=chunk.turn,
-                )
-            )
+            context.emit(tool_call_chunk(chunk, tool_calls, state.tool_call_count))
         else:
             pass
         return payload
