@@ -185,6 +185,10 @@ func buildRemoteProviderCardState(translator *i18n.Translator, input remoteServi
 		Configured: input.Configured, Missing: input.Missing, Status: remoteStatusSuccess, StatusText: translator.T("Ready"),
 	}
 	card.Model = setupModel(sv.kind, input.Setup)
+	if name := customServiceName(sv.kind, input.Setup); name != "" {
+		card.Name = name
+		card.Model = uitext.PresetName(sv.id)
+	}
 	if card.Model == "" {
 		card.Model = translator.T("Model not chosen")
 	}

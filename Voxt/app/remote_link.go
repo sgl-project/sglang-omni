@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -107,10 +108,33 @@ func setupModel(kind local.Kind, p settings.Provider) string {
 	return providers.Model(p)
 }
 
+// customServiceName names a custom OpenAI-compatible service by what the
+// user configured: the model ID, or the endpoint host when no model ID is
+// set. It returns "" for other services.
+func customServiceName(kind local.Kind, p settings.Provider) string {
+	if kind != local.LLM || !llm.IsCustom(p.ID) {
+		return ""
+	}
+	if model := setupModel(kind, p); model != "" {
+		return model
+	}
+	endpoint := strings.TrimSpace(p.Endpoint)
+	if endpoint == "" {
+		endpoint = lookupService(kind, p.ID).endpoint
+	}
+	if u, err := url.Parse(endpoint); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return ""
+}
+
 // setupName is how a ready setup is named where a model is chosen: what
 // people call it ("GPT-4.1 mini", "Kimi"), else its service. A service has
 // one setup, so no two share a name.
 func setupName(kind local.Kind, p settings.Provider) string {
+	if name := customServiceName(kind, p); name != "" {
+		return name
+	}
 	if kind == local.LLM {
 		switch p.ID {
 		case "openai":
