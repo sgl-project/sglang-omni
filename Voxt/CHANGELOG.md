@@ -21,6 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
 - **SGLive: do not ask before each action**: Settings → SGLive has a switch for it, off by default. SGLive then asks only before it pays, orders, transfers money or deletes for good.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed

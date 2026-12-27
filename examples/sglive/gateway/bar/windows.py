@@ -13,6 +13,7 @@ import tkinter
 from ctypes import wintypes
 from dataclasses import replace
 
+from gateway.bar.colors import COLORS
 from gateway.bar.image import (
     BUTTON_LEFT,
     STATUS_LEFT,
@@ -35,9 +36,7 @@ from gateway.bar.state import (
     CAPTION_GAP,
     CARD_HEIGHT,
     GAP,
-    GLASS,
     SCREEN_MARGIN,
-    TEXT,
     TEXT_SIZE,
     WIDTH,
     BarView,
@@ -411,9 +410,9 @@ class TextField:
         self.entry = tkinter.Entry(
             self.window,
             font=("Microsoft YaHei UI", -round(TEXT_SIZE * scale)),
-            background=GLASS,
-            foreground=TEXT,
-            insertbackground=TEXT,
+            background=COLORS.face,
+            foreground=COLORS.text,
+            insertbackground=COLORS.text,
             borderwidth=0,
             highlightthickness=0,
         )
