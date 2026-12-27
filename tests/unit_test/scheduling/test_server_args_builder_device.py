@@ -31,6 +31,7 @@ class CapturedServerArgs:
         self.startup_weight_load_mode = kwargs.get("startup_weight_load_mode", "serial")
         self.weight_cache_mode = kwargs.get("weight_cache_mode", "off")
         self.enable_unified_memory = kwargs.get("enable_unified_memory", False)
+        self.enable_flexkv = kwargs.get("enable_flexkv", False)
         self._resolution_finished = False  # noqa: leading-underscore  # upstream name
 
     def resolve_once(self) -> None:
@@ -80,6 +81,16 @@ def test_the_unified_memory_pool_is_rejected(monkeypatch) -> None:
     """A stage on the unified pool fails the first prefill of a windowed model that keeps a prefix cache."""
     with pytest.raises(ValueError, match="enable_unified_memory"):
         build(monkeypatch, enable_unified_memory=True)
+
+
+def test_flexkv_is_rejected_before_scheduler_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enabling FlexKV used to crash the scheduler on its first step."""
+    with pytest.raises(ValueError, match="enable_flexkv"):
+        build(monkeypatch, enable_flexkv=True)
+
+    assert build(monkeypatch, enable_flexkv=False)["enable_flexkv"] is False
 
 
 def test_nvls_and_symmetric_memory_engine_flags_are_rejected(monkeypatch) -> None:

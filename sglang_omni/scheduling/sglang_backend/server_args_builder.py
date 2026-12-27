@@ -176,6 +176,13 @@ def build_sglang_server_args(
         raise ValueError("sglang-omni does not support enable_unified_memory")
     else:
         pass
+    if resolved.enable_flexkv:
+        raise ValueError(
+            "sglang-omni does not support enable_flexkv. "
+            "Disable FlexKV before starting the stage."
+        )
+    else:
+        pass
     return server_args
 
 
