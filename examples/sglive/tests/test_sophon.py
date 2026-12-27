@@ -5,6 +5,7 @@ import base64
 import json
 import unittest
 from array import array
+from collections.abc import Mapping
 from unittest.mock import AsyncMock, patch
 
 from gateway import front_hooks, server, sophon
@@ -122,7 +123,9 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
     def says(self) -> list[str]:
         return [e["text"] for e in self.sent if e["type"] == "sglang.say"]
 
-    async def call(self, call_id: str, name: str, arguments: dict) -> asyncio.Task:
+    async def call(
+        self, call_id: str, name: str, arguments: Mapping[str, object] | str
+    ) -> asyncio.Task:
         task = asyncio.create_task(
             self.hooks.on_call(
                 {
@@ -504,6 +507,26 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(
                 asyncio.gather(running, stop, return_exceptions=True), 2
             )
+
+    async def test_invalid_tool_arguments_do_not_strand_or_replace_a_task(self) -> None:
+        """A malformed call left the executor paused or replaced it with a non-text task."""
+        FakeExecutor.block = True
+        task = await self.call("c1", "computer_task", {"instruction": "open settings"})
+        self.addCleanup(task.cancel)
+        executor = self.gateway.executor
+        for name, arguments in (
+            ("answer_confirmation", "null"),
+            ("computer_task", "[]"),
+            ("computer_task", '{"instruction": null}'),
+        ):
+            with self.subTest(arguments=arguments):
+                await self.speak()
+                self.assertFalse(executor.may_act.is_set())
+                reply = await self.call(arguments, name, arguments)
+                await asyncio.wait_for(reply, 2)
+                self.assertIn(arguments, self.results())
+                self.assertTrue(executor.may_act.is_set())
+                self.assertIs(self.gateway.task, task)
 
     async def test_a_task_that_replaces_another_survives_the_end_of_the_utterance(
         self,
