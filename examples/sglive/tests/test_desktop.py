@@ -81,6 +81,9 @@ class Desktop:
     def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
+    async def surrounding_text(self, action: dict) -> None:
+        return None
+
     def leave_system_prompts(self) -> None:
         pass
 
@@ -9379,3 +9382,97 @@ def test_ax_control_uses_nearby_static_text(monkeypatch, name, nearby, asks):
     }
     monkeypatch.setattr(ax, "attribute", lambda node, key: tree.get(node, {}).get(key))
     assert macos.DesktopPage.presses_checkout(("button", name)) is asks
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "changes,shown",
+    [
+        ({}, ["Shop", "OK", "Amount due $36.00"]),
+        ({"frame": {"AXRole": "AXWebArea"}}, None),
+        ({"text": None}, None),
+        ({"text": {"AXRole": "AXImage"}}, None),
+        ({"page": {"AXRole": "AXGroup", "AXChildren": ["button", "text"]}}, None),
+    ],
+    ids=["read", "frame still empty", "no answer", "no text", "native window"],
+)
+def test_the_text_around_a_control_is_read_whole_or_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, changes: dict, shown: list[str] | None
+) -> None:
+    tree = {
+        "window": {"AXTitle": "Shop", "AXChildren": ["tab", "page"]},
+        "tab": {"AXRole": "AXRadioButton", "AXTitle": "Billing"},
+        "page": {
+            "AXRole": "AXWebArea",
+            "AXParent": "window",
+            "AXChildren": ["button", "frame"],
+        },
+        "button": {
+            "AXRole": "AXButton",
+            "AXParent": "page",
+            "AXTitle": "OK",
+            "AXWindow": "window",
+        },
+        "frame": {
+            "AXRole": "AXWebArea",
+            "AXParent": "page",
+            "AXChildren": ["text", "password"],
+        },
+        "text": {"AXRole": "AXStaticText", "AXValue": "Amount due $36.00"},
+        "password": {
+            "AXRole": "AXTextField",
+            "AXSubrole": "AXSecureTextField",
+            "AXValue": "secret",
+        },
+    } | changes
+
+    def copy(node: str, name: str, _: None) -> tuple:
+        if tree[node] is None:
+            return ax.AX.kAXErrorCannotComplete, None
+        elif name in tree[node]:
+            return ax.AX.kAXErrorSuccess, tree[node][name]
+        else:
+            return ax.AX.kAXErrorNoValue, None
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", copy)
+    text = ax.surrounding_text("button")
+    assert (text and text.split("\n")[:3]) == shown
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "parts,needless",
+    [
+        (["This", ["cannot"], "be undone"], False),
+        (["We charge your credit", ["card"], "today"], False),
+        (["You pay $", ["36.00"], "now", "Thank you"], False),
+        (["此操作", ["无法"], "撤销"], False),
+        (["This pull request", ["cannot"], "be merged yet"], True),
+    ],
+)
+def test_a_warning_split_by_a_link_or_a_bold_word_is_still_read(
+    monkeypatch: pytest.MonkeyPatch, parts: list, needless: bool
+) -> None:
+    tree: dict[str, dict] = {"window": {"AXTitle": "Page"}}
+
+    def add(node: str, children: list, **attributes: str) -> str:
+        names = []
+        for index, child in enumerate(children):
+            name = f"{node}.{index}"
+            if isinstance(child, str):
+                tree[name] = {"AXRole": "AXStaticText", "AXValue": child}
+            else:
+                add(name, child, AXRole="AXLink")
+            names.append(name)
+        tree[node] = {**attributes, "AXChildren": names, "AXWindow": "window"}
+        return node
+
+    def copy(node: str, name: str, _: None) -> tuple:
+        found = name in tree[node]
+        error = ax.AX.kAXErrorSuccess if found else ax.AX.kAXErrorNoValue
+        return error, tree[node].get(name)
+
+    page = add("page", parts, AXRole="AXWebArea")
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", copy)
+    shown = ax.surrounding_text(page)
+    assert executor_actions.opens_only("Continue", shown) is needless

@@ -373,7 +373,8 @@ RISKY = re.compile(
 # "Send me the file" is none, and neither is Reply, which only opens a draft.
 SENDS = re.compile(
     # Twice, as a page can show one language and announce another ("Send 发送消息").
-    r"(?:\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
+    # Note (Jiaxin Deng): ?> stops a label that repeats "Send (⌘Enter)" from taking exponential time.
+    r"(?>\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
     r"comment|feedback|form|request|button|ctrl|control|command|cmd|enter|return)|\W*⌘\W*enter)*\W*|"
     r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
     re.I,
@@ -423,15 +424,32 @@ def contextual_risk(name: str, context: str) -> bool:
 
 COSTS = re.compile(
     r"\b(?:checkout|billing|credit card|payment|price|total|renews?|auto[ -]?renew\w*|permanent(?:ly)?|cannot be undone|irreversibl[ey])\b"
-    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原",
+    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原"
+    r"|\b(?:be|been|is|are) charged\b|\bwe(?:'ll| will)? charge\b|扣款|扣费|扣費|从你的卡|從你的卡"
+    r"|\b(?:delete|close|remove|erase) (?:your |my |this |the )?account\b|(?:注销|註銷|删除|刪除)(?:你的|您的|此|该|該)?(?:账号|账户|帳號|帳戶)"
+    r"|\b(?:data|files|messages|history|everything)\b[^.\n]{0,40}\b(?:be|been) (?:deleted|removed|erased|lost)\b"
+    r"|(?:数据|數據|資料|文件|檔案|内容|內容|记录|記錄)[^。\n]{0,12}(?:被|将|將|会|會)[^。\n]{0,6}(?:删除|刪除|清除|清空|丢失|遺失)",
     re.I,
 )
+# Note (Jiaxin Deng): Such a button says nothing about what it does, so a mark on it counts beside any word of a loss.
+ANSWERS = re.compile(
+    r"^\W*(?:yes|ok|okay|confirm|continue|proceed|(?:i )?agree)\b"
+    r"|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|继续|繼續|同意)",
+    re.I,
+)
+LOSSES = re.compile(
+    r"\b(?:delet|remov|eras|wip|transfer)\w*|\bare you sure\b|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    re.I,
+)
+CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
 
 
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
     return not (
         SENDS.fullmatch(name)
+        or CHARGES.match(name)
+        or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
         or TRANSACTION.search(name)
