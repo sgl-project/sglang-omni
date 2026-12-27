@@ -151,6 +151,22 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         await client.aclose()
         return done, episode, phone
 
+    async def test_only_choice_zero_can_act(self) -> None:
+        other = {"index": 1, "delta": {"content": CLICK}}
+        first = {"index": 0, "delta": {"content": COMPLETE}}
+        for chunks in ([[other, first]], [[other], [first]], [[other]]):
+            reply = "".join(
+                f"data: {json.dumps({'choices': choices})}\n\n" for choices in chunks
+            )
+            done, episode, phone = await self.play(reply)
+            phone.run.assert_not_awaited()
+            self.assertEqual(done, first in chunks[-1])
+            self.assertEqual(episode.requests[0]["output"], COMPLETE if done else "")
+
+        choices = [{"delta": {"content": CLICK}}]
+        _, _, phone = await self.play(f"data: {json.dumps({'choices': choices})}\n\n")
+        phone.run.assert_awaited_once()
+
     async def test_action_before_memo(self):
         done, episode, phone = await self.play(
             stream(

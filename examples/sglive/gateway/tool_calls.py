@@ -5,9 +5,18 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, field_validator
 
 TAB_INDEX = TypeAdapter(int)
+
+
+def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
+    """Only choice zero supplies actions, even when alternatives stream out of order."""
+    return [
+        choice
+        for index, choice in enumerate(choices)
+        if choice.get("index", index) == 0
+    ]
 
 
 class Parameters(TypedDict):

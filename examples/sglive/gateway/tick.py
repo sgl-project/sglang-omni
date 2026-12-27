@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Protocol
 
 import httpx
+from gateway.tool_calls import action_choices
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, async_playwright
 
@@ -763,11 +764,12 @@ class TickEpisode:
                         rec["cached_tokens"] = (
                             usage.get("prompt_tokens_details") or {}
                         ).get("cached_tokens")
-                    if not chunk.get("choices"):
+                    choices = action_choices(chunk.get("choices") or [])
+                    if not choices:
                         continue
                     if not text:
                         rec["first_token"] = time.monotonic() - sent
-                    text += chunk["choices"][0].get("delta", {}).get("content") or ""
+                    text += choices[0].get("delta", {}).get("content") or ""
                     if kind is None and (match := ANSWER_RE.search(text)):
                         kind = found(match.group(1))
         if kind is None and (match := ANSWER_RE.search(text + "</ANSWER>")):
