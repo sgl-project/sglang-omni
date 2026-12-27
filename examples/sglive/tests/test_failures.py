@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import anthropic
 import httpx
 import pytest
@@ -11,6 +13,7 @@ from gateway.desktop.system_prompts import (
 )
 from gateway.executor.checks import Unanswered
 from gateway.session import failures
+from gateway.session.gateway import ModelClient
 from playwright.async_api import Error as PlaywrightError
 
 REQUEST = httpx.Request("POST", "http://model.example/v1/chat/completions")
@@ -98,5 +101,35 @@ def test_the_log_line_does_not_quote_the_user(error_type: type[Exception]) -> No
     line = failures.failure_log_line(caught.value)
     assert line.startswith(
         f"{failures.LOG_PREFIX}{error_type.__name__} in test_failures.py:"
+    )
+    assert "Anna" not in line
+
+
+@pytest.mark.parametrize(
+    "body,reason",
+    [
+        ({"error": {"message": "Unknown field: rid"}}, "Unknown field: rid "),
+        ({"message": "1 error: rid, input_value='call Anna'"}, "1 error: rid, "),
+        ({"detail": f"Bad text '{'call Anna ' * 5}' at 3"}, "Bad text […] at 3 "),
+        ({"error": {"message": f"Bad key {KEY}"}}, "Bad key [hidden] "),
+        (["no reason"], ""),
+    ],
+)
+def test_the_log_line_says_why_the_server_refused_a_stream(
+    monkeypatch: pytest.MonkeyPatch, body: object, reason: str
+) -> None:
+    monkeypatch.setenv("EXECUTOR_API_KEY", KEY)
+
+    async def run() -> None:
+        answer = httpx.MockTransport(lambda request: httpx.Response(400, json=body))
+        async with ModelClient(transport=answer) as client:
+            async with client.stream("POST", "http://model/v1") as reply:
+                reply.raise_for_status()
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        asyncio.run(run())
+    line = failures.failure_log_line(caught.value)
+    assert line.startswith(
+        f"{failures.LOG_PREFIX}HTTPStatusError: {reason}Client error '400 Bad Request'"
     )
     assert "Anna" not in line

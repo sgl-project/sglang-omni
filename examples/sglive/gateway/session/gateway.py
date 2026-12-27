@@ -69,6 +69,12 @@ MEMORY_BUDGET_CHARACTERS = 2000
 MAX_CONVERSATIONS = 20
 
 
+async def read_refusal(response: httpx.Response) -> None:
+    """Reads why the server refused a request, which a stream leaves unread."""
+    if response.is_error:
+        await response.aread()
+
+
 class ModelClient(httpx.AsyncClient):
     """Sends a request again when the model server dropped it or failed before any part of a reply."""
 
@@ -78,6 +84,7 @@ class ModelClient(httpx.AsyncClient):
             limits=HTTP_LIMITS,
             mounts=DIRECT_LOOPBACK,
             transport=transport,
+            event_hooks={"response": [read_refusal]},
         )
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:

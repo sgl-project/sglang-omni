@@ -569,7 +569,7 @@ async def ask_router(
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             response = await http.post(
                 f"{base_url}/chat/completions",
-                json=with_call_id(body, call_id),
+                json=with_call_id(body, call_id, base_url),
                 headers=executor_headers(),
             )
     except TimeoutError as exc:

@@ -518,8 +518,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         def respond(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
-            # Each request has an id of its own.
-            del body["rid"]
             bodies.append(body)
             if "tools" in body:
                 function = {"name": "key", "arguments": '{"key":"Enter"}'}
@@ -575,9 +573,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             bodies.append(body)
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        for model in ("gpt-4o", "openai/gpt-oss-120b", "test"):
+        own = "http://127.0.0.1:30000/v1"
+        for url, model in (
+            ("https://api.openai.com/v1", "gpt-4o"),
+            (own, "openai/gpt-oss-120b"),
+            (own, "test"),
+        ):
             agent = Executor(
-                "https://api.openai.com/v1",
+                url,
                 model,
                 Tabs([unfocused_page()]),
                 AsyncMock(),

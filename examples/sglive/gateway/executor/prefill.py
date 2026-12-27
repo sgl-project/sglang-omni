@@ -233,7 +233,7 @@ class FramePrefill:
                     "POST",
                     f"{self.base_url}/chat/completions",
                     json=(
-                        with_call_id(body, call_id)
+                        with_call_id(body, call_id, self.base_url)
                         if call_id is not None
                         else {**body, "max_tokens": 1}
                     ),

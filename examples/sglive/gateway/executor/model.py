@@ -371,7 +371,7 @@ class ModelCalls:
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=with_call_id(self.request(body), call_id),
+                json=with_call_id(self.request(body), call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -869,7 +869,7 @@ class ModelCalls:
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=with_call_id(body, call_id),
+                json=with_call_id(body, call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):

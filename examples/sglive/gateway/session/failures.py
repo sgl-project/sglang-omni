@@ -22,6 +22,9 @@ SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
 # Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
 LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
+# A validator can write the request itself after this word, and a server can quote a long part of it.
+ECHOED_INPUT = re.compile(r"\binput(?:_value)?\b['\"]?\s*[=:]", re.IGNORECASE)
+LONG_QUOTE = re.compile(r"(['\"`]).{30,}\1", re.DOTALL)
 
 
 def error_code(error: Exception) -> str:
@@ -120,10 +123,24 @@ def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
         return f"Not heard, so the task waits. Say it again, or say stop. ({reason})"
 
 
+def refusal(error: httpx.HTTPStatusError) -> str:
+    """What the server wrote about a request that it refused, without what it quotes of the request."""
+    try:
+        body = error.response.json()
+        reason = body.get("error") or body.get("message") or body.get("detail")
+        reason = reason.get("message") if isinstance(reason, dict) else reason
+    except (AttributeError, ValueError, httpx.ResponseNotRead):
+        return ""
+    if not isinstance(reason, str):
+        return ""
+    return LONG_QUOTE.sub("[…]", ECHOED_INPUT.split(reason)[0])[:200]
+
+
 def failure_log_line(error: Exception) -> str:
     """Why a request failed in one line, without the key, the secret path of the speech address and the user's words."""
     if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
-        text = " ".join(f"{type(error).__name__}: {error}".split())
+        reason = refusal(error) if isinstance(error, httpx.HTTPStatusError) else ""
+        text = " ".join(f"{type(error).__name__}: {reason} {error}".split())
     else:
         # Note (Jiaxin Deng): the text of these errors can quote the request, the model's reply or the screen.
         place = traceback.extract_tb(error.__traceback__)[-1]
