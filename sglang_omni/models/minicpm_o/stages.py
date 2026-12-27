@@ -287,11 +287,16 @@ def create_audio_encoder_executor(
     max_batch_size: int,
     max_batch_wait_ms: int,
     max_batch_mel_frames: int,
-    enable_encoder_cuda_graph: bool,
+    enable_encoder_cuda_graph: bool | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOAudioEncoder(
         model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
     )
+    if enable_encoder_cuda_graph is None:
+        # note (Jiaxuan Huang): encoder graphs are measured on CUDA only, so other accelerators opt in.
+        enable_encoder_cuda_graph = current_platform.is_cuda()
+    else:
+        pass
     if enable_encoder_cuda_graph:
         encoder.enable_cuda_graphs(
             max_batch_size=max_batch_size, max_batch_mel_frames=max_batch_mel_frames

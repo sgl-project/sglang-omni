@@ -19,6 +19,7 @@ import pytest
 import torch
 
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.models.minicpm_o import stages
 from sglang_omni.models.minicpm_o.audio_encoder_batching import (
     batch_audio_encoder_payloads,
 )
@@ -572,8 +573,17 @@ def test_encoder_graphs_default_to_cuda_and_yield_to_the_stage_setting(
     config = config_cls(model_path="unused")
     stage = config.stage_named("audio_encoder")
 
-    def enabled() -> object:
-        return resolve_stage_factory_args(stage, config)["enable_encoder_cuda_graph"]
+    encoder_cls = Mock()
+    monkeypatch.setattr(stages, "MiniCPMOAudioEncoder", encoder_cls)
+    monkeypatch.setattr(stages, "create_encoder_executor", Mock())
+    monkeypatch.setattr(stages, "resolve_concrete_device", Mock())
+
+    def enabled() -> bool:
+        encoder_cls.reset_mock()
+        stages.create_audio_encoder_executor(
+            **resolve_stage_factory_args(stage, config)
+        )
+        return encoder_cls.return_value.enable_cuda_graphs.called
 
     assert enabled() is is_cuda
     stage.factory.enable_encoder_cuda_graph = not is_cuda

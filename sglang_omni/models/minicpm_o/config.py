@@ -272,17 +272,6 @@ class MiniCPMOPipelineConfig(PipelineConfig):
     model_path: str
     stages: list[StageConfig] = Field(default_factory=text_stages)
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
-        # note (Jiaxuan Huang): this module loads without the serving stack; the platform comes with it.
-        from sglang_omni.platforms import current_platform
-
-        if stage_name == AUDIO_ENCODER_STAGE:
-            # note (Jiaxuan Huang): encoder graphs are measured on CUDA only, so other accelerators opt in.
-            return {"enable_encoder_cuda_graph": current_platform.is_cuda()}
-        else:
-            pass
-        return {}
-
 
 class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
     """Text and speech pipeline producing one waveform per request."""
@@ -334,7 +323,7 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
             return {"speech_enabled": True}
         else:
             pass
-        return super().stage_factory_kwargs(stage_name)
+        return {}
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         # note (ratish): this module loads without the serving stack; the platform comes with it.
