@@ -12,6 +12,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
 )
 from gateway.executor.checks import Unanswered
+from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.session import failures
 from gateway.session.gateway import ModelClient
 from playwright.async_api import Error as PlaywrightError
@@ -66,6 +67,8 @@ def refusals(status_code: int) -> list[Exception]:
             "系统对话框",
         ),
         ([Unanswered("The app did not confirm AXPress")], "可能已经完成"),
+        ([BrokenReply("abort")], "中途出错"),
+        ([FilteredReply("content_filter")], "内容过滤"),
         ([ValueError("no such route"), PlaywrightError("No display")], "再试一次"),
     ],
 )
