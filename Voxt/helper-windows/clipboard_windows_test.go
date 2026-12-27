@@ -20,6 +20,7 @@ const (
 )
 
 var (
+	procCreateWindow        = user32.NewProc("CreateWindowExW")
 	procCreateDesktop       = user32.NewProc("CreateDesktopW")
 	procCreateWindowStation = user32.NewProc("CreateWindowStationW")
 	procGetWindowStation    = user32.NewProc("GetProcessWindowStation")
@@ -169,6 +170,57 @@ func restoreAndRead(t *testing.T) {
 		t.Fatalf("restored %v: %v", restored, err)
 	}
 	runClipboardRole(t, "reader", desktop, 5*time.Second)
+	thread.call(func(*comObject) {
+		keepsNewCopy(t)
+		keepsTextOverUnreadable(t)
+	})
+}
+
+// keepsNewCopy copies while the restore waits for a clipboard that another program holds.
+func keepsNewCopy(t *testing.T) {
+	snapshot, err := snapshotAndSetClipboard("dictated", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, copied := make(chan struct{}), make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		// Only an owner window keeps others out: two opens without one can both succeed.
+		class := unsafe.Pointer(windows.StringToUTF16Ptr("STATIC"))
+		window, _, _ := procCreateWindow.Call(0, uintptr(class), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		defer user32.NewProc("DestroyWindow").Call(window)
+		opened, _, err := procOpenClipboard.Call(window)
+		close(held)
+		if opened == 0 {
+			copied <- err
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		data := []byte("n\x00e\x00w\x00\x00\x00")
+		err = replaceClipboard([]clipboardFormat{{clipboardUnicodeText, data}})
+		procCloseClipboard.Call()
+		copied <- err
+	}()
+	<-held
+	restored, taken, err := snapshot.restore()
+	if copyErr := <-copied; copyErr != nil {
+		t.Fatal(copyErr)
+	}
+	if text, _ := clipboardText(); restored || !taken || err != nil || text != "new" {
+		t.Errorf("restored %v, taken %v, %v; the clipboard has %q", restored, taken, err, text)
+	}
+}
+
+func keepsTextOverUnreadable(t *testing.T) {
+	if err := setClipboardText("dictated"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &clipboardSnapshot{unreadable: true}
+	restored, _, err := snapshot.restore()
+	if text, _ := clipboardText(); restored || err == nil || text != "dictated" {
+		t.Errorf("restored %v, %v; the clipboard has %q", restored, err, text)
+	}
 }
 
 // formatEtc and storageMedium are FORMATETC and STGMEDIUM.

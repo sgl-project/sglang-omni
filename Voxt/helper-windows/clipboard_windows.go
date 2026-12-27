@@ -44,6 +44,7 @@ var (
 // clipboardSnapshot holds a copy of what is on the clipboard, as the clipboard drops its data once it has other text.
 type clipboardSnapshot struct {
 	formats     []clipboardFormat
+	unreadable  bool // it had something, and none of it could be read
 	ourSequence uint32
 }
 
@@ -67,6 +68,7 @@ func snapshotClipboard() (*clipboardSnapshot, error) {
 	// Note (Jiaxin Deng): a program may make each format only when asked, so a large table must not hold up the paste.
 	deadline := time.Now().Add(clipboardReadLimit)
 	number, _, _ := procEnumClipboardFormats.Call(0)
+	snapshot.unreadable = number != 0
 	for ; number != 0; number, _, _ = procEnumClipboardFormats.Call(number) {
 		if ole[number] || !isMemoryFormat(number) || number != clipboardUnicodeText && time.Now().After(deadline) {
 			continue
@@ -76,6 +78,7 @@ func snapshotClipboard() (*clipboardSnapshot, error) {
 			return nil, err
 		} else if len(data) > 0 {
 			snapshot.formats = append(snapshot.formats, clipboardFormat{number, data})
+			snapshot.unreadable = false
 		}
 	}
 	return snapshot, nil
@@ -122,6 +125,11 @@ func writeClipboard(formats []clipboardFormat) error {
 		return err
 	}
 	defer procCloseClipboard.Call()
+	return replaceClipboard(formats)
+}
+
+// replaceClipboard needs the clipboard open.
+func replaceClipboard(formats []clipboardFormat) error {
 	result, _, callErr := procEmptyClipboard.Call()
 	if result == 0 {
 		return fmt.Errorf("EmptyClipboard: %w", callErr)
@@ -198,11 +206,19 @@ func (snapshot *clipboardSnapshot) restore() (restored bool, taken bool, err err
 	if snapshot == nil {
 		return false, false, nil
 	}
+	if snapshot.unreadable {
+		return false, false, fmt.Errorf("nothing of the clipboard could be read before the paste")
+	}
+	if err := openClipboard(); err != nil {
+		return false, false, err
+	}
+	defer procCloseClipboard.Call()
+	// Note (Jiaxin Deng): compared with the clipboard open, as the user can copy while openClipboard waits for it.
 	sequence, _, _ := procGetClipboardSequence.Call()
 	if uint32(sequence) != snapshot.ourSequence {
 		return false, true, nil
 	}
-	if err := snapshot.writeBack(); err != nil {
+	if err := replaceClipboard(snapshot.formats); err != nil {
 		return false, false, err
 	}
 	return true, false, nil
