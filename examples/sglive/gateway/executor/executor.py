@@ -24,6 +24,8 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    one_word,
+    presses_enter,
     presses_focused,
     same_action,
 )
@@ -38,8 +40,16 @@ from gateway.executor.browser import (
 )
 from gateway.executor.checks import APPROVE_ALL, NeedlessMark, PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
-from gateway.executor.model import REQUEST, ModelCalls, wait_after
+from gateway.executor.model import (
+    REQUEST,
+    ModelCalls,
+    list_rows,
+    missing_rows,
+    progress_report,
+    wait_after,
+)
 from gateway.executor.options import (
+    CHECKS,
     CLIENT,
     DESKTOP,
     DUMP_DIR,
@@ -50,7 +60,7 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import NOTE_PLACE
+from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -60,6 +70,7 @@ from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     history_parts,
+    looks_same,
     no_effect,
     screen_change,
     small_change,
@@ -76,6 +87,8 @@ MAX_STEPS = settings.max_steps
 WAIT_ACTION_RADIUS_PX = 48
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
+# How often one request is compared with the screen; the done after the last check counts as it is.
+MAX_CHECKS = 2
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -234,6 +247,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    # Whether the user has confirmed an action; every request has its own executor.
+    confirmed: bool = False
     retry_candidate: dict | None = None
     # Whether only money and permanent losses ask; the user can also say so for one task.
     approves_all: bool = APPROVE_ALL
@@ -331,7 +346,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         output = await self.page.click(action, number, look)
         if output.get("result") == "done" and (
             output.get("confirmed") is True
-            or SENDS.fullmatch(action.get("element") or "")
+            or SENDS.fullmatch(one_word(action.get("element") or ""))
         ):
             self.irreversible.append(action)
         return client_result(output)
@@ -361,11 +376,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         dispatched = 0
         successful_actions = 0
         last_failure = ""
+        send_needs_check = False
+        send_shot = None
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
+        self.retry_rows = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
@@ -377,6 +395,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         review = None
         review_context = None
         unconfirmed_done = False
+        checks = 0
+        # The history line of the done that this step compares with the screen.
+        checked_done: int | None = None
+        # The lines of the last check that went on with actions; empty while no done was rejected.
+        rows: list[str] = []
+        list_asked_again = False
         questioned_sent = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
@@ -938,6 +962,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "stuck",
+                            "reason": (
+                                "page_silent"
+                                if STOPPED_NOTE
+                                in history_parts(recent_screen_actions[-1])[1]
+                                else "no_effect"
+                            ),
                             "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
                                 "opens a page that does not answer."
@@ -1184,13 +1214,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
                                 break
+                        if (
+                            action["action"] in ("progress", "question")
+                            and not action.get("text", "").strip()
+                        ):
+                            action = {
+                                "action": "unreadable",
+                                "message": "it has no words for the user",
+                            }
+                        else:
+                            pass
                         if action["action"] in ("progress", "question"):
-                            text = action.get("text", "").strip()
-                            if not text:
-                                raise ValueError(
-                                    "The model produced an empty user message"
-                                )
-                            elif action["action"] == "question":
+                            text = action["text"].strip()
+                            if action["action"] == "question":
                                 await accept()
                                 pending_question = text
                                 break
@@ -1220,6 +1256,53 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             "ignore",
                         ):
                             wait_pace.action_attempted()
+                        else:
+                            pass
+                        if checked_done is not None:
+                            listed = list_rows(self.last_reply)
+                            if action["action"] == "done" and (
+                                action.get("answer") or listed
+                            ):
+                                # Only a new answer can tell the user that the page does not give a fact.
+                                if missing_rows(
+                                    listed, answering=bool(action.get("answer"))
+                                ):
+                                    await self.emit(
+                                        {
+                                            "type": "done",
+                                            "status": "stuck",
+                                            "answer": progress_report(listed),
+                                        }
+                                    )
+                                    return None
+                            elif listed:
+                                rows = listed
+                                # Without them the model put one part right and then wrote done for all of them.
+                                missing = "; ".join(
+                                    row.strip(" -") for row in missing_rows(rows)
+                                )
+                                history[checked_done] = "done   NOT YET" + (
+                                    f", still missing: {missing}" if missing else ""
+                                )
+                                checked_done = None
+                            elif list_asked_again:
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "stuck",
+                                        "answer": (
+                                            f"Not confirmed: {guessed}"
+                                            if guessed
+                                            else "Not confirmed."
+                                        ),
+                                    }
+                                )
+                                return None
+                            else:
+                                # Without the list the model did again what was already done, such as a second booking.
+                                history[checked_done] = CHECK_DONE + NO_LIST_NOTE
+                                list_asked_again = True
+                                break
                         else:
                             pass
                         entry, number = None, None
@@ -1359,16 +1442,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             break
                         else:
                             pass
-                        if (
-                            action["action"] == "done"
-                            and len(results) > communication_results
+                        can_check = (
+                            CHECKS and checks < MAX_CHECKS and step + 1 < MAX_STEPS
+                        )
+                        if action["action"] == "done" and (
+                            len(results) > communication_results
+                            or (can_check and checked_done is None)
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
-                                "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+                                CHECK_DONE
+                                if can_check
+                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
                                 "do it now. If this screenshot shows them all done, write done again"
                             )
+                            checked_done = len(history) - 1 if can_check else None
+                            checks += can_check
+                            list_asked_again = False
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
                             last_screen_history_index = len(history) - 1
@@ -1456,6 +1547,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else "The model stopped without completing the task."
                                 ),
                             }
+                            if action["action"] == "ignore":
+                                event["reason"] = "gave_up"
                             if self.used_draft is not None:
                                 event["drafted"] = self.used_draft
                             await self.emit(event)
@@ -1613,9 +1706,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             shot = await self.screenshot()
                         try:
                             self.retry_candidate, retry = retry, None
+                            read_only = bool(
+                                rows and (self.confirmed or self.irreversible)
+                            )
                             if not await self.allowed(
-                                action, fence, focus, entry, can_remind=True
+                                action,
+                                fence,
+                                focus,
+                                entry,
+                                read_only=read_only,
+                                can_remind=not read_only,
                             ):
+                                if read_only and not self.stopped.is_set():
+                                    held = action.get("target") or planned
+                                    await self.emit(
+                                        {
+                                            "type": "done",
+                                            "status": "stuck",
+                                            "answer": progress_report(rows, held),
+                                        }
+                                    )
+                                else:
+                                    pass
                                 return None
                         except NeedlessMark as exc:
                             history.append(f"{line}   SKIPPED: {exc}")
@@ -1770,6 +1882,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
+                            if send_needs_check and not looks_same(
+                                ScreenSample(shot), ScreenSample(send_shot)
+                            ):
+                                send_needs_check = False
+                            if send_needs_check and (
+                                presses_enter(action)
+                                or (
+                                    action["action"] == "click"
+                                    and SENDS.fullmatch(
+                                        one_word(action.get("element") or "")
+                                    )
+                                )
+                            ):
+                                raise PlaywrightError(
+                                    "Send was not confirmed on the page; do not retry it"
+                                )
                             clicked = action["action"] in (
                                 "click",
                                 "double_click",
@@ -1891,7 +2019,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else:
                                         self.page_step = None
                                         try:
-                                            await self.execute(action)
+                                            observation = await self.execute(action)
+                                            if isinstance(observation, dict):
+                                                execution_method = observation.get(
+                                                    "execution_method"
+                                                )
                                         except TextTooLong:
                                             # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
                                             if (
@@ -1938,6 +2070,36 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        if (
+                            status == "succeeded"
+                            and action["action"] == "click"
+                            and execution_method == "accessibility"
+                            and SENDS.fullmatch(one_word(action.get("element") or ""))
+                        ):
+                            # An accessibility press can report success without the
+                            # page receiving it. Check before claiming anything about it.
+                            deadline = monotonic() + 2.0
+                            while True:
+                                after = await self.screenshot()
+                                if not looks_same(
+                                    ScreenSample(after), ScreenSample(shot)
+                                ):
+                                    break
+                                if monotonic() >= deadline:
+                                    break
+                                await asyncio.sleep(0.05)
+                            if looks_same(ScreenSample(after), ScreenSample(shot)):
+                                status = "failed"
+                                message = (
+                                    "没看到发出去，请核对"
+                                    if not str(action.get("element", "")).isascii()
+                                    else "Not confirmed as sent; please check"
+                                )
+                                send_needs_check = True
+                                send_shot = shot
+                                last_failure = message
+                                history[-1] = f"{line}   FAILED: {message}"
+                                results[-1] = history[-1]
                         if status == "succeeded" and action["action"] != "wait":
                             successful_actions += 1
                             terminal_result_count = len(results)
@@ -2170,6 +2332,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     lost_replies += 1
                     await asyncio.sleep(pause_s)
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        pass
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
                     await self.may_act.wait()
@@ -2233,6 +2399,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "failed",
+                            "reason": (
+                                "refused"
+                                if self.reply_fault() == "refused"
+                                else "no_command"
+                            ),
                             "answer": "The model gave no usable step. Say it again, or choose another model.",
                         }
                     )
@@ -2288,6 +2459,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             {
                 "type": "done",
                 "status": "stuck",
+                "reason": "action_limit",
                 "answer": "The action limit was reached before the task was completed.",
             }
         )

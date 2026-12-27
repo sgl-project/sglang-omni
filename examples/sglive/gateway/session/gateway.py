@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -17,8 +18,9 @@ from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import DESKTOP, DUMP_DIR
-from gateway.executor.requests import DIRECT_LOOPBACK
+from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX
 from gateway.session.bar_control import BarControl
+from gateway.session.failures import ending_sentence, stopped_at
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.session.memory import EventKind, SessionMemory
@@ -35,12 +37,15 @@ from gateway.session.questions import Questions
 from gateway.session.routing import Routing
 from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech, TaskChange
 from gateway.session.tts import (
+    CJK_CHARACTER,
     InterruptedSpeech,
     SpeechConfig,
     SpeechSynthesizer,
     format_interrupted_memory_entry,
     speech_text_for_event,
 )
+
+logger = logging.getLogger(__name__)
 
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
@@ -132,6 +137,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # The running screen task: the user's own words, oldest first, and its actions. Empty for any other task.
         self.task_words: list[str] = []
         self.task_actions: list[str] = []
+        # What the task did, without the actions that failed.
+        self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
         self.waiting: collections.deque[str] = collections.deque(
             maxlen=WAITING_REQUESTS
@@ -515,6 +522,17 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         else:
             return None
 
+    def speaks_chinese(self) -> bool:
+        """Whether the request of the task is in Chinese."""
+        return bool(CJK_CHARACTER.search(self.task_text or ""))
+
+    def with_place(self, why: str) -> str:
+        """Why the task ended, after how far it got."""
+        chinese = self.speaks_chinese()
+        may_repeat = bool(self.executor and self.executor.irreversible)
+        place = stopped_at(self.task_steps, may_repeat, chinese)
+        return f"{place}{why}" if chinese else f"{place} {why}"
+
     async def on_executor_event(self, event: dict) -> None:
         if event["type"] in ("done", "declined"):
             self.task_progress = None
@@ -560,6 +578,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
+            if event.get("status") != "failed":
+                self.task_steps.append(event["action"])
+            else:
+                pass
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
             action = event["action"]
@@ -577,6 +599,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else EventKind.RESULT
             )
             self.memory.record(kind, event["answer"][:200])
+            if reason := event.get("reason"):
+                logger.warning(
+                    f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
+                )
+                why = ending_sentence(reason, self.speaks_chinese())
+                event = {**event, "answer": self.with_place(why)}
+            else:
+                pass
             if self.waiting and event.get("status", "completed") == "completed":
                 event = {**event, "answer": self.with_offer(event.get("answer") or "")}
             else:
@@ -637,7 +667,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.task = self.task_text = self.task_request = None
         self.is_unheard = False
         self.paused_change = False
-        self.task_words, self.task_actions = [], []
+        self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None

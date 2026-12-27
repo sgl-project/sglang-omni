@@ -69,3 +69,32 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 		t.Errorf("shows %q", tt.Texts())
 	}
 }
+
+// TestSettingsSearchFindsOtherSections: a query that matches only another
+// section still finds its row, and choosing the result opens that section.
+func TestSettingsSearchFindsOtherSections(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/general")
+	frames(tt)
+	a.settingsForm.search = "screenshot"
+	frames(tt)
+	if !has(tt, "Screen recording") {
+		t.Fatalf("General search does not find Permissions' screen-recording row: %q", tt.Texts())
+	}
+	click(t, tt, "Screen recording")
+	frames(tt)
+	if got := a.shownPath(); got != "/settings/permissions" {
+		t.Errorf("result opened %q, want /settings/permissions", got)
+	}
+	if !has(tt, "Screen recording") {
+		t.Errorf("destination does not locate the screen-recording row: %q", tt.Texts())
+	}
+
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/general")
+	a.settingsForm.search = "截图"
+	frames(tt)
+	if !has(tt, i18n.T("Screen recording")) {
+		t.Errorf("General search in Chinese does not find Permissions' screen-recording row: %q", tt.Texts())
+	}
+}

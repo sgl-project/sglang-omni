@@ -24,7 +24,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CHECKS, CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -35,6 +35,7 @@ from gateway.executor.prompts import (
     MAX_LINES,
     MOUSE_HOLD_HELP,
     SYSTEM_PROMPT,
+    UNFINISHED_LIST,
     app_note,
     no_action_note,
     pixel_coords_sentence,
@@ -169,6 +170,14 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+class BrokenReply(ValueError):
+    """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
+
+
+class FilteredReply(ValueError):
+    """The content filter of the server ended a reply; the same request ends the same way."""
+
+
 def wait_after(error: Exception, lost_replies: int) -> float | None:
     """How long to wait before asking again; None when asking again would not help."""
     response = getattr(error, "response", None)
@@ -190,6 +199,66 @@ def wait_after(error: Exception, lost_replies: int) -> float | None:
         return wait_s if wait_s <= LONGEST_WAIT_S else None
 
 
+def list_rows(reply: str) -> list[str]:
+    """The lines of a check in a reply, one for each part of the request."""
+    rows = []
+    heading = False
+    for line in reply.splitlines():
+        row = line.strip()
+        if is_command(row):
+            heading = False
+            continue
+        if "|" not in row:
+            continue
+        verdict = row.rpartition("|")[2].strip().lower()
+        if verdict == "answer":
+            heading = True
+            continue
+        # Qwen sometimes puts the dash only on the heading. A value like $640 in the last column is not a verdict.
+        if row.startswith("-") or (
+            heading
+            and row.count("|") >= 2
+            and re.match(r"(?:answer:\s*)?(?:yes|no|not given)\b", verdict)
+        ):
+            rows.append(row if row.startswith("-") else f"- {row}")
+        else:
+            pass
+    return rows
+
+
+def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
+    """A fact marked not given counts only when the model answers the user."""
+    missing = []
+    for row in rows:
+        # Qwen can repeat the heading both as a row and in the answer column.
+        verdict = row.rpartition("|")[2].strip().lower().removeprefix("answer:").strip()
+        if answering and verdict == "not given":
+            continue
+        if not re.fullmatch(r"yes\b(?!.*\bnot?\b).*", verdict):
+            missing.append(row)
+    return missing
+
+
+def progress_report(rows: list[str], held: str = "") -> str:
+    """What the user is told when a check cannot finish the request."""
+    missing = missing_rows(rows)
+    answer = (
+        f'Not finished: I stopped before "{held}" to avoid repeating an action. Check the result before trying again.'
+        if held
+        else "Not finished."
+    )
+    for label, part in (
+        ("Done", [row for row in rows if row not in missing]),
+        ("Missing", missing),
+    ):
+        if part:
+            asked = "; ".join(row.split("|")[0].strip(" -") for row in part)
+            answer += f" {label}: {asked}."
+        else:
+            pass
+    return answer
+
+
 class ModelCalls:
     """The part of the executor that talks to the model."""
 
@@ -203,6 +272,7 @@ class ModelCalls:
     # Replies without a command so far, while the step waits for a new look; 0 otherwise.
     bad_replies: int = 0
     retry_note: str = ""
+    retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
 
@@ -245,7 +315,7 @@ class ModelCalls:
             async with aclosing(response) as actions:
                 async for action in actions:
                     yield action
-        except (httpx.HTTPError, anthropic.APIError) as error:
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply) as error:
             self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
@@ -405,7 +475,7 @@ class ModelCalls:
                 else:
                     data = json.loads(payload)
                 if data.get("error"):
-                    raise ValueError("Model returned an error in the tool call stream")
+                    raise BrokenReply("Model returned an error in the tool call stream")
                 else:
                     self.observe_usage(data)
                     choices = action_choices(data.get("choices", []))
@@ -421,7 +491,9 @@ class ModelCalls:
                         part.merge_into(pending)
                     finish = choice.get("finish_reason")
                     if finish and finish not in ("stop", "tool_calls"):
-                        raise ValueError("Incomplete tool call stream")
+                        raise (
+                            FilteredReply if finish == "content_filter" else BrokenReply
+                        )("Incomplete tool call stream")
                     else:
                         calls_finished = bool(finish)
                         continue
@@ -438,15 +510,15 @@ class ModelCalls:
                     break
             else:
                 if pending and not calls_finished:
-                    raise ValueError("Tool call stream ended without a finish marker")
+                    raise BrokenReply("Tool call stream ended without a finish marker")
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
             batch = [pending[i] for i in indices]
             identifiers = {call.id for call in batch}
             if indices != list(range(len(indices))):
-                raise ValueError("Missing tool call index")
+                raise BrokenReply("Missing tool call index")
             elif "" in identifiers or len(identifiers) != len(batch):
-                raise ValueError("Missing or duplicate tool call ID")
+                raise BrokenReply("Missing or duplicate tool call ID")
             else:
                 actions = [
                     self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
@@ -750,6 +822,13 @@ class ModelCalls:
                 )
                 async with aclosing(reply) as stream:
                     async for action, call in stream:
+                        if self.retry_rows and not answered:
+                            # The caller reads the list of a check from the reply with the action.
+                            self.last_reply = "\n".join(
+                                (*self.retry_rows, self.last_reply)
+                            )
+                        else:
+                            pass
                         answered = True
                         yield action, call
                 if answered or self.stopped.is_set():
@@ -764,12 +843,20 @@ class ModelCalls:
                 if fault == "refused":
                     return
                 self.has_more_room = "thinking" in fault or fault == "cut off"
-                self.retry_note = no_action_note(self.reply_problem(fault))
+                if CHECKS:
+                    # The third try sees a new screen but still has to account for the earlier rows.
+                    self.retry_rows += tuple(list_rows(self.last_reply))
+                self.retry_note = (
+                    UNFINISHED_LIST.format(rows="\n".join(self.retry_rows))
+                    if self.retry_rows
+                    else no_action_note(self.reply_problem(fault))
+                )
             needs_look = attempt + 1 < REPLIES_PER_STEP
             self.bad_replies = attempt + 1 if needs_look else 0
         finally:
             if not needs_look:
                 self.has_more_room, self.retry_note = False, ""
+                self.retry_rows = ()
 
     def reply_fault(self) -> str:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
@@ -989,7 +1076,7 @@ class ModelCalls:
         else:
             data = json.loads(payload)
         if data.get("error"):
-            raise ValueError("Model returned an error in the action stream")
+            raise BrokenReply("Model returned an error in the action stream")
         else:
             pass
         self.observe_usage(data)
@@ -1002,9 +1089,11 @@ class ModelCalls:
                 if finish_reason == "length":
                     self.cut_off = True
                 elif finish_reason in ("abort", "content_filter", "error"):
-                    raise ValueError(
-                        f"Model ended the action stream with {finish_reason}"
-                    )
+                    raise (
+                        FilteredReply
+                        if finish_reason == "content_filter"
+                        else BrokenReply
+                    )(f"Model ended the action stream with {finish_reason}")
                 else:
                     pass
             else:

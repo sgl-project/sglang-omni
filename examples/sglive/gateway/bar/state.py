@@ -19,6 +19,8 @@ from typing import BinaryIO, Literal, Protocol
 from gateway.bar.colors import COLORS
 
 LINE_CHARACTERS = 120
+# Why a task ended: the box shows it on several lines, and what to do comes last.
+NOTICE_CHARACTERS = 300
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
@@ -473,11 +475,11 @@ def cut_short(text: str, limit: int) -> str:
     return start.rstrip(" ，、；：,;:·") + "…"
 
 
-def one_line(text: str) -> str:
+def one_line(text: str, limit: int = LINE_CHARACTERS) -> str:
     # Half of a character pair, which a recognizer can return, is nothing a window can draw.
     drawable = text.encode("utf-8", "ignore").decode()
     line = " ".join(drawable.split())
-    return line if len(line) <= LINE_CHARACTERS else cut_short(line, LINE_CHARACTERS)
+    return line if len(line) <= limit else cut_short(line, limit)
 
 
 def describe(action: dict[str, object], chinese: bool = False) -> str:
@@ -710,7 +712,7 @@ class Bar:
 
     def report(self, was_running: bool) -> None:
         """Puts the status into the box, which has the room to say what went wrong."""
-        text, before = one_line(self.status), self.notice
+        text, before = one_line(self.status, NOTICE_CHARACTERS), self.notice
         if was_running or not self.is_box_over:
             self.open_box()
         else:

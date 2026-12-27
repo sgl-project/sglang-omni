@@ -99,6 +99,12 @@ type tasksLocalUI struct {
 	panelAt                              taskPanelAt
 }
 
+// Scroll again when the active task, approval or turn changes.
+type taskPanelAt struct {
+	task, tone, ask string
+	now             float32
+}
+
 // typedFor is the text typed as the answer of key, to bind a field to.
 func (l *tasksLocalUI) typedFor(key string) *string {
 	if l.typed == nil {

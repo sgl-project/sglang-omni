@@ -87,6 +87,7 @@ func taskMailContent(c *ui.Context, draft *taskMailDraft, color ui.Color, action
 				copyValue(c.Key("copy-"+key), tip, value, hover)
 			})
 		}
+		field("from", i18n.T("From"), draft.From, i18n.T("Copy sender"), false)
 		field("to", i18n.T("To"), draft.To, i18n.T("Copy recipients"), false)
 		field("cc", i18n.T("Cc"), draft.CC, i18n.T("Copy Cc"), false)
 		field("bcc", i18n.T("Bcc"), draft.BCC, i18n.T("Copy Bcc"), false)

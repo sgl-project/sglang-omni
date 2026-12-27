@@ -43,7 +43,7 @@ const (
 // taskRun is a task's conversation: a *harness.Session, or a test's.
 type taskRun interface {
 	Start()
-	SayWithBackup(words, context, backupDir string) error
+	SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error
 	Answer(ask string, answers map[string]string) error
 	Allow(ask string, yes bool) error
 	Stop()
@@ -78,6 +78,7 @@ type taskItem struct {
 	inserting, sending bool       // Insert is on its way, or the user's words are
 	sendStopped        bool       // Stop took precedence before the words reached the runtime.
 	resumeStarted      time.Time  // first words of this turn are a generated resume request
+	resumeTurn         int        // one-based index in turns of the original request, zero for a new task turn
 	waitingDraft       *waitingTaskDraft
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
@@ -138,7 +139,7 @@ type tasksModel struct {
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
-	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
+	newDraft  *waitingTaskDraft // Unsent new task, including late speech.
 	to        string
 	selection taskSelection
 	target    proto.App
@@ -360,7 +361,7 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		item.permissions = taskPermissions{}
 		item.pathChecks = nil
 	}
-	item.checkBrowserRead()
+	item.checkTaskRead()
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
