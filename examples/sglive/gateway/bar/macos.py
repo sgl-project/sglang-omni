@@ -322,6 +322,7 @@ class BarControls(AppKit.NSObject):
     begin_editing: PanelCallback
     finish_editing: PanelCallback
     cancel_editing: PanelCallback
+    escape_stops = True
 
     @objc.IBAction
     def beginEditing_(self, sender: ControlButton) -> None:
@@ -350,7 +351,10 @@ class BarControls(AppKit.NSObject):
         selector: str | bytes,
     ) -> bool:
         if selector in ("cancelOperation:", b"cancelOperation:"):
-            send_command("stop")
+            if self.escape_stops:
+                send_command("stop")
+            else:
+                pass
             self.cancel_editing()
             return True
         else:
@@ -820,6 +824,8 @@ def main() -> None:
 
     def refresh_action() -> None:
         chinese = current_view.chinese
+        stop_keys = current_view.stop_keys or "Esc"
+        controls.escape_stops = not current_view.stop_keys
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -833,7 +839,9 @@ def main() -> None:
         elif active:
             symbol = "stop.fill"
             description = (
-                "停止当前任务（Esc）" if chinese else "Stop the current task (Esc)"
+                f"停止当前任务（{stop_keys}）"
+                if chinese
+                else f"Stop the current task ({stop_keys})"
             )
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected

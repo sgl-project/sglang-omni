@@ -265,5 +265,14 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         pass
 
 
+def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
+    """Only choice zero supplies actions, even when alternatives stream out of order."""
+    return [
+        choice
+        for index, choice in enumerate(choices)
+        if choice.get("index", index) == 0
+    ]
+
+
 def sse_payload(line: str) -> str:
     return line[5:].strip() if line.startswith("data:") else ""

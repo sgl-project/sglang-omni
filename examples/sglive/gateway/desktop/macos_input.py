@@ -75,6 +75,7 @@ EVENT_MASK = sum(
         Q.kCGEventScrollWheel,
     )
 )
+MODIFIER_FLAGS = Q.kCGEventFlagMaskSecondaryFn | sum(MODIFIER_KEY_CODES)
 MARKER = int.from_bytes(b"SGLive", "big")
 # The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
 VOXT_MARKER = int.from_bytes(b"VOXT", "big")
@@ -366,6 +367,9 @@ class OnInput(Protocol):
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
+
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
@@ -434,6 +438,15 @@ class InputMonitor:
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
                 == KEYS["escape"]
             )
+            if is_escape and not self.escape_stops:
+                if not Q.CGEventGetFlags(event) & MODIFIER_FLAGS:
+                    # It may close something on the screen, but it is for the app in front.
+                    self.generation += 1
+                    return
+                else:
+                    is_escape = False
+            else:
+                pass
             is_bar_input = False
             if self.ignored_process_id is not None and not is_escape:
                 target_pid = Q.CGEventGetIntegerValueField(

@@ -1827,10 +1827,29 @@ def test_one_answer_can_approve_the_rest_of_the_task(monkeypatch, words, approve
         async with dialogue(monkeypatch) as gateway:
             gateway.start_connecting = Mock()
             gateway.executor.approves_all = False
-            check = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            check = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "extra": True})
+            )
             await asyncio.sleep(0)
             await submit_reply(gateway, "voice", words)
             assert await asyncio.wait_for(check, 1) is approved
             assert gateway.executor.approves_all is approved
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words", ["我确认一切", "后面我都确认。", "Don't ask me again"]
+)
+def test_approving_everything_does_not_answer_for_a_payment(monkeypatch, words):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            gateway.executor.approves_all = False
+            check = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0)
+            await submit_reply(gateway, "voice", words)
+            assert not await asyncio.wait_for(check, 1)
+            assert not gateway.executor.approves_all
 
     asyncio.run(run())

@@ -955,7 +955,10 @@ class Routing:
                     )
                 answer = in_simplified(text).strip().rstrip("。.!！")
                 # Only an answer that says nothing else, or "我都确认，但是先别发" would approve.
-                is_for_all = bool(APPROVES_ALL.fullmatch(answer))
+                # Note (Jiaxin Deng): ASR can drop the question mark of "我都确认？", so it never answers for money or a loss.
+                is_for_all = self.confirm_is_extra and bool(
+                    APPROVES_ALL.fullmatch(answer)
+                )
                 if is_for_all and self.executor is not None:
                     self.executor.approves_all = True
                 else:
@@ -1789,6 +1792,9 @@ class Routing:
             raise asyncio.CancelledError
         if not from_text:
             self.mark_speech_consumed("Dictation was already handled by voice.")
+        target = (
+            self.tabs.typing_target if self.tabs and not (CLIENT or DESKTOP) else None
+        )
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
@@ -1799,9 +1805,18 @@ class Routing:
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
         try:
+            untyped = None
             if not text:
                 return True
             elif not entering:
+                if (
+                    self.task
+                    and not self.task.done()
+                    and not self.task.cancelling()
+                    and self.executor
+                    and not self.executor.stopped.is_set()
+                ):
+                    untyped = self.executor.untyped_dictation
                 await self.begin_task(text, since, vision=False)
             else:
                 pass
@@ -1824,6 +1839,11 @@ class Routing:
                 ),
                 text,
             )
+            if not editing_key and target is not None and self.executor:
+                # Note (XXXXRT666): a new phrase can supersede the previous one while it still waits for focus.
+                if untyped and untyped[0] == target:
+                    text = untyped[1] + text
+                self.executor.untyped_dictation = target, text
             await self.fast(
                 (
                     {"action": "press_key", "key": editing_key}
@@ -1895,7 +1915,7 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def type_shortcut(self, text: str, generation: int) -> str:
+    async def type_shortcut(self, text: str, typing_target: tuple[int, int]) -> str:
         """A typing shortcut may use the focus, but cannot choose a field or start another action."""
         executor = self.executor
         permission = executor.may_act.generation
@@ -1915,7 +1935,7 @@ class Routing:
         ):
             raise asyncio.CancelledError
         if (
-            generation != self.tabs.generation
+            typing_target != self.tabs.typing_target
             or self.request_target != (page, page.url)
             or not target
             or not target[0]
@@ -1945,10 +1965,8 @@ class Routing:
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
-        generation = (
-            self.tabs.generation
-            if kind == "type_text" and not DESKTOP and not self.dictating
-            else None
+        typing_target = (
+            self.tabs.typing_target if not DESKTOP and kind == "type_text" else None
         )
         target, focus = self.task_target
         self.fast_action_id += 1
@@ -2002,12 +2020,13 @@ class Routing:
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
                 if not DESKTOP:
+                    executor = self.executor
                     # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                     try:
                         async with asyncio.timeout(0.6):
-                            while self.executor.may_act.is_set():
+                            while executor.may_act.is_set():
                                 try:
-                                    focused = await self.executor.read_pressed(
+                                    focused = await executor.read_pressed(
                                         "e=>[!!e&&!e.matches('body,html')]"
                                     )
                                 except PlaywrightError:
@@ -2018,29 +2037,45 @@ class Routing:
                                     await asyncio.sleep(0.02)
                     except TimeoutError:
                         pass
-                    if self.executor.stopped.is_set():
+                    while not executor.may_act.is_set():
+                        await executor.may_act.wait()
+                    if executor.stopped.is_set():
                         return
-                if generation is None:
-                    await self.executor.enter_text(action["text"])
-                else:
-                    status = await self.type_shortcut(action["text"], generation)
-                    if status != "succeeded":
+                    pending = executor.untyped_dictation
+                    executor.untyped_dictation = None
+                    if executor.tabs.typing_target != typing_target or (
+                        pending and pending[0] != typing_target
+                    ):
+                        answer = (
+                            "页面变了，这句没有输入。"
+                            if CJK_CHARACTER.search(action["text"])
+                            else "The page changed. This sentence was not typed."
+                        )
+                        result = {"status": "failed", "message": answer}
+                    elif self.dictating:
+                        await executor.enter_text(action["text"])
+                    else:
+                        status = await self.type_shortcut(action["text"], typing_target)
+                        if status != "succeeded":
+                            chinese = CJK_CHARACTER.search(self.task_text or "")
+                            if status == "failed":
+                                answer = (
+                                    "未输入文字。请先点选目标输入框。"
+                                    if chinese
+                                    else "Nothing was typed. Focus the intended field first."
+                                )
+                            else:
+                                answer = (
+                                    "已发送按键，无法确认文字是否已输入，请检查页面。"
+                                    if chinese
+                                    else "I sent the keys but could not verify the text. Check the page."
+                                )
+                            result = {"status": status, "message": answer}
+                    if result["status"] != "succeeded":
                         self.typed_target = None
                         done_status = "stuck"
-                        chinese = CJK_CHARACTER.search(self.task_text or "")
-                        if status == "failed":
-                            answer = (
-                                "未输入文字。请先点选目标输入框。"
-                                if chinese
-                                else "Nothing was typed. Focus the intended field first."
-                            )
-                        else:
-                            answer = (
-                                "已发送按键，无法确认文字是否已输入，请检查页面。"
-                                if chinese
-                                else "I sent the keys but could not verify the text. Check the page."
-                            )
-                        result = {"status": status, "message": answer}
+                else:
+                    await self.executor.enter_text(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
