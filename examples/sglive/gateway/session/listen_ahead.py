@@ -8,6 +8,7 @@ or pay is never performed: that step is left to the executor and its own confirm
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import re
 import time
@@ -25,6 +26,7 @@ from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
+from gateway.session.speech import MIC_RATE
 from playwright.async_api import Error as PlaywrightError
 
 if TYPE_CHECKING:
@@ -42,6 +44,10 @@ else:
 # A new partial transcript every this much speech.
 # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
 PARTIAL_EVERY_S = 1.0
+# Heard twice where long speech is cut, so that a word on the cut is whole once.
+OVERLAP_S = 0.5
+# Sound this long without any word is taken for noise. A word may have only begun in a shorter one.
+NO_WORDS_S = 1.0
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -528,6 +534,9 @@ class ListenAhead:
     def miss(self) -> None:
         """The newest speech has no transcript. A draft only follows words that were heard, so it stays."""
 
+    def hear_noise(self) -> None:
+        """There is nothing to draft from."""
+
     async def route(self, text: str, routing) -> tuple[Draft | None, dict]:
         """Routes the final transcript; a draft that still holds makes it a screen request without waiting."""
         routed = asyncio.ensure_future(routing)
@@ -568,13 +577,24 @@ class AsrPartials:
         gateway,
         seam: ListenAhead | FirstWords,
         every_s: float = PARTIAL_EVERY_S,
+        longest_s: float = math.inf,
     ) -> None:
         self.gateway, self.seam, self.every_s = gateway, seam, every_s
+        self.longest_s = longest_s
         self.heard_s = 0.0
+        # The words of the first settled_bytes of the speech, which are not transcribed again.
+        self.settled_text, self.settled_bytes = "", 0
+        self.has_words = False
         self.job: asyncio.Task | None = None
         seam.sources.append(self)
 
     def reset(self) -> None:
+        self.pause()
+        self.settled_text, self.settled_bytes = "", 0
+        self.has_words = False
+
+    def pause(self) -> None:
+        """The user is silent for a moment and may go on with the same speech."""
         if self.job and not self.job.done() and self.job is not asyncio.current_task():
             self.job.cancel()
         self.job, self.heard_s = None, 0.0
@@ -588,16 +608,31 @@ class AsrPartials:
         else:
             pass
         self.heard_s = spoken_s
-        self.job = asyncio.create_task(self.transcribe(b"".join(speech)))
+        self.job = asyncio.create_task(
+            self.transcribe(b"".join(speech)[self.settled_bytes :])
+        )
 
     async def transcribe(self, pcm: bytes) -> None:
         try:
             text = await self.gateway.transcribe(pcm, sample="partial_asr_ms")
         except httpx.HTTPError:
-            text = ""
+            text = None
         if self.job is not asyncio.current_task():
             return
         elif text:
+            self.has_words = True
+            text = f"{self.settled_text} {text}".strip()
+            if len(pcm) >= self.longest_s * 2 * MIC_RATE:
+                self.settled_text = text
+                self.settled_bytes += len(pcm) - int(OVERLAP_S * MIC_RATE) * 2
+            else:
+                pass
             await self.seam.hear(text, False)
+        elif (
+            text is not None
+            and not self.has_words
+            and len(pcm) >= NO_WORDS_S * 2 * MIC_RATE
+        ):
+            self.seam.hear_noise()
         else:
             self.seam.miss()

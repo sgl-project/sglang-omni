@@ -18,6 +18,8 @@ from playwright.async_api import Error as PlaywrightError
 
 # About three Chinese or two English words of speech.
 FIRST_WORDS_EVERY_S = 0.6
+# Transcribing all of a long sentence again takes longer than FIRST_WORDS_EVERY_S, and a late transcript holds the task.
+FIRST_WORDS_LONGEST_S = 3.0
 
 
 class FirstWords:
@@ -37,6 +39,14 @@ class FirstWords:
             and gateway.executor.may_act.steps_left == math.inf
         ):
             gateway.executor.may_act.side_talk(False)
+        else:
+            pass
+
+    def hear_noise(self) -> None:
+        """Nobody has said a word so far, so the task goes on, as it does when the whole sound has no words."""
+        gateway = self.gateway
+        if gateway.locked_task() is not None and gateway.may_go_on():
+            gateway.executor.may_act.side_talk(True)
         else:
             pass
 

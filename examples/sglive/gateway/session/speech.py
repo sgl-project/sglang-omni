@@ -625,15 +625,15 @@ class Speech:
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
+            if starting:
+                self.first_words.reset()
+            else:
+                pass
             if (
                 self.locked_task() is not None
                 and not CLIENT
                 and not self.hooks.hears_user
             ):
-                if starting:
-                    self.first_words.reset()
-                else:
-                    pass
                 self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
@@ -707,7 +707,7 @@ class Speech:
             ):
                 # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
                 self.pause_screen()
-                self.first_words.reset()
+                self.first_words.pause()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
                 self.checking_stop = self.held_progress is not None

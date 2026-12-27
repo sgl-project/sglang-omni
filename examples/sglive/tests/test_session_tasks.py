@@ -3449,6 +3449,97 @@ def test_later_words_hold_the_task_again(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("then", ["", "stop", "lost"])
+def test_noise_without_words_lets_the_task_go_on(
+    monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """Typing beside the microphone held the task until it was over, although no word was heard."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            words = ""
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                if words == "lost":
+                    raise httpx.ReadTimeout("no answer")
+                else:
+                    return words
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 2:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return tick(step) if step <= 5 else "click 300 600 Clear all"
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.speech)
+            await keep_talking(gateway)
+            await asyncio.sleep(0.6)
+            # A word may have only begun.
+            assert await ticked(page) == [1, 2]
+            words = then
+            await keep_talking(gateway)
+            await asyncio.sleep(0.6)
+            if then:
+                assert await ticked(page) == [1, 2]
+                assert not gateway.executor.may_act.is_set()
+            else:
+                async with asyncio.timeout(15):
+                    while await ticked(page) != [1, 2, 3, 4, 5]:
+                        await asyncio.sleep(0.02)
+                await asyncio.sleep(0.6)
+                assert gateway.speech and await page.evaluate("presses") == []
+
+    asyncio.run(run())
+
+
+def test_long_talk_is_not_transcribed_from_its_start_every_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcript of all the talk took longer the longer it lasted, and the task waited for it."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            heard_s, judged = [], []
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                heard_s.append(len(audio) / 2 / speech.MIC_RATE)
+                return f"part{len(heard_s)}"
+
+            async def is_surely_side_talk(http, url, model, text, *context) -> bool:
+                judged.append(text)
+                return True
+
+            async def reply(prompt: str, step: int) -> str:
+                await asyncio.Event().wait()
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(first_words, "is_surely_side_talk", is_surely_side_talk)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.locked_task() is not None)
+            for _ in range(12):
+                await keep_talking(gateway)
+            assert max(heard_s) < 4
+            assert sum(heard_s) > 8.4
+            settled = judged[-1].split()
+            assert len(settled) > 2 and settled[-1] == f"part{len(heard_s)}"
+
+            # A short silence does not send the start again, and new speech has none of the old words.
+            gateway.first_words.pause()
+            await keep_talking(gateway)
+            assert max(heard_s) < 4
+            assert judged[-1].split()[:-1] == settled[:-1]
+            gateway.drop_speech()
+            await keep_talking(gateway)
+            assert judged[-1] == f"part{len(heard_s)}"
+
+    asyncio.run(run())
+
+
 def test_browser_leaves_out_a_dialog_from_before_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
