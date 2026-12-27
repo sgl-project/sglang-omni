@@ -630,7 +630,7 @@ func TestTaskTurnUsage(t *testing.T) {
 	}
 	item.snap.Reason = harness.ReasonBudget
 	v = cardOf(item.saved(time.Now()).item().snap)
-	if !v.CanContinue || !strings.Contains(v.Note, "budget") {
+	if !v.CanContinue || !strings.Contains(v.Note, "25 replies") {
 		t.Fatalf("budget stop: %+v", v)
 	}
 }

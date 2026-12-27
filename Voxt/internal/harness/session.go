@@ -517,7 +517,7 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged && !s.exhausted(s.Snapshot()) {
+	if s.idle && !s.nudged && !s.exhausted() {
 		s.nudged = true
 		s.prompt(goOn)
 		return

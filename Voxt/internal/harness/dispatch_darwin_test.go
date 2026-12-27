@@ -42,10 +42,10 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "tool-open", homeTool: true, unrestricted: true, tokens: 110, calls: 2},
 		{name: "allow", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
-		{name: "limit", tokens: 100000, calls: 1},
+		{name: "large-write", tokens: 120000, calls: 2},
 		{name: "final-at-limit", tokens: 100000, calls: 1},
 		{name: "final-over-limit", tokens: 101000, calls: 1},
-		{name: "reserve", tokens: 52000, calls: 1},
+		{name: "large-response", tokens: 52000, calls: 2},
 		{name: "unmetered", calls: 25},
 		{name: "read-allow", tokens: 110, calls: 2, outsideRead: true},
 		{name: "read-deny", tokens: 110, calls: 2, outsideRead: true, deny: true},
@@ -332,7 +332,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					t.Error("missing report")
 				}
 			}
-			if tc.prompt != "" || tc.calls == 2 || tc.name == "long-history" || strings.HasPrefix(tc.name, "final-") {
+			if tc.tokens > 0 {
 				if now.State != Waiting || now.Result != "done" {
 					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
 				}
@@ -343,8 +343,11 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				t.Errorf("got %d requests, want %d", got, tc.calls)
 			}
 			want := marker
-			if tc.name == "allow" {
+			if tc.name == "allow" || strings.HasPrefix(tc.name, "large-") {
 				want = "updated"
+				if now.TurnTokens != tc.calls*tc.tokens {
+					t.Errorf("reported usage: %d", now.TurnTokens)
+				}
 			}
 			if b, err := os.ReadFile(path); err != nil || string(b) != want {
 				t.Errorf("expected %q after dispatch, got %q (%v)", want, b, err)

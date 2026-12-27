@@ -7,24 +7,17 @@ import (
 	"strings"
 )
 
-// DSH sends usage after an assistant message. Reserving one more request
-// before a tool step avoids running right up to the limit on a growing
-// transcript. An already dispatched request can still exceed it.
-const turnTokenBudget = 100_000
+// Reported tokens are accounting only. Bound turns with missing usage.
 const maxUnmeteredResponses = 25
 
 type turnUsage struct {
-	reads                 map[string][]observation
-	lastTokens, unmetered int
-	deniedActions         int
+	reads         map[string][]observation
+	unmetered     int
+	deniedActions int
 }
 
-func (u *turnUsage) reserveExceeded(now Snapshot) bool {
-	return u.exhausted(now) || u.lastTokens > turnTokenBudget-now.TurnTokens
-}
-
-func (u *turnUsage) exhausted(now Snapshot) bool {
-	return now.TurnTokens >= turnTokenBudget || u.unmetered >= maxUnmeteredResponses
+func (u *turnUsage) exhausted() bool {
+	return u.unmetered >= maxUnmeteredResponses
 }
 
 func (s *Session) limitLocked(now *Snapshot) {
@@ -43,7 +36,6 @@ func (s *Session) recordUsageLocked(now *Snapshot, sessionID string, tokens int)
 		if sessionID != "" && sessionID != now.ID {
 			now.TurnAgentTokens += tokens
 		}
-		s.lastTokens = tokens
 	} else {
 		s.unmetered++
 	}

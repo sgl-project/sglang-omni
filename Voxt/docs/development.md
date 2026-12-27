@@ -72,7 +72,7 @@ Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `
 with the signed DeepSeek Harness 0.3.0-rc.5 or later installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
-three budget stops. It also checks that a completed reply at or above the limit survives. In both permission modes it checks whether a synthetic
+a stop after 25 unmetered replies. It checks that large reported token counts still allow writes and final replies. In both permission modes it checks whether a synthetic
 document outside the task folder reaches the model after approval or
 refusal. It also checks one-time execution of a synthetic home tool,
 replacement during approval and a fresh read after a long follow-up.

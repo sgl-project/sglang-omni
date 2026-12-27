@@ -327,7 +327,7 @@ function compactReads(messages, current, replace) {
   }
   let apps = 0, pages = 0, files = 0;
   // Keep recent text blocks from completed turns within a shared UTF-8 budget.
-  // The current task can still use its full results under the turn limit.
+  // The current task can still use its full results during this turn.
   const notice = kind => kind ? '[Earlier ' + kind + ' omitted to limit context.]' : '[Earlier read omitted to limit context. Read again if needed.]';
   // Reserve a marker for each older result, keeping shorter results verbatim.
   let remaining = 48 * 1024;
@@ -379,25 +379,21 @@ function compactReads(messages, current, replace) {
 // Keep thresholds aligned with internal/harness/usage.go.
 export function guardUsage(ctx) {
   let turn;
-  const reset = () => { turn = { total: 0, unmetered: 0, stopped: false }; };
+  const reset = () => { turn = { unmetered: 0, stopped: false }; };
   reset();
   ctx.on('llm/stream', async function* (options, next) {
     const current = turn;
     if (current.stopped) {
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Task budget reached' } } };
+      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Too many responses without usage data' } } };
       return;
     }
-    let tokens, tool = false;
+    let tokens;
     for await (const chunk of next()) {
       // A usage chunk replaces any earlier estimate in this response.
       if (chunk.type === 'usage') tokens = chunk.usage.totalTokens;
-      if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') tool = true;
-      if (chunk.type === 'finish' && !options.purpose && options.sessionId) {
-        if (Number.isSafeInteger(tokens) && tokens > 0) current.total += tokens;
-        else current.unmetered++;
-        const remaining = 100_000 - current.total;
-        if (remaining <= 0 || current.unmetered >= 25 ||
-            ((tool || chunk.reason.kind === 'tool-calls') && tokens > remaining)) current.stopped = true;
+      if (chunk.type === 'finish' && !options.purpose && options.sessionId &&
+          !(Number.isSafeInteger(tokens) && tokens > 0) && ++current.unmetered >= 25) {
+        current.stopped = true;
       }
       yield chunk;
     }
@@ -409,9 +405,9 @@ export function guardUsage(ctx) {
     return current !== turn || current.stopped ? { kind: 'cancel' } : gate;
   }, { prepend: true });
   // The SDK resolves permission prompts after pre-execute. Recheck the
-  // limit before dispatch in case another agent used the remaining budget.
+  // guard in case another agent reached the unmetered response limit.
   ctx.inject(['tools'], scope => {
-    scope.tools.guard(() => turn.stopped ? 'Task budget reached' : undefined);
+    scope.tools.guard(() => turn.stopped ? 'Too many responses without usage data' : undefined);
   });
   return reset;
 }

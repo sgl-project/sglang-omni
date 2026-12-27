@@ -127,55 +127,33 @@ func TestReadInteractionLoop(t *testing.T) {
 	}
 }
 
-func TestTurnBudget(t *testing.T) {
-	for _, mode := range []string{"reported", "reserve", "unmetered"} {
-		t.Run(mode, func(t *testing.T) {
-			s := fake(t, func(c *Config) { c.PriorTokens = 1_300_000 })
-			say(t, s, "work")
-			start := until(t, s, "working", working)
-			if start.TurnTokens != 10 || start.Tokens != 1_300_010 || start.State != Working {
-				t.Fatalf("prior usage affected this request: %+v", start)
-			}
-			charge := 0
-			s.wait(func() {
-				var e event
-				e.SessionID = "child"
-				e.Event.Type = "assistant/message"
-				switch mode {
-				case "reported":
-					charge = turnTokenBudget - start.TurnTokens
-					e.Event.Data.Usage.TotalTokens = charge
-					s.take(e)
-				case "reserve":
-					charge = turnTokenBudget / 2
-					e.Event.Data.Usage.TotalTokens = charge
-					s.take(e)
-					if s.Snapshot().State != Working {
-						t.Error("stopped before a tool was requested")
-					}
-					e.Event.Type = "tool/call"
-					e.Event.Data.Name = "voxt_browser"
-					s.take(e)
-				case "unmetered":
-					for range maxUnmeteredResponses - 1 {
-						s.take(e)
-					}
-					if s.Snapshot().State != Working {
-						t.Error("stopped early on unmetered responses")
-					}
-					s.take(e)
-				}
-			})
-			end := until(t, s, "stopped for budget", rested)
-			if end.State != Stopped || end.Reason != ReasonBudget || end.TurnAgentTokens != charge || end.TurnTokens != charge+10 || end.Tokens != start.Tokens+charge || len(end.Steps) != len(start.Steps) {
-				t.Fatalf("budget: %+v", end)
-			}
-			say(t, s, "hello")
-			next := until(t, s, "continued", rested)
-			if next.State != Waiting || next.Reason != "" || next.TurnTokens != 10 || next.TurnAgentTokens != 0 || next.Tokens != end.Tokens+10 {
-				t.Fatalf("resume: %+v", next)
-			}
-		})
+func TestTurnUsage(t *testing.T) {
+	s := fake(t, func(c *Config) { c.PriorTokens = 1_300_000 })
+	say(t, s, "work")
+	start := until(t, s, "working", working)
+	s.wait(func() {
+		var e event
+		e.SessionID = "child"
+		e.Event.Type = "assistant/message"
+		e.Event.Data.Usage.TotalTokens = 120_000
+		s.take(e)
+		e.Event.Data.Usage.TotalTokens = 0
+		for range maxUnmeteredResponses - 1 {
+			s.take(e)
+		}
+		if now := s.Snapshot(); now.State != Working || now.TurnAgentTokens != 120_000 || now.TurnTokens != 120_010 || now.Tokens != 1_420_010 {
+			t.Errorf("reported usage: %+v", now)
+		}
+		s.take(e)
+	})
+	end := until(t, s, "unmetered response limit", rested)
+	if end.State != Stopped || end.Reason != ReasonBudget || len(end.Steps) != len(start.Steps) {
+		t.Fatalf("missing usage: %+v", end)
+	}
+	say(t, s, "hello")
+	next := until(t, s, "continued", rested)
+	if next.State != Waiting || next.Reason != "" || next.TurnTokens != 10 || next.TurnAgentTokens != 0 || next.Tokens != end.Tokens+10 {
+		t.Fatalf("resume: %+v", next)
 	}
 }
 

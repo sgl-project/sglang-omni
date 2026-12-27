@@ -207,7 +207,7 @@ func (s *Session) take(e event) {
 			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
 		}
 	case "tool/call":
-		if s.reserveExceeded(now) {
+		if s.exhausted() {
 			s.update(func(now *Snapshot) { s.limitLocked(now) })
 			return
 		}
@@ -264,7 +264,7 @@ func (s *Session) heard(text, sessionID string, tokens int) {
 		s.recordUsageLocked(now, sessionID, tokens)
 		// A root text response can be the final answer. Let turn/end confirm
 		// completion. The SDK guard blocks further calls immediately.
-		if s.exhausted(*now) && (sessionID != now.ID || text == "" || now.State == Asking) {
+		if s.exhausted() && (sessionID != now.ID || text == "" || now.State == Asking) {
 			s.limitLocked(now)
 		}
 		now.Retrying = false

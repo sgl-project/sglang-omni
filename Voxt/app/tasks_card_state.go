@@ -172,7 +172,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Lead = taskText(s.Result) // where it got to
 		switch s.Reason {
 		case harness.ReasonBudget:
-			task.Note = translator.T("Usage limit reached. Resume with a new budget.")
+			task.Note = translator.T("Stopped after 25 replies without usage data. Resume to continue.")
 		case harness.ReasonRepeated:
 			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
 		}

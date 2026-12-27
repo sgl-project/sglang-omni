@@ -347,7 +347,7 @@
   "This turn: %d tokens": "本轮用量：%d tokens",
   "Included from subagents: %d tokens": "其中子代理用量：%d tokens",
   "Conversation total: %d tokens": "对话累计：%d tokens",
-  "Usage limit reached. Resume with a new budget.": "本轮用量已达上限。恢复任务可开启新一轮额度。",
+  "Stopped after 25 replies without usage data. Resume to continue.": "本轮有 25 次回复未提供用量数据，任务已暂停。可恢复任务继续执行。",
   "Stopped after repeated attempts made no progress. Check the last step before continuing.": "多次尝试没有进展，任务已停止。请检查最后一步后再继续。",
   "Delete %s and everything inside it without moving it to the Trash?": "直接删除 %s 和里面的全部内容？不会进入废纸篓。",
   "Voxt cannot confirm what this command will do. If unsure, choose Don’t allow.": "这条命令的具体影响无法确认。看不懂时，建议选“不允许”。",
