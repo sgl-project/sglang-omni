@@ -28,8 +28,9 @@ const (
 	permissionsWait = 30 * time.Second
 )
 
-// BarStyle is the colours and the font of the bar.
+// BarStyle sets the size, colours and font of the bar.
 type BarStyle struct {
+	Large  bool
 	Theme  string // settings.ThemeLight, ThemeDark or ThemeBlack; "": the bar's own
 	Accent string // #rrggbb; "": the default green
 	Font   string // "serif", "system" or "mono"; "": the bar's own
@@ -136,6 +137,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	}
 	if g.Polish {
 		args = append(args, "--polish-requests")
+	}
+	if g.Style.Large {
+		args = append(args, "--large-bar")
 	}
 	if g.Style.Theme != "" {
 		args = append(args, "--bar-theme", g.Style.Theme)

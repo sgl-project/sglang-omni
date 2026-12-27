@@ -2,13 +2,14 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestSGLiveBarLook: the bar opens in the colours and the font of Settings > Appearance.
+// TestSGLiveBarLook: size, colours and font take effect on the next open.
 func TestSGLiveBarLook(t *testing.T) {
 	b := newBarApp(t, "")
 	ink := paletteTokensMode("#e0559a", true, false).AccentInk
@@ -20,10 +21,21 @@ func TestSGLiveBarLook(t *testing.T) {
 		look := &b.prefs.Appearance
 		look.Theme, look.Palette, look.Font = test.theme, test.palette, test.font
 		b.press()
-		if args := strings.Join(b.run(i+1).Args, " "); !strings.HasSuffix(args, test.want) {
-			t.Errorf("%s: arguments %s, want %s", test.theme, args, test.want)
+		args := b.run(i + 1).Args
+		if line := strings.Join(args, " "); !strings.HasSuffix(line, test.want) {
+			t.Errorf("%s: arguments %s, want %s", test.theme, line, test.want)
 		}
 		b.phase(sgliveOpen)
+		large := i == 1
+		if slices.Contains(args, "--large-bar") != large || b.sgliveSettingsModel().LargeBar != large {
+			t.Fatalf("run %d: want large bar %t", i, large)
+		}
+		if i < 2 {
+			b.setSGLiveLargeBar(!large)
+			if b.settings.Get().Features.SGLive.LargeBar == large || b.sgliveNow().Phase != sgliveOpen {
+				t.Fatal("changing the bar size must save the choice and leave this session open")
+			}
+		}
 		b.closeSGLive()
 	}
 	b.quit()

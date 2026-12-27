@@ -109,6 +109,7 @@ type settingsSGLiveActions interface {
 	setSGLiveModel(code string)
 	setSGLiveSteps(steps int)
 	setSGLiveApproveAll(on bool)
+	setSGLiveLargeBar(on bool)
 	setSGLivePolish(on bool)
 	retryPictureCheck()
 	allowSGLiveScreen()
