@@ -125,6 +125,7 @@
   "None": "无",
   "Not allowed": "未允许",
   "Not asked yet": "还没请求",
+  "Checking whether %s can see pictures…": "正在检查 %s 能否看图片…",
   "Checking…": "正在检查…",
   "Not enough disk space. Free some space, then try again.": "磁盘空间不足，请先腾出一些空间再试",
   "Not found": "未找到",

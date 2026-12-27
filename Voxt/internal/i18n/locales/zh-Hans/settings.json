@@ -353,7 +353,6 @@
   "No AI service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.": "还没有 SGLive 能用的 AI 服务。请添加一个有 API Key 和 https 地址的服务，或这台 Mac 上的服务器。这里不能用 ChatGPT 登录。",
   "The model must see pictures. When you choose one, and each time SGLive opens, Voxt sends its service one small test picture.": "模型必须能看图片。选择模型时以及每次打开 SGLive 时，Voxt 会向它的服务发送一张小测试图片。",
   "The service of this model was changed or removed. Choose a model again.": "这个模型的服务已更改或移除，请重新选择模型",
-  "Checking whether %s can see pictures…": "正在检查 %s 能否看图片…",
   "%s can see pictures, but took %d seconds to answer. SGLive will be slow.": "%s 能看图片，但用了 %d 秒才回答，SGLive 会比较慢",
   "%s cannot see pictures. Choose another model.": "%s 不能看图片，请换一个模型",
   "No connection to %s, so SGLive cannot use %s. Check the network or the server, or choose another model in Settings › SGLive.": "连不上 %s，SGLive 无法使用 %s。请检查网络或服务器，或到“设置 › SGLive”换一个模型。",

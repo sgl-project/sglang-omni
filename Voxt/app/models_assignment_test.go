@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -31,7 +35,7 @@ func TestModelAssignmentPreservesOtherSettings(t *testing.T) {
 			})
 			before := a.settings.Get()
 			a.openModelAssignment(string(kind), model.ID)
-			a.modelsLocalUI.assign.selected = [4]bool{true, false, false, true}
+			a.modelsLocalUI.assign.selected = [5]bool{true, false, false, true}
 			a.applyModelAssignment()
 			want := before
 			if kind == local.ASR {
@@ -46,6 +50,142 @@ func TestModelAssignmentPreservesOtherSettings(t *testing.T) {
 			}
 			if a.modelsLocalUI.assign.open {
 				t.Error("dialog stayed open after applying")
+			}
+		})
+	}
+}
+
+func TestModelAssignmentOffersSGLiveOnlyForLLM(t *testing.T) {
+	for _, tc := range []struct {
+		kind local.Kind
+		want bool
+	}{{local.LLM, true}, {local.ASR, false}} {
+		installed := []local.Model{{Kind: tc.kind, ID: "openai", Name: "OpenAI"}}
+		state := buildModelAssignmentViewState(i18n.CurrentTranslator(), modelAssignmentStateInput{
+			Kind: tc.kind, ID: "openai", Installed: installed, Settings: settings.Defaults(),
+		})
+		found := false
+		for _, row := range state.Rows {
+			if row.Key == hotkey.SGLive {
+				found = true
+			}
+		}
+		if found != tc.want {
+			t.Errorf("%s dialog SGLive row = %v, want %v; rows %+v", tc.kind, found, tc.want, state.Rows)
+		}
+	}
+}
+
+// Applying an LLM service to SGLive is a model choice, so it must go
+// through the same picture test as the SGLive settings page. The last
+// selected row is SGLive after this change; indexing by length also makes
+// this test fail (rather than fail to compile) with the fix reverted.
+func TestModelAssignmentSGLiveUsesPictureGate(t *testing.T) {
+	a, tt, _, _ := newSGLiveApp(t)
+	pictureCalls := 0
+	previousPictureTest := runPictureTest
+	runPictureTest = func(context.Context, settings.Provider, string, *http.Client) providers.TestResult {
+		pictureCalls++
+		return providers.TestResult{}
+	}
+	t.Cleanup(func() { runPictureTest = previousPictureTest })
+	a.local = readyLocal()
+	a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: "openai", Name: "OpenAI"}}
+	a.openModelAssignment(string(local.LLM), "openai")
+	for index := range a.modelsLocalUI.assign.selected {
+		a.modelsLocalUI.assign.selected[index] = false
+	}
+	a.modelsLocalUI.assign.selected[len(a.modelsLocalUI.assign.selected)-1] = true
+	a.applyModelAssignment()
+	if pictureCalls != 1 {
+		t.Fatalf("Apply bypassed the picture test: calls = %d", pictureCalls)
+	}
+	if got := a.prefs.Features.Meeting.LLM; got == "openai" {
+		t.Fatal("the unchecked Meeting feature was changed")
+	}
+	check := a.pictureCheck
+	if check == nil || check.model.Provider != "openai" || check.model.Model != "my-own-model" {
+		t.Fatalf("Apply did not start the SGLive picture check: %+v", check)
+	}
+	frames(tt)
+	want := settings.TaskModel{Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "my-own-model"}
+	if got := a.prefs.Features.SGLive.Model; got != want {
+		t.Fatalf("picture check did not save the chosen model: got %+v want %+v", got, want)
+	}
+	if got := a.prefs.Features.SGLive.ToldModel; got.Provider != "" {
+		t.Fatalf("Apply changed screen-send consent: %+v", got)
+	}
+}
+
+func TestModelAssignmentSGLiveUnsupportedServices(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		id    string
+		setup func(*app)
+	}{
+		{name: "on-device", id: models.LLMFast, setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: models.LLMFast, Name: "On-device LLM"}}
+		}},
+		{name: "codex", id: providers.ChatGPT, setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: providers.ChatGPT, Name: "ChatGPT (Codex)"}}
+			a.updateSettings(func(s *settings.Settings) { providers.Put(s, settings.Provider{ID: providers.ChatGPT}) })
+			a.keyMasks[providers.Account(local.LLM, providers.ChatGPT)] = "masked"
+		}},
+		{name: "remote-http", id: "custom", setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: "custom", Name: "Remote HTTP"}}
+			a.updateSettings(func(s *settings.Settings) {
+				providers.Put(s, settings.Provider{ID: "custom", Endpoint: "http://192.0.2.1/v1", Model: "test-model"})
+			})
+			a.keyMasks[providers.Account(local.LLM, "custom")] = "masked"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			tc.setup(a)
+			a.openModelAssignment(string(local.LLM), tc.id)
+			index := slices.Index(assignmentFeatures[:], hotkey.SGLive)
+			if index < 0 {
+				t.Fatal("no SGLive assignment row")
+			}
+			if a.modelsLocalUI.assign.selected[index] {
+				t.Error("an unsupported SGLive model is preselected")
+			}
+			input := a.assignmentStateInput()
+			if input == nil {
+				t.Fatal("assignment did not open")
+			}
+			state := buildModelAssignmentViewState(i18n.CurrentTranslator(), *input)
+			var row modelAssignmentRowViewState
+			for _, candidate := range state.Rows {
+				if candidate.Key == hotkey.SGLive {
+					row = candidate
+				}
+			}
+			if !row.Disabled || row.Note != i18n.T("This model does not support this feature.") {
+				t.Errorf("unsupported SGLive row = disabled %v note %q", row.Disabled, row.Note)
+			}
+
+			// Even if the SGLive check is set programmatically, it must not
+			// swallow the confirmation for the other feature that changed.
+			for i := range a.modelsLocalUI.assign.selected {
+				a.modelsLocalUI.assign.selected[i] = false
+			}
+			a.modelsLocalUI.assign.selected[1] = true // Translate
+			a.modelsLocalUI.assign.selected[index] = true
+			before := a.settings.Get()
+			a.applyModelAssignment()
+			after := a.settings.Get()
+			if after.Features.Translate.LLM != tc.id {
+				t.Errorf("Translate was not applied: %+v", after.Features.Translate)
+			}
+			if after.Features.SGLive.Model != before.Features.SGLive.Model {
+				t.Errorf("unsupported SGLive model changed: before %+v after %+v", before.Features.SGLive.Model, after.Features.SGLive.Model)
+			}
+			if !slices.Contains(a.toasts, i18n.T("Model applied to selected features.")) {
+				t.Errorf("other feature applied without its toast: %q", a.toasts)
 			}
 		})
 	}
@@ -88,7 +228,7 @@ func TestModelAssignmentMeetingUnhidesSpeechModel(t *testing.T) {
 		t.Fatal("unused model was not hidden before assignment")
 	}
 	a.openModelAssignment(string(local.ASR), model.ID)
-	a.modelsLocalUI.assign.selected = [4]bool{false, false, false, true}
+	a.modelsLocalUI.assign.selected = [5]bool{false, false, false, true}
 	a.applyModelAssignment()
 	if a.prefs.Features.Meeting.ASR != model.ID {
 		t.Fatal("meeting assignment was not saved")
@@ -115,11 +255,11 @@ func TestModelAssignmentSelectionAndRevalidation(t *testing.T) {
 	fake := a.local.(*fakeLocal)
 	fake.MoreLLM = []local.Model{translateOnly}
 	a.openModelAssignment(string(local.LLM), translateOnly.ID)
-	if a.modelsLocalUI.assign.selected != [4]bool{false, true, false, false} {
+	if a.modelsLocalUI.assign.selected != [5]bool{false, true, false, false} {
 		t.Fatalf("unsupported features preselected: %v", a.modelsLocalUI.assign.selected)
 	}
 	before := a.settings.Get()
-	a.modelsLocalUI.assign.selected = [4]bool{true, true, true, true}
+	a.modelsLocalUI.assign.selected = [5]bool{true, true, true, true}
 	a.applyModelAssignment()
 	want := before
 	want.Features.Translate.LLM = translateOnly.ID
@@ -144,11 +284,11 @@ func TestModelAssignmentSelectionAndRevalidation(t *testing.T) {
 	asr := a.installed(local.ASR)[0]
 	a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.ASR = asr.ID })
 	a.openModelAssignment(string(local.ASR), asr.ID)
-	if a.modelsLocalUI.assign.selected != [4]bool{false, false, true, false} {
+	if a.modelsLocalUI.assign.selected != [5]bool{false, false, true, false} {
 		t.Errorf("explicit bindings not preselected: %v", a.modelsLocalUI.assign.selected)
 	}
 	before = a.settings.Get()
-	a.modelsLocalUI.assign.selected = [4]bool{}
+	a.modelsLocalUI.assign.selected = [5]bool{}
 	a.applyModelAssignment()
 	if !reflect.DeepEqual(a.settings.Get(), before) {
 		t.Error("an empty selection changed settings")
