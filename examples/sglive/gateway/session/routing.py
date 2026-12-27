@@ -697,11 +697,10 @@ class Routing:
                 self.checking_stop = False
             else:
                 pass
-            if isinstance(utterance, str) and asyncio.current_task() not in (
-                self.pending,
-                self.task,
-            ):
+            if asyncio.current_task() not in (self.pending, self.task):
                 return
+            else:
+                pass
             # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
             if not final.is_set():
                 if self.pending is not asyncio.current_task():
