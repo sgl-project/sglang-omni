@@ -407,9 +407,15 @@ class PageChecks:
             )
             if element is None:
                 return bool(matching)
+            # A chat can use one Send button for a whole conversation. Keep the draft in
+            # the page and only compare it when there is one unambiguous message field.
             button = await self.answered(
                 element.evaluate_handle(
-                    f"a=>{{{PRESSED_JS}return up(a,'{BUTTONS}')||made(a)||a.form?.querySelector('{SUBMITS}')}}"
+                    f"a=>{{{PRESSED_JS}const b=up(a,'{BUTTONS}')||made(a)||a.form?.querySelector('{SUBMITS}');"
+                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
+                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
+                    "const field=fields?.length===1?fields[0]:null;"
+                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
                 )
             )
             self.send_buttons.append((action, button))
@@ -418,7 +424,9 @@ class PageChecks:
             # A button drawn anew can still send the same draft.
             return await self.answered(
                 button.evaluate(
-                    "(now,old)=>!now||old.some(b=>!b||!b.isConnected||b===now)", prior
+                    "(now,old)=>!now||old.some(s=>!s?.b.isConnected||s.b===now.b&&"
+                    "(!now.text||s.field!==now.field||s.text===now.text))",
+                    prior,
                 )
             )
         except PlaywrightError:
