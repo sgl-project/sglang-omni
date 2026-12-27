@@ -70,6 +70,11 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# What Shift makes of each key of the US keyboard that Playwright presses.
+SHIFTED_KEYS = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz`1234567890-=[]\\;',./",
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?',
+)
 # The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
 PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
@@ -364,6 +369,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
         else:
             await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
             return move
+    else:
+        pass
+    *held, key = shortcut.split("+")
+    if not DESKTOP and "Shift" in held and len(key) == 1:
+        # Playwright presses one character as it is written, so Shift+g reached the page as g with Shift held, which no keyboard sends: a shortcut on G did not run and a field got g.
+        shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
     else:
         pass
     try:
