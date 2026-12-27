@@ -176,12 +176,12 @@ The Omni native runtime on Windows (<install dir>/omni)
   built from the same sources on MLX's CUDA backend by
   scripts/build-omni-windows.sh. Beside the libraries above (mlx.dll), it
   carries:
-  - NVIDIA CUDA Toolkit 13.5 redistributables: cuBLASLt
-    (cublasLt64_13.dll), NVRTC (nvrtc64_130_0.dll,
-    nvrtc-builtins64_135.dll), cuFFT (cufft64_12.dll) and the CUDA
-    headers NVRTC compiles MLX's
-    kernels against (nvidia/cu13/include), under the NVIDIA CUDA Toolkit
-    End User License Agreement (LICENSES/omni/windows/cuda.EULA.txt)
+  - the CUDA headers of the NVIDIA CUDA Toolkit 13.5 that NVRTC compiles
+    MLX's kernels against (nvidia/cu13/include), under the NVIDIA CUDA
+    Toolkit End User License Agreement
+    (LICENSES/omni/windows/cuda.EULA.txt). The CUDA libraries MLX loads are
+    not included: Voxt downloads NVIDIA's packages of them from PyPI, under
+    the same agreement, with the first MLX model
   - MLX's CUDA kernel headers (bin/include): CUTLASS and CuTe 4.9.0,
     BSD-3-Clause (LICENSES/omni/windows/cutlass.LICENSE.txt), and CCCL
     3.1.3, Apache License 2.0 with LLVM exceptions

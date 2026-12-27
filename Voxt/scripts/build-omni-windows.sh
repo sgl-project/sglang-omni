@@ -4,9 +4,11 @@
 # resources/windows-amd64/omni/ becomes <install dir>/omni/ (internal/omni Locate):
 # the speech recognition servers (qwen3_asr_server.exe, its copy
 # silero_vad_server.exe, whisper, parakeet, sensevoice, cohere, nemotron and moss),
-# MLX and the CUDA libraries, headers and MSVC runtime they load; and in
-# omni/executorch/ the same servers for the models exported for ExecuTorch, with
-# what those load. It needs an NVIDIA GPU and driver to run.
+# MLX and the CUDA headers and MSVC runtime they load, without NVIDIA's CUDA
+# libraries, which Voxt downloads with the first MLX model
+# (internal/models/cuda.go); and in omni/executorch/ the same servers for the
+# models exported for ExecuTorch, with what those load. It needs an NVIDIA GPU
+# and driver to run.
 #
 #   scripts/build-omni-windows.sh            # build and stage it for the installer
 #   scripts/build-omni-windows.sh --out DIR  # stage it in DIR (for VOXTNEW_OMNI_RUNTIME)
@@ -53,6 +55,7 @@ for server in "${servers[@]}"; do
   cp -f "$RT/bin/$server.exe" "$OUT/bin/"
 done
 cp -f "$RT/bin/"*.dll "$OUT/bin/"
+rm -f "$OUT/bin/"{cublasLt64_,cufft64_,nvrtc}*.dll
 cp -rf "$RT/bin/include" "$OUT/bin/"
 cp -rf "$RT/nvidia" "$OUT/"
 mkdir -p "$OUT/executorch"
