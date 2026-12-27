@@ -860,7 +860,7 @@ class TickEpisode:
                 rec["error"] = "Task time limit reached during input."
         except PlaywrightError as exc:
             rec["error"] = str(exc).splitlines()[0][:200]
-            if started is None and press:
+            if started is None and (press or inputs[0]["action"] in ("BACK", "ENTER")):
                 # The gate failed before input. A memo about this press would tell the policy it succeeded.
                 await self.drop_press(rec)
             else:

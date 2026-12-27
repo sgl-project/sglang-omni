@@ -29,6 +29,7 @@ from gateway.tick import (
     system_prompt,
 )
 from patching import patch_all
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -584,6 +585,8 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
     async def run() -> None:
         replies = [f"<ANSWER>{action}</ANSWER>"] * 5
         async with session(replies, label="Send") as (gateway, client, page):
+            page.frames = [page]
+            page.evaluate_handle.return_value = AsyncMock(spec=ElementHandle)
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
         assert client.of("error") == []
@@ -742,6 +745,35 @@ def test_two_sends_compare_the_buttons_until_the_task_ends(same: bool) -> None:
     on_a_phone(
         '<button style="position:fixed;inset:0 0 50%">Send</button>'
         '<button style="position:fixed;inset:50% 0 0">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("change", ["owner", "order", "replace"])
+def test_tick_rechecks_the_submitter_and_its_form(change: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        async def approve(action: dict) -> bool:
+            assert action["target"] == "Send"
+            if change == "owner":
+                await page.evaluate("send.setAttribute('form','other')")
+            elif change == "order":
+                await page.evaluate("send.before(nextButton)")
+            else:
+                await page.evaluate("send.replaceWith(send.cloneNode(true))")
+            return True
+
+        await page.focus("input")
+        confirm = AsyncMock(side_effect=approve)
+        reply = CLICK if change == "owner" else '<ANSWER>{"action":"ENTER"}</ANSWER>'
+        await run_on_phone(page, "Send once", [reply], confirm)
+        confirm.assert_awaited_once()
+        assert await page.evaluate("hits") == []
+
+    on_a_phone(
+        "<script>window.hits=[];document.onsubmit=e=>{e.preventDefault();hits.push(e.submitter.id)}</script>"
+        '<button form=draft id=send style="position:fixed;inset:20% 0 60%">Send</button>'
+        "<button id=nextButton form=draft>Send</button>"
+        "<form id=draft><input></form><form id=other></form>",
         check,
     )
 
@@ -985,6 +1017,65 @@ def test_a_swipe_scrolls_the_page() -> None:
         assert 350 < await page.evaluate("scrollY") < 450
 
     on_a_phone("<body style='height:9000px'>", check)
+
+
+@pytest.mark.parametrize("case", ["stay", "leave", "saved", "anchor", "first"])
+def test_back_checks_an_unsaved_draft(case: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        first = page.url
+        if case != "first":
+            await page.goto(first + "edit")
+        if case == "anchor":
+            await page.evaluate("location.hash='notes'")
+        if case != "saved":
+            await page.fill("textarea", "draft")
+        confirm = AsyncMock(return_value=case == "leave")
+        await run_on_phone(
+            page, "Go back", ['<ANSWER>{"action":"BACK"}</ANSWER>'], confirm
+        )
+        assert confirm.await_count == int(case in ("stay", "leave"))
+        if case in ("stay", "anchor", "first"):
+            assert await page.input_value("textarea") == "draft"
+        assert page.url == (first + "edit" if case in ("stay", "anchor") else first)
+
+    on_a_phone(
+        "<textarea id=note></textarea><script>onbeforeunload=e=>{if(note.value)e.preventDefault()}</script>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("change", ["reload", "replace", "push"])
+def test_back_cannot_leave_another_history_entry(change: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        await page.goto(page.url + "edit")
+        await page.fill("textarea", "draft")
+
+        async def approve(action: dict) -> bool:
+            if change == "reload":
+                await page.fill("textarea", "")
+                await page.reload()
+                await page.fill("textarea", "new draft")
+            else:
+                await page.evaluate(f"history.{change}State({{}}, '', location.href)")
+            return True
+
+        confirm = AsyncMock(side_effect=approve)
+        await run_on_phone(
+            page, "Go back", ['<ANSWER>{"action":"BACK"}</ANSWER>'], confirm
+        )
+        confirm.assert_awaited_once()
+        assert page.url.endswith("/edit")
+        assert await page.evaluate("navigation.currentEntry.index") == (
+            2 if change == "push" else 1
+        )
+        assert await page.input_value("textarea") == (
+            "new draft" if change == "reload" else "draft"
+        )
+
+    on_a_phone(
+        "<textarea id=note></textarea><script>onbeforeunload=e=>{if(note.value)e.preventDefault()}</script>",
+        check,
+    )
 
 
 def test_back_stays_on_the_first_page() -> None:

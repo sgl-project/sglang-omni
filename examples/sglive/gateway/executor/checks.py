@@ -26,7 +26,7 @@ from gateway.executor.actions import (
     presses_focused,
     risky_control,
 )
-from gateway.executor.browser import LEAVE_ASKS, page_move
+from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -232,11 +232,19 @@ class PageChecks:
             pass
 
     async def leaving_loses(
-        self, key: str = "", *, destination: str | None = None
+        self, key: str = "", *, destination: str | None = None, back: bool = False
     ) -> bool:
         """Whether navigation abandons an editor that asks to stay or resends a submitted form."""
         try:
-            if destination is None:
+            if back:
+                if not await has_page(self.page, "go_back") or await self.answered(
+                    self.page.evaluate(
+                        "()=>{const i=navigation.currentEntry?.index;return i>0&&navigation.entries()[i-1].sameDocument}"
+                    )
+                ):
+                    return False
+                move = "go_back"
+            elif destination is None:
                 move = await page_move(self.page, key)
             elif (
                 "#" in destination
@@ -603,7 +611,12 @@ class PageChecks:
             (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        risky = await self.is_risky(action, focus) or risky_hit is not None
+        back = STYLE == "tick" and action["action"] == "back"
+        risky = (
+            (back and await self.leaving_loses(back=True))
+            or await self.is_risky(action, focus)
+            or risky_hit is not None
+        )
         # A dictated newline bypasses the model. It is not a request to submit the focused form.
         if dictating and presses_enter(action):
             label = hit[1] if hit else str(action.get("target") or "")
@@ -662,7 +675,15 @@ class PageChecks:
             and self.page.is_text_field(focus)
         )
         addresses = []
-        if sensitive and STYLE == "tick" and "x" in action:
+        if sensitive and back:
+            # A reload can keep the same URL and history entry ID, but destroys this handle.
+            pressed = await self.held(
+                "()=>{const entry=navigation.currentEntry,index=entry?.index;"
+                "return ()=>!!entry&&entry===navigation.currentEntry&&index===entry.index}"
+            )
+            if pressed is None:
+                raise PlaywrightError("The confirmation target changed")
+        elif sensitive and STYLE == "tick" and "x" in action:
             points = [self.pixel(action)]
             if action["action"] == "drag":
                 points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
@@ -675,12 +696,27 @@ class PageChecks:
                     + "const v=visualViewport;return [location.href,v.pageLeft,v.pageTop,v.width,v.height,v.scale,"
                     "...points.flatMap(p=>{const e=under(...p).at(-1);if(!e)return [null];"
                     "const c=e.closest('button,a,input,[role=button]')||e,r=whole(c);"
-                    "return [e,c,own(c),rowOf(c)?.textContent||'',c.getAttribute('aria-label')||'',c.matches(':disabled,[aria-disabled=true]'),"
+                    "return [e,c,c.form||false,own(c),rowOf(c)?.textContent||'',c.getAttribute('aria-label')||'',c.matches(':disabled,[aria-disabled=true]'),"
                     "r.x,r.y,r.width,r.height]})]};"
                     "const first=read();return async()=>{"
                     "await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));"
                     "const now=read();return first.length===now.length&&first.every((v,i)=>v!==null&&v===now[i])}}",
                     points,
+                )
+            )
+            self.handles.append(pressed)
+        elif sensitive and STYLE == "tick" and presses_enter(action):
+            # Enter can submit a different button while the same field keeps focus.
+            element = await self.innermost()
+            if element is None:
+                raise PlaywrightError("The confirmation target changed")
+            pressed = await self.answered(
+                element.evaluate_handle(
+                    f"e=>{{{PRESS_TARGET_JS}"
+                    "const read=()=>{const {target:b,form}=pressTarget(e,true);"
+                    "return [form,b,t(b),b?.matches(':disabled')]};"
+                    "const first=read();return ()=>{const now=read();"
+                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
                 )
             )
             self.handles.append(pressed)
@@ -698,7 +734,7 @@ class PageChecks:
                 pass
             if again:
                 prompt = {**prompt, "again": True}
-            if not (checkout or again or switch or risky_hit):
+            if not (checkout or again or switch or risky_hit or back):
                 approves_all, self.approves_all = self.approves_all, True
                 try:
                     if not await self.is_risky(action, focus):
