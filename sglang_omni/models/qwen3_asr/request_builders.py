@@ -211,7 +211,7 @@ def make_qwen3_asr_scheduler_adapters(
     vocab_size = len(tokenizer)
     asr_text_token_ids = encode_literal(tokenizer, _ASR_TEXT)
 
-    @lru_cache(maxsize=None)
+    @lru_cache(maxsize=128)
     def _prompt_parts(
         language: str | None, context: str | None = None
     ) -> tuple[tuple[int, ...], tuple[int, ...]]:

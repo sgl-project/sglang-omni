@@ -379,10 +379,10 @@ def test_qwen3_asr_rejects_explicit_unsupported_language_before_loading_audio(
         request_builder(payload)
 
 
-def template_for_prompt(monkeypatch, prompt: str | None) -> str:
-    """Return the prompt template the builder hands to the tokenizer."""
+def tokenized_templates(monkeypatch, prompts: list[str | None]) -> list[str]:
+    """Record the templates a single request builder sends to the tokenizer."""
     num_mel_frames = 101
-    feature_extractor = lambda *args, **kwargs: SimpleNamespace(
+    features = SimpleNamespace(
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, num_mel_frames), dtype=torch.long),
     )
@@ -395,17 +395,30 @@ def template_for_prompt(monkeypatch, prompt: str | None) -> str:
     request_builder, _ = make_qwen3_asr_scheduler_adapters(
         tokenizer=tokenizer,
         max_new_tokens=32,
-        feature_extractor=feature_extractor,
+        feature_extractor=lambda *args, **kwargs: features,
     )
-    params: dict[str, object] = {} if prompt is None else {"prompt": prompt}
-    request_builder(
-        StagePayload(
-            request_id="req-bias",
-            request=OmniRequest(inputs={"audio_bytes": b"wav"}, params=params),
-            data={},
+    for index, prompt in enumerate(prompts):
+        params: dict[str, object] = {} if prompt is None else {"prompt": prompt}
+        request_builder(
+            StagePayload(
+                request_id=f"req-bias-{index}",
+                request=OmniRequest(inputs={"audio_bytes": b"wav"}, params=params),
+                data={},
+            )
         )
-    )
-    return tokenizer.call_texts[-1]
+    return tokenizer.call_texts
+
+
+def template_for_prompt(monkeypatch, prompt: str | None) -> str:
+    return tokenized_templates(monkeypatch, [prompt])[-1]
+
+
+def test_qwen3_asr_reuses_recent_prompts_and_evicts_old_ones(monkeypatch) -> None:
+    prompts = [f"topic {index}" for index in range(129)]
+    templates = tokenized_templates(monkeypatch, [*prompts, prompts[-1], prompts[0]])
+
+    assert len(templates) == len(prompts) + 1
+    assert templates[-1] == templates[0]
 
 
 def test_qwen3_asr_prompt_reaches_the_system_turn(monkeypatch) -> None:
