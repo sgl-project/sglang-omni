@@ -28,7 +28,7 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=4f8c66f5c08e1a8e82896c13376372aea7fd1768
+BASE=eae57c8cc0d6d6f0cc5002d67b7bc289f0899ac3
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
