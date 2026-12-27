@@ -7,6 +7,7 @@ import asyncio
 import base64
 import binascii
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -1028,6 +1029,8 @@ class SpeechRequestValidator:
                     raise bad_request(
                         f"{field_name} must be a number", param=field_name
                     )
+                elif isinstance(value, float) and not math.isfinite(value):
+                    raise bad_request(f"{field_name} must be finite", param=field_name)
                 else:
                     pass
             else:

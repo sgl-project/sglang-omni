@@ -210,6 +210,33 @@ def test_batch_speech_voxcpm_controls() -> None:
     assert overrides.items() <= controls["second"].items()
 
 
+@pytest.mark.parametrize(
+    "temperature", ["1e400", str(10**400)], ids=["exponent", "integer"]
+)
+def test_batch_speech_rejects_overflowing_temperature_per_item(
+    temperature: str,
+) -> None:
+    """An overflowing JSON exponent reached the backend as an infinite temperature."""
+    backend = RecordingBatchSpeechClient()
+    client = TestClient(create_app(backend, model_name="tts"))
+    response = client.post(
+        "/v1/audio/speech/batch",
+        headers={"Content-Type": "application/json"},
+        content=(
+            '{"items":['
+            f'{{"input":"first","temperature":{temperature}}},'
+            '{"input":"second","temperature":0}]}'
+        ),
+    )
+
+    assert response.status_code == 200
+    first, second = response.json()["results"]
+    assert first["error"]["code"] == 400
+    assert first["error"]["param"] == "items.0.temperature"
+    assert second["status"] == "success"
+    assert [request.prompt for request in backend.requests] == ["second"]
+
+
 def test_batch_speech_preserves_order_and_item_errors() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(

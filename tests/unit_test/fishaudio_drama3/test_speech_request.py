@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -738,8 +739,11 @@ def test_an_epsilon_cutoff_reaches_the_model_input_only_when_set(
 def test_an_epsilon_cutoff_outside_zero_to_one_is_refused_before_admission(
     tokenizer: Tokenizer, epsilon_cutoff: float
 ) -> None:
+    """A direct client can pass NaN even though the speech API rejects it."""
     payload = speech_preprocessor(tokenizer)(
         lowered({"input": "hello", "epsilon_cutoff": epsilon_cutoff})
+        if math.isfinite(epsilon_cutoff)
+        else direct_client_payload(SamplingParams(epsilon_cutoff=epsilon_cutoff))
     )
 
     with pytest.raises(

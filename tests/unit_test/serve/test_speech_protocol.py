@@ -516,6 +516,11 @@ def test_speech_service_rejects_invalid_seed(seed: int) -> None:
         ({"input": "hello", "response_format": "gif"}, "response_format"),
         ({"input": "hello", "speed": 0.24}, "speed"),
         ({"input": "hello", "speed": 4.01}, "speed"),
+        ({"input": "hello", "temperature": float("inf")}, "temperature"),
+        ({"input": "hello", "top_p": float("-inf")}, "top_p"),
+        ({"input": "hello", "epsilon_cutoff": float("nan")}, "epsilon_cutoff"),
+        ({"input": "hello", "repetition_penalty": float("inf")}, "repetition_penalty"),
+        ({"input": "hello", "cfg_value": float("inf")}, "cfg_value"),
         ({"input": "hello", "language": "Klingon"}, "language"),
         ({"input": "hello", "task_type": "Narration"}, "task_type"),
         ({"input": "hello", "max_new_tokens": 0}, "max_new_tokens"),
@@ -531,6 +536,7 @@ def test_speech_service_rejects_invalid_seed(seed: int) -> None:
 def test_speech_service_rejects_invalid_boundary_values(
     payload: dict[str, object], expected_param: str
 ) -> None:
+    """Non-finite sampling controls reached generation instead of returning a parameter error."""
     service = SpeechRequestValidator(default_model="tts")
 
     with pytest.raises(SpeechAPIError) as exc_info:
