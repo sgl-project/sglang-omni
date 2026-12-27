@@ -447,6 +447,10 @@ class TextTooLong(PlaywrightError):
     """The focused field cannot take this text without truncating it."""
 
 
+class SecondClickSkipped(PlaywrightError):
+    """The first click went through and may already have had an effect."""
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
@@ -746,19 +750,21 @@ class BrowserActions:
             pass
 
     @asynccontextmanager
-    async def button_down(self) -> AsyncIterator[None]:
+    async def button_down(self, *, click_count: int = 1) -> AsyncIterator[None]:
         """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
+        mouse = self.page.mouse
+        options = {} if click_count == 1 else {"click_count": click_count}
         try:
-            await self.page.mouse.down()
+            await mouse.down(**options)
             yield
         except asyncio.CancelledError:
             # Sent but not waited for, as a page busy in a script must not hold up the stop.
-            asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+            asyncio.gather(mouse.up(**options), return_exceptions=True)
             raise
         except PlaywrightError:
-            await self.page.mouse.up()
+            await mouse.up(**options)
             raise
-        await self.page.mouse.up()
+        await mouse.up(**options)
 
     async def draw(self, path: str) -> None:
         strokes = await self.page.evaluate(STROKES_JS, path)
@@ -812,9 +818,39 @@ class BrowserActions:
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
-            await self.page.mouse.dblclick(*self.pixel(action))
+            point = self.pixel(action)
+            if DESKTOP:
+                await self.page.mouse.dblclick(*point)
+            else:
+                page = self.page
+                tab_generation = self.tabs.generation
+                permission = self.may_act.generation
+                await page.mouse.click(*point)
+                # note (Songyi Li): Review order can put Pay under the pointer before the second press.
+                second = {"action": "click", "x": action["x"], "y": action["y"]}
+                try:
+                    risky = await self.answered(
+                        self.risky_press(second, first_click=action)
+                    )
+                except PlaywrightError:
+                    risky = True
+                if (
+                    risky
+                    or page is not self.page
+                    or tab_generation != self.tabs.generation
+                    or self.stopped.is_set()
+                    or not self.may_act.is_set()
+                    or permission != self.may_act.generation
+                ):
+                    raise SecondClickSkipped(
+                        "Clicked once. Skipped the second click. Check the screen before acting again."
+                    )
+                else:
+                    # note (Songyi Li): A click with count two would send both presses again.
+                    async with self.button_down(click_count=2):
+                        pass
             if CLICK_MARK:
-                await self.mark(self.pixel(action))
+                await self.mark(point)
         elif kind == "drag":
             start_x, start_y = self.pixel(action)
             end_x = action["to_x"] / 1000 * self.image_size[0]

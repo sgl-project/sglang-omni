@@ -1883,7 +1883,7 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
 
 
 @pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
-@pytest.mark.parametrize("first", ["click", "ask click"])
+@pytest.mark.parametrize("first", ["click", "ask click", "double"])
 def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
     replies = [f"{first} 380 500 Send\n", second, "done"]
 

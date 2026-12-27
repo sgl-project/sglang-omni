@@ -284,18 +284,35 @@ class PageChecks:
             and not activates
         ):
             return named
+        else:
+            return await self.risky_press(action, named=named, activates=activates)
+
+    async def risky_press(
+        self,
+        action: dict,
+        *,
+        named: bool = False,
+        activates: bool = False,
+        first_click: dict | None = None,
+    ) -> bool:
+        """Check what a press would do now, including between the clicks of a double-click."""
         try:
             label, posts, disabled, *details = await self.read_target(action, activates)
             if details:
                 content, names = details
+                button = not content
                 marked = any(risky_control(name) for name in names)
                 risky = (
                     named or posts or marked or risky_control(label, content=content)
                 )
             else:
+                button = False
                 risky = named or risky_control(label) or (posts and not label.strip())
             # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
-            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
+            risky = risky or bool(
+                (action.get("ask") or first_click is not None)
+                and SENDS.fullmatch(label)
+            )
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
                 context = await self.read_pressed(
                     "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
@@ -324,7 +341,17 @@ class PageChecks:
             action["disabled"] = True
         if checkout:
             action["checkout"] = True
-        return risky or checkout
+        # note (Songyi Li): Selecting a row can change its text. A different button at the same point needs its own click.
+        if first_click is not None and button:
+            return (
+                risky
+                or checkout
+                or not first_click.get("target")
+                or not action.get("target")
+                or not same_target(first_click, action)
+            )
+        else:
+            return risky or checkout
 
     async def deletes_an_item(self, focus: object | None) -> bool:
         """Whether Backspace deletes a message or a file here, and not a letter of a text."""
