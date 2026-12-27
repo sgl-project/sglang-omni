@@ -67,13 +67,24 @@ STATUS_FONT_POINTS = 12
 BRIEF_FONT_POINTS = 11
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
-STATUS_INSET_POINTS = ACTION_SIZE + 34
 CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
-ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
+# A click just beside Stop must not end the session.
+CLOSE_GAP = 8
+ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG + CLOSE_GAP
+EDGE = 8
+TEXT_LEFT = EDGE + ACTION_SIZE + 6
+STATUS_INSET_POINTS = TEXT_LEFT + ACTION_SIZE + ACTION_RIGHT_INSET + 5
+WIDTH_SECONDS = 0.22
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
+
+
+def width_between(start: float, end: float, progress: float) -> int:
+    """Fast at first, then settling. An even width keeps a centered capsule on whole points."""
+    eased = 1 - (1 - progress) ** 3
+    return 2 * round((start + (end - start) * eased) / 2)
 
 
 def confirmation_panel_frame(
@@ -305,6 +316,7 @@ class DecorationView(AppKit.NSView):
 
 class BarControls(AppKit.NSObject):
     primary_action: PanelCallback
+    microphone_action: PanelCallback
     dismiss_box: PanelCallback
     begin_editing: PanelCallback
     finish_editing: PanelCallback
@@ -324,6 +336,10 @@ class BarControls(AppKit.NSObject):
     @objc.IBAction
     def performAction_(self, sender: ControlButton) -> None:
         self.primary_action()
+
+    @objc.IBAction
+    def useMicrophone_(self, sender: ControlButton) -> None:
+        self.microphone_action()
 
     @objc.IBAction
     def dismissBox_(self, sender: ControlButton) -> None:
@@ -458,6 +474,35 @@ def style_button(
     )
 
 
+def set_symbol(
+    control: ControlButton, symbol: str, description: str, color: str
+) -> None:
+    control.setImage_(
+        AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            symbol, description
+        )
+    )
+    control.setContentTintColor_(text_color(color))
+    control.setToolTip_(description)
+    control.setAccessibilityLabel_(description)
+
+
+def close_button(controls: BarControls, action: str) -> ControlButton:
+    control = button(
+        ((0, 0), (CLOSE_SIZE, CLOSE_SIZE)), controls, action, "", CONTROL_BACKGROUND
+    )
+    control.layer().setCornerRadius_(CLOSE_SIZE / 2)
+    control.setImagePosition_(AppKit.NSImageOnly)
+    # The × of the font sits below the middle of the circle.
+    control.setSymbolConfiguration_(
+        AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+            8, AppKit.NSFontWeightBold
+        )
+    )
+    set_symbol(control, "xmark", "", FOREGROUND)
+    return control
+
+
 def screen_in_use() -> AppKit.NSScreen | None:
     """The screen with most of the frontmost application's window, which is the one the executor captures. None if that application shows no window."""
     app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -584,7 +629,7 @@ def main() -> None:
     status = label(((16, 12), (width - 32, 21)), body)
     status.setTextColor_(text_color(FOREGROUND))
     status_button = button(
-        ((12, 8), (width - STATUS_INSET_POINTS, 28)),
+        ((TEXT_LEFT, 8), (width - STATUS_INSET_POINTS, 28)),
         controls,
         "beginEditing:",
         "",
@@ -593,7 +638,7 @@ def main() -> None:
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
     command_button = button(
-        ((12, 5), (width - STATUS_INSET_POINTS, 20)),
+        ((TEXT_LEFT, 5), (width - STATUS_INSET_POINTS, 20)),
         controls,
         "beginEditing:",
         "",
@@ -605,9 +650,7 @@ def main() -> None:
     for line_button in (status_button, command_button):
         line_button.layer().setCornerRadius_(0)
     command_button.setHidden_(True)
-    command_field = AppKit.NSTextField.alloc().initWithFrame_(
-        ((16, 10), (width - ACTION_SIZE - 38, 24))
-    )
+    command_field = AppKit.NSTextField.alloc().init()
     command_field.setFont_(body)
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
@@ -617,6 +660,20 @@ def main() -> None:
     command_field.setAction_("submitText:")
     command_field.setDelegate_(controls)
     command_field.cell().setSendsActionOnEndEditing_(False)
+    command_field.setUsesSingleLineMode_(True)
+    command_field.cell().setScrollable_(True)
+
+    def place_field() -> None:
+        # The text of a field starts at its top, so the field is as high as one line.
+        height = command_field.cell().cellSize().height
+        command_field.setFrame_(
+            (
+                (TEXT_LEFT, (BAR_HEIGHT - height) / 2),
+                (width - STATUS_INSET_POINTS, height),
+            )
+        )
+
+    place_field()
     command_field.setHidden_(True)
     action_button = button(
         ((width - ACTION_SIZE - ACTION_RIGHT_INSET, 8), (ACTION_SIZE, ACTION_SIZE)),
@@ -626,29 +683,30 @@ def main() -> None:
         None,
     )
     action_button.setImagePosition_(AppKit.NSImageOnly)
-    action_button.setContentTintColor_(text_color(FOREGROUND))
-    end_button = button(
-        (
-            (
-                width - CLOSE_SIZE + CLOSE_OVERHANG,
-                BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG,
-            ),
-            (CLOSE_SIZE, CLOSE_SIZE),
-        ),
-        controls,
-        "endSession:",
-        "×",
-        CONTROL_BACKGROUND,
+    microphone_button = button(
+        ((EDGE, 8), (ACTION_SIZE, ACTION_SIZE)), controls, "useMicrophone:", "", None
     )
-    end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
+    microphone_button.setImagePosition_(AppKit.NSImageOnly)
+    end_button = close_button(controls, "endSession:")
+    end_button.setFrameOrigin_(
+        (width - CLOSE_SIZE + CLOSE_OVERHANG, BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG)
+    )
     end_button.setHidden_(True)
-    for part in (status, status_button, command_button, command_field, action_button):
+    for part in (
+        status,
+        status_button,
+        command_button,
+        command_field,
+        microphone_button,
+        action_button,
+    ):
         bar.addSubview_(part)
     panel.contentView().addSubview_(card)
     panel.contentView().addSubview_(bar)
     panel.contentView().addSubview_(end_button)
     status_button.setHidden_(not has_controls)
-    action_button.setHidden_(not has_controls)
+    microphone_button.setHidden_(not has_controls)
+    action_button.setHidden_(True)
     status.setHidden_(has_controls)
     card.setHidden_(True)
     panel.setDelegate_(controls)
@@ -686,14 +744,53 @@ def main() -> None:
         """The state moves up while there is a command to show under it."""
         room = width - STATUS_INSET_POINTS
         status_button.setFrame_(
-            ((12, 24), (room, 15)) if command_text else ((12, 8), (room, 28))
+            ((TEXT_LEFT, 24), (room, 15))
+            if command_text
+            else ((TEXT_LEFT, 8), (room, 28))
         )
-        command_button.setFrame_(((12, 5), (room, 20)))
+        command_button.setFrame_(((TEXT_LEFT, 5), (room, 20)))
         command_button.setHidden_(panel.editing or not command_text)
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
         dismissed_revision = current_view.assistant_revision
+
+    goal_width = width
+    # The width it grows or shrinks from, and since when.
+    width_motion: tuple[float, float] | None = None
+
+    def text_width(text: str) -> int:
+        size_points = AppKit.NSString.stringWithString_(text).sizeWithAttributes_(
+            {AppKit.NSFontAttributeName: command_font}
+        )
+        return math.ceil(size_points.width)
+
+    def next_width(goal: float, is_plain: bool) -> float:
+        """The width to draw now. Only a plain capsule on the screen changes step by step."""
+        nonlocal goal_width, width_motion
+        now = time.monotonic()
+        workspace = AppKit.NSWorkspace.sharedWorkspace()
+        if (
+            not is_plain
+            or not panel_visible
+            or workspace.accessibilityDisplayShouldReduceMotion()
+        ):
+            width_motion = None
+        elif goal != goal_width:
+            width_motion = width, now
+        else:
+            pass
+        goal_width = goal
+        if width_motion is None:
+            return goal
+        else:
+            start, started_at = width_motion
+        progress = (now - started_at) / WIDTH_SECONDS
+        if progress >= 1:
+            width_motion = None
+            return goal
+        else:
+            return width_between(start, goal, progress)
 
     def resize_capsule(target_screen: AppKit.NSScreen | None = None) -> None:
         nonlocal placed, last_layout, width, bar_offset_points, command_offset
@@ -703,15 +800,26 @@ def main() -> None:
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
         command = "" if panel.editing else current_view.command
-        text = AppKit.NSString.stringWithString_(command)
-        size_points = text.sizeWithAttributes_(
-            {AppKit.NSFontAttributeName: command_font}
+        desired_width = text_width(command) + STATUS_INSET_POINTS
+        brief = current_view.brief
+        # The end of a microphone error says what to do about it.
+        error_width = (
+            text_width(brief) + STATUS_INSET_POINTS
+            if brief == current_view.mic_message and not panel.editing
+            else 0
         )
-        desired_width = math.ceil(size_points.width) + STATUS_INSET_POINTS
-        width = min(
-            max(WIDTH, desired_width),
+        goal = min(
+            max(WIDTH, desired_width, error_width),
             MAX_COMMAND_WIDTH_POINTS,
             screen_frame[2] - CLOSE_OVERHANG,
+        )
+        is_wrapped = bool(command) and (
+            desired_width > goal or len(command.splitlines()) > 1
+        )
+        width = next_width(
+            goal,
+            not (is_wrapped or last_layout[1] or current_view.confirming)
+            and screen_key(screen) == last_layout[-1],
         )
         # A confirmation replaces the command card. Keep the stop button where it was.
         pin = (
@@ -740,11 +848,7 @@ def main() -> None:
                 bar_offset_points = card_height + GAP
             else:
                 pass
-        elif (
-            confirmation is not None
-            and command
-            and (desired_width > width or len(command.splitlines()) > 1)
-        ):
+        elif confirmation is not None and is_wrapped:
             card_height = confirmation.layout(
                 command,
                 width,
@@ -804,7 +908,7 @@ def main() -> None:
         placed = actual_origin.x, actual_origin.y
         bar.setFrame_(((0, bar_offset_points), (width, BAR_HEIGHT)))
         bar_outline.setFrameSize_((width, BAR_HEIGHT))
-        command_field.setFrame_(((16, 10), (width - ACTION_SIZE - 38, 24)))
+        place_field()
         action_button.setFrameOrigin_((width - ACTION_SIZE - ACTION_RIGHT_INSET, 8))
         end_button.setFrameOrigin_(
             (
@@ -824,36 +928,63 @@ def main() -> None:
         if panel.editing:
             symbol, description = "arrow.up", "发送指令" if chinese else "Send"
             controls.primary_action = controls.finish_editing
-            enabled = current_view.connected
-        elif active:
+        else:
             symbol = "stop.fill"
             description = (
                 "停止当前任务（Esc）" if chinese else "Stop the current task (Esc)"
             )
             controls.primary_action = lambda: send_command("stop")
-            enabled = current_view.connected
-        elif current_view.mic_pending:
-            symbol = "ellipsis"
-            description = "正在切换麦克风" if chinese else "Switching the microphone…"
-            controls.primary_action = lambda: send_command("toggle_mic")
-            enabled = False
-        elif current_view.mic_active:
-            symbol = "stop.fill"
-            description = "停止监听" if chinese else "Stop listening"
-            controls.primary_action = lambda: send_command("toggle_mic")
-            enabled = current_view.connected
-        else:
+        set_symbol(action_button, symbol, description, FOREGROUND)
+        action_button.setHidden_(not (panel.editing or active))
+        action_button.setEnabled_(current_view.connected)
+
+        color = TEAL if current_view.mic_active else FOREGROUND
+        if panel.editing:
             symbol = "mic.fill"
-            description = "开启麦克风" if chinese else "Turn on the microphone"
-            controls.primary_action = lambda: send_command("toggle_mic")
-            enabled = current_view.connected
-        image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-            symbol, description
+            description = "返回语音" if chinese else "Back to speaking"
+            controls.microphone_action = return_to_speech
+        else:
+            controls.microphone_action = toggle_microphone
+            if current_view.mic_pending:
+                symbol = "ellipsis"
+                description = (
+                    "正在切换麦克风" if chinese else "Switching the microphone…"
+                )
+            elif current_view.mic_active:
+                symbol, description = "mic.fill", "静音" if chinese else "Mute"
+            else:
+                symbol, color = "mic.slash.fill", STATUS_TINTS[Phase.FAILED]
+                description = "开启麦克风" if chinese else "Turn on the microphone"
+        set_symbol(microphone_button, symbol, description, color)
+        microphone_button.setToolTip_(current_view.mic_message or description)
+        microphone_button.setEnabled_(
+            current_view.connected and (panel.editing or not current_view.mic_pending)
         )
-        action_button.setImage_(image)
-        action_button.setToolTip_(current_view.mic_message or description)
-        action_button.setAccessibilityLabel_(description)
-        action_button.setEnabled_(enabled)
+
+    # A mute that the gateway has not answered yet, and a return to speech that waits for the microphone to settle.
+    is_muting = wants_microphone = False
+
+    def toggle_microphone() -> None:
+        nonlocal is_muting
+        is_muting = current_view.mic_active
+        send_command("toggle_mic")
+
+    def return_to_speech() -> None:
+        nonlocal wants_microphone
+        end_editing(False)
+        wants_microphone = True
+        open_wanted_microphone()
+
+    def open_wanted_microphone() -> None:
+        nonlocal wants_microphone
+        if not wants_microphone or is_muting or current_view.mic_pending:
+            return
+        else:
+            wants_microphone = False
+        if not current_view.mic_active:
+            toggle_microphone()
+        else:
+            pass
 
     limit_notice_until = 0.0
 
@@ -952,9 +1083,10 @@ def main() -> None:
             send_command("cancel_compose")
 
     def begin_editing() -> None:
-        nonlocal editing_question_id
+        nonlocal editing_question_id, wants_microphone
         if panel.editing:
             return
+        wants_microphone = False
         editing_question_id = (
             None if current_view.confirming else current_view.question_id
         )
@@ -1006,14 +1138,7 @@ def main() -> None:
 
     def make_box(is_free: bool) -> TaskBox:
         box_glass = glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
-        close_box_button = button(
-            ((0, 0), (CLOSE_SIZE, CLOSE_SIZE)),
-            controls,
-            "dismissBox:",
-            "×",
-            CONTROL_BACKGROUND,
-        )
-        close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
+        close_box_button = close_button(controls, "dismissBox:")
         return TaskBox(
             panel.collectionBehavior(),
             box_glass,
@@ -1057,6 +1182,7 @@ def main() -> None:
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
         nonlocal checked_at, current_view, limit_notice_until
+        nonlocal is_muting, wants_microphone
         now = time.monotonic()
         limit_notice_expired = bool(
             has_controls and limit_notice_until and now >= limit_notice_until
@@ -1122,6 +1248,15 @@ def main() -> None:
                 ack_gate.record(view.pointer_ack_id)
             elif view.pointer_lock_id is None:
                 ack_gate.clear()
+            if view.mic_pending or not view.mic_active:
+                is_muting = False
+            else:
+                pass
+            if not view.connected or (view.mic_message and not view.mic_pending):
+                # It could not be opened, so it is not tried again by itself.
+                wants_microphone = False
+            else:
+                pass
             if not view.connected:
                 disconnected = True
 
@@ -1173,10 +1308,13 @@ def main() -> None:
                 )
             )
             refresh_action()
+            open_wanted_microphone()
             if disconnected:
                 end_editing(False)
             else:
                 pass
+        elif width_motion is not None:
+            resize_capsule()
         elif limit_notice_expired:
             refresh_status(now)
         else:

@@ -130,6 +130,11 @@ class NativePanelSession:
     def event(self, event: dict[str, object]) -> None:
         self.views.put(self.bar.apply(event))
         self.tick()
+        self.settle()
+
+    def settle(self) -> None:
+        self.now += bar_macos.WIDTH_SECONDS
+        self.refresh(None)
 
     def tick(self) -> None:
         self.now += bar_macos.SCREEN_POLL_SECONDS + 0.01
@@ -1501,3 +1506,197 @@ def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
         box.show(text)
         assert box.content.first_shown_character() <= start
         assert box.content.first_shown_character() > start - 80
+
+
+class CapsuleParts:
+    """The controls of a capsule that has a connected English session."""
+
+    def __init__(self, session: NativePanelSession) -> None:
+        self.session = session
+        session.bar = Bar()
+        session.event({"type": "session_state", "connected": True})
+        _, self.capsule, self.end = session.content.subviews()
+        parts = self.capsule.subviews()
+        buttons = [part for part in parts if isinstance(part, bar_macos.ControlButton)]
+        self.text, self.command, self.microphone, self.action = buttons
+        self.field = next(
+            part
+            for part in parts
+            if isinstance(part, AppKit.NSTextField) and part.isEditable()
+        )
+
+    def sent(self) -> list[str]:
+        commands = [
+            call.args[0].get("command", call.args[0]["type"])
+            for call in bar_macos.send_message.call_args_list
+        ]
+        bar_macos.send_message.reset_mock()
+        return commands
+
+    def click_microphone(self) -> None:
+        self.session.controls.useMicrophone_(self.microphone)
+
+    def area(self, control: AppKit.NSButton) -> AppKit.NSRect:
+        return control.superview().convertRect_toView_(
+            control.frame(), self.session.content
+        )
+
+
+def test_mute_and_stop_are_two_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        assert parts.action.isHidden()
+        session.event({"type": "mic_state", "active": False, "pending": True})
+        assert not parts.microphone.isEnabled()
+        session.event({"type": "mic_state", "active": True})
+        assert parts.microphone.isEnabled() and parts.action.isHidden()
+        session.event({"type": "task", "text": "Send it", "route": "look"})
+        assert not parts.action.isHidden()
+        parts.click_microphone()
+        assert parts.sent() == ["toggle_mic"]
+        session.controls.performAction_(parts.action)
+        assert parts.sent() == ["stop"]
+        session.event({"type": "stopped", "reason": "bar"})
+        assert parts.action.isHidden()
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("text", ["Send it", "Look up every one of the invoices " * 3])
+def test_a_second_click_on_send_does_not_end_the_session(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        session.controls.begin_editing()
+
+        def on_screen(control: AppKit.NSButton) -> AppKit.NSRect:
+            return AppKit.NSOffsetRect(parts.area(control), *session.origin())
+
+        send = on_screen(parts.action)
+        parts.field.setStringValue_(text)
+        session.controls.performAction_(parts.action)
+        assert parts.sent() == ["compose", "bar_text"]
+        session.views.put(
+            session.bar.apply({"type": "task", "text": text, "route": "look"})
+        )
+        for _ in range(20):
+            assert on_screen(parts.end).origin.x - AppKit.NSMaxX(send) >= 8
+            gap = AppKit.NSMinX(parts.area(parts.end)) - AppKit.NSMaxX(
+                parts.area(parts.action)
+            )
+            assert gap == bar_macos.CLOSE_GAP
+            session.now += 1 / 60
+            session.refresh(None)
+
+    session.run(scenario)
+
+
+def test_the_microphone_button_leads_back_from_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    muted = {"type": "mic_state", "active": False}
+    listening = {"type": "mic_state", "active": True}
+    back = ["compose", "cancel_compose"]
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        for state, commands in ((listening, back), (muted, [*back, "toggle_mic"])):
+            session.event(state)
+            session.controls.begin_editing()
+            parts.click_microphone()
+            assert not session.panel.editing and parts.field.isHidden()
+            assert parts.sent() == commands
+
+        # The gateway answers a mute only after the user is back from typing.
+        for early, late in (
+            ([], [{**listening, "pending": True}, muted]),
+            ([{**listening, "pending": True}], [muted]),
+        ):
+            session.event(listening)
+            parts.click_microphone()
+            for event in early:
+                session.event(event)
+            session.controls.begin_editing()
+            parts.click_microphone()
+            session.event({"type": "speech_stopped"})
+            assert parts.sent() == ["toggle_mic", *back]
+            for event in late:
+                session.event(event)
+            assert parts.sent() == ["toggle_mic"]
+            session.event({**muted, "pending": True})
+            session.event({**muted, "message": "No microphone"})
+            assert parts.sent() == []
+
+    session.run(scenario)
+
+
+def test_the_width_changes_step_by_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    narrow = bar_macos.WIDTH
+
+    def play() -> list[float]:
+        widths = []
+        for _ in range(16):
+            session.refresh(None)
+            session.now += 1 / 60
+            widths.append(session.frame.size.width - bar_macos.CLOSE_OVERHANG)
+            assert abs(AppKit.NSMidX(session.frame) - 720) <= 0.5
+        return widths
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        command = "Look up every one of the invoices " * 3
+        session.views.put(
+            session.bar.apply({"type": "task", "text": command, "route": "look"})
+        )
+        growing = play()
+        wide = growing[-1]
+        assert growing[0] == narrow < wide == parts.capsule.frame().size.width
+        assert growing == sorted(growing) and len(set(growing)) > 8
+        session.controls.begin_editing()
+        shrinking = play()
+        assert shrinking[0] >= wide - 1 and shrinking[-1] == narrow
+        assert shrinking == sorted(shrinking, reverse=True)
+
+    session.run(scenario)
+
+
+def test_a_microphone_error_is_shown_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    message = (
+        "The microphone was disconnected. "
+        "Check the device and the microphone permission in System Settings."
+    )
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        session.event({"type": "mic_state", "active": False, "message": message})
+        room = parts.text.cell().titleRectForBounds_(parts.text.bounds()).size.width
+        assert parts.text.title() == message
+        assert parts.text.attributedTitle().size().width <= room
+        session.event({"type": "mic_state", "active": True})
+        assert parts.capsule.frame().size.width == bar_macos.WIDTH
+
+    session.run(scenario)
+
+
+def test_typing_stays_on_one_line_in_the_middle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        parts = CapsuleParts(session)
+        session.controls.begin_editing()
+        field = parts.field
+        assert field.cell().isScrollable() and not field.cell().wraps()
+        assert field.frame().size.height == field.cell().cellSize().height
+        assert AppKit.NSMidY(field.frame()) == bar_macos.BAR_HEIGHT / 2
+
+    session.run(scenario)
