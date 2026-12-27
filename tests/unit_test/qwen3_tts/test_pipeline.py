@@ -3379,6 +3379,37 @@ def test_qwen3_tts_vocoder_factory_leaves_the_decode_policy_to_its_caller(
     assert captured["async_decode"] is None
 
 
+@pytest.mark.parametrize(
+    "platform,device,deterministic,initial,expected",
+    [
+        ("cuda", "cuda", True, False, True),
+        ("cuda", "cuda", False, False, False),
+        ("cuda", "cuda", False, True, True),
+        ("cuda", "cpu", True, False, False),
+        ("rocm", "cuda", True, False, False),
+    ],
+)
+def test_vocoder_enables_deterministic_convolutions_only_for_cuda_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    device: str,
+    deterministic: bool,
+    initial: bool,
+    expected: bool,
+) -> None:
+    """Short CUDA utterances can vary across runs even with batch-one decoding."""
+    monkeypatch.setattr(current_platform, "device_type", "cuda")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(torch.backends.cudnn, "deterministic", initial)
+    vocoder_factory_capture(
+        monkeypatch,
+        device=device,
+        gpu_id=0,
+        enable_deterministic_inference=deterministic,
+    )
+    assert torch.backends.cudnn.deterministic is expected
+
+
 def test_qwen3_tts_vocoder_factory_forwards_an_async_decode_opt_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

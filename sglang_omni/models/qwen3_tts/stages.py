@@ -582,6 +582,16 @@ def create_vocoder_executor(
         # first chunks carry reference codes.
         has_reference_prefixed_first_chunks=model_type == "base",
     )
+    if (
+        enable_deterministic_inference
+        and torch.device(device).type == "cuda"
+        and current_platform.is_cuda()
+    ):
+        # note (guyong1449): Short ConvTranspose1d calls can vary even at batch
+        # size one. Set the process-wide cuDNN policy before serving requests.
+        torch.backends.cudnn.deterministic = True
+    else:
+        pass
     # note (ratish): Factory construction completes before the stage process
     # publishes readiness, so CUDA capture cannot overlap request-time GPU work
     # from colocated stages.

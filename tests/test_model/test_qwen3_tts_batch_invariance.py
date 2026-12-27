@@ -226,6 +226,19 @@ def test_qwen3_tts_deterministic_batch_invariance(
         b1 = asyncio.run(generate_serial(server.base_url, payloads))
         repeated_b1 = asyncio.run(generate_serial(server.base_url, [payload] * 2))
         assert_uncached_reference_encode(server.log_file)
+        # note (guyong1449): Short utterances can select a different cuDNN
+        # algorithm than the long batch fixtures.
+        short = {
+            "model": MODEL_PATH,
+            "input": "Take a deep breath.",
+            "ref_audio": payload["ref_audio"],
+            "x_vector_only_mode": True,
+            "stream": False,
+            "seed": SEED,
+            "response_format": "wav",
+        }
+        short_pcm = asyncio.run(generate_serial(server.base_url, [short] * 3))
+        assert len(set(short_pcm)) == 1
 
     with qwen3_tts_server(tmp_path_factory, "b8") as server:
         mixed_b8 = asyncio.run(generate_batch(server.base_url, payloads))
