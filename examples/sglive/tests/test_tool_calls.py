@@ -2110,6 +2110,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.windows_on_screen = MagicMock(return_value="")
         page.buttons_within = MagicMock(return_value=[])
         page.security_switch = MagicMock(return_value=None)
 

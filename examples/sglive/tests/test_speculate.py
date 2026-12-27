@@ -63,6 +63,9 @@ class Desktop:
     def apps_on_other_screens(self) -> list[str]:
         return []
 
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
+
     async def title(self) -> str:
         return "Editor"
 

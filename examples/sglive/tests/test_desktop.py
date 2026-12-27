@@ -140,6 +140,9 @@ class Desktop:
     def apps_on_other_screens(self) -> list[str]:
         return []
 
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
+
     async def title(self) -> str:
         return "Editor"
 
@@ -1039,6 +1042,9 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
 
         def apps_on_other_screens(self) -> list[str]:
             return []
+
+        def windows_on_screen(self, size: tuple[int, int]) -> str:
+            return ""
 
         async def title(self):
             return "Probe"
@@ -4870,6 +4876,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
 
             def apps_on_other_screens(self) -> list[str]:
                 return []
+
+            def windows_on_screen(self, size: tuple[int, int]) -> str:
+                return ""
 
             async def title(self) -> str:
                 return "TextEdit"

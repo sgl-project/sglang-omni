@@ -320,13 +320,17 @@ class Tabs:
     async def titles(self) -> list[str]:
         return await asyncio.gather(*(self.title(page) for page in self.pages))
 
-    async def describe_for_executor(self) -> str:
+    async def describe_for_executor(self, size: tuple[int, int]) -> str:
+        """size is the range of the coordinates that the model writes."""
         if CLIENT:
             return f"Active window: {self.page.shown}"
         # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
         apps = self.page.apps_on_other_screens() if MACOS else []
         there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
-        return await self.describe() + (there if apps else "")
+        described = await self.describe()
+        # The title in describe() has just read the windows.
+        windows = self.page.windows_on_screen(size) if MACOS else ""
+        return described + windows + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:

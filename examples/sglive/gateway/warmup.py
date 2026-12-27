@@ -38,7 +38,7 @@ class NoScreen(Tabs):
     async def describe(self) -> str:
         return ""
 
-    async def describe_for_executor(self) -> str:
+    async def describe_for_executor(self, size: tuple[int, int]) -> str:
         return ""
 
 
