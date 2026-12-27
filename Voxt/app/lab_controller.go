@@ -27,7 +27,7 @@ func (a *app) labModel() *labViewState {
 		names[feature] = labModels{ASR: asr.Name, LLM: llm.Name}
 	}
 	names[settings.HideMeetings] = names[hotkey.Meeting]
-	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: taskModelLabel(a.prefs.Features.TaskModel)}
+	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.taskModelDisplayLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)
 	unused := a.speechContextUnused()
 	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, folder)
